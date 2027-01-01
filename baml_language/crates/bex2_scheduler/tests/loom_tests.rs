@@ -4,8 +4,8 @@
 use std::ptr;
 
 use bex2_scheduler::{
-    BexTask, CANCEL_INLINE_MAX, CancelNode, ChaseLevDeque, IDLE_EMPTY, OSWorkerParker,
-    PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome, WakeFlag,
+    BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque, IDLE_EMPTY,
+    OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome, WakeFlag,
 };
 use loom::{
     sync::{
@@ -269,131 +269,229 @@ fn loom_chase_lev_deque_batch_steal_conservation() {
     });
 }
 
+type Node = Arc<CancelNode>;
+
+fn cancel_model(preemptions: usize, f: impl Fn() + Sync + Send + 'static) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(preemptions);
+    builder.check(f);
+}
+
+/// A live node whose task pointer is `i`.
+fn node(i: usize) -> Node {
+    let node = Arc::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(i)));
+    node.activate(1);
+    node
+}
+
+fn raw(node: &Node) -> *mut CancelNode {
+    Arc::as_ptr(node).cast_mut()
+}
+
+// SAFETY, for the four below: the nodes never move, and the models keep them
+// alive until every thread has joined.
+fn link(parent: &Node, child: &Node, shard: usize) {
+    unsafe { CancelNode::link_child(raw(parent), raw(child), shard, &mut Vec::new()) };
+}
+
+fn cancel(node: &Node) {
+    unsafe { CancelNode::cancel_subtree(raw(node), 1, &mut Vec::new()) };
+}
+
+fn finish(node: &Node) {
+    unsafe { CancelNode::finish(raw(node), &mut Vec::new()) };
+}
+
+fn attach(node: &Node, token: &std::sync::Arc<CancelTokenInner>) {
+    assert!(unsafe { CancelNode::attach_ext_token(raw(node), 1, token, &mut Vec::new()) });
+}
+
+/// Fires `token` as the scheduler does. `nodes[i]` has the task pointer `i + 1`.
+fn fire(token: &std::sync::Arc<CancelTokenInner>, nodes: &[&Node]) {
+    let mut tasks = Vec::new();
+    token.fire(&mut tasks);
+    for (task, _) in tasks {
+        cancel(nodes[task.addr() - 1]);
+    }
+}
+
+fn spawn(node: &Node, f: fn(&Node)) -> thread::JoinHandle<()> {
+    let node = Arc::clone(node);
+    thread::spawn(move || f(&node))
+}
+
+/// Links as many children to `parent` as its own list takes.
+fn fill_inline(parent: &Node) -> Vec<Node> {
+    let children: Vec<_> = (0..CANCEL_INLINE_MAX).map(|i| node(200 + i)).collect();
+    for child in &children {
+        link(parent, child, 0);
+    }
+    assert!(!parent.is_sharded());
+    children
+}
+
+/// One child is linked, which is the first to need the shards, while another
+/// finishes and the parent is cancelled.
 #[test]
 fn loom_cancel_node_shard_promotion_unlink_and_cascade() {
-    let mut builder = loom::model::Builder::new();
-    builder.preemption_bound = Some(2);
-    builder.check(|| {
-        let parent = Arc::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(100)));
-        parent.activate(1);
+    cancel_model(2, || {
+        let parent = node(100);
+        let children = fill_inline(&parent);
+        let extra = node(300);
 
-        let initial_children: Vec<Arc<CancelNode>> = (0..usize::from(CANCEL_INLINE_MAX))
-            .map(|i| {
-                let c = Arc::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(
-                    200 + i,
-                )));
-                c.activate(1);
-                let mut wakes = Vec::new();
-                // SAFETY: Non-moving `Arc<CancelNode>` pointers alive for the entire test.
-                let cancelled = unsafe {
-                    CancelNode::link_child(
-                        Arc::as_ptr(&parent).cast_mut(),
-                        1,
-                        Arc::as_ptr(&c).cast_mut(),
-                        1,
-                        i,
-                        &mut wakes,
-                    )
-                };
-                assert!(!cancelled);
-                c
-            })
-            .collect();
-        assert!(!parent.is_sharded());
-
-        let extra_child = Arc::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(300)));
-        extra_child.activate(1);
-
-        let p_a = Arc::clone(&parent);
-        let c_extra = Arc::clone(&extra_child);
-        let t_a = thread::spawn(move || {
-            let mut wakes = Vec::new();
-            // SAFETY: Both nodes remain alive until after all threads join.
-            let _ = unsafe {
-                CancelNode::link_child(
-                    Arc::as_ptr(&p_a).cast_mut(),
-                    1,
-                    Arc::as_ptr(&c_extra).cast_mut(),
-                    1,
-                    3,
-                    &mut wakes,
-                )
-            };
-        });
-
-        let c0 = Arc::clone(&initial_children[0]);
-        let t_b = thread::spawn(move || {
-            // SAFETY: Node and parent remain alive until after all threads join.
-            let _ = unsafe { CancelNode::unlink_from_parent(Arc::as_ptr(&c0).cast_mut()) };
-        });
-
-        let mut wakes = Vec::new();
-        // SAFETY: Parent and children remain alive until after all threads join.
-        let transitioned =
-            unsafe { CancelNode::cancel_subtree(Arc::as_ptr(&parent).cast_mut(), 1, &mut wakes) };
-        assert!(transitioned);
-
-        t_a.join().unwrap();
-        t_b.join().unwrap();
+        let (p, c) = (Arc::clone(&parent), Arc::clone(&extra));
+        let linking = thread::spawn(move || link(&p, &c, 3));
+        let finishing = spawn(&children[0], finish);
+        cancel(&parent);
+        linking.join().unwrap();
+        finishing.join().unwrap();
 
         assert!(parent.is_cancelled());
-        for c in &initial_children[1..] {
-            assert!(c.is_cancelled(), "still-linked child missed cascade cancel");
+        for child in &children[1..] {
+            assert!(child.is_cancelled(), "a linked child was not cancelled");
         }
-        assert!(
-            extra_child.is_cancelled(),
-            "9th child linked concurrently with cancel must be cancelled"
-        );
+        assert!(extra.is_cancelled(), "the new child was not cancelled");
+    });
+}
+
+/// A node, its child and a cancellation of it all race. The grandchild, which
+/// is left, must be cancelled if the node was.
+#[test]
+fn loom_cancel_node_finish_races_with_child_unlink_and_cancel() {
+    cancel_model(3, || {
+        let (parent, child, grandchild) = (node(1), node(2), node(3));
+        link(&parent, &child, 0);
+        link(&child, &grandchild, 0);
+        let finishing = spawn(&child, finish);
+        let cancelling = spawn(&parent, cancel);
+        finish(&parent);
+        finishing.join().unwrap();
+        cancelling.join().unwrap();
+        assert_eq!(parent.is_cancelled(), grandchild.is_cancelled());
     });
 }
 
 #[test]
-fn loom_cancel_node_finish_races_with_child_unlink_and_cancel() {
-    let mut builder = loom::model::Builder::new();
-    builder.preemption_bound = Some(3);
-    builder.check(|| {
-        let parent = Arc::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(10)));
-        parent.activate(1);
-        let child = Arc::new(CancelNode::new(ptr::without_provenance_mut::<BexTask>(20)));
-        child.activate(1);
+fn loom_cancel_races_middle_finish() {
+    cancel_model(3, || {
+        let (top, middle, bottom) = (node(1), node(2), node(3));
+        link(&top, &middle, 0);
+        link(&middle, &bottom, 0);
+        let finishing = spawn(&middle, finish);
+        cancel(&top);
+        finishing.join().unwrap();
+        assert!(bottom.is_cancelled());
+    });
+}
 
-        let mut wakes = Vec::new();
-        // SAFETY: Both nodes stay alive until after join.
-        unsafe {
-            CancelNode::link_child(
-                Arc::as_ptr(&parent).cast_mut(),
-                1,
-                Arc::as_ptr(&child).cast_mut(),
-                1,
-                0,
-                &mut wakes,
-            );
+#[test]
+fn loom_adjacent_finishes_then_cancel() {
+    cancel_model(3, || {
+        let (top, upper, lower, bottom) = (node(1), node(2), node(3), node(4));
+        link(&top, &upper, 0);
+        link(&upper, &lower, 0);
+        link(&lower, &bottom, 0);
+        let finishing = spawn(&lower, finish);
+        finish(&upper);
+        finishing.join().unwrap();
+        cancel(&top);
+        assert!(bottom.is_cancelled());
+    });
+}
+
+#[test]
+fn loom_adjacent_finishes_race_cancel() {
+    cancel_model(3, || {
+        let (top, upper, lower, bottom) = (node(1), node(2), node(3), node(4));
+        link(&top, &upper, 0);
+        link(&upper, &lower, 0);
+        link(&lower, &bottom, 0);
+        let finishing = [spawn(&lower, finish), spawn(&upper, finish)];
+        cancel(&top);
+        for thread in finishing {
+            thread.join().unwrap();
         }
+        assert!(bottom.is_cancelled());
+    });
+}
 
-        let c_a = Arc::clone(&child);
-        let t_a = thread::spawn(move || {
-            // SAFETY: Nodes live until after join.
-            let _ = unsafe { CancelNode::unlink_from_parent(Arc::as_ptr(&c_a).cast_mut()) };
-        });
+#[test]
+fn loom_sharded_link_races_cancel() {
+    cancel_model(3, || {
+        let (parent, first, second) = (node(100), node(1), node(2));
+        let children = fill_inline(&parent);
+        let cancelling = spawn(&parent, cancel);
+        link(&parent, &first, 0);
+        link(&parent, &second, 1);
+        cancelling.join().unwrap();
+        assert!(children.iter().all(|child| child.is_cancelled()));
+        assert!(first.is_cancelled() && second.is_cancelled());
+    });
+}
 
-        let p_b = Arc::clone(&parent);
-        let t_b = thread::spawn(move || {
-            let mut w = Vec::new();
-            // SAFETY: Nodes live until after join.
-            let _ = unsafe { CancelNode::cancel_subtree(Arc::as_ptr(&p_b).cast_mut(), 1, &mut w) };
-        });
+/// The finishing node is on a shard of its parent, and has shards of its own.
+#[test]
+fn loom_sharded_finish_races_cancel() {
+    cancel_model(2, || {
+        let (top, middle, bottom) = (node(100), node(101), node(1));
+        let _siblings = fill_inline(&top);
+        link(&top, &middle, 1);
+        let children = fill_inline(&middle);
+        link(&middle, &bottom, 0);
+        let finishing = spawn(&middle, finish);
+        cancel(&top);
+        finishing.join().unwrap();
+        assert!(children.iter().all(|child| child.is_cancelled()));
+        assert!(bottom.is_cancelled());
+    });
+}
 
-        let dead_flag = AtomicBool::new(false);
-        // SAFETY: Nodes live until after join.
-        let _outcome = unsafe {
-            CancelNode::finish_node(Arc::as_ptr(&parent).cast_mut(), || {
-                dead_flag.store(true, Ordering::SeqCst);
-            })
-        };
-        assert!(dead_flag.load(Ordering::SeqCst));
+/// Cancelling a node that has finished must not reach a child it adopts late.
+#[test]
+fn loom_cancel_after_finish_spares_adopted_child() {
+    cancel_model(3, || {
+        let (top, upper, lower, bottom) = (node(1), node(2), node(3), node(4));
+        link(&top, &upper, 0);
+        link(&upper, &lower, 0);
+        link(&lower, &bottom, 0);
+        finish(&upper);
+        let finishing = spawn(&lower, finish);
+        cancel(&upper);
+        finishing.join().unwrap();
+        assert!(!bottom.is_cancelled());
+        cancel(&top);
+        assert!(bottom.is_cancelled());
+    });
+}
 
-        t_a.join().unwrap();
-        t_b.join().unwrap();
+#[test]
+fn loom_token_survives_adjacent_finishes() {
+    cancel_model(3, || {
+        let token = CancelTokenInner::new();
+        let (upper, lower, bottom) = (node(1), node(2), node(3));
+        link(&upper, &lower, 0);
+        link(&lower, &bottom, 0);
+        attach(&upper, &token);
+        let finishing = spawn(&lower, finish);
+        finish(&upper);
+        finishing.join().unwrap();
+        fire(&token, &[&upper, &lower, &bottom]);
+        assert!(bottom.is_cancelled());
+    });
+}
+
+#[test]
+fn loom_token_fire_races_finish() {
+    cancel_model(3, || {
+        let token = CancelTokenInner::new();
+        let (upper, lower, bottom) = (node(1), node(2), node(3));
+        link(&upper, &lower, 0);
+        link(&lower, &bottom, 0);
+        attach(&upper, &token);
+        let finishing = spawn(&upper, finish);
+        fire(&token, &[&upper, &lower, &bottom]);
+        finishing.join().unwrap();
+        assert!(lower.is_cancelled() && bottom.is_cancelled());
     });
 }
 

@@ -43,18 +43,17 @@ use crate::{
     park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget},
     pkg_init::PackageInitTable,
     sync::{
-        AtomicLockTable, AtomicWaitTicket, CancelNode, CancelTokenInner, ChannelInner,
-        ChannelWaiter, PermitDropGuard, PermitHold, SemaphoreCoordinator, SemaphoreInner,
-        TryRecvOutcome, TrySendOutcome, WaiterPollResult, snapshot_array_len_and_storage,
+        AdmissionTable, CancelNode, CancelTokenInner, ChannelInner, ChannelRequest, ChannelStatus,
+        Need, PermitDropGuard, Ticket, WakeList, array_elements, snapshot_array_len_and_storage,
     },
     task::{
-        ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED,
-        CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NativeFutureHandle,
-        NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
-        PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE,
-        PARK_OP_FINALIZER_NEXT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
-        RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
-        TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen, unpack_task_handle,
+        ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, LOCAL_TASK_CACHE_CAP,
+        NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT,
+        PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE,
+        PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT,
+        PARK_OP_SLEEP, PARK_OP_YIELD, RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED,
+        TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow,
+        pack_state_gen, unpack_task_handle,
     },
 };
 
@@ -808,8 +807,7 @@ pub struct BexScheduler {
     pub tasks: BexTaskSlab,
     pub stacks: BexStackArenaPool,
     pub waiters: WaiterPool,
-    pub semaphores: Arc<SemaphoreCoordinator>,
-    pub atomic_locks: AtomicLockTable,
+    pub admissions: Arc<AdmissionTable>,
     pub pkg_init: PackageInitTable,
     wake_gate: Arc<SchedulerWakeGate>,
     backend: backend::SchedulerBackend,
@@ -996,8 +994,7 @@ impl BexScheduler {
             tasks: BexTaskSlab::new(),
             stacks: BexStackArenaPool::new(task_stack_usable_bytes(), max_workers),
             waiters: WaiterPool::new(),
-            semaphores: SemaphoreCoordinator::new(),
-            atomic_locks: AtomicLockTable::new(),
+            admissions: Arc::default(),
             pkg_init: PackageInitTable::new(),
             wake_gate,
             backend: backend::SchedulerBackend::new(max_workers),
@@ -1425,56 +1422,6 @@ impl BexScheduler {
         }
     }
 
-    #[inline]
-    pub(crate) fn apply_try_send_outcome(
-        heap: &bex2_heap::Heap,
-        channel: &ChannelInner,
-        val: Value,
-        outcome: TrySendOutcome,
-    ) -> (u8, Option<(*mut BexTask, u32)>) {
-        match outcome {
-            TrySendOutcome::Sent {
-                wake,
-                stored_in_channel,
-            } => {
-                if stored_in_channel && val.is_object() {
-                    // SAFETY: `channel` lives inside an `Arc<ChannelInner>` that stays alive
-                    // for the duration of this call.
-                    unsafe { heap.mark_traced_payload_ref_dirty_if_nursery(channel, val) };
-                }
-                (CHANNEL_WAIT_OK, wake)
-            }
-            TrySendOutcome::Full => (CHANNEL_WAIT_TIMED_OUT, None),
-            TrySendOutcome::Closed => (CHANNEL_WAIT_CLOSED, None),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn apply_try_recv_outcome(
-        heap: &bex2_heap::Heap,
-        channel: &ChannelInner,
-        outcome: TryRecvOutcome,
-    ) -> (u8, Value, Option<(*mut BexTask, u32)>) {
-        match outcome {
-            TryRecvOutcome::Received {
-                value,
-                wake,
-                refilled_val,
-            } => {
-                if let Some(rv) = refilled_val
-                    && rv.is_object()
-                {
-                    // SAFETY: `channel` lives inside an `Arc<ChannelInner>` that stays alive
-                    // for the duration of this call.
-                    unsafe { heap.mark_traced_payload_ref_dirty_if_nursery(channel, rv) };
-                }
-                (CHANNEL_WAIT_OK, value, wake)
-            }
-            TryRecvOutcome::Empty => (CHANNEL_WAIT_TIMED_OUT, Value::NULL, None),
-            TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL, None),
-        }
-    }
-
     /// Wakes (or lazily spawns) the single persistent `run_finalizer_queue` finalizer task.
     ///
     /// Fast path is lock-free and zero-allocation: ONLY calls `wake_task(run_finalizer_queue, gen)`
@@ -1722,6 +1669,12 @@ impl BexScheduler {
     pub(crate) fn wake_task(&self, task: *mut BexTask, expected_gen: u32) {
         if Self::try_claim_parked_task(task, expected_gen) {
             self.wake_run_item(RunItem::from_bex_task(task));
+        }
+    }
+
+    pub(crate) fn wake_tasks(&self, tasks: impl IntoIterator<Item = (*mut BexTask, u32)>) {
+        for (task, task_gen) in tasks {
+            self.wake_task(task, task_gen);
         }
     }
 
@@ -2047,22 +2000,12 @@ impl BexScheduler {
         }
         // SAFETY: Caller guarantees `task_ref.ptr` belongs to `self`'s live non-moving
         // slab; `task_ref.generation` validates the current slot occupant.
-        let (_, cur_gen) = unsafe { (*task_ref.ptr).state_and_gen(Ordering::Acquire) };
-        if cur_gen != task_ref.generation {
-            return false;
-        }
         let node = unsafe { &raw mut (*task_ref.ptr).cancel };
         let mut wakes = Vec::new();
-        let already_fired =
+        let live =
             unsafe { CancelNode::attach_ext_token(node, task_ref.generation, token, &mut wakes) };
-        for (w, g) in wakes {
-            self.wake_task(w, g);
-        }
-        if already_fired {
-            // SAFETY: Forwarded from this method's safety contract.
-            let _ = unsafe { self.cancel_task_ref(task_ref) };
-        }
-        true
+        self.wake_tasks(wakes);
+        live
     }
 
     /// Drops any unfinished [`RootCall`] boxes still stored in task slots after
@@ -2157,34 +2100,24 @@ impl BexScheduler {
             return Value::NULL;
         };
         // SAFETY: `child` was exclusively allocated above.
-        let (child_gen, child_handle) =
-            unsafe { ((*child).generation(Ordering::Acquire), (*child).handle()) };
+        let child_handle = unsafe { (*child).handle() };
 
         // Wire inline/sharded `CancelNode` parent -> child (zero heap alloc!).
         // `NB-29`: Tasks spawned inside a `defer` (`shielded_depth > 0`) are detached
         // from the parent's cancellation tree so cleanup work is not pre-cancelled.
         let mut cancel_wakes = Vec::new();
-        let mut already_cancelled = false;
         if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 } {
-            // SAFETY: `parent` is the live currently running `BexTask`.
-            let parent_gen = unsafe { (*parent).generation(Ordering::Acquire) };
-            let parent_node = unsafe { &raw mut (*parent).cancel };
-            let child_node = unsafe { &raw mut (*child).cancel };
-            // SAFETY: Both `CancelNode`s live in non-moving `BexTaskSlab`.
-            already_cancelled = unsafe {
+            // SAFETY: `parent` is running this call, and slab tasks never move.
+            unsafe {
                 CancelNode::link_child(
-                    parent_node,
-                    parent_gen,
-                    child_node,
-                    child_gen,
-                    slot.unwrap_or(0),
+                    &raw mut (*parent).cancel,
+                    &raw mut (*child).cancel,
+                    (*child).slab_index as usize,
                     &mut cancel_wakes,
-                )
-            };
+                );
+            }
         }
-        for (w, g) in cancel_wakes {
-            self.wake_task(w, g);
-        }
+        self.wake_tasks(cancel_wakes);
 
         let ty_opt = extract_type_ptr(worker.get_root(r_ty));
         let future_val = worker.alloc_future_val_typed(child_handle, ty_opt);
@@ -2209,7 +2142,7 @@ impl BexScheduler {
             }
         }
 
-        if already_cancelled || unsafe { (*child).is_cancelled() } {
+        if unsafe { (*child).is_cancelled() } {
             let r_fut = worker.push_root(future_val);
             self.cancel_unstarted_task(slot, worker, child);
             let live_fut = worker.get_root(r_fut);
@@ -2270,8 +2203,8 @@ impl BexScheduler {
             0
         };
 
-        let semaphores = extract_semaphores(sems_val);
-        let cancel_tokens = extract_cancel_tokens(toks_val);
+        let semaphores = extract_rust_handle_arcs(sems_val);
+        let cancel_tokens: Vec<Arc<CancelTokenInner>> = extract_rust_handle_arcs(toks_val);
         let os_thread = if os_thread_val.is_null() {
             None
         } else {
@@ -2302,37 +2235,23 @@ impl BexScheduler {
             unsafe { ((*child).generation(Ordering::Acquire), (*child).handle()) };
 
         let mut cancel_wakes = Vec::new();
-        let mut already_cancelled = false;
         let child_node = unsafe { &raw mut (*child).cancel };
         if !is_root_spawn && !parent.is_null() && unsafe { (*parent).shielded_depth == 0 } {
-            // SAFETY: `parent` is the live currently running `BexTask`.
-            let parent_gen = unsafe { (*parent).generation(Ordering::Acquire) };
-            let parent_node = unsafe { &raw mut (*parent).cancel };
-            // SAFETY: Both `CancelNode`s live in non-moving `BexTaskSlab`.
-            if unsafe {
+            // SAFETY: `parent` is running this call, and slab tasks never move.
+            unsafe {
                 CancelNode::link_child(
-                    parent_node,
-                    parent_gen,
+                    &raw mut (*parent).cancel,
                     child_node,
-                    child_gen,
-                    slot.unwrap_or(0),
+                    (*child).slab_index as usize,
                     &mut cancel_wakes,
-                )
-            } {
-                already_cancelled = true;
+                );
             }
         }
         for tok in &cancel_tokens {
             // SAFETY: `child_node` is valid.
-            if unsafe {
-                CancelNode::attach_ext_token(child_node, child_gen, tok, &mut cancel_wakes)
-            } {
-                already_cancelled = true;
-            }
+            unsafe { CancelNode::attach_ext_token(child_node, child_gen, tok, &mut cancel_wakes) };
         }
-        for (w, g) in cancel_wakes {
-            self.wake_task(w, g);
-        }
+        self.wake_tasks(cancel_wakes);
 
         let fut_ty = resolve_plan_future_ty(worker, r_plan, body_slot);
         let future_val = worker.alloc_future_val_typed(child_handle, fut_ty);
@@ -2362,7 +2281,7 @@ impl BexScheduler {
             }
         }
 
-        if already_cancelled || child_ref.is_cancelled() {
+        if child_ref.is_cancelled() {
             let r_fut = worker.push_root(future_val);
             self.cancel_unstarted_task(slot, worker, child);
             let live_fut = worker.get_root(r_fut);
@@ -2371,33 +2290,21 @@ impl BexScheduler {
         }
 
         if !semaphores.is_empty() {
-            child_ref.set_state(TASK_PARKING, Ordering::SeqCst);
-            match self
-                .semaphores
-                .try_admit_spawn(&semaphores, child, child_gen)
-            {
-                Ok(held) => {
-                    child_ref.held_semaphores = held;
-                    child_ref.set_state(TASK_RUNNABLE, Ordering::Release);
-                    self.wake_run_item(RunItem::from_bex_task(child));
-                }
-                Err((waiting, admitted)) => {
-                    child_ref.active_wait = ActiveWait::SpawnSemaphores {
-                        semaphores: waiting,
-                        admitted: Arc::clone(&admitted),
-                    };
-                    if admitted.load(Ordering::SeqCst) || child_ref.is_cancelled() {
-                        child_ref.set_state(TASK_RUNNABLE, Ordering::Release);
-                        self.wake_run_item(RunItem::from_bex_task(child));
-                    } else if !self.commit_park(child) {
-                        self.wake_run_item(RunItem::from_bex_task(child));
-                    }
+            let needs = Need::slots(semaphores);
+            let ticket = self.admissions.request(needs, child, child_gen);
+            child_ref.admission = Some(Arc::clone(&ticket));
+            let ready = || ticket.is_granted() || unsafe { (*child).is_cancelled() };
+            while !ready() {
+                let wait = ActiveWait::Admission {
+                    ticket: Arc::clone(&ticket),
+                    shielded: false,
+                };
+                if self.park_unless(child, wait, ready) {
+                    return future_val;
                 }
             }
-        } else {
-            self.wake_run_item(RunItem::from_bex_task(child));
         }
-
+        self.wake_run_item(RunItem::from_bex_task(child));
         future_val
     }
 
@@ -2686,92 +2593,36 @@ impl BexScheduler {
         );
     }
 
-    fn finish_task_cancel_node(&self, slot: Option<usize>, task: *mut BexTask) {
+    /// Releases what a finished task still holds and wakes the tasks that can now
+    /// go on. Its children move to its parent in the cancellation tree.
+    fn release_task_resources(&self, slot: Option<usize>, task: *mut BexTask) {
         // SAFETY: Exclusive completion ownership of `task`.
-        let t = unsafe { &*task };
-        let task_gen = t.generation(Ordering::Acquire);
-        let node_ptr = (&raw const t.cancel).cast_mut();
-
-        // SAFETY: `node_ptr` is a valid non-moving `CancelNode`.
-        let outcome = unsafe {
-            CancelNode::finish_node(node_ptr, || {
-                // Single critical section: marks `TASK_DEAD` while holding `cancel.lock`
-                // so racing `cancel_future` / `fire_cancel_token` sees `DEAD` cleanly!
-                t.set_state(TASK_DEAD, Ordering::SeqCst);
-            })
-        };
-
-        for tok in &outcome.ext_tokens {
-            tok.unregister_task(task, task_gen);
-        }
-
-        // Preserve BAML cancellation propagation across cleanly-exiting intermediate parents!
-        if !outcome.escaped_children.is_empty() && !outcome.was_cancelled {
-            let mut wakes = Vec::new();
-            let (gp, gp_gen) = outcome.grandparent;
-            let worker_slot = slot.unwrap_or(0);
-            for (child_node, child_gen) in outcome.escaped_children {
-                if !gp.is_null() {
-                    // SAFETY: Both `gp` and `child_node` are non-moving slab `CancelNode`s.
-                    let _ = unsafe {
-                        CancelNode::link_child(
-                            gp,
-                            gp_gen,
-                            child_node,
-                            child_gen,
-                            worker_slot,
-                            &mut wakes,
-                        )
-                    };
-                }
-                for tok in &outcome.ext_tokens {
-                    // SAFETY: `child_node` is a valid non-moving slab `CancelNode`.
-                    let _ = unsafe {
-                        CancelNode::attach_ext_token(child_node, child_gen, tok, &mut wakes)
-                    };
-                }
-            }
-            for (w, g) in wakes {
-                self.wake_task(w, g);
-            }
-        }
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn release_task_resources(
-        &self,
-        slot: Option<usize>,
-        task: *mut BexTask,
-    ) -> (Vec<(*mut BexTask, u32)>, Vec<(*mut BexTask, u32)>) {
-        self.finish_task_cancel_node(slot, task);
-
-        // SAFETY: Exclusive ownership of `TASK_DEAD` `task`.
         let t = unsafe { &mut *task };
-        let task_gen = t.generation(Ordering::Acquire);
-        let sem_wakes = if !t.held_semaphores.is_empty() {
-            let held_sems = std::mem::take(&mut t.held_semaphores);
-            self.semaphores.release_spawn_semaphores(&held_sems)
-        } else {
-            Vec::new()
-        };
-
-        // Guard `AtomicLockTable`'s mutex behind `t.atomic_lock_depth > 0` so
-        // normal tasks NEVER touch `AtomicLockTable`'s lock!
-        let atomic_wakes = if t.atomic_lock_depth > 0 {
-            t.atomic_lock_depth = 0;
-            self.atomic_locks.release_all_for_task(task, task_gen)
-        } else {
-            Vec::new()
-        };
-
+        t.set_state(TASK_DEAD, Ordering::SeqCst);
+        let mut cancelled = Vec::new();
+        // SAFETY: slab tasks never move.
+        unsafe { CancelNode::finish(&raw mut (*task).cancel, &mut cancelled) };
+        self.wake_tasks(cancelled);
+        if let Some(ticket) = t.admission.take() {
+            self.wake_tasks(self.admissions.release(&ticket));
+        }
+        self.release_atomic_keys(t);
         if let Some(stack) = t.stack.take() {
             self.release_stack_fast(slot, stack);
         }
-        (sem_wakes, atomic_wakes)
+    }
+
+    /// Releases the `baml.sync.atomic` keys an aborted body left behind. Tasks
+    /// that hold none skip the lock.
+    fn release_atomic_keys(&self, t: &mut BexTask) {
+        if std::mem::take(&mut t.atomic_lock_depth) > 0 {
+            let task_gen = t.generation(Ordering::Acquire);
+            self.wake_tasks(self.admissions.release_keys_of(t, task_gen));
+        }
     }
 
     fn finish_and_free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
-        self.release_resources_and_wake(slot, task);
+        self.release_task_resources(slot, task);
         self.free_spawned_task(slot, task);
     }
 
@@ -2788,7 +2639,7 @@ impl BexScheduler {
         value: Value,
         context: Value,
     ) {
-        self.release_resources_and_wake(slot, task);
+        self.release_task_resources(slot, task);
         // SAFETY: `task` is non-moving and exclusively ours until freed below.
         if let Some(fut) = value_as_future(unsafe { (*task).future }) {
             // SAFETY: Valid `FutureObject`.
@@ -2798,13 +2649,6 @@ impl BexScheduler {
             }
         }
         self.free_spawned_task(slot, task);
-    }
-
-    fn release_resources_and_wake(&self, slot: Option<usize>, task: *mut BexTask) {
-        let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
-        for (w, g) in sem_wakes.into_iter().chain(atomic_wakes) {
-            self.wake_task(w, g);
-        }
     }
 
     fn free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
@@ -2833,43 +2677,6 @@ impl BexScheduler {
         let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
         match wait {
             ActiveWait::None => WaitResolution::Resume,
-            ActiveWait::SpawnSemaphores {
-                semaphores,
-                admitted,
-            } => {
-                let task_gen = t.generation(Ordering::Acquire);
-                if abandoned || t.is_cancelled() {
-                    let wakes = self.semaphores.cancel_or_withdraw_spawn(
-                        task,
-                        task_gen,
-                        &semaphores,
-                        &admitted,
-                    );
-                    for (w, g) in wakes {
-                        self.wake_task(w, g);
-                    }
-                    self.cancel_unstarted_task(slot, worker, task);
-                    WaitResolution::FinishedCancelled
-                } else if admitted.load(Ordering::SeqCst) {
-                    t.held_semaphores = semaphores;
-                    WaitResolution::Resume
-                } else {
-                    t.set_state(TASK_PARKING, Ordering::SeqCst);
-                    t.active_wait = ActiveWait::SpawnSemaphores {
-                        semaphores,
-                        admitted: Arc::clone(&admitted),
-                    };
-                    if admitted.load(Ordering::SeqCst) || abandoned || t.is_cancelled() {
-                        t.set_state(TASK_RUNNABLE, Ordering::Release);
-                        return self.resolve_active_wait(slot, worker, task);
-                    }
-                    if self.commit_park(task) {
-                        WaitResolution::ReParked
-                    } else {
-                        self.resolve_active_wait(slot, worker, task)
-                    }
-                }
-            }
             ActiveWait::SingleFuture { node, shielded } => {
                 let shielded = shielded && !abandoned;
                 // SAFETY: Releases task's own reference on `node`.
@@ -3006,72 +2813,8 @@ impl BexScheduler {
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
             }
-            ActiveWait::AtomicLock { ticket, shielded } => {
-                let shielded = shielded && !abandoned;
-                if self.atomic_locks.is_granted(&ticket) {
-                    t.park_val0 = Value::NULL;
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                    return WaitResolution::Resume;
-                }
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    let wakes = self.atomic_locks.cancel_ticket(&ticket);
-                    for (w, g) in wakes {
-                        self.wake_task(w, g);
-                    }
-                    t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                t.set_state(TASK_PARKING, Ordering::SeqCst);
-                t.active_wait = ActiveWait::AtomicLock {
-                    ticket: Arc::clone(&ticket),
-                    shielded,
-                };
-                if self.atomic_locks.is_granted(&ticket)
-                    || abandoned
-                    || (!shielded && t.is_cancelled())
-                {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    return self.resolve_active_wait(slot, worker, task);
-                }
-                if self.commit_park(task) {
-                    WaitResolution::ReParked
-                } else {
-                    self.resolve_active_wait(slot, worker, task)
-                }
-            }
-            ActiveWait::SemaphorePermit { hold, shielded } => {
-                let shielded = shielded && !abandoned;
-                if hold.is_admitted() {
-                    t.park_val0 = Value::NULL;
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                    return WaitResolution::Resume;
-                }
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                let task_gen = t.generation(Ordering::Acquire);
-                t.set_state(TASK_PARKING, Ordering::SeqCst);
-                let already = self
-                    .semaphores
-                    .register_permit_waiter(&hold, task, task_gen);
-                t.active_wait = ActiveWait::SemaphorePermit {
-                    hold: Arc::clone(&hold),
-                    shielded,
-                };
-                if already || hold.is_admitted() || abandoned || (!shielded && t.is_cancelled()) {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    return self.resolve_active_wait(slot, worker, task);
-                }
-                if self.commit_park(task) {
-                    WaitResolution::ReParked
-                } else {
-                    self.resolve_active_wait(slot, worker, task)
-                }
+            ActiveWait::Admission { ticket, shielded } => {
+                self.wait_for_admission(slot, worker, task, &ticket, shielded)
             }
             ActiveWait::FinalizerQueue => {
                 self.finalizers
@@ -3114,59 +2857,29 @@ impl BexScheduler {
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
             }
-            ActiveWait::ChannelWait {
-                channel,
-                waiter,
-                is_send,
-                deadline_ns,
-                timer,
-                shielded,
-            } => {
-                let shielded = shielded && !abandoned;
-                let cancelled = abandoned || (!shielded && t.is_cancelled());
-                let timed_out = deadline_ns != 0
-                    && deadline_ns != u64::MAX
-                    && monotonic_now_ns() >= deadline_ns;
-                // SAFETY: `channel` and `waiter` come from the same `ActiveWait::ChannelWait`
-                // and `task` is the sole consumer of `waiter`.
-                let poll =
-                    unsafe { channel.poll_or_withdraw_waiter(&waiter, cancelled, timed_out) };
-                if matches!(poll, WaiterPollResult::StillWaiting) {
-                    return self.park_channel_waiter(
-                        slot,
-                        worker,
-                        task,
-                        channel,
-                        waiter,
-                        is_send,
-                        deadline_ns,
-                        timer,
-                        shielded,
-                    );
-                }
-                if let Some(h) = timer {
-                    let _ = self.cancel_timer(h);
-                }
-                t.cached_channel_waiter = Some(waiter);
-                match poll {
-                    WaiterPollResult::Completed { value } => {
-                        Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_OK, value);
-                    }
-                    WaiterPollResult::Closed => {
-                        Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_CLOSED, Value::NULL);
-                    }
-                    WaiterPollResult::TimedOut => {
-                        Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_TIMED_OUT, Value::NULL);
-                    }
-                    WaiterPollResult::Cancelled => {
-                        t.park_arg = usize::from(CHANNEL_WAIT_OK);
-                        Self::set_task_cancelled_exception(worker, task);
-                    }
-                    WaiterPollResult::StillWaiting => unreachable!(),
-                }
-                WaitResolution::Resume
-            }
+            ActiveWait::Channel { timer } => self.wait_on_channel(slot, worker, task, timer),
         }
+    }
+
+    /// Parks `task` on `wait`, unless `ready` says that it can go on. Once this
+    /// returns `true`, another worker may be running the task.
+    fn park_unless(
+        &self,
+        task: *mut BexTask,
+        wait: ActiveWait,
+        ready: impl FnOnce() -> bool,
+    ) -> bool {
+        // SAFETY: Exclusive runnable ownership of `task`.
+        let t = unsafe { &mut *task };
+        t.set_state(TASK_PARKING, Ordering::SeqCst);
+        t.active_wait = wait;
+        // A wake before the state was set did nothing, so look again.
+        if !ready() && self.commit_park(task) {
+            return true;
+        }
+        t.set_state(TASK_RUNNABLE, Ordering::Release);
+        t.active_wait = ActiveWait::None;
+        false
     }
 
     /// Commits `TASK_PARKING -> TASK_PARKED`. Returns `true` if parked, `false`
@@ -3227,8 +2940,9 @@ impl BexScheduler {
                 self.yield_run_item(RunItem::from_bex_task(task));
                 StepNext::YieldToScheduler
             }
-            PARK_OP_ATOMIC_WAIT => self.handle_atomic_wait(slot, worker, task),
-            PARK_OP_SEMAPHORE_WAIT => self.handle_semaphore_wait(slot, worker, task),
+            PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => {
+                self.handle_admission_wait(slot, worker, task)
+            }
             PARK_OP_FINALIZER_NEXT => self.handle_finalizer_next(task),
             PARK_OP_COLLECT_GARBAGE => self.handle_collect_garbage(slot, worker, task),
             PARK_OP_CHANNEL_WAIT => self.handle_channel_wait(slot, worker, task),
@@ -3254,14 +2968,7 @@ impl BexScheduler {
             t.transfer_target = Value::NULL;
             t.transfer_ctx = Value::NULL;
 
-            if t.atomic_lock_depth > 0 {
-                let task_gen = t.generation(Ordering::Acquire);
-                t.atomic_lock_depth = 0;
-                let atomic_wakes = self.atomic_locks.release_all_for_task(task, task_gen);
-                for (w, g) in atomic_wakes {
-                    self.wake_task(w, g);
-                }
-            }
+            self.release_atomic_keys(t);
 
             t.boot_receiver = Value::NULL;
             let done_epoch = t.active_finalizer_epoch;
@@ -4007,188 +3714,141 @@ impl BexScheduler {
         }
     }
 
-    fn handle_atomic_wait(
+    /// Waits for the ticket in `park_val0`: that of a `Permit`, or one that
+    /// `baml.sync._enter` returned.
+    fn handle_admission_wait(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) -> StepNext {
+        // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
         let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let Some(ticket) = extract_rust_handle_arc::<AtomicWaitTicket>(t.park_val0) else {
-            t.park_val0 = Value::NULL;
+        let held = std::mem::replace(&mut t.park_val0, Value::NULL);
+        let Some(ticket) = extract_rust_handle_arc(held).or_else(|| extract_permit_ticket(held))
+        else {
+            // SAFETY: `task` has a valid `SwitchFrame`.
             unsafe { t.set_switch_frame_result(Value::NULL) };
             return StepNext::ContinueSameTask;
         };
-        t.park_val0 = Value::NULL;
-
-        if self.atomic_locks.is_granted(&ticket) {
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        }
-        if !shielded && t.is_cancelled() {
-            let wakes = self.atomic_locks.cancel_ticket(&ticket);
-            for (w, g) in wakes {
-                self.wake_task(w, g);
-            }
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        t.active_wait = ActiveWait::AtomicLock {
-            ticket: Arc::clone(&ticket),
-            shielded,
-        };
-        if self.atomic_locks.is_granted(&ticket) || (!shielded && t.is_cancelled()) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            };
-        }
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            }
-        }
+        self.wait_for_admission(slot, worker, task, &ticket, shielded)
+            .into()
     }
 
-    fn handle_semaphore_wait(
+    /// Parks `task` until `ticket` is granted. A grant beats a cancellation,
+    /// unless the task has not started: then the cancellation wins, and the task
+    /// gives back its ticket as it is torn down.
+    fn wait_for_admission(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
-    ) -> StepNext {
+        ticket: &Arc<Ticket>,
+        shielded: bool,
+    ) -> WaitResolution {
+        // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let Some(hold) = extract_permit_hold(t.park_val0) else {
-            t.park_val0 = Value::NULL;
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        };
-        t.park_val0 = Value::NULL;
-
-        if hold.is_admitted() {
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        }
-        if !shielded && t.is_cancelled() {
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        let task_gen = t.generation(Ordering::Acquire);
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        let already = self
-            .semaphores
-            .register_permit_waiter(&hold, task, task_gen);
-        t.active_wait = ActiveWait::SemaphorePermit {
-            hold: Arc::clone(&hold),
-            shielded,
-        };
-        if already || hold.is_admitted() || (!shielded && t.is_cancelled()) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
+        let interrupted = || self.is_interrupted(task, shielded);
+        loop {
+            if !t.has_started && interrupted() {
+                self.cancel_unstarted_task(slot, worker, task);
+                return WaitResolution::FinishedCancelled;
+            }
+            if ticket.is_granted() {
+                if t.has_started {
+                    // SAFETY: `task` has a valid `SwitchFrame`.
+                    unsafe { t.set_switch_frame_result(Value::NULL) };
                 }
+                return WaitResolution::Resume;
+            }
+            if interrupted() {
+                self.wake_tasks(self.admissions.release(ticket));
+                Self::set_task_cancelled_exception(worker, task);
+                return WaitResolution::Resume;
+            }
+            let wait = ActiveWait::Admission {
+                ticket: Arc::clone(ticket),
+                shielded,
             };
-        }
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
+            if self.park_unless(task, wait, || ticket.is_granted() || interrupted()) {
+                return WaitResolution::ReParked;
             }
         }
     }
 
-    #[inline]
-    fn finish_channel_wait(t: &mut BexTask, is_send: bool, status: u8, recv_val: Value) {
-        t.park_arg = usize::from(status);
-        // SAFETY: `t` has a valid `SwitchFrame`.
+    /// Whether `task` must stop waiting. An abandoned root ignores shields.
+    fn is_interrupted(&self, task: *mut BexTask, shielded: bool) -> bool {
+        // SAFETY: slab tasks never move.
+        self.is_root_abandoned(task) || (!shielded && unsafe { (*task).is_cancelled() })
+    }
+
+    fn finish_channel_wait(
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        is_send: bool,
+        (status, received): (ChannelStatus, Value),
+    ) {
+        // SAFETY: Exclusive runnable ownership of `task`.
+        let t = unsafe { &mut *task };
+        if status == ChannelStatus::Cancelled {
+            t.park_arg = 0;
+            Self::set_task_cancelled_exception(worker, task);
+            return;
+        }
+        t.park_arg = status as usize;
+        // SAFETY: `task` has a valid `SwitchFrame`.
         unsafe {
             t.set_switch_frame_result(if is_send {
-                Value::int(i64::from(status))
+                Value::int(status as i64)
             } else {
-                recv_val
+                received
             });
         }
     }
 
-    #[inline]
-    fn wake_channel_tasks(
-        &self,
-        wake: Option<(*mut BexTask, u32)>,
-        skipped_wakes: Vec<(*mut BexTask, u32)>,
-    ) {
-        if let Some((wt, wg)) = wake {
-            self.wake_task(wt, wg);
-        }
-        for (wt, wg) in skipped_wakes {
-            self.wake_task(wt, wg);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn park_channel_waiter(
+    /// Parks `task` until the wait in its `channel_waiter` ends.
+    fn wait_on_channel(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
-        channel: Arc<ChannelInner>,
-        waiter: Arc<ChannelWaiter>,
-        is_send: bool,
-        deadline_ns: u64,
-        existing_timer: Option<TimerHandle>,
-        shielded: bool,
+        mut timer: Option<TimerHandle>,
     ) -> WaitResolution {
-        let t = unsafe { &mut *task };
-        let task_gen = t.generation(Ordering::Acquire);
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        let timer = if deadline_ns != 0 && deadline_ns != u64::MAX {
-            match existing_timer {
-                Some(h) if h.is_valid() => Some(h),
-                _ => Some(self.arm_timer_for_task(slot, deadline_ns, task, task_gen)),
+        // SAFETY: slab tasks never move, and this is the waiting task.
+        let waiter = unsafe { &(*task).channel_waiter };
+        let Some(request) = (unsafe { waiter.request() }) else {
+            return WaitResolution::Resume;
+        };
+        let stop = || {
+            if self.is_interrupted(task, request.shielded) {
+                Some(ChannelStatus::Cancelled)
+            } else {
+                request.is_expired().then_some(ChannelStatus::TimedOut)
             }
-        } else {
-            None
         };
-        let waiter_ptr = Arc::as_ptr(&waiter);
-        t.active_wait = ActiveWait::ChannelWait {
-            channel,
-            waiter,
-            is_send,
-            deadline_ns,
-            timer,
-            shielded,
-        };
-        if unsafe { (*waiter_ptr).is_done() }
-            || (!shielded && t.is_cancelled())
-            || (deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns)
-        {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return self.resolve_active_wait(slot, worker, task);
-        }
-        if self.commit_park(task) {
-            WaitResolution::ReParked
-        } else {
-            self.resolve_active_wait(slot, worker, task)
+        loop {
+            if let Some(outcome) = unsafe { waiter.poll(stop()) } {
+                if let Some(handle) = timer {
+                    self.cancel_timer(handle);
+                }
+                Self::finish_channel_wait(worker, task, request.is_send, outcome);
+                return WaitResolution::Resume;
+            }
+            if timer.is_none()
+                && let Some(deadline) = request.deadline()
+            {
+                let task_gen = request.task.generation;
+                timer = Some(self.arm_timer_for_task(slot, deadline, task, task_gen));
+            }
+            let ready = || waiter.is_done() || stop().is_some();
+            if self.park_unless(task, ActiveWait::Channel { timer }, ready) {
+                return WaitResolution::ReParked;
+            }
         }
     }
 
+    /// `PARK_OP_CHANNEL_WAIT`: sends or receives, waiting if necessary.
     fn handle_channel_wait(
         &self,
         slot: Option<usize>,
@@ -4197,107 +3857,41 @@ impl BexScheduler {
     ) -> StepNext {
         // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
-        let ch_raw = t.park_arg;
-        let flags = t.park_extra;
-        let is_send = (flags & 1) != 0;
-        let shielded = ((flags >> 1) & 1) != 0 || t.shielded_depth > 0;
-        let deadline_ns = t.park_deadline_ns;
-        let send_val = t.park_val0;
-        t.park_val0 = Value::NULL;
-        t.park_arg = 0;
-        t.park_extra = 0;
-        t.park_deadline_ns = 0;
-
-        // Extract `Arc<ChannelInner>` immediately before any possible allocation/GC.
-        let Some(channel) = (unsafe { extract_channel_from_raw(ch_raw) }) else {
-            Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_CLOSED, Value::NULL);
-            return StepNext::ContinueSameTask;
+        let flags = std::mem::take(&mut t.park_extra);
+        let value = std::mem::replace(&mut t.park_val0, Value::NULL);
+        let request = ChannelRequest {
+            is_send: (flags & 1) != 0,
+            shielded: ((flags >> 1) & 1) != 0 || t.shielded_depth > 0,
+            deadline_ns: std::mem::take(&mut t.park_deadline_ns),
+            // SAFETY: as above.
+            task: unsafe { BexTaskRef::from_raw(task) },
         };
+        // SAFETY: nothing was allocated since the caller stored the pointer.
+        let channel = unsafe { extract_channel_from_raw(std::mem::take(&mut t.park_arg)) };
 
-        // Parking is a cancellation checkpoint unless already past deadline (non-blocking retry).
-        let already_expired =
-            deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns;
-        if !already_expired && !shielded && t.is_cancelled() {
-            t.park_arg = usize::from(CHANNEL_WAIT_OK);
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        let task_gen = t.generation(Ordering::Acquire);
-        // Set `TASK_PARKING` BEFORE enqueuing the waiter so any concurrent peer
-        // handoff immediately transitions `TASK_PARKING -> TASK_NOTIFIED` (Dekker).
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-
-        let mut skipped_wakes = Vec::new();
-        let waiter = if is_send {
-            match channel.begin_send_wait(
-                send_val,
-                task,
-                task_gen,
-                deadline_ns,
-                shielded,
-                &mut t.cached_channel_waiter,
-                &mut skipped_wakes,
-            ) {
-                Ok(outcome) => {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    let (st, wake) = Self::apply_try_send_outcome(
-                        &self.runtime.heap,
-                        &channel,
-                        send_val,
-                        outcome,
-                    );
-                    self.wake_channel_tasks(wake, skipped_wakes);
-                    Self::finish_channel_wait(t, true, st, Value::NULL);
-                    return StepNext::ContinueSameTask;
-                }
-                Err(w) => {
-                    self.runtime
-                        .heap
-                        .mark_traced_arc_dirty_if_nursery(&channel, send_val);
-                    self.wake_channel_tasks(None, skipped_wakes);
-                    w
-                }
-            }
+        // Waiting is a cancellation checkpoint, but an attempt that is already
+        // out of time does not wait.
+        let outcome = if channel.is_some()
+            && !request.is_expired()
+            && !request.shielded
+            && t.is_cancelled()
+        {
+            Some((ChannelStatus::Cancelled, Value::NULL))
+        } else if let Some(channel) = channel {
+            let mut wakes = WakeList::default();
+            let waiter = unsafe { &(*task).channel_waiter };
+            let outcome = channel.start(&self.runtime.heap, waiter, request, value, &mut wakes);
+            self.wake_tasks(wakes);
+            outcome
         } else {
-            match channel.begin_recv_wait(
-                task,
-                task_gen,
-                deadline_ns,
-                shielded,
-                &mut t.cached_channel_waiter,
-                &mut skipped_wakes,
-            ) {
-                Ok(outcome) => {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    let (st, val, wake) =
-                        Self::apply_try_recv_outcome(&self.runtime.heap, &channel, outcome);
-                    self.wake_channel_tasks(wake, skipped_wakes);
-                    Self::finish_channel_wait(t, false, st, val);
-                    return StepNext::ContinueSameTask;
-                }
-                Err(w) => {
-                    self.wake_channel_tasks(None, skipped_wakes);
-                    w
-                }
-            }
+            Some((ChannelStatus::Closed, Value::NULL))
         };
-
-        match self.park_channel_waiter(
-            slot,
-            worker,
-            task,
-            channel,
-            waiter,
-            is_send,
-            deadline_ns,
-            None,
-            shielded,
-        ) {
-            WaitResolution::ReParked => StepNext::YieldToScheduler,
-            WaitResolution::Resume | WaitResolution::FinishedCancelled => {
+        match outcome {
+            Some(outcome) => {
+                Self::finish_channel_wait(worker, task, request.is_send, outcome);
                 StepNext::ContinueSameTask
             }
+            None => self.wait_on_channel(slot, worker, task, None).into(),
         }
     }
 
@@ -4428,6 +4022,15 @@ enum WaitResolution {
 enum StepNext {
     ContinueSameTask,
     YieldToScheduler,
+}
+
+impl From<WaitResolution> for StepNext {
+    fn from(resolution: WaitResolution) -> Self {
+        match resolution {
+            WaitResolution::ReParked => Self::YieldToScheduler,
+            WaitResolution::Resume | WaitResolution::FinishedCancelled => Self::ContinueSameTask,
+        }
+    }
 }
 
 /// Poll function signature for C-ABI spawned [`NativeFutureTask`]s (`0` = Ready, `1` = Pending).
@@ -4745,51 +4348,17 @@ pub(crate) unsafe fn extract_channel_from_raw(raw: usize) -> Option<Arc<ChannelI
     }
 }
 
-/// Extracts a cloned `Arc<PermitHold>` from a [`RustInstanceObject`] storing a [`PermitDropGuard`].
-pub fn extract_permit_hold(val: Value) -> Option<Arc<PermitHold>> {
-    extract_rust_handle_arc::<PermitDropGuard>(val).map(|guard| Arc::clone(&guard.hold))
+/// The ticket of a `Permit`.
+pub(crate) fn extract_permit_ticket(val: Value) -> Option<Arc<Ticket>> {
+    extract_rust_handle_arc::<PermitDropGuard>(val).map(|guard| Arc::clone(&guard.ticket))
 }
 
-fn extract_semaphores(arr_val: Value) -> Vec<Arc<SemaphoreInner>> {
-    let mut out = Vec::new();
-    if unsafe { value_layout(arr_val) } != Some(ObjectLayout::Array) {
-        return out;
-    }
-    let arr = value_as_raw_ptr(arr_val).cast::<ArrayObject>();
-    let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
-    if len == 0 {
-        return out;
-    }
-    let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
-    out.reserve(len);
-    for i in 0..len {
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
-        if let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(elem) {
-            out.push(sem);
-        }
-    }
-    out
-}
-
-fn extract_cancel_tokens(arr_val: Value) -> Vec<Arc<CancelTokenInner>> {
-    let mut out = Vec::new();
-    if unsafe { value_layout(arr_val) } != Some(ObjectLayout::Array) {
-        return out;
-    }
-    let arr = value_as_raw_ptr(arr_val).cast::<ArrayObject>();
-    let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
-    if len == 0 {
-        return out;
-    }
-    let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
-    out.reserve(len);
-    for i in 0..len {
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
-        if let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(elem) {
-            out.push(tok);
-        }
-    }
-    out
+/// [`extract_rust_handle_arc`] of each element of a BAML array.
+pub(crate) fn extract_rust_handle_arcs<T: Send + Sync + 'static>(array: Value) -> Vec<Arc<T>> {
+    // SAFETY: nothing here allocates on the heap.
+    unsafe { array_elements(array) }
+        .filter_map(extract_rust_handle_arc)
+        .collect()
 }
 
 /// Converts a BAML `bigint` (two's-complement limbs) or `int` nanosecond duration

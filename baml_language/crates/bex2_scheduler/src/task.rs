@@ -7,9 +7,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        atomic::{
-            AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
-        },
+        atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
     },
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
@@ -30,7 +28,7 @@ use crate::{
     future::{AwaitAnyGroup, WaiterNode},
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
-    sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
+    sync::{CancelNode, ChannelWaiter, Ticket},
     sync_primitives::WakeFlag,
 };
 
@@ -913,30 +911,19 @@ pub enum ActiveWait {
         op_ptr: *mut c_void,
         shielded: bool,
     },
-    AtomicLock {
-        ticket: Arc<AtomicWaitTicket>,
+    /// Waiting for semaphore slots or `baml.sync.atomic` keys.
+    Admission {
+        ticket: Arc<Ticket>,
         shielded: bool,
-    },
-    SemaphorePermit {
-        hold: Arc<PermitHold>,
-        shielded: bool,
-    },
-    SpawnSemaphores {
-        semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
-        admitted: Arc<AtomicBool>,
     },
     FinalizerQueue,
     FinalizerEpoch {
         target_epoch: u64,
         shielded: bool,
     },
-    ChannelWait {
-        channel: Arc<ChannelInner>,
-        waiter: Arc<ChannelWaiter>,
-        is_send: bool,
-        deadline_ns: u64,
+    /// Waiting on a `baml.sync.Channel`, as [`BexTask::channel_waiter`] says.
+    Channel {
         timer: Option<TimerHandle>,
-        shielded: bool,
     },
 }
 
@@ -1079,10 +1066,12 @@ pub struct BexTask {
     pub transfer_target: Value,
     pub transfer_ctx: Value,
     pub cancel: CancelNode,
-    pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
+    /// The semaphore slots this task was spawned `with`, or waits for.
+    pub admission: Option<Arc<Ticket>>,
     pub atomic_lock_depth: u32,
     pub active_wait: ActiveWait,
-    pub cached_channel_waiter: Option<Arc<ChannelWaiter>>,
+    /// This task's place in the queue of the channel it waits on.
+    pub channel_waiter: ChannelWaiter,
     pub active_async_op: *mut c_void,
     /// Intrusive free-list pointer used ONLY when `state == TASK_FREE`.
     pub next_free: *mut BexTask,
@@ -1193,10 +1182,10 @@ impl BexTask {
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
             cancel: CancelNode::new(ptr::null_mut()),
-            held_semaphores: Vec::new(),
+            admission: None,
             atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
-            cached_channel_waiter: None,
+            channel_waiter: ChannelWaiter::default(),
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
             resume: TaskResume::new(),
@@ -1388,10 +1377,9 @@ impl BexTask {
         self.handling_ctx = Value::NULL;
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
-        self.held_semaphores.clear();
+        self.admission = None;
         self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
-        self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();
         self.resume.reset();
         self.os_thread = None;
@@ -1796,12 +1784,7 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).transfer_target, false);
         visitor.visit_value(&raw mut (*task).transfer_ctx, false);
         bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
-        if let ActiveWait::ChannelWait {
-            channel, waiter, ..
-        } = &(*task).active_wait
-        {
-            channel.visit_waiter_gc_roots(waiter, visitor);
-        }
+        (*task).channel_waiter.visit_value(visitor);
 
         task_exec::visit_suspended_stack(task, stack_maps, visitor);
     }
