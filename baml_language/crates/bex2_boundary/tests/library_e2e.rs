@@ -1200,7 +1200,10 @@ fn init_with_non_utf8_argv() {
 fn functions_that_log_are_exported_and_run() {
     let h = Host::load(&pack("lib_log", "library_log.baml"), true);
     assert_eq!(h.sync("logged", &int_arg(41)), (RETURNED, i64b(42)));
-    assert_eq!(h.sync("called_any", &int_arg(41)), (RETURNED, vec![1]));
+    assert_eq!(
+        h.sync("called_any", &int_arg(41)),
+        (RETURNED, slot_bool(true))
+    );
 }
 
 /// A function asked for by name that cannot be exported fails the build, and
