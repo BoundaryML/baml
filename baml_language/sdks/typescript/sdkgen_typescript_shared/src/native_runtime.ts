@@ -593,10 +593,11 @@ function tokenOfDesc(st: State, t: any): any {
     case "alias":
       return typeof t.qualified_name === "string" ? { alias: t.qualified_name } : undefined;
     case "function": {
-      const params = Array.isArray(t.params) ? t.params.map((p: any) => tokenOfDesc(st, p)) : [];
+      const sig = t.signature ?? t;
+      const params = Array.isArray(sig.params) ? sig.params.map((p: any) => tokenOfDesc(st, p)) : [];
       if (params.some((p: any) => p === undefined)) return undefined;
-      const returns = t.returns === undefined ? "null" : tokenOfDesc(st, t.returns);
-      const throws = t.throws === undefined ? "never" : tokenOfDesc(st, t.throws);
+      const returns = sig.returns === undefined ? "null" : tokenOfDesc(st, sig.returns);
+      const throws = sig.throws === undefined ? "never" : tokenOfDesc(st, sig.throws);
       if (returns === undefined || throws === undefined) return undefined;
       return { fn: { params, returns, throws } };
     }
@@ -3121,7 +3122,13 @@ export class State {
         } else if (qn !== undefined) {
           out.qualified_name = qn;
         }
-        if (tmpl.variant !== undefined) out.variant = tmpl.variant;
+        if (typeof tmpl.variant === "number") {
+          out.variant = tmpl.variant;
+        } else if (typeof tmpl.variant === "string") {
+          const variants = Array.isArray(td?.variants) ? td.variants : undefined;
+          const vidx = variants !== undefined ? variants.indexOf(tmpl.variant) : -1;
+          out.variant = vidx >= 0 ? vidx : tmpl.variant;
+        }
         return out;
       }
       case "interface": {
@@ -5813,6 +5820,16 @@ function withHandleOpFrame<T>(
     st.abortFrame(frame);
     throw e;
   }
+}
+
+export interface BamlInterfaceHandle {
+  readonly $bamlRealizedTy: RealizedTy;
+  realizedType(): RealizedTy;
+  asConcrete(): BamlRef;
+  asConcrete<C extends BamlRef>(
+    ctor: abstract new (...args: any[]) => C,
+    ...typeArgs: BamlTypeToken[]
+  ): C | null;
 }
 
 export class BamlRef {

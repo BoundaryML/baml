@@ -2781,11 +2781,11 @@ console.log("GOLDEN_REALIZED_TY_OK");
         let sdk = generate(&pool);
         let dep_mod = file(&sdk, "vendor/dep/index.ts");
         for expected in [
-            "export interface FieldIface extends _BamlRef",
-            "export interface ArgIface extends _BamlRef",
-            "export interface RetIface extends _BamlRef",
-            "export interface ReqParent<T> extends _BamlRef",
-            "export interface ReqArgIface extends _BamlRef",
+            "export interface FieldIface extends _BamlInterfaceHandle",
+            "export interface ArgIface extends _BamlInterfaceHandle",
+            "export interface RetIface extends _BamlInterfaceHandle",
+            "export interface ReqParent<T> extends _BamlInterfaceHandle",
+            "export interface ReqArgIface extends _BamlInterfaceHandle",
         ] {
             assert!(
                 dep_mod.contains(expected),

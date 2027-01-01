@@ -1443,7 +1443,7 @@ async function runGenericsAndInterfacesTests() {
   assert.equal(await dogView.label(), "dog:Max");
   assert.equal(dogView.asConcrete(Dog), dog);
   assert.equal(Named.is(dogView), true);
-  assert.equal(await call_label(dogView as unknown as Named), "dog:Max");
+  assert.equal(await call_label(dogView), "dog:Max");
 
   // Non-implementor rejected cleanly
   await assert.rejects(async () => read_name(rock as unknown as Named));

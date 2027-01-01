@@ -536,6 +536,7 @@ pub(crate) fn render_index_ts_with(
     if native.is_some() {
         let b3_syms = [
             ("BamlRef", "_BamlRef", false),
+            ("BamlInterfaceHandle", "_BamlInterfaceHandle", true),
             ("BamlWeakRef", "_BamlWeakRef", true),
             ("RealizedTy", "_RealizedTy", true),
             ("REF_HANDLE_TOKEN", "_REF_HANDLE_TOKEN", false),
@@ -1693,7 +1694,7 @@ fn render_native_interfaces_ts(
                 .collect();
             bases.join(", ")
         } else {
-            "_BamlRef".to_string()
+            "_BamlInterfaceHandle".to_string()
         };
 
         let _ = writeln!(out, "\n/** Bridge3 handle interface `{fqn}`. */");

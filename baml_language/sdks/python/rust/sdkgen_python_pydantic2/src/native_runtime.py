@@ -4100,6 +4100,12 @@ class _State:
                             out["id"] = entry["id"]
                 elif "qualified_name" not in out and out["id"] < len(self.types):
                     out["qualified_name"] = self.types[out["id"]]["qualified_name"]
+                if k == "enum" and isinstance(out.get("variant"), str) and "id" in out:
+                    tid = out["id"]
+                    if tid < len(self.types):
+                        variants = self.types[tid].get("variants", ())
+                        if out["variant"] in variants:
+                            out["variant"] = variants.index(out["variant"])
             return _normalize_desc_t(out)
         if isinstance(t, list):
             return [self._hydrate_desc(x) for x in t]
@@ -7771,6 +7777,13 @@ def _iface_proxy_downgrade(self) -> WeakRef:
 
 
 _IFACE_PROXY_CLASSES = weakref.WeakKeyDictionary()
+_IFACE_PROXY_CACHE = weakref.WeakKeyDictionary()
+
+
+def _iface_proxy_args_key(iargs):
+    if not iargs:
+        return ()
+    return json.dumps(iargs, sort_keys=True, separators=(",", ":"))
 
 
 def _iface_proxy_class(icls):
@@ -7791,6 +7804,15 @@ def _iface_proxy_class(icls):
 
 
 def _make_iface_proxy(icls, owner, iargs=()):
+    key = (icls, _iface_proxy_args_key(iargs))
+    per_owner = _IFACE_PROXY_CACHE.get(owner)
+    if per_owner is not None:
+        cached = per_owner.get(key)
+        if cached is not None:
+            return cached
+    else:
+        per_owner = weakref.WeakValueDictionary()
+        _IFACE_PROXY_CACHE[owner] = per_owner
     proxy_cls = _iface_proxy_class(icls)
     obj = object.__new__(proxy_cls)
     object.__setattr__(obj, "_baml_target", owner)
@@ -7804,6 +7826,7 @@ def _make_iface_proxy(icls, owner, iargs=()):
     object.__setattr__(obj, "_baml_desc_ty", owner._baml_desc_ty)
     object.__setattr__(obj, "_baml_inst_kind", owner._baml_inst_kind)
     object.__setattr__(obj, "_baml_inst_tid", owner._baml_inst_tid)
+    per_owner[key] = obj
     return obj
 
 
