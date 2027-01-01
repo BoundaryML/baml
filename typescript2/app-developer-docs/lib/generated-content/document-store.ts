@@ -17,7 +17,7 @@ import {
   routeVersionToCanonicalVersion,
 } from '@/lib/generated-content/versions';
 
-export const EXPLICIT_DOCUMENT_QUERY = `
+const EXPLICIT_DOCUMENT_QUERY = `
 SELECT
   routes.version,
   routes.path,
