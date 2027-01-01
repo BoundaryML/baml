@@ -52,6 +52,7 @@ fn rust_to_c(ty: &str) -> String {
         ("", b)
     } else {
         return match ty.as_str() {
+            "u8" => "uint8_t".into(),
             "i32" => "int32_t".into(),
             "u32" => "uint32_t".into(),
             "u64" => "uint64_t".into(),
@@ -62,6 +63,7 @@ fn rust_to_c(ty: &str) -> String {
     };
     let base = match base {
         "u8" => "uint8_t",
+        "u32" => "uint32_t",
         "u64" => "uint64_t",
         "usize" => "size_t",
         "BamlLibConfig" => "baml_lib_config",
@@ -323,6 +325,34 @@ fn header_constants_match_code() {
             i64::from(library::OPTION_CANCEL_TOKENS),
         ),
         (
+            "BAML_LIB_HANDLE_KIND_FUNCTION",
+            i64::from(format::handle_kind::FUNCTION),
+        ),
+        (
+            "BAML_LIB_HANDLE_KIND_FUTURE",
+            i64::from(format::handle_kind::FUTURE),
+        ),
+        (
+            "BAML_LIB_HANDLE_KIND_OBJECT",
+            i64::from(format::handle_kind::OBJECT),
+        ),
+        (
+            "BAML_LIB_HANDLE_KIND_INSTANCE",
+            i64::from(format::handle_kind::INSTANCE),
+        ),
+        (
+            "BAML_LIB_HANDLE_KIND_LIST",
+            i64::from(format::handle_kind::LIST),
+        ),
+        (
+            "BAML_LIB_HANDLE_KIND_MAP",
+            i64::from(format::handle_kind::MAP),
+        ),
+        (
+            "BAML_LIB_HANDLE_KIND_TUPLE",
+            i64::from(format::handle_kind::TUPLE),
+        ),
+        (
             "BAML_LIB_EVENT_FINISHED",
             i64::from(library::EVENT_FINISHED),
         ),
@@ -370,12 +400,40 @@ fn header_constants_match_code() {
             i64::from(hostfn::REPLY_HOST_ERROR),
         ),
         ("BAML_LIB_REPLY_PANIC", i64::from(hostfn::REPLY_PANIC)),
-        ("BAML_LIB_TAG_MEMBER", i64::from(format::dyn_tag::MEMBER)),
+        ("BAML_LIB_SLOT_NULL", i64::from(format::slot_tag::NULL)),
+        ("BAML_LIB_SLOT_BOOL", i64::from(format::slot_tag::BOOL)),
+        ("BAML_LIB_SLOT_INT", i64::from(format::slot_tag::INT)),
+        ("BAML_LIB_SLOT_FLOAT", i64::from(format::slot_tag::FLOAT)),
+        ("BAML_LIB_SLOT_STRING", i64::from(format::slot_tag::STRING)),
+        ("BAML_LIB_SLOT_BYTES", i64::from(format::slot_tag::BYTES)),
+        ("BAML_LIB_SLOT_BIGINT", i64::from(format::slot_tag::BIGINT)),
+        ("BAML_LIB_SLOT_ENUM", i64::from(format::slot_tag::ENUM)),
         (
-            "BAML_LIB_TAG_HOST_VALUE",
-            i64::from(format::dyn_tag::HOST_VALUE),
+            "BAML_LIB_SLOT_UNLISTED_ENUM",
+            i64::from(format::slot_tag::UNLISTED_ENUM),
         ),
-        ("BAML_LIB_TAG_TYPE", i64::from(format::dyn_tag::TYPE)),
+        ("BAML_LIB_SLOT_HANDLE", i64::from(format::slot_tag::HANDLE)),
+        (
+            "BAML_LIB_SLOT_REF_HANDLE",
+            i64::from(format::slot_tag::REF_HANDLE),
+        ),
+        (
+            "BAML_LIB_SLOT_HOST_FUNCTION",
+            i64::from(format::slot_tag::HOST_FUNCTION),
+        ),
+        (
+            "BAML_LIB_SLOT_HOST_VALUE",
+            i64::from(format::slot_tag::HOST_VALUE),
+        ),
+        ("BAML_LIB_SLOT_TYPE", i64::from(format::slot_tag::TYPE)),
+        (
+            "BAML_LIB_SLOT_OMITTED",
+            i64::from(format::slot_tag::OMITTED),
+        ),
+        (
+            "BAML_LIB_SLOT_PANIC_RECORD",
+            i64::from(format::slot_tag::PANIC_RECORD),
+        ),
     ] {
         assert!(
             code.insert(name.to_string(), value).is_none(),

@@ -32,9 +32,10 @@ describe("roundtrip recursion", async () => {
     expect(await round_trip_int_binary_tree(t)).toEqual(t);
   });
   it("recursion_int_binary_tree_deeper_than_the_wire_is_refused", async () => {
-    // The native binary format limits value nesting to 256 levels (each
-    // recursive tree node adds 2 levels: class field + optional). A chain of
-    // 127 trees crosses; 129 and 300 are refused cleanly without panicking.
+    // Bridge3 Format v7 uses flat non-recursive handles on bex2_heap: each
+    // IntBinaryTree crosses as a single u64 handle ID rather than nested
+    // wire bytes, so deep chains (127, 129, 300) round-trip cleanly without
+    // hitting the old 256-level recursive wire limit.
     const leftChain = (nodes: number): IntBinaryTree => {
       let tree = new IntBinaryTree({ value: nodes, left: null, right: null });
       for (let value = nodes - 1; value > 0; value--) {
@@ -42,10 +43,11 @@ describe("roundtrip recursion", async () => {
       }
       return tree;
     };
-    const atTheLimit = leftChain(127);
-    expect(await round_trip_int_binary_tree(atTheLimit)).toEqual(atTheLimit);
-    for (const nodes of [129, 300]) {
-      await expect(round_trip_int_binary_tree(leftChain(nodes))).rejects.toThrow(/nested deeper than 256/);
+    for (const nodes of [127, 129, 300]) {
+      const chain = leftChain(nodes);
+      const back = await round_trip_int_binary_tree(chain);
+      expect(back).toBe(chain);
+      expect(back.value).toBe(1);
     }
   });
   it("recursion_round_trip_mutual_recursion", async () => {

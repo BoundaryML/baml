@@ -49,6 +49,7 @@ pub struct Interface {
     pub associated_types: Vec<AssociatedType>,
     pub self_param: baml_base::Name,
     pub requires: Vec<InterfaceRequirement>,
+    pub fields: Vec<ClassProperty>,
     pub methods: Vec<InterfaceMethod>,
     pub implementations: Vec<Implementation>,
     pub origin: Origin,
@@ -485,6 +486,7 @@ mod tests {
                 associated_types: Vec::new(),
                 self_param: "Self".into(),
                 requires: Vec::new(),
+                fields: Vec::new(),
                 methods: vec![InterfaceMethod {
                     function: make_fn("label"),
                     is_instance: true,
@@ -520,6 +522,7 @@ mod tests {
                     name: parent_name.clone(),
                     args: vec![Ty::Int],
                 }],
+                fields: Vec::new(),
                 methods: vec![InterfaceMethod {
                     function: make_fn("label"),
                     is_instance: true,

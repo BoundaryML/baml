@@ -68,7 +68,8 @@ pub enum Ty {
     Opaque(TypeId),
     Enum(TypeId),
     EnumVariant(TypeId, u32),
-    Interface(TypeId),
+    /// A BAML interface with optional generic type arguments and associated-type bindings.
+    Interface(TypeId, Vec<Ty>, Vec<(String, Ty)>),
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Tuple(Vec<Ty>),
@@ -157,6 +158,9 @@ pub fn concrete(t: &Ty) -> bool {
         Ty::List(i) | Ty::Optional(i) => concrete(i),
         Ty::Map(k, v) | Ty::Future(k, v) => concrete(k) && concrete(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(concrete),
+        Ty::Interface(_, args, assoc) => {
+            args.iter().all(concrete) && assoc.iter().all(|(_, t)| concrete(t))
+        }
         Ty::Function(f) => f.params.iter().all(concrete) && concrete(&f.ret) && concrete(&f.throws),
         _ => true,
     }
@@ -178,6 +182,10 @@ pub fn unresolved_projection(t: &Ty) -> Option<(&str, &Ty)> {
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => {
             ts.iter().find_map(unresolved_projection)
         }
+        Ty::Interface(_, args, assoc) => args
+            .iter()
+            .chain(assoc.iter().map(|(_, t)| t))
+            .find_map(unresolved_projection),
         Ty::Function(f) => f
             .params
             .iter()
@@ -206,6 +214,15 @@ fn unify(pattern: &Ty, actual: &Ty, bound: &mut Vec<Option<Ty>>) -> bool {
             }
         }
         (Ty::Generic(x, xs), Ty::Generic(y, ys)) => x == y && all(xs, ys, bound),
+        (Ty::Interface(x, xa, xassoc), Ty::Interface(y, ya, yassoc)) => {
+            x == y
+                && all(xa, ya, bound)
+                && xassoc.len() == yassoc.len()
+                && xassoc
+                    .iter()
+                    .zip(yassoc)
+                    .all(|((xn, xt), (yn, yt))| xn == yn && unify(xt, yt, bound))
+        }
         (Ty::List(x), Ty::List(y)) | (Ty::Optional(x), Ty::Optional(y)) => unify(x, y, bound),
         (Ty::Map(k, v), Ty::Map(k2, v2)) | (Ty::Future(k, v), Ty::Future(k2, v2)) => {
             unify(k, k2, bound) && unify(v, v2, bound)
@@ -267,6 +284,9 @@ fn checkable(t: &Ty) -> bool {
         Ty::List(i) | Ty::Optional(i) => checkable(i),
         Ty::Map(k, v) => checkable(k) && checkable(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(checkable),
+        Ty::Interface(_, args, assoc) => {
+            args.iter().all(checkable) && assoc.iter().all(|(_, t)| checkable(t))
+        }
         _ => true,
     }
 }
@@ -306,6 +326,29 @@ pub struct Function {
     /// parameters..]`) over this function's own type parameters: the type
     /// arguments its `trampoline` takes, after substituting the host's.
     pub frame: Option<Vec<Ty>>,
+    /// Virtual interface method metadata (`<dyn Interface>.method`): when `Some`,
+    /// `CallReq::decode` resolves the concrete trampoline and leading frame type
+    /// arguments dynamically via `bex2_runtime::ops::resolve_virtual_trampoline`.
+    pub virtual_method: Option<VirtualMethod>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VirtualMethod {
+    pub iface_id: TypeId,
+    pub method: String,
+    pub method_idx: u32,
+    pub iface_arity: u32,
+}
+
+unsafe extern "C" fn virtual_method_sentinel_trampoline(
+    _worker: *mut std::ffi::c_void,
+    _args: *const bex2_embed::heap::Value,
+    _n_args: usize,
+    _out: *mut bex2_embed::heap::Value,
+    _type_args: *const bex2_embed::heap::Value,
+    _n_type_args: usize,
+) {
+    unreachable!("virtual interface method trampoline must be resolved in CallReq::decode")
 }
 
 impl Function {
@@ -341,7 +384,7 @@ pub enum TypeKind {
     Class { fields: Vec<Field> },
     Opaque,
     Enum { variants: Vec<String> },
-    Interface,
+    Interface { fields: Vec<Field> },
     HostValue,
 }
 
@@ -376,6 +419,7 @@ pub struct Program {
     pub not_exported: Vec<NotExported>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
+    by_iface: HashMap<usize, TypeId>,
     by_name: HashMap<String, TypeId>,
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
     pub aliases: Vec<AliasDef>,
@@ -550,7 +594,89 @@ impl Program {
                 bounds,
                 implements,
                 frame,
+                virtual_method: None,
             });
+        }
+        b.finish_pending();
+        // Hydrate interface fields and virtual interface methods (`<dyn Iface>.method`)
+        // for every interface registered in `b.types`.
+        let iface_defs: HashMap<(String, String, String), &crate::manifest::InterfaceDef> =
+            manifest
+                .interfaces
+                .iter()
+                .map(|id| {
+                    (
+                        (id.package.clone(), id.namespace.clone(), id.name.clone()),
+                        id,
+                    )
+                })
+                .collect();
+        let registered_ifaces: Vec<(TypeId, ThinPtr<InterfaceObject>)> =
+            b.interfaces.iter().map(|(&tid, &ptr)| (tid, ptr)).collect();
+        let mut sorted_ifaces = registered_ifaces;
+        sorted_ifaces.sort_by_key(|(tid, _)| *tid);
+        for (tid, iface_ptr) in sorted_ifaces {
+            let iface_ref = unsafe { iface_ptr.as_ref() };
+            let pkg_name = unsafe { iface_ref.package().as_ref() }
+                .claimed_name
+                .to_string();
+            let ns_name = iface_ref
+                .namespace_path()
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_default();
+            let name = iface_ref.name().to_string();
+            let Some(idef) = iface_defs.get(&(pkg_name, ns_name, name)).copied() else {
+                continue;
+            };
+            let fields: Vec<Field> = idef
+                .fields
+                .iter()
+                .map(|f| Field {
+                    name: f.name.clone(),
+                    ty: b.template_json(&f.ty),
+                })
+                .collect();
+            b.types[tid as usize].kind = TypeKind::Interface { fields };
+            let iface_qn = b.types[tid as usize].qualified_name.clone();
+            for m in &idef.methods {
+                let params: Vec<Param> = m
+                    .params
+                    .iter()
+                    .map(|p| Param {
+                        name: p.name.clone(),
+                        ty: b.template_json(&p.ty),
+                        has_default: p.has_default,
+                        default_digest: None,
+                    })
+                    .collect();
+                let returns = b.template_json(&m.returns);
+                let throws = b.template_json(&m.throws);
+                let vname = format!("<dyn {iface_qn}>.{}", m.name);
+                functions.push(Function {
+                    qualified_name: vname.clone(),
+                    name: vname,
+                    doc: String::new(),
+                    params,
+                    returns,
+                    throws,
+                    may_wait: m.may_wait,
+                    method_of: Some(tid),
+                    type_params: m.type_params.len() as u32,
+                    type_param_names: m.type_params.clone(),
+                    trampoline: virtual_method_sentinel_trampoline,
+                    instance_of: None,
+                    bounds: Vec::new(),
+                    implements: None,
+                    frame: None,
+                    virtual_method: Some(VirtualMethod {
+                        iface_id: tid,
+                        method: m.name.clone(),
+                        method_idx: m.idx,
+                        iface_arity: m.iface_arity,
+                    }),
+                });
+            }
         }
         b.finish_pending();
         // Every alias met, unrolled once on its own (what an `AliasRef`
@@ -593,6 +719,7 @@ impl Program {
             not_exported: manifest.not_exported.clone(),
             by_class: b.by_class,
             by_enum: b.by_enum,
+            by_iface: b.by_iface,
             by_name,
             interfaces: b.interfaces,
             aliases,
@@ -705,7 +832,7 @@ impl Program {
                 Ty::Literal(_) => 7,
                 Ty::Enum(_) | Ty::EnumVariant(..) => 8,
                 Ty::Class(_) | Ty::Opaque(_) | Ty::Generic(..) => 9,
-                Ty::Interface(_) => 10,
+                Ty::Interface(..) => 10,
                 Ty::HostValue => 11,
                 Ty::List(_) => 12,
                 Ty::Map(..) => 13,
@@ -801,7 +928,26 @@ impl Program {
                     .cmp(name(*y))
                     .then_with(|| all(self, args(a), args(b)))
             }
-            (Ty::Interface(x), Ty::Interface(y)) => name(*x).cmp(name(*y)),
+            (Ty::Interface(x, xa, xassoc), Ty::Interface(y, ya, yassoc)) => name(*x)
+                .cmp(name(*y))
+                .then_with(|| all(self, xa, ya))
+                .then_with(|| {
+                    xassoc.len().cmp(&yassoc.len()).then_with(|| {
+                        let mut xs: Vec<(&str, &Ty)> =
+                            xassoc.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                        let mut ys: Vec<(&str, &Ty)> =
+                            yassoc.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                        xs.sort_by_key(|(k, _)| *k);
+                        ys.sort_by_key(|(k, _)| *k);
+                        xs.iter()
+                            .zip(&ys)
+                            .map(|((xk, xv), (yk, yv))| {
+                                xk.cmp(yk).then_with(|| self.cmp_canonical(xv, yv))
+                            })
+                            .find(|o| o.is_ne())
+                            .unwrap_or(Ordering::Equal)
+                    })
+                }),
             (Ty::List(x), Ty::List(y)) | (Ty::Optional(x), Ty::Optional(y)) => {
                 self.cmp_canonical(x, y)
             }
@@ -863,6 +1009,11 @@ impl Program {
             Ty::Optional(t) => flatten(vec![Ty::Null, s(t)]),
             Ty::Union(ts) => flatten(ts.iter().map(s).collect()),
             Ty::Generic(id, ts) => Ty::Generic(*id, ts.iter().map(s).collect()),
+            Ty::Interface(id, args, assoc) => Ty::Interface(
+                *id,
+                args.iter().map(s).collect(),
+                assoc.iter().map(|(k, v)| (k.clone(), s(v))).collect(),
+            ),
             Ty::Function(f) => Ty::Function(Box::new(FnTy {
                 params: f.params.iter().map(s).collect(),
                 param_layout: f.param_layout.clone(),
@@ -965,7 +1116,27 @@ impl Program {
                     Some(_) => list("args")?,
                     None => Vec::new(),
                 };
-                self.ty_of_def(id, args, j.get("variant").and_then(Json::as_u64))
+                let assoc = match j.get("associated_types") {
+                    Some(v) => {
+                        v.as_array()
+                            .ok_or("interface: `associated_types` must be an array")?
+                            .iter()
+                            .map(|pair| {
+                                let arr = pair.as_array().filter(|a| a.len() == 2).ok_or(
+                                    "interface: associated_types entry must be [name, ty]",
+                                )?;
+                                let name = arr[0]
+                                    .as_str()
+                                    .ok_or("interface: associated_types name must be a string")?
+                                    .to_string();
+                                let ty = self.ty_from_describe(&arr[1])?;
+                                Ok::<(String, Ty), String>((name, ty))
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    }
+                    None => Vec::new(),
+                };
+                self.ty_of_def(id, args, assoc, j.get("variant").and_then(Json::as_u64))
             }
             "function" => {
                 let sig = j.get("signature").unwrap_or(j);
@@ -998,12 +1169,18 @@ impl Program {
         })
     }
 
-    fn ty_of_def(&self, id: TypeId, args: Vec<Ty>, variant: Option<u64>) -> Ty {
+    fn ty_of_def(
+        &self,
+        id: TypeId,
+        args: Vec<Ty>,
+        assoc: Vec<(String, Ty)>,
+        variant: Option<u64>,
+    ) -> Ty {
         let def = self.type_def(id);
         match &def.kind {
             TypeKind::Opaque => Ty::Opaque(id),
             TypeKind::HostValue => Ty::HostValue,
-            TypeKind::Interface => Ty::Interface(id),
+            TypeKind::Interface { .. } => Ty::Interface(id, args, assoc),
             TypeKind::Enum { .. } => match variant {
                 Some(v) => Ty::EnumVariant(id, v as u32),
                 None => Ty::Enum(id),
@@ -1071,12 +1248,18 @@ impl Program {
                     baml_type::Name::new(variants.get(*v as usize)?),
                 )
             }
-            Ty::Interface(id) => {
+            Ty::Interface(id, args, assoc) => {
                 let iface = *self.interfaces.get(id)?;
+                let r_args: Box<[RealizedTy<TypeHead>]> =
+                    args.iter().map(r).collect::<Option<_>>()?;
+                let r_assoc: Box<[(baml_type::Name, RealizedTy<TypeHead>)]> = assoc
+                    .iter()
+                    .map(|(k, v)| Some((baml_type::Name::new(k), r(v)?)))
+                    .collect::<Option<_>>()?;
                 RealizedTy::Interface(
                     unsafe { TypeHead::new(*iface.as_ref().type_tag(), iface.cast::<Object>()) },
-                    Box::new([]),
-                    Box::new([]),
+                    r_args,
+                    r_assoc,
                 )
             }
             Ty::List(t) => RealizedTy::List(Box::new(r(t)?)),
@@ -1091,7 +1274,18 @@ impl Program {
                 params: f
                     .params
                     .iter()
-                    .map(|p| Some(RealizedFunctionParamTy::required(None, r(p)?)))
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let ty = r(p)?;
+                        let param = match f.param_layout.get(i).and_then(Option::as_deref) {
+                            Some(name) => RealizedFunctionParamTy::optional(
+                                (!name.is_empty()).then(|| baml_type::Name::new(name)),
+                                ty,
+                            ),
+                            None => RealizedFunctionParamTy::required(None, ty),
+                        };
+                        Some(param)
+                    })
                     .collect::<Option<_>>()?,
                 ret: Box::new(r(&f.ret)?),
                 throws: Box::new(r(&f.throws)?),
@@ -1132,7 +1326,7 @@ impl Program {
                     .copied()
                     .ok_or_else(|| unlisted(head))?;
                 let args = args.iter().map(rec).collect::<Result<Vec<_>, _>>()?;
-                self.ty_of_def(id, args, None)
+                self.ty_of_def(id, args, Vec::new(), None)
             }
             RealizedTy::Enum(head) => Ty::Enum(
                 self.by_enum
@@ -1156,20 +1350,18 @@ impl Program {
                 Ty::EnumVariant(id, i as u32)
             }
             RealizedTy::Interface(head, args, assoc) => {
-                if !args.is_empty() || !assoc.is_empty() {
-                    return Err(format!(
-                        "the interface type `{}` has type arguments or associated types, \
-                         which a description cannot carry",
-                        head_name(head)
-                    ));
-                }
                 let id = self
                     .interfaces
                     .iter()
                     .find(|(_, obj)| obj.addr().as_ptr() as usize == decl(head))
                     .map(|(id, _)| *id)
                     .ok_or_else(|| unlisted(head))?;
-                Ty::Interface(id)
+                let args = args.iter().map(rec).collect::<Result<Vec<_>, _>>()?;
+                let assoc = assoc
+                    .iter()
+                    .map(|(k, v)| Ok((k.to_string(), rec(v)?)))
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ty::Interface(id, args, assoc)
             }
             RealizedTy::TypeAlias(head) => {
                 let i = self
@@ -1246,6 +1438,27 @@ impl Program {
         let obj = self.aliases.get(i as usize)?.runtime?;
         Some(unsafe { TypeHead::new(obj.as_ref().type_tag, obj.cast::<Object>()) })
     }
+
+    /// Lowers a runtime [`TypeHead`] into a wire-serializable [`baml_type::realized_wire::WireHead`].
+    pub fn wire_head(&self, head: &TypeHead) -> baml_type::realized_wire::WireHead {
+        let decl = head.declaration();
+        let ptr = decl.addr().as_ptr() as usize;
+        let describe_type_id = match layout_of(decl) {
+            ObjectLayout::Class => self.by_class.get(&ptr).copied(),
+            ObjectLayout::Enum => self.by_enum.get(&ptr).copied(),
+            ObjectLayout::Interface => self.by_iface.get(&ptr).copied(),
+            _ => None,
+        };
+        let qualified_name = match describe_type_id {
+            Some(id) => self.types[id as usize].qualified_name.clone(),
+            None => baml_type::HeadDisplay::head_display_name(head),
+        };
+        baml_type::realized_wire::WireHead::new(
+            head.type_tag().raw(),
+            describe_type_id,
+            qualified_name,
+        )
+    }
 }
 
 fn pad(mut args: Vec<Ty>, n: u32) -> Vec<Ty> {
@@ -1312,7 +1525,14 @@ impl Builder {
                 let en = unsafe { self.head(*head, Vec::new()) };
                 self.variant(en, variant.as_str())
             }
-            RealizedTy::Interface(head, _, _) => unsafe { self.head(*head, Vec::new()) },
+            RealizedTy::Interface(head, args, assoc) => {
+                let args = args.iter().map(|a| unsafe { self.realized(a) }).collect();
+                let assoc = assoc
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), unsafe { self.realized(v) }))
+                    .collect();
+                unsafe { self.iface_head(*head, args, assoc) }
+            }
             RealizedTy::List(inner) => Ty::List(Box::new(unsafe { self.realized(inner) })),
             RealizedTy::Map { key, value } => Ty::Map(
                 Box::new(unsafe { self.realized(key) }),
@@ -1376,8 +1596,16 @@ impl Builder {
         match layout_of(decl) {
             ObjectLayout::Class => unsafe { self.class_obj(decl.cast(), args) },
             ObjectLayout::Enum => unsafe { self.enum_obj(decl.cast()) },
-            ObjectLayout::Interface => unsafe { self.iface_obj(decl.cast()) },
+            ObjectLayout::Interface => unsafe { self.iface_obj(decl.cast(), args, Vec::new()) },
             ObjectLayout::TypeAlias => unsafe { self.alias_obj(decl.cast()) },
+            _ => Ty::Erased,
+        }
+    }
+
+    unsafe fn iface_head(&mut self, head: TypeHead, args: Vec<Ty>, assoc: Vec<(String, Ty)>) -> Ty {
+        let decl = head.declaration();
+        match layout_of(decl) {
+            ObjectLayout::Interface => unsafe { self.iface_obj(decl.cast(), args, assoc) },
             _ => Ty::Erased,
         }
     }
@@ -1443,9 +1671,17 @@ impl Builder {
                 let args = args.iter().map(|a| unsafe { self.template(a) }).collect();
                 unsafe { self.head(*head, args) }
             }
-            TyTemplate::Enum(head)
-            | TyTemplate::Interface(head, _, _)
-            | TyTemplate::TypeAlias(head) => unsafe { self.head(*head, Vec::new()) },
+            TyTemplate::Enum(head) | TyTemplate::TypeAlias(head) => unsafe {
+                self.head(*head, Vec::new())
+            },
+            TyTemplate::Interface(head, args, assoc) => {
+                let args = args.iter().map(|a| unsafe { self.template(a) }).collect();
+                let assoc = assoc
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), unsafe { self.template(v) }))
+                    .collect();
+                unsafe { self.iface_head(*head, args, assoc) }
+            }
             TyTemplate::EnumVariant(head, v) => {
                 let en = unsafe { self.head(*head, Vec::new()) };
                 self.variant(en, v.as_str())
@@ -1626,7 +1862,30 @@ impl Builder {
                         let args = all(self, "args");
                         unsafe { self.class_obj(obj.cast(), args) }
                     }
-                    "iface" => unsafe { self.iface_obj(obj.cast()) },
+                    "iface" => {
+                        let args = all(self, "args");
+                        let assoc = j
+                            .get("assoc")
+                            .and_then(Json::as_array)
+                            .map(|pairs| {
+                                pairs
+                                    .iter()
+                                    .filter_map(|p| {
+                                        let arr = p.as_array()?;
+                                        if arr.len() == 2 {
+                                            Some((
+                                                arr[0].as_str()?.to_string(),
+                                                self.template_json(&arr[1]),
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        unsafe { self.iface_obj(obj.cast(), args, assoc) }
+                    }
                     "variant" => {
                         let en = unsafe { self.enum_obj(obj.cast()) };
                         self.variant(en, s("v"))
@@ -1772,10 +2031,15 @@ impl Builder {
         Ty::Enum(id)
     }
 
-    unsafe fn iface_obj(&mut self, iface: ThinPtr<InterfaceObject>) -> Ty {
+    unsafe fn iface_obj(
+        &mut self,
+        iface: ThinPtr<InterfaceObject>,
+        args: Vec<Ty>,
+        assoc: Vec<(String, Ty)>,
+    ) -> Ty {
         let key = iface.addr().as_ptr() as usize;
         if let Some(&id) = self.by_iface.get(&key) {
-            return Ty::Interface(id);
+            return Ty::Interface(id, args, assoc);
         }
         let i = unsafe { iface.as_ref() };
         self.note_package(Some(*i.package()));
@@ -1786,13 +2050,13 @@ impl Builder {
         self.types.push(TypeDef {
             name,
             qualified_name,
-            kind: TypeKind::Interface,
+            kind: TypeKind::Interface { fields: Vec::new() },
             type_params: u32::from(*i.type_args()),
             runtime: RuntimeType::Interface(iface),
         });
         self.by_iface.insert(key, id);
         self.interfaces.insert(id, iface);
-        Ty::Interface(id)
+        Ty::Interface(id, args, assoc)
     }
 
     fn finish_pending(&mut self) {
@@ -2099,6 +2363,7 @@ mod tests {
             not_exported: Vec::new(),
             by_class: HashMap::default(),
             by_enum: HashMap::default(),
+            by_iface: HashMap::default(),
             by_name,
             interfaces: HashMap::default(),
             aliases: Vec::new(),

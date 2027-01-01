@@ -1,4 +1,4 @@
-import "./baml_sdk/index.js";
+import { ListRef } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import {
   CountSource,
@@ -41,22 +41,25 @@ describe("function_calls — projection", async () => {
 
   // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
   it("projection_generic_implementor", async () => {
-    const got: number[] = await take_any(new Wrap<number>({ items: [1, 2, 3] }), { $types: { T: { class: Wrap, args: ["int"] } } });
-    expect(got).toEqual([1, 2, 3]);
+    const got: ListRef<number> = await take_any(
+      new Wrap<number>({ items: new ListRef<number>("int", [1, 2, 3]), $types: { U: "int" } }),
+      { $types: { T: { class: Wrap, args: ["int"] } } },
+    );
+    expect([...got]).toEqual([1, 2, 3]);
   });
 
   // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
   it("projection_list", async () => {
-    const got: string[] = await take_list(new TextSource({ text: "x" }));
-    expect(got).toEqual(["x", "x"]);
-    expect(await take_list(new CountSource({ count: 2 }))).toEqual([2, 2]);
+    const got: ListRef<string> = await take_list(new TextSource({ text: "x" }));
+    expect([...got]).toEqual(["x", "x"]);
+    expect([...(await take_list(new CountSource({ count: 2 })))]).toEqual([2, 2]);
   });
 
   // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
   it("projection_parameter", async () => {
-    const got: number[] = await take_pair(new CountSource({ count: 1 }), 5);
-    expect(got).toEqual([1, 5]);
-    expect(await take_pair(new TextSource({ text: "a" }), "b")).toEqual(["a", "b"]);
+    const got: ListRef<number> = await take_pair(new CountSource({ count: 1 }), 5);
+    expect([...got]).toEqual([1, 5]);
+    expect([...(await take_pair(new TextSource({ text: "a" }), "b"))]).toEqual(["a", "b"]);
     // @ts-expect-error `item` is the source's item: a number for `CountSource`.
     await expect(take_pair(new CountSource({ count: 1 }), "b")).rejects.toThrow();
   });

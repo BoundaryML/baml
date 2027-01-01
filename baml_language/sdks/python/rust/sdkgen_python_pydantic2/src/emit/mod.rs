@@ -13,7 +13,7 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{PyClass, PyClassBody, PyClassProperty, PyView},
+        class::{PyClass, PyClassBody, PyClassProperty, PyView, PyViewField},
         enum_::{PyEnum, PyEnumVariant},
         function::{PyFunction, PyOverload, SyncAsync},
         method::{MethodKind, OptionalArg, PyMethodBinding, RequiredArg},
@@ -55,6 +55,7 @@ fn sync_async(client_mode: ClientMode) -> SyncAsync {
 /// Each concrete callable symbol gets one binding in `client_mode`.
 pub(crate) fn build_emitted(
     pool: &SymbolPool,
+    projected: &SymbolPool,
     names: &PythonNames,
     client_mode: ClientMode,
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
@@ -134,7 +135,7 @@ pub(crate) fn build_emitted(
                         )
                     })
                     .collect();
-                let views = expand_views(key, names, client_mode);
+                let views = expand_views(key, projected, names, client_mode);
                 out.push((
                     leaf,
                     EmittedSymbol::Class(PyClass {
@@ -334,10 +335,122 @@ fn collect_raises_names(
     out
 }
 
+fn collect_view_fields(
+    class_key: &Name,
+    class_generic_params: &[baml_base::Name],
+    iface_name: &Name,
+    iface_args: &[Ty],
+    pool: &SymbolPool,
+    names: &PythonNames,
+) -> Vec<PyViewField> {
+    let self_ty = Ty::Class(
+        class_key.clone(),
+        class_generic_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+                    u32::try_from(i).unwrap_or(u32::MAX),
+                    p.clone(),
+                ))
+            })
+            .collect(),
+    );
+    // If the matching `Implementation` named the class's generic parameters
+    // differently from the class declaration itself (e.g. `impl<U> Cell<U> for
+    // Box<U>` on `class Box<T>`), remap `impl.generic_params[i]` ->
+    // `class_generic_params[i]` so view field annotations match the view class's
+    // `Generic[T]` TypeVars.
+    let initial_args = match pool.get(iface_name) {
+        Some(Symbol::Interface(iface)) => iface
+            .implementations
+            .iter()
+            .find(|imp| {
+                matches!(&imp.for_ty, Ty::Class(c, _) if c == class_key)
+                    && imp.interface_args == iface_args
+                    && imp.generic_params.len() == class_generic_params.len()
+            })
+            .map(|imp| {
+                let impl_to_class: BTreeMap<String, Ty> = imp
+                    .generic_params
+                    .iter()
+                    .zip(class_generic_params.iter().enumerate())
+                    .map(|(from, (i, to))| {
+                        (
+                            from.as_str().to_string(),
+                            Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+                                u32::try_from(i).unwrap_or(u32::MAX),
+                                to.clone(),
+                            )),
+                        )
+                    })
+                    .collect();
+                iface_args
+                    .iter()
+                    .map(|a| crate::substitute_ty(a, &impl_to_class))
+                    .collect()
+            })
+            .unwrap_or_else(|| iface_args.to_vec()),
+        _ => iface_args.to_vec(),
+    };
+    let mut visited = std::collections::HashSet::new();
+    let mut seen_fields = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((iface_name.clone(), initial_args));
+    while let Some((cur, cur_args)) = queue.pop_front() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(Symbol::Interface(iface)) = pool.get(&cur) else {
+            continue;
+        };
+        let mut subst = BTreeMap::new();
+        subst.insert(iface.self_param.as_str().to_string(), self_ty.clone());
+        subst
+            .entry("Self".to_string())
+            .or_insert_with(|| self_ty.clone());
+        for (param, arg) in iface.generic_params.iter().zip(&cur_args) {
+            subst.insert(param.as_str().to_string(), arg.clone());
+        }
+        let iface_qn = baml_sdkgen_types::describe_name(&cur);
+        for f in &iface.fields {
+            let wire_name = f.name.as_str().to_string();
+            if seen_fields.insert(wire_name.clone()) {
+                let py_name = names.field(&cur, &wire_name).into_owned();
+                out.push(PyViewField {
+                    name: py_name,
+                    wire_name,
+                    iface_qn: iface_qn.clone(),
+                    ty: crate::substitute_ty(&f.ty, &subst).projections_unknown(),
+                });
+            }
+        }
+        for req in &iface.requires {
+            let req_args = req
+                .args
+                .iter()
+                .map(|a| crate::substitute_ty(a, &subst))
+                .collect();
+            queue.push_back((req.name.clone(), req_args));
+        }
+    }
+    out
+}
+
 /// The class `key` through each interface it implements (native back end
 /// only: `names` carries the implementations then), one view per
 /// implementation, in the order of their export keys.
-fn expand_views(key: &Name, names: &PythonNames, client_mode: ClientMode) -> Vec<PyView> {
+fn expand_views(
+    key: &Name,
+    pool: &SymbolPool,
+    names: &PythonNames,
+    client_mode: ClientMode,
+) -> Vec<PyView> {
+    let class_generic_params: &[baml_base::Name] = match pool.get(key) {
+        Some(Symbol::Class(c)) => &c.generic_params,
+        _ => &[],
+    };
     let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
     for method in names.interface_methods(key) {
         let text = method.interface_text();
@@ -357,12 +470,21 @@ fn expand_views(key: &Name, names: &PythonNames, client_mode: ClientMode) -> Vec
                     .map(|m| m.function.projections_unknown())
                     .collect()
             };
+            let fields = collect_view_fields(
+                key,
+                class_generic_params,
+                &first.interface,
+                &first.interface_args,
+                pool,
+                names,
+            );
             PyView {
                 py_name: names.view_name(key, &text),
                 interface: first.interface.clone(),
                 interface_key: first.interface.render_dotted(false),
                 args: first.interface_arg_texts(),
                 interface_text: text,
+                fields,
                 static_methods: expand_methods(
                     &functions(&statics),
                     &root,

@@ -19,6 +19,7 @@ import weakref
 import pytest
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
+from baml_sdk import ListRef
 from baml_sdk.baml import BamlError
 from baml_sdk.host_callable_tests import (
     Person,
@@ -104,8 +105,12 @@ async def test_baml_closure_is_a_native_callable_with_host_language_arguments():
 # SDK_PARITY_LINT(skip): C# covers this canonical behavior in its native integration harness
 async def test_baml_closure_decodes_multiple_args_and_structured_return_values():
     build = await make_pair_builder(base=30)
-    assert build.call_sync(12, "Ada") == Person(name="Ada", age=42)
-    assert build.call_sync(delta=5, label="Grace") == Person(name="Grace", age=35)
+    p1 = build.call_sync(12, "Ada")
+    assert isinstance(p1, Person)
+    assert (p1.name, p1.age) == ("Ada", 42)
+    p2 = build.call_sync(delta=5, label="Grace")
+    assert isinstance(p2, Person)
+    assert (p2.name, p2.age) == ("Grace", 35)
 
 
 # SDK_PARITY_LINT(skip): C# covers this canonical behavior in its native integration harness
@@ -234,7 +239,7 @@ async def test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_cl
             ValidationError(
                 code=4,
                 message="bad shape",
-                fields=["name", "age", "email", "phone"],
+                fields=ListRef[str](["name", "age", "email", "phone"]),
             ),
         )
 
@@ -253,7 +258,7 @@ async def test_host_callables_throwing_callable_bamlerror_propagates_back_with_t
         ValidationError(
             code=7,
             message="propagated through",
-            fields=["x", "y"],
+            fields=ListRef[str](["x", "y"]),
         ),
     )
 
@@ -266,7 +271,7 @@ async def test_host_callables_throwing_callable_bamlerror_propagates_back_with_t
     assert isinstance(decoded, ValidationError)
     assert decoded.code == 7
     assert decoded.message == "propagated through"
-    assert decoded.fields == ["x", "y"]
+    assert list(decoded.fields) == ["x", "y"]
 
 
 async def test_host_callables_throwing_async_callable_round_trips_original_python_exception():
@@ -406,7 +411,7 @@ async def test_host_callables_call_repeatedly_invokes_callback_n_times():
         return f"item-{x}"
 
     results = await call_repeatedly(callback=cb, n=5)
-    assert results == [f"item-{i}" for i in range(5)]
+    assert list(results) == [f"item-{i}" for i in range(5)]
     assert invocations == list(range(5))
 
 
@@ -422,7 +427,7 @@ async def test_host_callables_call_repeatedly_with_zero_n_returns_empty_list():
         return ""
 
     results = await call_repeatedly(callback=cb, n=0)
-    assert results == []
+    assert list(results) == []
     assert invocations == []
 
 
@@ -473,8 +478,8 @@ async def test_host_callables_optional_args_all_unset_apply_host_defaults():
     """`callback(x)` supplies neither optional. Both are dropped before dispatch,
     so the Python callback runs with only `x` and its own defaults fill `y`/`z`
     (8 and 9), yielding `5*100 + 8*10 + 9 = 589`."""
-    assert await call_callback_with_optional_args_all_unset(
-        callback=optional_args_cb, x=5
+    assert list(
+        await call_callback_with_optional_args_all_unset(callback=optional_args_cb, x=5)
     ) == [589]
 
 
@@ -485,14 +490,16 @@ async def test_host_callables_optional_args_partially_set_deliver_by_name():
     delivered as a keyword and the omitted one falls back to the host default
     (`y`→8, `z`→9) — including the case where the *leading* optional `y` is
     skipped while `z` is supplied."""
-    assert await call_callback_with_optional_args_partially_set(
-        callback=optional_args_cb, x=5
+    assert list(
+        await call_callback_with_optional_args_partially_set(
+            callback=optional_args_cb, x=5
+        )
     ) == [529, 583]
 
 
 async def test_host_callables_optional_args_all_set_deliver_both():
     """`callback(x, y = 2, z = 3)` supplies both optionals; both arrive by name
     and override the host defaults, yielding `500 + 20 + 3 = 523`."""
-    assert await call_callback_with_optional_args_all_set(
-        callback=optional_args_cb, x=5
+    assert list(
+        await call_callback_with_optional_args_all_set(callback=optional_args_cb, x=5)
     ) == [523]

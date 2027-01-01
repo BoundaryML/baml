@@ -3,6 +3,7 @@
 import pytest
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
+from baml_sdk import ListRef
 from baml_sdk.unions import (
     T,
     UnionContainer,
@@ -33,27 +34,28 @@ async def test_unions_round_trip_singleton_unwrap():
 
 
 async def test_unions_round_trip_optional_plus_null():
-    assert await round_trip_optional_plus_null(u=T(v=1)) == T(v=1)
+    t = T(v=1)
+    assert await round_trip_optional_plus_null(u=t) is t
     assert await round_trip_optional_plus_null(u="s") == "s"
     assert await round_trip_optional_plus_null(u=None) is None
 
 
 async def test_unions_round_trip_str_or_int_list():
-    # Differently-typed list arms. The wire's `item_type` (populated by the
-    # engine even for an empty list) is what selects the arm; Python drops the
-    # union wrapper and returns the bare list, so these assert the value
-    # round-trip. A non-empty list of each element type round-trips faithfully.
-    assert await round_trip_str_or_int_list(x=[1, 2, 3]) == [1, 2, 3]
-    assert await round_trip_str_or_int_list(x=["a", "b"]) == ["a", "b"]
-    # An empty list fits both arms as distinct types, and the bridge never
-    # picks a union member by declaration order: the call is refused until the
-    # value says which member it is.
-    with pytest.raises(TypeError, match="fits more than one"):
+    # Differently-typed list arms use explicit ListRef[T] handles in Bridge3 v7.
+    ints = ListRef[int]([1, 2, 3])
+    assert list(await round_trip_str_or_int_list(x=ints)) == [1, 2, 3]
+    strs = ListRef[str](["a", "b"])
+    assert list(await round_trip_str_or_int_list(x=strs)) == ["a", "b"]
+    # Empty typed handles are unambiguous; plain Python `[]` is refused.
+    assert list(await round_trip_str_or_int_list(x=ListRef[int]())) == []
+    assert list(await round_trip_str_or_int_list(x=ListRef[str]())) == []
+    with pytest.raises(TypeError):
         await round_trip_str_or_int_list(x=[])
 
 
 async def test_unions_round_trip_t():
-    assert await round_trip_t(t=T(v=4)) == T(v=4)
+    t = T(v=4)
+    assert await round_trip_t(t=t) is t
 
 
 async def test_unions_round_trip_union_container():
@@ -63,4 +65,4 @@ async def test_unions_round_trip_union_container():
         singleton_unwrap=5,
         optional_plus_null=T(v=2),
     )
-    assert await round_trip_union_container(c=c) == c
+    assert await round_trip_union_container(c=c) is c

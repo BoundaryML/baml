@@ -25,7 +25,7 @@ const fn callee_layout_with_bound_tas(bound: usize) -> CalleeLayout {
 }
 
 #[inline]
-const fn bound_tas_from_layout(layout: CalleeLayout) -> Option<usize> {
+pub(super) const fn bound_tas_from_layout(layout: CalleeLayout) -> Option<usize> {
     let raw = layout.raw();
     if raw[2] == CALLEE_LAYOUT_BOUND_TAS_TAG {
         Some(u16::from_le_bytes([raw[0], raw[1]]) as usize)

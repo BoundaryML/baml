@@ -1,4 +1,4 @@
-import "./baml_sdk/index.js";
+import { ListRef } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import {
   Holder,
@@ -16,10 +16,15 @@ describe("function_calls — generic instances", async () => {
   it("generic_instances_union_type_argument", async () => {
     const h = await hold_union("x");
     expect(h.value).toBe("x");
-    expect(h.values).toEqual([1, "two", "x"]);
+    expect([...h.values]).toEqual([1, "two", "x"]);
     expect(h.maybe ?? null).toBeNull();
     expect(await describe_holder(h)).toBe("1;two;x;");
-    const built = new Holder<number | string>({ value: 3, values: ["a", 2], maybe: null, $types: { T: "int | string" } });
+    const built = new Holder<number | string>({
+      value: 3,
+      values: new ListRef<number | string>({ union: ["int", "string"] }, ["a", 2]),
+      maybe: null,
+      $types: { T: { union: ["int", "string"] } },
+    });
     expect(await describe_holder(built)).toBe("a;2;");
   });
 
@@ -27,7 +32,7 @@ describe("function_calls — generic instances", async () => {
   it("generic_instances_union_written_in_another_order", async () => {
     const h = await hold_reordered(7);
     expect(h.value).toBe(7);
-    expect(h.values).toEqual([true, "s", 3]);
+    expect([...h.values]).toEqual([true, "s", 3]);
     expect(h.maybe).toBe(7);
     expect((await hold_reordered(false)).value).toBe(false);
   });

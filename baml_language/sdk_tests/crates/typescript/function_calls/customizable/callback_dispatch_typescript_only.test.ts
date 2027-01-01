@@ -190,12 +190,12 @@ describe.runIf(isTestRuntime("node"))(
         return String(value);
       };
       await request.run("caller", async () => {
-        expect(
-          await baml.call_repeatedly(
+        expect([
+          ...(await baml.call_repeatedly(
             callback,
             3,
-          ),
-        ).toEqual(["0", "1", "2"]);
+          )),
+        ]).toEqual(["0", "1", "2"]);
         expect(request.getStore()).toBe("caller");
       });
     });

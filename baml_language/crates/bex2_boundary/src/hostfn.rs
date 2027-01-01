@@ -16,10 +16,11 @@
 
 use std::sync::{Arc, Mutex, RwLock};
 
+use baml_type::TyTemplate;
 use bex2_embed::{
-    heap::{OSWorker, RtPanic, Value, Worker},
+    heap::{OSWorker, RtPanic, TypeHead, Value, Worker},
     hostfn::{
-        AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure_with_params, closure_capture,
+        AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure_with_signature, closure_capture,
     },
 };
 use bex2_scheduler::{BexTask, RustAsyncStartOutcome, Scheduler};
@@ -28,9 +29,10 @@ use crate::{
     decode::{Inputs, Reply, decode_reply},
     encode::Encoder,
     engine::Cx,
-    handles::{HandleTable, Pinned},
-    hostvalue::{self, HostValueHold},
-    program::{FnTy, Program},
+    handles::{CapturedHandles, HandleTable},
+    hostvalue::{self, CallHostValues, HostValueHold, SyncDecodeTx},
+    program::{FnTy, Program, Ty},
+    realized_types::RealizedTypeInterner,
     scan,
 };
 
@@ -48,7 +50,14 @@ pub struct Violation {
 }
 
 pub trait HostSink: Send + Sync {
-    fn post_host_call(&self, call: u64, host_fn: u64, args: Vec<u8>, slot: Arc<ReplySlot>) -> u64;
+    fn post_host_call(
+        &self,
+        call: u64,
+        host_fn: u64,
+        args: Vec<u8>,
+        issued_handles: Vec<u64>,
+        slot: Arc<ReplySlot>,
+    ) -> u64;
 
     fn refuse_call(&self, _call: u64, _why: &Violation) -> bool {
         false
@@ -57,9 +66,7 @@ pub trait HostSink: Send + Sync {
 
 pub struct ReplySlot {
     state: Mutex<SlotState>,
-    program: Arc<Program>,
     handles: Arc<HandleTable>,
-    fn_ty: FnTy,
     call: u64,
     _holds: Vec<HostValueHold>,
 }
@@ -74,14 +81,24 @@ struct SlotState {
 struct Answer {
     status: u32,
     bytes: Vec<u8>,
-    pinned: Pinned,
+    captured: CapturedHandles,
     found: scan::Found,
 }
 
 impl ReplySlot {
+    #[cfg(test)]
+    pub(crate) fn new_for_test(handles: Arc<HandleTable>, call: u64) -> Self {
+        Self {
+            state: Mutex::new(SlotState::default()),
+            handles,
+            call,
+            _holds: Vec::new(),
+        }
+    }
+
     pub fn answer(&self, status: u32, bytes: Vec<u8>) -> bool {
-        let found = scan::reply(&self.program, &self.fn_ty, status, &bytes);
-        let pinned = self.handles.pin(&found.handles);
+        let found = scan::reply(status, &bytes);
+        let captured = self.handles.capture(&found.handles);
         let mut st = self
             .state
             .lock()
@@ -97,7 +114,7 @@ impl ReplySlot {
         st.answer = Some(Answer {
             status,
             bytes,
-            pinned,
+            captured,
             found,
         });
         if let Some(w) = st.waker.as_ref() {
@@ -151,6 +168,8 @@ impl ReplySlot {
 pub struct HostRegistry {
     pub program: Arc<Program>,
     pub handles: Arc<HandleTable>,
+    pub realized_types: Arc<RealizedTypeInterner>,
+    pub call_host_values: Arc<CallHostValues>,
     pub sink: Arc<dyn HostSink>,
     sigs: Mutex<Vec<FnTy>>,
 }
@@ -158,12 +177,20 @@ pub struct HostRegistry {
 static REGISTRY: RwLock<Option<Arc<HostRegistry>>> = RwLock::new(None);
 
 impl HostRegistry {
-    pub fn install(program: Arc<Program>, handles: Arc<HandleTable>, sink: Arc<dyn HostSink>) {
+    pub fn install(
+        program: Arc<Program>,
+        handles: Arc<HandleTable>,
+        realized_types: Arc<RealizedTypeInterner>,
+        call_host_values: Arc<CallHostValues>,
+        sink: Arc<dyn HostSink>,
+    ) {
         *REGISTRY
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(Self {
             program,
             handles,
+            realized_types,
+            call_host_values,
             sink,
             sigs: Mutex::new(Vec::new()),
         }));
@@ -188,6 +215,7 @@ pub fn new_host_closure(
     call: u64,
     host_fn: u64,
     fn_ty: &FnTy,
+    sync_tx: Option<&mut SyncDecodeTx>,
 ) -> Result<Value, String> {
     let reg = HostRegistry::current().ok_or("library not initialized")?;
     let sig = {
@@ -201,19 +229,44 @@ pub fn new_host_closure(
         });
         i as i64
     };
-    let notice = hostvalue::new_host_fn_notice(cx, call, host_fn);
+    let (notice, tracked_notice) = hostvalue::new_host_fn_notice(cx, call, host_fn);
+    if let Some(tx) = sync_tx {
+        tx.track_fn(tracked_notice);
+    }
     let caps = [
         Value::int(host_fn as i64),
         Value::int(sig),
         Value::int(call as i64),
         notice,
     ];
+    let to_template = |ty: &Ty| -> TyTemplate<TypeHead> {
+        reg.program
+            .realized(ty)
+            .map(TyTemplate::from)
+            .unwrap_or(TyTemplate::Unknown)
+    };
+    let params: Vec<(String, bool, TyTemplate<TypeHead>)> = fn_ty
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, pty)| {
+            let (name, is_kwarg) = match fn_ty.param_layout.get(i).and_then(Option::as_deref) {
+                Some(kw) => (kw.to_string(), true),
+                None => (String::new(), false),
+            };
+            (name, is_kwarg, to_template(pty))
+        })
+        .collect();
+    let ret_ty = to_template(&fn_ty.ret);
+    let throws_ty = to_template(&fn_ty.throws);
     let mut w = cx.embed_worker();
-    Ok(alloc_async_closure_with_params(
+    Ok(alloc_async_closure_with_signature(
         &mut w,
         host_fn_start,
         &caps,
-        &fn_ty.param_layout,
+        &params,
+        ret_ty,
+        throws_ty,
     ))
 }
 
@@ -320,8 +373,9 @@ fn decode_host_answer(
     let inputs = Inputs {
         program: &reg.program,
         handles: &reg.handles,
+        call_host_values: &reg.call_host_values,
         call,
-        at: answer.pinned.at,
+        captured: Some(&answer.captured),
     };
     if answer.status == REPLY_THREW && fn_ty.throws == crate::program::Ty::Never {
         slot.report(&answer.found);
@@ -473,13 +527,18 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
         return AsyncStart::Threw;
     }
 
-    let enc = Encoder {
-        program: &reg.program,
-        handles: &reg.handles,
-    };
     let mut bytes = Vec::new();
-    let mut holds = match enc.host_args_held(&fn_ty.params, &all[1..], &mut bytes) {
-        Ok(h) => h,
+    let enc_res = {
+        let mut enc = Encoder {
+            worker: w.raw_mut(),
+            program: &reg.program,
+            handles: &reg.handles,
+            realized_types: &reg.realized_types,
+        };
+        enc.host_args_held(&all[1..], &mut bytes)
+    };
+    let (mut holds, issued_handles) = match enc_res {
+        Ok(encoded) => encoded,
         Err(e) => {
             raise_violation(
                 &reg,
@@ -499,9 +558,7 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
 
     let slot = Arc::new(ReplySlot {
         state: Mutex::new(SlotState::default()),
-        program: Arc::clone(&reg.program),
         handles: Arc::clone(&reg.handles),
-        fn_ty: fn_ty.clone(),
         call,
         _holds: holds,
     });
@@ -519,7 +576,7 @@ fn start_host_call(w: &mut Worker<'_>, all: &[Value]) -> AsyncStart {
 
     if reg
         .sink
-        .post_host_call(call, host_fn, bytes, Arc::clone(&slot))
+        .post_host_call(call, host_fn, bytes, issued_handles, Arc::clone(&slot))
         == 0
     {
         unsafe { bex2_runtime::native_abi::baml_native_rt_async_drop(op.into_raw()) };

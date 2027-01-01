@@ -1,13 +1,32 @@
+//! The native back end (`backend = "native"`): the SDK calls the program
+//! compiled to a shared library (`baml pack --native --shared`) instead of
+//! the embedded engine behind `baml_bridge`.
+//!
+//! Everything that does not depend on how calls are made (classes, enums,
+//! aliases, `.pyi` stubs, names, layout) is emitted by the shared code
+//! unchanged. Under Format v7 (flat handles-only wire protocol), this module
+//! adds:
+//!
+//! - `_baml_native.py`: the runtime, the same file for every program
+//!   (`native_runtime.py`). It loads the library, runs calls via flat Format v7
+//!   slots, manages single-type `BamlRef` live handles, pumps events into
+//!   asyncio, and maps call statuses to exceptions.
+//! - `_baml_codecs.py`: lightweight program metadata (`FUNCS`, `FUNC_ARITY`,
+//!   `WHY`, `GENERIC`, `NAMES`, `FN_PARAM_NAMES`, `REF_CLASSES`, `_bind_classes`,
+//!   `SHAPES`) — no composite value-over-the-wire codecs.
+//! - a body for each function/method the library can run, calling
+//!   `_baml_rt.function_spec(...)` / `_baml_rt.method(...)`.
+
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
 };
 
-use baml_base::Literal;
+use baml_base::{Literal, MediaKind};
 use baml_sdkgen_types::{
-    NFn, NThrows, NTy, Name, NativeCaps, NativePlan, SymbolPool, describe_name,
+    ClassCrossing, NFn, NTy, Name, NativeCaps, NativePlan, Symbol, SymbolPool, Ty, describe_name,
 };
+use serde_json::{Value as Json, json};
 
 use crate::{
     emit::{
@@ -21,290 +40,75 @@ use crate::{
     routing::LeafPath,
 };
 
+/// What the native back end knows while rendering.
 pub(crate) struct NativeCtx {
     pub(crate) plan: NativePlan,
+    /// Supported free functions and methods, by FQN, to their index in `FUNCS`.
     pub(crate) function_index: BTreeMap<String, usize>,
+    /// `(FQN, describe name, parameter count)` in index order.
     functions: Vec<(String, String, usize)>,
-    class_index: HashMap<(Name, Vec<NTy>), usize>,
-    enum_index: HashMap<Name, usize>,
+    /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
-    exported: std::collections::HashSet<String>,
+    /// FQNs of the methods of interface implementations (any package): the
+    /// runtime gives their own reason when one cannot run.
+    exported: HashSet<String>,
+    /// Every function type a supported function takes, returns, or nests, so
+    /// keyword-argument calls on returned `FnRef` closures keep parameter names.
     fn_specs: Vec<NFn>,
-    fn_sites: Vec<Vec<(String, Option<usize>)>>,
-    names: Names,
-    codecs: RefCell<TypeCodecs>,
 }
 
-#[derive(Default)]
-struct Names {
-    class: Vec<String>,
-    open: Vec<Option<String>>,
-    enums: Vec<String>,
-    handle: Vec<String>,
-    union: Vec<String>,
-    func: Vec<String>,
-}
-
-const CLASS_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@", "@_fields"];
-const ENUM_KINDS: &[&str] = &["@", "@_bytes", "@_variants", "@_tag"];
-const HANDLE_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@"];
-const FN_KINDS: &[&str] = &["@", "@_result", "@_throws", "@_args"];
-
-const PY_KEYWORDS_AND_BUILTINS: &[&str] = &[
-    "False",
-    "None",
-    "True",
-    "and",
-    "as",
-    "assert",
-    "async",
-    "await",
-    "break",
-    "class",
-    "continue",
-    "def",
-    "del",
-    "elif",
-    "else",
-    "except",
-    "finally",
-    "for",
-    "from",
-    "global",
-    "if",
-    "import",
-    "in",
-    "is",
-    "lambda",
-    "nonlocal",
-    "not",
-    "or",
-    "pass",
-    "raise",
-    "return",
-    "try",
-    "while",
-    "with",
-    "yield",
-    "match",
-    "case",
-    "type",
-    "abs",
-    "all",
-    "any",
-    "ascii",
-    "bin",
-    "bool",
-    "bytearray",
-    "bytes",
-    "callable",
-    "chr",
-    "classmethod",
-    "compile",
-    "complex",
-    "delattr",
-    "dict",
-    "dir",
-    "divmod",
-    "enumerate",
-    "eval",
-    "exec",
-    "filter",
-    "float",
-    "format",
-    "frozenset",
-    "getattr",
-    "globals",
-    "hasattr",
-    "hash",
-    "help",
-    "hex",
-    "id",
-    "input",
-    "int",
-    "isinstance",
-    "issubclass",
-    "iter",
-    "len",
-    "list",
-    "locals",
-    "map",
-    "max",
-    "memoryview",
-    "min",
-    "next",
-    "object",
-    "oct",
-    "open",
-    "ord",
-    "pow",
-    "print",
-    "property",
-    "range",
-    "repr",
-    "reversed",
-    "round",
-    "set",
-    "setattr",
-    "slice",
-    "sorted",
-    "staticmethod",
-    "str",
-    "sum",
-    "super",
-    "tuple",
-    "vars",
-    "zip",
-    "Exception",
-    "BaseException",
-    "TypeError",
-    "ValueError",
-    "UnicodeError",
-    "AttributeError",
-    "KeyError",
-    "IndexError",
-    "OverflowError",
-];
-
-const CODEC_LOCALS: &[&str] = &[
-    "_", "v", "w", "b", "p", "q", "n", "i", "o", "e", "xs", "first", "start", "mark", "v_", "v__",
-];
-
-#[derive(Default)]
-struct TypeCodecs {
-    names: HashMap<(bool, String), String>,
-    taken: HashSet<String>,
-    pending: Vec<(String, Codec)>,
-}
-
-enum Codec {
-    Enc(NTy),
-    Dec(NTy),
-}
-
-const CODECS_MODULE_NAMES: &[&str] = &[
-    "annotations",
-    "importlib",
-    "typing",
-    "_Enum",
-    "_rt",
-    "MISMATCH",
-    "_UNSET",
-    "ArgError",
-    "BamlError",
-    "as_float",
-    "as_int",
-    "as_str",
-    "bad_argument",
-    "bad_value",
-    "NOFIELD",
-    "check_json",
-    "class_arg",
-    "d_any",
-    "is_int",
-    "is_mapping",
-    "is_str",
-    "missing_field",
-    "d_bigint",
-    "d_bool",
-    "d_bytes",
-    "d_float",
-    "d_int",
-    "d_null",
-    "d_str",
-    "e_any",
-    "e_bigint",
-    "literal_decoder",
-    "e_int",
-    "e_float",
-    "e_bool",
-    "e_str",
-    "e_bytes",
-    "at_field",
-    "at_index",
-    "at_item",
-    "at_entry",
-    "where_text",
-    "_F64p",
-    "_F64u",
-    "_I64p",
-    "_I64u",
-    "_U32p",
-    "_U32u",
-    "_U64p",
-    "_U64u",
-    "FnSpec",
-    "closure",
-    "enc_fn",
-    "handle_obj",
-    "handle_of",
-    "HostValue",
-    "host_value_bytes",
-    "host_value_of",
-    "_OK",
-    "_new",
-    "_osa",
-    "_BOOL",
-    "FUNCS",
-    "FUNC_ARITY",
-    "WHY",
-    "GENERIC",
-    "NAMES",
-    "SD_CLASS",
-    "SD_ENUM",
-    "_bind_classes",
-    "SHAPES",
-    "_SDK_PACKAGE",
-];
-
-fn nested_functions(
+/// Every function type inside `t`, skipping a top-level `Function` when
+/// `skip_outer` is set.
+fn collect_fn_specs(
     plan: &NativePlan,
     t: &NTy,
-    whole: bool,
     out: &mut Vec<NFn>,
-    seen: &mut std::collections::HashSet<(Name, Vec<NTy>)>,
+    seen_unions: &mut HashSet<usize>,
 ) {
     match t {
         NTy::Function(sig) => {
-            if !whole && !out.contains(sig) {
+            if !out.contains(sig) {
                 out.push((**sig).clone());
             }
             for (_, p) in &sig.params {
-                nested_functions(plan, p, false, out, seen);
+                collect_fn_specs(plan, p, out, seen_unions);
             }
-            nested_functions(plan, &sig.ret, false, out, seen);
-            if let NThrows::Ty(t) = &sig.throws {
-                nested_functions(plan, t, false, out, seen);
+            collect_fn_specs(plan, &sig.ret, out, seen_unions);
+            if let baml_sdkgen_types::NThrows::Ty(t) = &sig.throws {
+                collect_fn_specs(plan, t, out, seen_unions);
             }
         }
-        NTy::Optional(inner) | NTy::List(inner) => nested_functions(plan, inner, false, out, seen),
+        NTy::Optional(a) | NTy::List(a) => collect_fn_specs(plan, a, out, seen_unions),
         NTy::Map(k, v) => {
-            nested_functions(plan, k, false, out, seen);
-            nested_functions(plan, v, false, out, seen);
+            collect_fn_specs(plan, k, out, seen_unions);
+            collect_fn_specs(plan, v, out, seen_unions);
         }
-        NTy::Tuple(items) => {
-            for item in items {
-                nested_functions(plan, item, false, out, seen);
+        NTy::Tuple(xs) | NTy::Class(_, xs) => {
+            for x in xs {
+                collect_fn_specs(plan, x, out, seen_unions);
             }
         }
-        NTy::Union(i) => {
+        NTy::Interface(_, args, assoc) => {
+            for x in args {
+                collect_fn_specs(plan, x, out, seen_unions);
+            }
+            for (_, x) in assoc {
+                collect_fn_specs(plan, x, out, seen_unions);
+            }
+        }
+        NTy::Union(i) if seen_unions.insert(*i) => {
             for m in &plan.unions[*i].members {
-                nested_functions(plan, m, false, out, seen);
+                collect_fn_specs(plan, m, out, seen_unions);
             }
         }
-        NTy::Class(n, args) if seen.insert((n.clone(), args.clone())) => {
-            if let Some(c) = plan.class(n, args) {
-                for (_, f) in &c.fields {
-                    nested_functions(plan, f, false, out, seen);
-                }
-            }
-        }
+        NTy::Future(ok, _) => collect_fn_specs(plan, ok, out, seen_unions),
         _ => {}
     }
 }
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool, exported: &[baml_sdkgen_types::ExportedMethod]) -> Self {
+        // Python implements everything the library has.
         let plan = NativePlan::build_with_exports(pool, NativeCaps::ALL, exported);
         let mut functions = Vec::new();
         let mut function_index = BTreeMap::new();
@@ -330,379 +134,41 @@ impl NativeCtx {
                     .map(|m| format!("{}.{}", m.class, m.function.name)),
             )
             .collect();
+        // Free functions and methods, by FQN (methods as `<class>.<name>`).
         for (fqn, f) in &plan.functions {
             if let Ok(f) = f {
                 function_index.insert(fqn.clone(), functions.len());
                 functions.push((fqn.clone(), f.describe_name.clone(), f.params.len()));
             }
         }
-        let mut fn_specs: Vec<NFn> = Vec::new();
-        let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
-        for (fqn, dname, _) in &functions {
-            let f = plan.function(fqn).expect("supported");
-            let positions = f
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, (_, t))| (Some(i), t))
-                .chain([(None, &f.ret)]);
-            for (pos, t) in positions {
-                if let NTy::Function(sig) = t {
-                    match fn_specs.iter().position(|s| s == &**sig) {
-                        Some(k) => fn_sites[k].push((dname.clone(), pos)),
-                        None => {
-                            fn_specs.push((**sig).clone());
-                            fn_sites.push(vec![(dname.clone(), pos)]);
-                        }
-                    }
-                }
-            }
-        }
-        let mut nested = Vec::new();
+        let mut fn_specs = Vec::new();
+        let mut seen_unions = HashSet::new();
         for (fqn, _, _) in &functions {
             let f = plan.function(fqn).expect("supported");
-            for t in f.params.iter().map(|(_, t)| t).chain([&f.ret]) {
-                nested_functions(
-                    &plan,
-                    t,
-                    true,
-                    &mut nested,
-                    &mut std::collections::HashSet::new(),
-                );
+            for (_, t) in &f.params {
+                collect_fn_specs(&plan, t, &mut fn_specs, &mut seen_unions);
             }
+            collect_fn_specs(&plan, &f.ret, &mut fn_specs, &mut seen_unions);
         }
         for c in &plan.classes {
-            for (_, f) in &c.fields {
-                nested_functions(
-                    &plan,
-                    f,
-                    false,
-                    &mut nested,
-                    &mut std::collections::HashSet::new(),
-                );
+            for (_, t) in &c.fields {
+                collect_fn_specs(&plan, t, &mut fn_specs, &mut seen_unions);
             }
         }
-        for u in &plan.unions {
-            for m in &u.members {
-                nested_functions(
-                    &plan,
-                    m,
-                    false,
-                    &mut nested,
-                    &mut std::collections::HashSet::new(),
-                );
-            }
-        }
-        for sig in nested {
-            if !fn_specs.contains(&sig) {
-                fn_specs.push(sig);
-                fn_sites.push(Vec::new());
-            }
-        }
-        let class_index = plan
-            .classes
-            .iter()
-            .enumerate()
-            .map(|(i, c)| ((c.name.clone(), c.args.clone()), i))
-            .collect();
-        let enum_index = plan
-            .enums
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.name.clone(), i))
-            .collect();
-        let mut ctx = Self {
+        Self {
             plan,
             function_index,
             functions,
-            exported: exported_fqns,
-            class_index,
-            enum_index,
             local,
+            exported: exported_fqns,
             fn_specs,
-            fn_sites,
-            names: Names::default(),
-            codecs: RefCell::new(TypeCodecs {
-                taken: CODECS_MODULE_NAMES
-                    .iter()
-                    .chain(PY_KEYWORDS_AND_BUILTINS)
-                    .chain(CODEC_LOCALS)
-                    .chain(["st", "by_name"].iter())
-                    .map(|n| (*n).to_string())
-                    .collect(),
-                ..TypeCodecs::default()
-            }),
-        };
-        ctx.name_items();
-        // Every type at a function boundary, named once, in function order;
-        // then every union a decoder meets, so that every module-level name
-        // is given before a temporary is.
-        for (fqn, _, _) in &ctx.functions {
-            let f = ctx.plan.function(fqn).expect("supported").clone();
-            for (_, t) in &f.params {
-                ctx.enc_of(t);
-            }
-            ctx.dec_of(&f.ret);
-        }
-        let shapes: Vec<NTy> = ctx
-            .plan
-            .functions
-            .values()
-            .filter_map(|r| r.as_ref().ok().map(|f| f.ret.clone()))
-            .chain(
-                ctx.plan
-                    .classes
-                    .iter()
-                    .flat_map(|c| c.fields.iter().map(|(_, t)| t.clone())),
-            )
-            .collect();
-        let mut seen_unions = HashSet::new();
-        for t in &shapes {
-            ctx.name_unions(t, &mut seen_unions);
-        }
-        ctx
-    }
-
-    fn name_items(&mut self) {
-        let plan = &self.plan;
-        let mut short: HashMap<String, HashSet<&Name>> = HashMap::new();
-        for n in plan
-            .classes
-            .iter()
-            .map(|c| &c.name)
-            .chain(plan.enums.iter().map(|e| &e.name))
-            .chain(&plan.handles)
-        {
-            short.entry(n.name().to_string()).or_default().insert(n);
-        }
-        let candidates = |n: &Name| -> Vec<String> {
-            let mut c = Vec::new();
-            if n.is_local() && short[&n.name().to_string()].len() == 1 {
-                c.push(ident_part(n.name()));
-            }
-            for q in [describe_name(n), n.render_dotted(false)] {
-                let q = ident_part(&q);
-                if !c.contains(&q) {
-                    c.push(q);
-                }
-            }
-            c
-        };
-        let mut names = Names {
-            class: vec![String::new(); plan.classes.len()],
-            open: vec![None; plan.classes.len()],
-            ..Names::default()
-        };
-        let mut taken = std::mem::take(&mut self.codecs.borrow_mut().taken);
-        for (i, c) in plan.classes.iter().enumerate() {
-            if c.args.is_empty() {
-                names.class[i] = take(&mut taken, &candidates(&c.name), CLASS_KINDS);
-            }
-        }
-        names.enums = plan
-            .enums
-            .iter()
-            .map(|e| take(&mut taken, &candidates(&e.name), ENUM_KINDS))
-            .collect();
-        names.handle = plan
-            .handles
-            .iter()
-            .map(|h| take(&mut taken, &candidates(h), HANDLE_KINDS))
-            .collect();
-        let mut opens: HashMap<&Name, String> = HashMap::new();
-        for (i, c) in plan.classes.iter().enumerate() {
-            if !c.args.is_empty() {
-                let open = opens
-                    .entry(&c.name)
-                    .or_insert_with(|| take(&mut taken, &candidates(&c.name), &["@"]))
-                    .clone();
-                names.open[i] = Some(open);
-            }
-        }
-        for (i, c) in plan.classes.iter().enumerate() {
-            if let Some(open) = names.open[i].clone() {
-                let args: Vec<String> = c
-                    .args
-                    .iter()
-                    .map(|a| names.ty_ident(plan, &self.class_index, &self.enum_index, a))
-                    .collect();
-                let base = format!("{open}_{}", args.join("_"));
-                names.class[i] = take(&mut taken, &[base], CLASS_KINDS);
-            }
-        }
-        names.union = (0..plan.unions.len())
-            .map(|i| {
-                let base = format!(
-                    "e_{}",
-                    names.ty_ident(plan, &self.class_index, &self.enum_index, &NTy::Union(i))
-                );
-                take(&mut taken, &[base], &["@"])
-            })
-            .collect();
-        names.func = self
-            .fn_specs
-            .iter()
-            .map(|sig| {
-                let id = |t: &NTy| names.ty_ident(plan, &self.class_index, &self.enum_index, t);
-                let base = names.ty_ident(
-                    plan,
-                    &self.class_index,
-                    &self.enum_index,
-                    &NTy::Function(Box::new(sig.clone())),
-                );
-                let throws = match &sig.throws {
-                    NThrows::Undeclared => None,
-                    NThrows::Never => Some("throws_never".to_string()),
-                    NThrows::Ty(t) => Some(format!("throws_{}", id(t))),
-                };
-                let named: Vec<String> = sig
-                    .params
-                    .iter()
-                    .filter_map(|(n, _)| n.as_deref().map(ident_part))
-                    .collect();
-                let named = (!named.is_empty()).then(|| format!("named_{}", named.join("_")));
-                let mut cands = vec![base.clone()];
-                cands.extend(throws.iter().map(|t| format!("{base}_{t}")));
-                cands.extend(named.iter().map(|n| format!("{base}_{n}")));
-                if let (Some(t), Some(n)) = (&throws, &named) {
-                    cands.push(format!("{base}_{t}_{n}"));
-                }
-                take(&mut taken, &cands, FN_KINDS)
-            })
-            .collect();
-        self.names = names;
-        self.codecs.borrow_mut().taken = taken;
-    }
-
-    fn name_unions(&self, t: &NTy, seen: &mut HashSet<usize>) {
-        match t {
-            NTy::Optional(inner) | NTy::List(inner) => self.name_unions(inner, seen),
-            NTy::Map(k, v) => {
-                self.name_unions(k, seen);
-                self.name_unions(v, seen);
-            }
-            NTy::Tuple(items) => {
-                for item in items {
-                    self.name_unions(item, seen);
-                }
-            }
-            NTy::Union(i) => {
-                self.dec_of(t);
-                if seen.insert(*i) {
-                    for m in &self.plan.unions[*i].members {
-                        self.name_unions(m, seen);
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
-    pub(crate) fn enc_of(&self, t: &NTy) -> String {
-        match t {
-            NTy::Int => "e_int".into(),
-            NTy::Float => "e_float".into(),
-            NTy::Bool => "e_bool".into(),
-            NTy::String => "e_str".into(),
-            NTy::Bytes => "e_bytes".into(),
-            NTy::Any => "e_any".into(),
-            NTy::Class(n, a) => format!("e_{}", self.class_name(n, a)),
-            NTy::Handle(n) => format!("e_{}", self.handle_name(n)),
-            NTy::Union(i) => self.names.union[*i].clone(),
-            _ => self.codec_name(
-                "e_",
-                format!("{t:?}"),
-                &self.ty_ident(t),
-                Codec::Enc(t.clone()),
-            ),
-        }
-    }
-
-    pub(crate) fn dec_of(&self, t: &NTy) -> String {
-        match t {
-            NTy::Int => "d_int".into(),
-            NTy::Float => "d_float".into(),
-            NTy::Bool => "d_bool".into(),
-            NTy::String => "d_str".into(),
-            NTy::Bytes => "d_bytes".into(),
-            NTy::Bigint | NTy::BigintLit(_) => "d_bigint".into(),
-            NTy::Null => "d_null".into(),
-            NTy::Any => "d_any".into(),
-            NTy::Class(n, a) => format!("d_{}", self.class_name(n, a)),
-            NTy::Handle(n) => format!("d_{}", self.handle_name(n)),
-            _ => self.codec_name(
-                "d_",
-                format!("{t:?}"),
-                &self.ty_ident(t),
-                Codec::Dec(t.clone()),
-            ),
-        }
-    }
-
-    fn class_name(&self, n: &Name, a: &[NTy]) -> &str {
-        &self.names.class[self.class_index[&(n.clone(), a.to_vec())]]
-    }
-
-    fn enum_name(&self, n: &Name) -> &str {
-        &self.names.enums[self.enum_index[n]]
-    }
-
-    fn handle_name(&self, n: &Name) -> &str {
-        let i = self
-            .plan
-            .handles
-            .iter()
-            .position(|h| h == n)
-            .expect("a handle class of the plan");
-        &self.names.handle[i]
-    }
-
-    fn fn_name(&self, sig: &NFn) -> &str {
-        let k = self
-            .fn_specs
-            .iter()
-            .position(|s| s == sig)
-            .expect("a function type of the plan");
-        &self.names.func[k]
-    }
-
-    fn ty_ident(&self, t: &NTy) -> String {
-        match t {
-            NTy::Function(sig) if self.fn_specs.contains(sig) => self.fn_name(sig).to_string(),
-            _ => self
-                .names
-                .ty_ident(&self.plan, &self.class_index, &self.enum_index, t),
-        }
-    }
-
-    fn codec_name(&self, prefix: &str, identity: String, readable: &str, what: Codec) -> String {
-        let enc = prefix == "e_";
-        let mut c = self.codecs.borrow_mut();
-        if let Some(n) = c.names.get(&(enc, identity.clone())) {
-            return n.clone();
-        }
-        let name = take(&mut c.taken, &[format!("{prefix}{readable}")], &["@"]);
-        c.names.insert((enc, identity), name.clone());
-        c.pending.push((name.clone(), what));
-        name
-    }
-
-    fn is_global(&self, n: &str) -> bool {
-        self.codecs.borrow().taken.contains(n)
-    }
-
-    fn take_pending(&self) -> Option<(String, Codec)> {
-        let mut c = self.codecs.borrow_mut();
-        if c.pending.is_empty() {
-            None
-        } else {
-            Some(c.pending.remove(0))
-        }
-    }
-
+    /// Functions the native library cannot run: `(FQN, local, reason)`.
     pub(crate) fn unsupported(&self) -> Vec<(String, bool, String)> {
         self.plan
-            .skipped()
+            .unsupported()
             .map(|(f, r)| {
                 let local = self.local.get(f).copied().unwrap_or(false);
                 (f.to_string(), local, r.to_string())
@@ -711,6 +177,7 @@ impl NativeCtx {
     }
 }
 
+/// The banner of a native-back-end file.
 pub(crate) const PYTHON_BANNER: &str = "\
 # ruff: noqa
 # flake8: noqa
@@ -723,8 +190,8 @@ pub(crate) const PYTHON_BANNER: &str = "\
 # ----------------------------------------------------------------------------
 #
 #  Welcome to Baml! This SDK calls the program compiled to a shared library
-#  (`baml build --shared`). It needs pydantic, and nothing else
-#  (cffi, when installed, makes calls faster).
+#  (`baml build --shared`). Zero third-party dependencies (standard library
+#  only; cffi, when installed, makes calls faster).
 #
 # ----------------------------------------------------------------------------
 
@@ -733,37 +200,64 @@ pub(crate) const PYTHON_BANNER: &str = "\
 
 ";
 
-/// Native runtime wrapper class for `baml.media.<Kind>`, if `name` is one.
-fn media_py_class(name: &Name) -> Option<&'static str> {
-    match name.to_string().as_str() {
-        "baml.media.Image" => Some("BamlImage"),
-        "baml.media.Audio" => Some("BamlAudio"),
-        "baml.media.Video" => Some("BamlVideo"),
-        "baml.media.Pdf" => Some("BamlPdf"),
-        _ => None,
-    }
-}
-
 /// Error classes the native runtime adds to today's (`BamlError`,
 /// `BamlPanic`), exported next to them from the `baml` package.
 const EXTRA_ERRORS: &[&str] = &[
     "BamlCancelledError",
     "BamlTimeoutError",
     "BamlRefusedError",
+    "ReleasedHandleError",
+    "TypeMismatchError",
+    "FieldNotFoundError",
     "NativeUnavailableError",
     // Not an error class: why a cancelled async call ended, on every
     // supported Python (3.10 hides it in `__context__`).
     "cancellation_reason",
 ];
 
+pub(crate) const BRIDGE3_ROOT_EXPORTS: &[&str] = &[
+    "abi_info",
+    "BamlRef",
+    "BamlInterface",
+    "ListRef",
+    "MapRef",
+    "TupleRef",
+    "FutureRef",
+    "FnRef",
+    "WeakRef",
+    "ReleasedHandleError",
+    "TypeMismatchError",
+    "FieldNotFoundError",
+];
+
+/// The native back end's additions to the package's public names: the
+/// loader in the root stub, Bridge3 handle types, and the error classes next to `BamlError` in the
+/// `baml` package (code catching them should not import a private module).
 pub(crate) fn extend_public_surface(out: &mut HashMap<std::path::PathBuf, String>) {
     use std::path::Path;
     if let Some(pyi) = out.get_mut(Path::new("__init__.pyi")) {
         if !pyi.contains("import typing") {
             pyi.push_str("\nimport typing\n");
         }
+        let b3_imports = BRIDGE3_ROOT_EXPORTS
+            .iter()
+            .map(|n| format!("{n} as {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(pyi, "\nfrom ._baml_native import {b3_imports}");
         pyi.push_str(
             "\ndef init_native(path: str | None = None, *, workers: int = 0, max_calls: int = 0, sysops: dict[str, typing.Any] | None = None) -> object:\n    \"\"\"Loads the program's library (optional: the first call loads it). `path`\n    defaults to $BAML_NATIVE_LIBRARY, else `baml_program.<so|dylib|dll>` next to\n    this package. `sysops` optionally overrides host capabilities.\"\"\"\n    ...\n",
+        );
+    }
+    if let Some(py) = out.get_mut(Path::new("__init__.py")) {
+        let _ = writeln!(
+            py,
+            "__all__ = list(globals().get(\"__all__\", [])) + [{}]",
+            BRIDGE3_ROOT_EXPORTS
+                .iter()
+                .map(|n| py_string(n))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let imports = EXTRA_ERRORS
@@ -788,6 +282,8 @@ pub(crate) fn extend_public_surface(out: &mut HashMap<std::path::PathBuf, String
     }
 }
 
+/// The SDK root `__init__.py` header for the native back end: no engine to
+/// start (the library loads on the first call, or through `init_native`).
 pub(crate) fn render_root_init_native() -> String {
     let mut out = String::new();
     out.push_str("from __future__ import annotations\n\n");
@@ -798,7 +294,12 @@ pub(crate) fn render_root_init_native() -> String {
          # $BAML_NATIVE_LIBRARY, else from `baml_program.<so|dylib|dll>` next to\n\
          # this file.\n",
     );
-    out.push_str("from ._baml_native import init as init_native\n\n");
+    out.push_str("from ._baml_native import init as init_native\n");
+    out.push_str("from ._baml_native import (\n");
+    for name in BRIDGE3_ROOT_EXPORTS {
+        let _ = writeln!(out, "    {name} as {name},");
+    }
+    out.push_str(")\n\n");
     out.push_str("def get_baml_source_files() -> dict[str, str]:\n");
     out.push_str("    from ._baml_sources import FILES\n");
     out.push_str("    return FILES\n\n");
@@ -806,6 +307,11 @@ pub(crate) fn render_root_init_native() -> String {
     out
 }
 
+/// The body of a free function the library can run, replacing its
+/// `_define_function(...)` line. `None` when it cannot run natively. The
+/// names it uses besides the parameters (`_baml_rt`, `_baml_UNSET`,
+/// `_baml_extra`) are reserved by `PythonNames`, so no parameter can shadow
+/// them.
 pub(crate) fn render_function(
     f: &PyFunction,
     ctx: &NativeCtx,
@@ -819,24 +325,15 @@ pub(crate) fn render_function(
             params.push("*".to_string());
             keyword_only = true;
         }
-        // Every parameter defaults to UNSET: an omitted required argument
-        // reaches the encoder, which raises `InvalidArgument` as today's back
-        // end does (its bindings take their arguments generically), instead
-        // of Python's own TypeError. The stubs keep them required.
         params.push(format!("{name}=_baml_UNSET"));
     }
     if !keyword_only {
         params.push("*".to_string());
     }
     params.push("_baml=None".to_string());
-    // An unknown keyword is a BAML `InvalidArgument`, as on the default back
-    // end, not Python's `TypeError`.
     params.push("**_baml_extra".to_string());
     let fqn = py_string(&f.baml_fqn);
-    let check = format!(
-        "    if _baml_extra: _baml_rt.unknown_arguments({fqn}, _baml_extra)
-"
-    );
+    let check = format!("    if _baml_extra: _baml_rt.unknown_arguments({fqn}, _baml_extra)\n");
     let spec = function_spec_line(ctx, fi, &f.baml_fqn, matches!(f.mode, SyncAsync::Async));
     let args = if f.param_names.is_empty() {
         "()".to_string()
@@ -865,23 +362,21 @@ pub(crate) fn render_function(
     })
 }
 
+/// `_baml_rt.function_spec(...)` of function `fi` (Format v7: flat slots
+/// guided by `describe`, no generated composite codecs).
 fn function_spec_line(ctx: &NativeCtx, fi: usize, fqn: &str, asynchronous: bool) -> String {
-    let (names, encs, defaults, dec) = function_types(ctx, fqn);
+    let (names, defaults) = function_params(ctx, fqn);
     format!(
-        "_baml_rt.function_spec({fi}, {}, ({names}), ({encs}), ({defaults}), {dec}{})",
+        "_baml_rt.function_spec({fi}, {}, ({names}), ({defaults}){})",
         py_string(fqn),
         if asynchronous { ", \"async\"" } else { "" },
     )
 }
 
-fn function_types(ctx: &NativeCtx, fqn: &str) -> (String, String, String, String) {
+/// A function's parameter names and default flags as Python tuple items.
+fn function_params(ctx: &NativeCtx, fqn: &str) -> (String, String) {
     let f = ctx.plan.function(fqn).expect("supported");
     let names = py_tuple_items(f.params.iter().map(|(n, _)| py_string(n)));
-    let encs = py_tuple_items(
-        f.params
-            .iter()
-            .map(|(_, t)| format!("_baml_c.{}", ctx.enc_of(t))),
-    );
     let defaults = py_tuple_items(f.defaults.iter().map(|d| {
         if *d {
             "True".to_string()
@@ -889,10 +384,11 @@ fn function_types(ctx: &NativeCtx, fqn: &str) -> (String, String, String, String
             "False".to_string()
         }
     }));
-    let dec = format!("_baml_c.{}", ctx.dec_of(&f.ret));
-    (names, encs, defaults, dec)
+    (names, defaults)
 }
 
+/// The class-body line of a method the library can run, replacing its
+/// `_define_function(...)` binding. `None` when it cannot run natively.
 pub(crate) fn render_method(
     m: &crate::emit::method::PyMethodBinding,
     ctx: &NativeCtx,
@@ -910,9 +406,9 @@ pub(crate) fn render_method(
         SyncAsync::Async => "async",
     };
     let instance = matches!(m.kind, MethodKind::Instance);
-    let (pnames, encs, defaults, dec) = function_types(ctx, &m.baml_fqn);
+    let (pnames, defaults) = function_params(ctx, &m.baml_fqn);
     let inner = format!(
-        "_baml_rt.method({fi}, \"{mode}\", {fqn}, ({names}), {npos}, {inst}, {name}, ({pnames}), ({encs}), ({defaults}), {dec})",
+        "_baml_rt.method({fi}, \"{mode}\", {fqn}, ({names}), {npos}, {inst}, {name}, ({pnames}), ({defaults}))",
         fqn = py_string(&m.baml_fqn),
         names = py_tuple_items(names.into_iter()),
         npos = m.required_args.len(),
@@ -925,17 +421,21 @@ pub(crate) fn render_method(
     })
 }
 
+/// Imports a leaf with native function bodies needs.
 pub(crate) fn leaf_imports(depth: usize) -> String {
     let dots = ".".repeat(depth + 1);
     format!(
-        "from {dots} import _baml_codecs as _baml_c, _baml_native as _baml_rt\nfrom {dots}_baml_native import UNSET as _baml_UNSET\n"
+        "from {dots} import _baml_native as _baml_rt\nfrom {dots}_baml_native import UNSET as _baml_UNSET\n"
     )
 }
 
+/// Renders `_baml_codecs.py` (Format v7 metadata only — no composite wire codecs).
 pub(crate) fn render_codecs(
     ctx: &NativeCtx,
+    projected: &SymbolPool,
     bodies: &BTreeMap<LeafPath, LeafBody>,
     names: &PythonNames,
+    interface_tokens: &std::collections::BTreeSet<Name>,
 ) -> String {
     let plan = &ctx.plan;
     let mut classes: HashMap<&Name, (&LeafPath, &crate::emit::class::PyClass)> = HashMap::new();
@@ -960,23 +460,16 @@ pub(crate) fn render_codecs(
          # Untyped by design (tables bound when the library loads); the rules above\n\
          # would only flag that, under the SDK tests' pyright settings.\n\
          from __future__ import annotations\n\n\
-         # Encoders and decoders for this program's types, written against the\n\
-         # byte format of the native library (`bex2_boundary/README.md`). Type ids,\n\
-         # function ids and union member orders belong to one build of the library,\n\
-         # so they are looked up when it loads (`_bind_*`), never written here.\n\n\
-         import importlib\n\
-         import typing\n\
-         from enum import Enum as _Enum\n\n\
-         from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, check_json, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,
-    e_int, e_float, e_bool, e_str, e_bytes, at_field, at_index, at_item, at_entry, where_text,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, enc_fn_sd, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
+         # Program metadata for the Format v7 flat handles-only native runtime.\n\
+         # Type ids and function ids belong to one build of the library, so they\n\
+         # are bound at load time (`_bind_classes`).\n\n\
+         import importlib\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
-         # and the library can run it (the runtime sets it).\n_OK = []\n\n\
-         _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
+         # and the library can run it (the runtime sets it).\n_OK = []\n",
     );
-    writeln!(out, "{SDK_PACKAGE} = __name__.rpartition(\".\")[0]").unwrap();
-    out.push('\n');
+    writeln!(out, "{SDK_PACKAGE} = __name__.rpartition(\".\")[0]\n").unwrap();
 
+    // Functions.
     out.push_str(
         "# Supported functions, by `describe` name; the index is the generated id.\nFUNCS = (\n",
     );
@@ -989,6 +482,7 @@ pub(crate) fn render_codecs(
     }
     out.push_str(")\n_OK.extend([False] * len(FUNCS))\n\n");
 
+    // Why the others are not available.
     out.push_str("# FQN -> why the native library cannot run it.\nWHY = {\n");
     for (fqn, reason) in plan.unsupported() {
         if ctx.local.get(fqn).copied().unwrap_or(false) || ctx.exported.contains(fqn) {
@@ -996,6 +490,8 @@ pub(crate) fn render_codecs(
         }
     }
     out.push_str("}\n\n");
+
+    // Generic functions instantiated at runtime via `baml_lib_instantiate`.
     out.push_str(
         "# FQN -> `describe` name of a generic function the library instantiates.\nGENERIC = {\n",
     );
@@ -1004,6 +500,7 @@ pub(crate) fn render_codecs(
     }
     out.push_str("}\n\n");
 
+    // Every class and enum of the SDK, for handle binding, exceptions, and types.
     out.push_str(
         "# `describe` name -> (module, attribute, BAML name) of every class and enum.\nNAMES = {\n",
     );
@@ -1023,6 +520,19 @@ pub(crate) fn render_codecs(
             e.py_name.clone(),
             name.to_string(),
         ));
+    }
+    for name in interface_tokens {
+        let leaf = names.route(name);
+        let py_name = names.symbol(name).into_owned();
+        let dname = describe_name(name);
+        if !all.iter().any(|(existing, ..)| existing == &dname) {
+            all.push((
+                dname,
+                module_path_expression(&leaf),
+                py_name,
+                name.to_string(),
+            ));
+        }
     }
     for (d, attr) in [
         ("baml.media.Image", "BamlImage"),
@@ -1051,329 +561,466 @@ pub(crate) fn render_codecs(
         .unwrap();
     }
     out.push_str("}\n\n");
-    let _ = names;
 
-    let nm = &ctx.names;
-    let mut opens: Vec<&str> = Vec::new();
-    for (i, c) in plan.classes.iter().enumerate() {
-        let me = &nm.class[i];
-        writeln!(out, "{me} = None  # {}\n{me}_tag = None", c.name).unwrap();
-        if let Some(open) = &nm.open[i]
-            && !opens.contains(&open.as_str())
-        {
-            opens.push(open);
-            writeln!(out, "{open} = None").unwrap();
+    // Function type parameter names (for keyword-arg calls on returned FnRef closures).
+    // Prefer signatures with named parameters over anonymous `(None, ...)` ones.
+    out.push_str(
+        "# Function type key -> parameter names tuple (for keyword-arg calls on FnRef).\nFN_PARAM_NAMES = {\n",
+    );
+    let mut fn_param_map: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
+    for sig in &ctx.fn_specs {
+        let key = NTy::Function(Box::new(sig.clone())).key(plan);
+        let names: Vec<Option<String>> = sig.params.iter().map(|(n, _)| n.clone()).collect();
+        let replace = match fn_param_map.get(&key) {
+            None => true,
+            Some(prev) => prev.iter().all(Option::is_none) && names.iter().any(Option::is_some),
+        };
+        if replace {
+            fn_param_map.insert(key, names);
         }
     }
-    for (i, e) in plan.enums.iter().enumerate() {
-        let me = &nm.enums[i];
-        writeln!(
-            out,
-            "{me} = None  # {}\n{me}_bytes = {{}}\n{me}_variants = ()\n{me}_tag = None",
-            e.name
-        )
-        .unwrap();
+    for (key, names) in &fn_param_map {
+        let pnames = py_tuple_items(names.iter().map(|n| match n {
+            Some(name) => py_string(name),
+            None => "None".to_string(),
+        }));
+        writeln!(out, "    {}: ({pnames}),", py_string(key)).unwrap();
     }
-    for (i, h) in plan.handles.iter().enumerate() {
-        let me = &nm.handle[i];
-        writeln!(out, "{me} = None  # {h}\n{me}_tag = None").unwrap();
-    }
-    out.push_str("SD_CLASS = {}\nSD_ENUM = {}\n\n");
+    out.push_str("}\n\n");
 
-    out.push_str("def _bind_classes(st, by_name):\n");
-    let mut globals: Vec<String> = Vec::new();
-    for me in &nm.class {
-        globals.extend([me.clone(), format!("{me}_tag")]);
+    // Per-function return closure parameter names (avoids structural key collisions).
+    out.push_str(
+        "# Exported function describe name -> returned closure parameter names.\nFN_RETURN_PARAM_NAMES = {\n",
+    );
+    for func in plan.functions.values().flatten() {
+        let mut ret = &func.ret;
+        while let NTy::Optional(inner) = ret {
+            ret = inner;
+        }
+        if let NTy::Function(sig) = ret
+            && sig.params.iter().any(|(n, _)| n.is_some())
+        {
+            let pnames = py_tuple_items(sig.params.iter().map(|(n, _)| match n {
+                Some(name) => py_string(name),
+                None => "None".to_string(),
+            }));
+            writeln!(out, "    {}: ({pnames}),", py_string(&func.describe_name)).unwrap();
+        }
     }
-    globals.extend(opens.iter().map(|o| (*o).to_string()));
-    for me in &nm.enums {
-        globals.extend([
-            me.clone(),
-            format!("{me}_bytes"),
-            format!("{me}_variants"),
-            format!("{me}_tag"),
-        ]);
-    }
-    for me in &nm.handle {
-        globals.extend([me.clone(), format!("{me}_tag")]);
-    }
-    for chunk in globals.chunks(8) {
-        writeln!(out, "    global {}", chunk.join(", ")).unwrap();
-    }
-    out.push_str("    m = importlib.import_module\n");
-    for (i, c) in plan.classes.iter().enumerate() {
-        let me = &nm.class[i];
-        if let Some(media_attr) = media_py_class(&c.name) {
-            writeln!(out, "    {me} = _rt.{media_attr}").unwrap();
-        } else if let Some((leaf, pc)) = classes.get(&c.name) {
-            writeln!(
-                out,
-                "    {me} = getattr(m({}), {})",
-                module_path_expression(leaf),
-                py_string(&pc.py_name)
-            )
-            .unwrap();
-        } else {
+    out.push_str("}\n\n");
+
+    // Function type optional parameter flags (parallel to FN_PARAM_NAMES).
+    out.push_str(
+        "# Function type key -> optional flags tuple (for optional callback parameters).\nFN_PARAM_OPTIONAL = {\n",
+    );
+    let mut seen_opt_keys: HashSet<String> = HashSet::new();
+    for sig in &ctx.fn_specs {
+        if !sig.optional.iter().any(|&b| b) {
             continue;
         }
+        let key = NTy::Function(Box::new(sig.clone())).key(plan);
+        if !seen_opt_keys.insert(key.clone()) {
+            continue;
+        }
+        let flags = py_tuple_items(
+            sig.optional
+                .iter()
+                .map(|&b| if b { "True" } else { "False" }.to_string()),
+        );
+        writeln!(out, "    {}: ({flags}),", py_string(&key)).unwrap();
+    }
+    out.push_str("}\n\n");
+
+    out.push_str("REF_CLASSES = {}\n\n");
+
+    // _bind_classes: checks class/enum shapes and registers single-type
+    // `BamlRef` classes and enum member tuples on `_State`.
+    out.push_str("def _bind_classes(st, by_name):\n");
+    out.push_str("    m = importlib.import_module\n");
+    for c in &plan.classes {
+        if !c.args.is_empty() {
+            continue;
+        }
+        let Some((leaf, pc)) = classes.get(&c.name) else {
+            continue;
+        };
+        let qn = describe_name(&c.name);
         let fields: Vec<String> = c.fields.iter().map(|(n, _)| py_string(n)).collect();
+        let mod_expr = module_path_expression(leaf);
         writeln!(
             out,
-            "    t = st.check_class(by_name, {}, ({}))",
-            py_string(&describe_name(&c.name)),
-            py_tuple_items(fields.iter().cloned())
+            "    _cls = getattr(m({mod_expr}), {})\n    t = st.check_class(by_name, {}, ({}))\n    if t is not None:\n        st.class_qn[_cls] = {}\n        REF_CLASSES[{}] = _cls",
+            py_string(&pc.py_name),
+            py_string(&qn),
+            py_tuple_items(fields.iter().cloned()),
+            py_string(&qn),
+            py_string(&qn),
         )
         .unwrap();
-        // An instance of a generic class is not registered for the
-        // self-describing form: one type id stands for every instantiation.
-        if c.args.is_empty() {
-            writeln!(
-                out,
-                "    if t is not None:\n        {me}_tag = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[{me}] = ({me}_tag, e_{me})\n        st.class_dec[t] = d_{me}\n        st.class_qn[{me}] = {}",
-                py_string(&describe_name(&c.name))
-            )
-            .unwrap();
-        }
     }
-    for (i, e) in plan.enums.iter().enumerate() {
+    for e in &plan.enums {
         let Some((leaf, pe)) = enums.get(&e.name) else {
             continue;
         };
-        let me = &nm.enums[i];
-        writeln!(
-            out,
-            "    {me} = getattr(m({}), {})",
-            module_path_expression(leaf),
-            py_string(&pe.py_name)
-        )
-        .unwrap();
-        writeln!(out, "    {me}_variants = tuple({me})").unwrap();
-        writeln!(
-            out,
-            "    {me}_bytes = {{v: _U32p(k) for k, v in enumerate({me}_variants)}}"
-        )
-        .unwrap();
+        let qn = describe_name(&e.name);
         let variants: Vec<String> = e.variants.iter().map(|v| py_string(v)).collect();
+        let mod_expr = module_path_expression(leaf);
         writeln!(
             out,
-            "    t = st.check_enum(by_name, {}, ({}))",
-            py_string(&describe_name(&e.name)),
-            py_tuple_items(variants.iter().cloned())
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "    if t is not None:\n        {me}_tag = b\"\\x0b\" + _U32p(t)\n        SD_ENUM[{me}] = ({me}_tag, {me}_bytes)\n        st.enum_vals[t] = {me}_variants"
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "    else:\n        sd = st.enum_by_variant_name(by_name, {}, {me}_variants, ({}))\n        if sd is not None:\n            SD_ENUM[{me}] = sd",
-            py_string(&describe_name(&e.name)),
-            py_tuple_items(variants.iter().cloned())
+            "    _en = getattr(m({mod_expr}), {})\n    st.class_qn[_en] = {}\n    t = st.check_enum(by_name, {}, ({}))\n    if t is not None:\n        st.enum_vals[t] = tuple(_en)",
+            py_string(&pe.py_name),
+            py_string(&qn),
+            py_string(&qn),
+            py_tuple_items(variants.iter().cloned()),
         )
         .unwrap();
     }
-    for (i, h) in plan.handles.iter().enumerate() {
+    for h in &plan.handles {
         let Some((leaf, pc)) = classes.get(h) else {
             continue;
         };
-        let me = &nm.handle[i];
+        let qn = describe_name(h);
+        let mod_expr = module_path_expression(leaf);
         writeln!(
             out,
-            "    {me} = getattr(m({}), {})",
-            module_path_expression(leaf),
-            py_string(&pc.py_name)
+            "    _h = getattr(m({mod_expr}), {})\n    st.class_qn[_h] = {}",
+            py_string(&pc.py_name),
+            py_string(&qn),
         )
         .unwrap();
-        // Self-described (through `unknown`, a function type's arguments
-        // and results, a thrown value): tag 10, its type id, then the
-        // handle; decoded by type id like any class.
-        writeln!(
-            out,
-            "    t = by_name.get({})\n    if t is not None and t.get(\"kind\") == \"opaque\":\n        {me}_tag = b\"\\x0a\" + _U32p(t[\"id\"])\n        SD_CLASS[{me}] = ({me}_tag, e_{me})\n        st.class_dec[t[\"id\"]] = d_{me}",
-            py_string(&describe_name(h))
-        )
-        .unwrap();
-    }
-    for (i, c) in plan.classes.iter().enumerate() {
-        let Some(open) = &nm.open[i] else {
-            continue;
-        };
-        if !classes.contains_key(&c.name) {
-            continue;
-        }
-        let me = &nm.class[i];
-        writeln!(out, "    {open} = {me}").unwrap();
-        let args: Option<Vec<String>> = c.args.iter().map(|a| py_type_expr(ctx, a)).collect();
-        if let Some(args) = args {
-            writeln!(
-                out,
-                "    try:\n        {me} = {me}[{}]\n    except TypeError:\n        pass",
-                args.join(", ")
-            )
-            .unwrap();
-        }
     }
     out.push_str("    return None\n\n");
-
-    let mut g = Gen {
-        ctx,
-        classes: &classes,
-        out: String::new(),
-        locals: HashSet::new(),
-        owned: HashSet::new(),
-    };
-
-    for (i, c) in plan.classes.iter().enumerate() {
-        g.class_codec(i, c);
-    }
-    for me in &ctx.names.handle {
-        writeln!(
-            g.out,
-            "def e_{me}(v, w):\n    w += _U64p(handle_of(v, {me}))\n\ndef d_{me}(b, p):\n    return handle_obj({me}, _U64u(b, p)[0]), p + 8\n"
-        )
-        .unwrap();
-    }
-    for i in 0..plan.unions.len() {
-        g.union_encoder(i);
-    }
-    for (k, sig) in ctx.fn_specs.iter().enumerate() {
-        g.fn_spec(k, sig);
-    }
-
-    while let Some((name, what)) = ctx.take_pending() {
-        match what {
-            Codec::Enc(t) => g.type_encoder(&name, &t),
-            Codec::Dec(d) => g.type_decoder(&name, &d),
-        }
-    }
 
     let shapes = plan.shapes_json(|fqn| {
         ctx.function_index
             .get(fqn)
             .map(|&i| ctx.functions[i].1.clone())
     });
-    out.push_str(&g.out);
+    let shapes = augment_shapes_with_interfaces(&shapes, projected);
     writeln!(out, "SHAPES = {}", py_string(&shapes)).unwrap();
     out
 }
 
-fn ident_part(x: &str) -> String {
-    let mut out = String::new();
-    for ch in x.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-        } else if !out.is_empty() && !out.ends_with('_') {
-            out.push('_');
+/// Converts a `Ty` to its `describe`-compatible JSON descriptor, mapping
+/// `tparam_map` entries to `{"kind": "erased", "type_param": i}` and
+/// `self_param` / `"Self"` (when `self_param` is `Some`) to
+/// `{"kind": "erased", "self": true}`.
+pub(crate) fn ty_to_desc_json(
+    ty: &Ty,
+    tparam_map: &HashMap<&str, usize>,
+    self_param: Option<&str>,
+    pool: &SymbolPool,
+) -> Json {
+    let mut visited_aliases = HashSet::new();
+    ty_to_desc_json_inner(ty, tparam_map, self_param, pool, &mut visited_aliases)
+}
+
+fn ty_to_desc_json_inner(
+    ty: &Ty,
+    tparam_map: &HashMap<&str, usize>,
+    self_param: Option<&str>,
+    pool: &SymbolPool,
+    visited_aliases: &mut HashSet<Name>,
+) -> Json {
+    match ty {
+        Ty::Null => json!({"kind": "null"}),
+        Ty::Bool => json!({"kind": "bool"}),
+        Ty::Int => json!({"kind": "int"}),
+        Ty::Bigint => json!({"kind": "bigint"}),
+        Ty::Float => json!({"kind": "float"}),
+        Ty::String => json!({"kind": "string"}),
+        Ty::Uint8Array => json!({"kind": "bytes"}),
+        Ty::Never => json!({"kind": "never"}),
+        Ty::Type => json!({"kind": "type"}),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } | Ty::Resource | Ty::PromptAst => {
+            json!({"kind": "unknown"})
         }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() {
-        out.push('x');
-    }
-    out
-}
-
-fn take(taken: &mut HashSet<String>, candidates: &[String], kinds: &[&str]) -> String {
-    let make = |base: &str| -> Vec<String> { kinds.iter().map(|k| k.replace('@', base)).collect() };
-    let free = |base: &str, taken: &HashSet<String>| make(base).iter().all(|n| !taken.contains(n));
-    let last = candidates.last().expect("a candidate");
-    let base = candidates
-        .iter()
-        .find(|b| free(b, taken))
-        .cloned()
-        .unwrap_or_else(|| {
-            let mut k = 2;
-            loop {
-                let b = format!("{last}_{k}");
-                if free(&b, taken) {
-                    break b;
-                }
-                k += 1;
+        Ty::TypeVar(p) => {
+            let name = p.as_str();
+            if let Some(&idx) = tparam_map.get(name) {
+                json!({"kind": "erased", "type_param": idx})
+            } else if self_param.is_some_and(|sp| sp == name || name == "Self") {
+                json!({"kind": "erased", "self": true})
+            } else {
+                json!({"kind": "unknown"})
             }
-        });
-    taken.extend(make(&base));
-    base
-}
-
-impl Names {
-    fn ty_ident(
-        &self,
-        plan: &NativePlan,
-        class_index: &HashMap<(Name, Vec<NTy>), usize>,
-        enum_index: &HashMap<Name, usize>,
-        t: &NTy,
-    ) -> String {
-        let id = |t: &NTy| self.ty_ident(plan, class_index, enum_index, t);
-        let ids = |ts: &mut dyn Iterator<Item = &NTy>| ts.map(&id).collect::<Vec<_>>();
-        match t {
-            NTy::Int => "int".into(),
-            NTy::Float => "float".into(),
-            NTy::Bool => "bool".into(),
-            NTy::String => "string".into(),
-            NTy::Bytes => "bytes".into(),
-            NTy::Bigint => "bigint".into(),
-            NTy::Null => "null".into(),
-            NTy::Any => "unknown".into(),
-            NTy::HostValue => "host_value".into(),
-            NTy::BigintLit(_) | NTy::Literal(_) => ident_part(&t.key(plan)),
-            NTy::Class(n, a) => match class_index.get(&(n.clone(), a.clone())) {
-                Some(&i) if !self.class.get(i).is_none_or(String::is_empty) => {
-                    self.class[i].clone()
-                }
-                _ if a.is_empty() => ident_part(n.name()),
-                _ => format!("{}_{}", ident_part(n.name()), ids(&mut a.iter()).join("_")),
-            },
-            NTy::Enum(n) => enum_index
-                .get(n)
-                .and_then(|&i| self.enums.get(i))
-                .cloned()
-                .unwrap_or_else(|| ident_part(n.name())),
-            NTy::EnumLit(n, vals) => format!(
-                "{}_{}",
-                id(&NTy::Enum(n.clone())),
-                vals.iter()
-                    .map(|v| ident_part(v))
-                    .collect::<Vec<_>>()
-                    .join("_")
-            ),
-            NTy::Handle(n) => plan
-                .handles
+        }
+        Ty::Literal(lit, ..) => match lit {
+            Literal::Int(v) => json!({"kind": "literal", "value": v}),
+            Literal::Bigint(v) => json!({"kind": "literal", "value": v, "bigint": true}),
+            Literal::Float(v) => {
+                json!({"kind": "literal", "value": v.parse::<f64>().unwrap_or(0.0)})
+            }
+            Literal::String(v) => json!({"kind": "literal", "value": v}),
+            Literal::Bool(v) => json!({"kind": "literal", "value": v}),
+        },
+        Ty::Media(kind) => match kind {
+            MediaKind::Image => json!({"kind": "class", "qualified_name": "baml.media.Image"}),
+            MediaKind::Audio => json!({"kind": "class", "qualified_name": "baml.media.Audio"}),
+            MediaKind::Video => json!({"kind": "class", "qualified_name": "baml.media.Video"}),
+            MediaKind::Pdf => json!({"kind": "class", "qualified_name": "baml.media.Pdf"}),
+            MediaKind::Generic => json!({"kind": "unknown"}),
+        },
+        Ty::List(inner) => json!({
+            "kind": "list",
+            "of": ty_to_desc_json_inner(inner, tparam_map, self_param, pool, visited_aliases),
+        }),
+        Ty::Map { key, value } => json!({
+            "kind": "map",
+            "key": ty_to_desc_json_inner(key, tparam_map, self_param, pool, visited_aliases),
+            "value": ty_to_desc_json_inner(value, tparam_map, self_param, pool, visited_aliases),
+        }),
+        Ty::Tuple(items) => json!({
+            "kind": "tuple",
+            "items": items
                 .iter()
-                .position(|h| h == n)
-                .and_then(|i| self.handle.get(i))
-                .cloned()
-                .unwrap_or_else(|| ident_part(n.name())),
-            NTy::Optional(t) => format!("opt_{}", id(t)),
-            NTy::List(t) => format!("list_{}", id(t)),
-            NTy::Map(k, v) => format!("map_{}_{}", id(k), id(v)),
-            NTy::Tuple(items) => format!("tuple_{}", ids(&mut items.iter()).join("_")),
-            NTy::Union(i) => {
-                let u = &plan.unions[*i];
-                if u.json {
-                    "json".into()
+                .map(|t| ty_to_desc_json_inner(t, tparam_map, self_param, pool, visited_aliases))
+                .collect::<Vec<_>>(),
+        }),
+        Ty::Union(items) => {
+            let has_null = items.iter().any(|t| matches!(t, Ty::Null));
+            let non_null: Vec<Json> = items
+                .iter()
+                .filter(|t| !matches!(t, Ty::Null))
+                .map(|t| ty_to_desc_json_inner(t, tparam_map, self_param, pool, visited_aliases))
+                .collect();
+            if non_null.is_empty() {
+                if has_null {
+                    json!({"kind": "null"})
                 } else {
-                    format!("union_{}", ids(&mut u.members.iter()).join("_"))
+                    json!({"kind": "never"})
+                }
+            } else {
+                let core = if non_null.len() == 1 {
+                    non_null.into_iter().next().unwrap()
+                } else {
+                    json!({"kind": "union", "members": non_null})
+                };
+                if has_null {
+                    json!({"kind": "optional", "of": core})
+                } else {
+                    core
                 }
             }
-            NTy::Function(f) => {
-                let params = ids(&mut f.params.iter().map(|(_, t)| t));
-                if params.is_empty() {
-                    format!("fn_to_{}", id(&f.ret))
-                } else {
-                    format!("fn_{}_to_{}", params.join("_"), id(&f.ret))
-                }
+        }
+        Ty::Class(name, args) => {
+            if matches!(
+                pool.get(name),
+                Some(Symbol::Class(c)) if c.crossing == ClassCrossing::HostValue
+            ) {
+                return json!({"kind": "host_value"});
             }
-            NTy::TypeParam(p) => ident_part(p),
-            NTy::TypeVal => "type".into(),
-            NTy::Future(ok, _) => format!("future_{}", id(ok)),
+            let mut obj = json!({"kind": "class", "qualified_name": describe_name(name)});
+            if !args.is_empty() {
+                obj["args"] = Json::Array(
+                    args.iter()
+                        .map(|t| {
+                            ty_to_desc_json_inner(t, tparam_map, self_param, pool, visited_aliases)
+                        })
+                        .collect(),
+                );
+            }
+            obj
+        }
+        Ty::Enum(name) => json!({"kind": "enum", "qualified_name": describe_name(name)}),
+        Ty::EnumVariant(name, variant) => {
+            let mut obj = json!({"kind": "enum", "qualified_name": describe_name(name)});
+            if let Some(Symbol::Enum(e)) = pool.get(name)
+                && let Some(idx) = e
+                    .variants
+                    .iter()
+                    .position(|ev| ev.name.as_str() == variant.as_str())
+            {
+                obj["variant"] = json!(idx);
+            }
+            obj
+        }
+        Ty::Interface(name, args, assoc) => {
+            let mut obj = json!({"kind": "interface", "qualified_name": describe_name(name)});
+            if !args.is_empty() {
+                obj["args"] = Json::Array(
+                    args.iter()
+                        .map(|t| {
+                            ty_to_desc_json_inner(t, tparam_map, self_param, pool, visited_aliases)
+                        })
+                        .collect(),
+                );
+            }
+            if !assoc.is_empty() {
+                obj["associated_types"] = Json::Array(
+                    assoc
+                        .iter()
+                        .map(|(k, v)| {
+                            json!([
+                                k.as_str(),
+                                ty_to_desc_json_inner(
+                                    v,
+                                    tparam_map,
+                                    self_param,
+                                    pool,
+                                    visited_aliases
+                                )
+                            ])
+                        })
+                        .collect(),
+                );
+            }
+            obj
+        }
+        Ty::Future(ok, err) => json!({
+            "kind": "future",
+            "of": ty_to_desc_json_inner(ok, tparam_map, self_param, pool, visited_aliases),
+            "throws": ty_to_desc_json_inner(err, tparam_map, self_param, pool, visited_aliases),
+        }),
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => json!({
+            "kind": "function",
+            "params": params
+                .iter()
+                .map(|p| {
+                    ty_to_desc_json_inner(&p.ty, tparam_map, self_param, pool, visited_aliases)
+                })
+                .collect::<Vec<_>>(),
+            "returns": ty_to_desc_json_inner(ret, tparam_map, self_param, pool, visited_aliases),
+            "throws": ty_to_desc_json_inner(throws, tparam_map, self_param, pool, visited_aliases),
+        }),
+        Ty::TypeAlias(name) => {
+            if let Some(Symbol::TypeAlias(ta)) = pool.get(name)
+                && !ta.recursive
+                && visited_aliases.insert(name.clone())
+            {
+                let expanded = ty_to_desc_json_inner(
+                    &ta.resolves_to,
+                    tparam_map,
+                    self_param,
+                    pool,
+                    visited_aliases,
+                );
+                visited_aliases.remove(name);
+                return expanded;
+            }
+            json!({"kind": "alias", "qualified_name": describe_name(name)})
         }
     }
 }
 
+/// Renders a `serde_json::Value` as a valid Python literal expression.
+pub(crate) fn json_to_py_literal(val: &Json) -> String {
+    match val {
+        Json::Null => "None".to_string(),
+        Json::Bool(true) => "True".to_string(),
+        Json::Bool(false) => "False".to_string(),
+        Json::Number(n) => n.to_string(),
+        Json::String(s) => py_string(s),
+        Json::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(json_to_py_literal)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Json::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(k, v)| format!("{}: {}", py_string(k), json_to_py_literal(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Adds compact `impls` and `iface_requires` tables to `SHAPES` JSON so the
+/// native runtime can resolve a concrete receiver's implemented-interface type
+/// arguments (including non-generic classes, reordered/mapped generic params,
+/// specialized patterns, and transitive `requires` chains).
+fn augment_shapes_with_interfaces(shapes_json: &str, projected: &SymbolPool) -> String {
+    let mut interfaces: Vec<&baml_sdkgen_types::Interface> = projected
+        .values()
+        .filter_map(|sym| match sym {
+            Symbol::Interface(iface) => Some(iface),
+            _ => None,
+        })
+        .collect();
+    interfaces.sort_by_key(|iface| describe_name(&iface.name));
+
+    let mut impls: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+    let mut iface_requires: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+
+    for iface in interfaces {
+        let iface_qn = describe_name(&iface.name);
+        for imp in &iface.implementations {
+            let Ty::Class(class_name, class_args) = &imp.for_ty else {
+                continue;
+            };
+            let class_qn = describe_name(class_name);
+            let tparam_map: HashMap<&str, usize> = imp
+                .generic_params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.as_str(), i))
+                .collect();
+            let mut self_subst = BTreeMap::new();
+            self_subst.insert(iface.self_param.as_str().to_string(), imp.for_ty.clone());
+            self_subst
+                .entry("Self".to_string())
+                .or_insert_with(|| imp.for_ty.clone());
+            let for_args_json: Vec<Json> = class_args
+                .iter()
+                .map(|a| ty_to_desc_json(a, &tparam_map, None, projected))
+                .collect();
+            let iface_args_json: Vec<Json> = imp
+                .interface_args
+                .iter()
+                .map(|a| {
+                    let substituted = crate::substitute_ty(a, &self_subst);
+                    ty_to_desc_json(&substituted, &tparam_map, None, projected)
+                })
+                .collect();
+            let entry = json!([iface_qn, for_args_json, iface_args_json]);
+            let list = impls.entry(class_qn).or_default();
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        }
+        if !iface.requires.is_empty() {
+            let tparam_map: HashMap<&str, usize> = iface
+                .generic_params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.as_str(), i))
+                .collect();
+            let self_param = Some(iface.self_param.as_str());
+            let reqs: Vec<Json> = iface
+                .requires
+                .iter()
+                .map(|req| {
+                    let req_qn = describe_name(&req.name);
+                    let req_args_json: Vec<Json> = req
+                        .args
+                        .iter()
+                        .map(|a| ty_to_desc_json(a, &tparam_map, self_param, projected))
+                        .collect();
+                    json!([req_qn, req_args_json])
+                })
+                .collect();
+            iface_requires.insert(iface_qn, reqs);
+        }
+    }
+
+    let mut root: Json =
+        serde_json::from_str(shapes_json).expect("shapes_json should always be valid JSON");
+    if let Some(obj) = root.as_object_mut() {
+        obj.insert("impls".to_string(), json!(impls));
+        obj.insert("iface_requires".to_string(), json!(iface_requires));
+    }
+    root.to_string()
+}
+
+/// `a, b, ` (the items of a Python tuple, a one-item tuple included).
 fn py_tuple_items(items: impl Iterator<Item = String>) -> String {
     let mut out = String::new();
     for item in items {
@@ -1381,966 +1028,6 @@ fn py_tuple_items(items: impl Iterator<Item = String>) -> String {
         out.push_str(", ");
     }
     out
-}
-
-fn py_literal(lit: &Literal) -> String {
-    match lit {
-        Literal::Int(v) => v.to_string(),
-        Literal::Bigint(v) => v.to_string(),
-        Literal::Float(v) => v.clone(),
-        Literal::String(v) => py_string(v),
-        Literal::Bool(true) => "True".into(),
-        Literal::Bool(false) => "False".into(),
-    }
-}
-
-struct Gen<'a> {
-    ctx: &'a NativeCtx,
-    classes: &'a HashMap<&'a Name, (&'a LeafPath, &'a crate::emit::class::PyClass)>,
-    out: String,
-    locals: HashSet<String>,
-    owned: HashSet<String>,
-}
-
-fn child(hint: &str, part: &str) -> String {
-    if hint != "v" && hint != "result" {
-        format!("{hint}_{part}")
-    } else if part.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("item_{part}")
-    } else {
-        part.to_string()
-    }
-}
-
-impl Gen<'_> {
-    fn begin(&mut self, owns_v: bool) {
-        self.locals.clear();
-        self.owned.clear();
-        if owns_v {
-            self.owned.insert("v".into());
-        }
-    }
-
-    fn var(&mut self, hint: &str) -> String {
-        let mut base = ident_part(hint);
-        if base.starts_with(|c: char| c.is_ascii_digit()) {
-            base.insert_str(0, "item_");
-        }
-        let free = |n: &str, g: &Self| {
-            !g.locals.contains(n)
-                && !CODEC_LOCALS.contains(&n)
-                && !PY_KEYWORDS_AND_BUILTINS.contains(&n)
-                && !g.ctx.is_global(n)
-        };
-        let name = [base.clone(), format!("{base}_")]
-            .into_iter()
-            .find(|n| free(n, self))
-            .unwrap_or_else(|| {
-                let mut k = 2;
-                loop {
-                    let n = format!("{base}_{k}");
-                    if free(&n, self) {
-                        break n;
-                    }
-                    k += 1;
-                }
-            });
-        self.locals.insert(name.clone());
-        self.owned.insert(name.clone());
-        name
-    }
-
-    fn own(&mut self, expr: &str, hint: &str, ind: usize) -> String {
-        if self.owned.contains(expr) {
-            expr.to_string()
-        } else {
-            let x = self.var(hint);
-            self.line(ind, &format!("{x} = {expr}"));
-            x
-        }
-    }
-
-    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
-        let (locals, owned) = (self.locals.clone(), self.owned.clone());
-        f(self);
-        self.locals = locals;
-        self.owned = owned;
-    }
-
-    fn guarded(&mut self, ind: usize, handler: &str, f: impl FnOnce(&mut Self, usize)) {
-        let start = self.out.len();
-        self.line(ind, "try:");
-        let body = self.out.len();
-        f(self, ind + 1);
-        if self.out.len() <= body {
-            self.out.truncate(start);
-        } else {
-            self.line(ind, &format!("except ArgError as e: {handler}; raise"));
-        }
-    }
-
-    fn line(&mut self, indent: usize, text: &str) {
-        for _ in 0..indent {
-            self.out.push_str("    ");
-        }
-        self.out.push_str(text);
-        self.out.push('\n');
-    }
-
-    fn enum_idx(&self, n: &Name) -> usize {
-        self.ctx.enum_index[n]
-    }
-
-    fn enum_lit_bytes(&self, n: &Name, vals: &[String]) -> String {
-        let variants = &self.ctx.plan.enums[self.enum_idx(n)].variants;
-        let items: Vec<String> = vals
-            .iter()
-            .filter_map(|v| variants.iter().position(|x| x == v))
-            .map(|k| {
-                let b = u32::try_from(k).unwrap_or(u32::MAX).to_le_bytes();
-                format!(
-                    "b\"\\x{:02x}\\x{:02x}\\x{:02x}\\x{:02x}\"",
-                    b[0], b[1], b[2], b[3]
-                )
-            })
-            .collect();
-        format!("({},)", items.join(", "))
-    }
-
-    fn class_codec(&mut self, i: usize, c: &baml_sdkgen_types::NClass) {
-        let is_media = media_py_class(&c.name).is_some();
-        let host: Vec<String> = if is_media {
-            c.fields.iter().map(|(n, _)| n.clone()).collect()
-        } else {
-            match self.classes.get(&c.name) {
-                Some((_, pc)) => {
-                    let by_wire: HashMap<&str, &str> = pc
-                        .properties()
-                        .iter()
-                        .map(|p| (p.wire_name.as_str(), p.name.as_str()))
-                        .collect();
-                    c.fields
-                        .iter()
-                        .map(|(n, _)| by_wire.get(n.as_str()).copied().unwrap_or(n).to_string())
-                        .collect()
-                }
-                None => c.fields.iter().map(|(n, _)| n.clone()).collect(),
-            }
-        };
-        let me = self.ctx.names.class[i].clone();
-        self.begin(false);
-        writeln!(self.out, "def e_{me}(v, w):  # {}", c.name).unwrap();
-        if is_media {
-            self.line(
-                1,
-                &format!(
-                    "if not isinstance(v, {me}): bad_value({}, v)",
-                    py_string(c.name.name())
-                ),
-            );
-        } else {
-            // An instance (or a subclass), or a dict validated into the class,
-            // as today; an unrelated object with the right attributes is not.
-            match &self.ctx.names.open[i] {
-                None => self.line(
-                    1,
-                    &format!("if type(v) is not {me}: v = class_arg({me}, v)"),
-                ),
-                Some(open) => self.line(
-                    1,
-                    &format!("if not isinstance(v, {open}): v = class_arg({me}, v)"),
-                ),
-            }
-        }
-        for ((wire, t), h) in c.fields.iter().zip(&host) {
-            let f = self.var(h);
-            self.line(1, &format!("{f} = getattr(v, {}, NOFIELD)", py_string(h)));
-            self.line(
-                1,
-                &format!("if {f} is NOFIELD: missing_field({})", py_string(wire)),
-            );
-            self.guarded(1, &format!("at_field(e, {})", py_string(h)), |g, ind| {
-                g.enc(t, &f, &f, ind);
-            });
-        }
-        self.out.push('\n');
-        self.begin(false);
-        writeln!(
-            self.out,
-            "{me}_fields = frozenset(({}))",
-            py_tuple_items(host.iter().map(|h| py_string(h)))
-        )
-        .unwrap();
-        writeln!(self.out, "def d_{me}(b, p):").unwrap();
-        let mut vals = Vec::new();
-        for ((_, t), h) in c.fields.iter().zip(&host) {
-            vals.push(self.dec(t, h, 1));
-        }
-        self.line(1, &format!("o = _new({me})"));
-        let dict: Vec<String> = host
-            .iter()
-            .zip(&vals)
-            .map(|(h, v)| format!("{}: {v}", py_string(h)))
-            .collect();
-        self.line(
-            1,
-            &format!("_osa(o, \"__dict__\", {{{}}})", dict.join(", ")),
-        );
-        if !is_media {
-            self.line(
-                1,
-                &format!(
-                    "_osa(o, \"__pydantic_fields_set__\", set({me}_fields)); _osa(o, \"__pydantic_extra__\", None); _osa(o, \"__pydantic_private__\", None)"
-                ),
-            );
-        }
-        self.line(1, "return o, p");
-        self.out.push('\n');
-    }
-
-    fn enc(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
-        match t {
-            NTy::Int => {
-                let x = self.own(expr, hint, ind);
-                self.line(ind, &format!("if type({x}) is not int: {x} = as_int({x})"));
-                self.line(
-                    ind,
-                    &format!(
-                        "if not -9223372036854775808 <= {x} <= 9223372036854775807: bad_value(\"int\", {x})"
-                    ),
-                );
-                self.line(ind, &format!("w += _I64p({x})"));
-            }
-            NTy::Float => {
-                let x = self.own(expr, hint, ind);
-                self.line(
-                    ind,
-                    &format!("if type({x}) is not float: {x} = as_float({x})"),
-                );
-                self.line(ind, &format!("w += _F64p({x})"));
-            }
-            NTy::Bool => {
-                self.line(
-                    ind,
-                    &format!("if type({expr}) is not bool: bad_value(\"bool\", {expr})"),
-                );
-                self.line(ind, &format!("w.append(1 if {expr} else 0)"));
-            }
-            NTy::String => {
-                let x = self.own(expr, hint, ind);
-                let s = self.var(&child(&x, "utf8"));
-                self.line(ind, &format!("if type({x}) is not str: {x} = as_str({x})"));
-                self.line(
-                    ind,
-                    &format!("{s} = {x}.encode(); w += _U32p(len({s})); w += {s}"),
-                );
-            }
-            NTy::Bytes => {
-                self.line(
-                    ind,
-                    &format!(
-                        "if not isinstance({expr}, (bytes, bytearray)): bad_value(\"bytes\", {expr})"
-                    ),
-                );
-                self.line(ind, &format!("w += _U32p(len({expr})); w += {expr}"));
-            }
-            NTy::Bigint => {
-                let x = self.own(expr, hint, ind);
-                self.line(ind, &format!("if type({x}) is not int: {x} = as_int({x})"));
-                self.line(ind, &format!("e_bigint({x}, w)"));
-            }
-            NTy::BigintLit(vals) => {
-                self.line(
-                    ind,
-                    &format!(
-                        "if type({expr}) is not int or {expr} not in ({},): raise ArgError(f\"expected {}, got {{{expr}!r}}\")",
-                        vals.join(", "),
-                        vals.join(" or ")
-                    ),
-                );
-                self.line(ind, &format!("e_bigint({expr}, w)"));
-            }
-            // No bytes: the library takes the value from the type, so a host
-            // value that is not that value must be refused here.
-            NTy::Null => self.line(
-                ind,
-                &format!(
-                    "if {expr} is not None: raise ArgError(f\"expected None, got {{{expr}!r}}\")"
-                ),
-            ),
-            NTy::Literal(lit) => {
-                let x = self.own(expr, hint, ind);
-                let lit_s = py_literal(lit);
-                // `True == 1`: the type is compared too.
-                let test = match lit {
-                    Literal::Bool(_) => format!("{x} is not {lit_s}"),
-                    Literal::Int(_) | Literal::Bigint(_) => {
-                        format!("(type({x}) is not int and not is_int({x})) or {x} != {lit_s}")
-                    }
-                    Literal::String(_) => {
-                        format!("(type({x}) is not str and not is_str({x})) or {x} != {lit_s}")
-                    }
-                    Literal::Float(_) => format!("type({x}) is not float or {x} != {lit_s}"),
-                };
-                self.line(
-                    ind,
-                    &format!(
-                        "if {test}: raise ArgError(f\"expected {}, got {{{x}!r}}\")",
-                        lit_s
-                            .replace('"', "'")
-                            .replace('{', "{{")
-                            .replace('}', "}}")
-                    ),
-                );
-            }
-            NTy::Class(n, targs) => {
-                let me = self.ctx.class_name(n, targs);
-                self.line(ind, &format!("e_{me}({expr}, w)"));
-            }
-            NTy::Enum(n) => {
-                let me = self.ctx.enum_name(n).to_string();
-                let x = self.var(&child(hint, "index"));
-                self.line(
-                    ind,
-                    &format!(
-                        "if type({expr}) is not {me} and isinstance({expr}, _Enum): bad_value({}, {expr})",
-                        py_string(&format!("a {}", n.name()))
-                    ),
-                );
-                self.line(ind, &format!("{x} = {me}_bytes.get({expr})"));
-                self.line(
-                    ind,
-                    &format!(
-                        "if {x} is None: bad_value({}, {expr})",
-                        py_string(&format!("a {}", n.name()))
-                    ),
-                );
-                self.line(ind, &format!("w += {x}"));
-            }
-            NTy::EnumLit(n, vals) => {
-                let me = self.ctx.enum_name(n).to_string();
-                let x = self.var(&child(hint, "index"));
-                let allowed = self.enum_lit_bytes(n, vals);
-                let want = vals
-                    .iter()
-                    .map(|v| format!("{}.{v}", n.name()))
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                self.line(
-                    ind,
-                    &format!(
-                        "if type({expr}) is not {me} and isinstance({expr}, _Enum): bad_value({}, {expr})",
-                        py_string(&format!("a {}", n.name()))
-                    ),
-                );
-                self.line(ind, &format!("{x} = {me}_bytes.get({expr})"));
-                self.line(
-                    ind,
-                    &format!(
-                        "if {x} not in {allowed}: bad_value({}, {expr})",
-                        py_string(&want)
-                    ),
-                );
-                self.line(ind, &format!("w += {x}"));
-            }
-            NTy::Optional(inner) => {
-                let x = self.own(expr, hint, ind);
-                self.line(ind, &format!("if {x} is None:"));
-                self.line(ind + 1, "w.append(0)");
-                self.line(ind, "else:");
-                self.line(ind + 1, "w.append(1)");
-                self.enc(inner, &x, &x, ind + 1);
-            }
-            NTy::List(inner) => {
-                let l = self.own(expr, hint, ind);
-                let e = self.var(&child(&l, "item"));
-                self.list_check(&l, ind);
-                self.line(ind, &format!("w += _U32p(len({l}))"));
-                let start = self.out.len();
-                self.guarded(ind, &format!("at_item(e, {l}, {e})"), |g, ind| {
-                    g.line(ind, &format!("for {e} in {l}:"));
-                    let before = g.out.len();
-                    g.enc(inner, &e, &e, ind + 1);
-                    if g.out.len() == before {
-                        g.out.truncate(start);
-                    }
-                });
-            }
-            NTy::Map(k, v) => {
-                let m = self.own(expr, hint, ind);
-                let kk = self.var(&child(&m, "key"));
-                let vv = self.var(&child(&m, "value"));
-                self.map_check(&m, ind);
-                self.line(ind, &format!("w += _U32p(len({m}))"));
-                self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
-                let before = self.out.len();
-                self.guarded(ind + 1, &format!("at_entry(e, {kk}, False)"), |g, ind| {
-                    g.enc(k, &kk, &kk, ind);
-                });
-                self.guarded(ind + 1, &format!("at_entry(e, {kk}, True)"), |g, ind| {
-                    g.enc(v, &vv, &vv, ind);
-                });
-                if self.out.len() == before {
-                    self.line(ind + 1, "pass");
-                }
-            }
-            NTy::Tuple(items) => {
-                let tv = self.own(expr, hint, ind);
-                self.tuple_check(&tv, items.len(), ind);
-                for (j, it) in items.iter().enumerate() {
-                    self.guarded(ind, &format!("at_index(e, {j})"), |g, ind| {
-                        g.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
-                    });
-                }
-            }
-            NTy::Union(i) => {
-                let f = &self.ctx.names.union[*i];
-                self.line(ind, &format!("{f}({expr}, w)"));
-            }
-            NTy::Any => self.line(ind, &format!("e_any({expr}, w)")),
-            NTy::Handle(n) => {
-                let me = self.ctx.handle_name(n);
-                self.line(ind, &format!("w += _U64p(handle_of({expr}, {me}))"));
-            }
-            NTy::Function(sig) => {
-                let f = self.ctx.fn_name(sig);
-                self.line(ind, &format!("enc_fn({expr}, w, {f})"));
-            }
-            NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
-                self.line(ind, "raise ArgError(\"unsupported native value shape\")");
-            }
-        }
-    }
-
-    fn fn_spec(&mut self, k: usize, sig: &NFn) {
-        let me = self.ctx.names.func[k].clone();
-        self.begin(true);
-        writeln!(self.out, "def {me}_result(v, w):").unwrap();
-        self.sd(&sig.ret, "v", "v", 1);
-        self.out.push('\n');
-        let throws = match &sig.throws {
-            NThrows::Undeclared => "None".to_string(),
-            NThrows::Never => "False".to_string(),
-            NThrows::Ty(t) => {
-                self.begin(true);
-                writeln!(self.out, "def {me}_throws(v, w):").unwrap();
-                self.sd(t, "v", "v", 1);
-                self.out.push('\n');
-                format!("{me}_throws")
-            }
-        };
-        self.begin(false);
-        writeln!(self.out, "def {me}_args(xs, w):").unwrap();
-        self.line(1, &format!("w += _U32p({})", sig.params.len()));
-        for (j, (n, t)) in sig.params.iter().enumerate() {
-            let pname = n.clone().unwrap_or_else(|| format!("arg{j}"));
-            self.guarded(1, &format!("e.param = {}", py_string(&pname)), |g, ind| {
-                g.sd(t, &format!("xs[{j}]"), &pname, ind);
-            });
-        }
-        self.out.push('\n');
-        let names: Vec<String> = sig
-            .params
-            .iter()
-            .map(|(n, _)| n.as_deref().map_or_else(|| "None".to_string(), py_string))
-            .collect();
-        let sites: Vec<String> = self.ctx.fn_sites[k]
-            .iter()
-            .map(|(site, pos)| {
-                let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
-                format!("({}, {pos})", py_string(site))
-            })
-            .collect();
-        let mut extra = String::new();
-        let has_opt = sig.optional.iter().any(|&o| o);
-        let has_fn_param = sig
-            .params
-            .iter()
-            .any(|(_, t)| matches!(t, NTy::Function(_)));
-        if has_opt || has_fn_param {
-            let opt_tuple = py_tuple_items(sig.optional.iter().map(|&o| {
-                if o {
-                    "True".to_string()
-                } else {
-                    "False".to_string()
-                }
-            }));
-            let _ = write!(extra, ", ({opt_tuple})");
-        }
-        if has_fn_param {
-            let pspecs = py_tuple_items(sig.params.iter().map(|(_, t)| match t {
-                NTy::Function(inner) => self.ctx.fn_name(inner).to_string(),
-                _ => "None".to_string(),
-            }));
-            let _ = write!(extra, ", lambda: ({pspecs})");
-        }
-        writeln!(
-            self.out,
-            "{me} = FnSpec(({}), {me}_result, {throws}, {me}_args, {}, ({}){extra})\n",
-            py_tuple_items(names.into_iter()),
-            py_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
-            py_tuple_items(sites.into_iter()),
-        )
-        .unwrap();
-    }
-
-    fn tuple_check(&mut self, tv: &str, n: usize, ind: usize) {
-        self.line(
-            ind,
-            &format!(
-                "if not isinstance({tv}, (tuple, list)) or len({tv}) != {n}: bad_value(\"a tuple of {n}\", {tv})"
-            ),
-        );
-    }
-
-    fn list_check(&mut self, l: &str, ind: usize) {
-        self.line(
-            ind,
-            &format!("if not isinstance({l}, (list, tuple)): bad_value(\"a list\", {l})"),
-        );
-    }
-
-    fn map_check(&mut self, m: &str, ind: usize) {
-        self.line(
-            ind,
-            &format!("if not isinstance({m}, dict): bad_value(\"a dict\", {m})"),
-        );
-    }
-
-    fn sd(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
-        match t {
-            NTy::Null => {
-                self.enc(t, expr, hint, ind);
-                self.line(ind, "w.append(0)");
-            }
-            NTy::Bool => {
-                self.line(ind, "w.append(1)");
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::Int => {
-                self.line(ind, "w.append(2)");
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::Float => {
-                self.line(ind, "w.append(3)");
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::String => {
-                self.line(ind, "w.append(4)");
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::Bytes => {
-                self.line(ind, "w.append(5)");
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::Bigint | NTy::BigintLit(_) => {
-                self.line(ind, "w.append(6)");
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::Literal(lit) => {
-                let x = self.own(expr, hint, ind);
-                self.enc(t, &x, &x, ind);
-                let base = match lit {
-                    Literal::Int(_) => NTy::Int,
-                    Literal::Bigint(_) => NTy::Bigint,
-                    Literal::Float(_) => NTy::Float,
-                    Literal::String(_) => NTy::String,
-                    Literal::Bool(_) => NTy::Bool,
-                };
-                self.sd(&base, &x, &x, ind);
-            }
-            NTy::Class(n, targs) => {
-                let me = self.ctx.class_name(n, targs);
-                self.line(ind, &format!("w += {me}_tag; e_{me}({expr}, w)"));
-            }
-            NTy::Enum(n) | NTy::EnumLit(n, _) => {
-                let me = self.ctx.enum_name(n).to_string();
-                self.line(ind, &format!("w += {me}_tag"));
-                self.enc(t, expr, hint, ind);
-            }
-            NTy::Optional(inner) => {
-                let x = self.own(expr, hint, ind);
-                self.line(ind, &format!("if {x} is None:"));
-                self.line(ind + 1, "w.append(0)");
-                self.line(ind, "else:");
-                self.sd(inner, &x, &x, ind + 1);
-            }
-            NTy::List(inner) => {
-                let l = self.own(expr, hint, ind);
-                let e = self.var(&child(&l, "item"));
-                self.list_check(&l, ind);
-                self.line(ind, &format!("w.append(7); w += _U32p(len({l}))"));
-                self.guarded(ind, &format!("at_item(e, {l}, {e})"), |g, ind| {
-                    g.line(ind, &format!("for {e} in {l}:"));
-                    g.sd(inner, &e, &e, ind + 1);
-                });
-            }
-            NTy::Map(k, v) => {
-                let m = self.own(expr, hint, ind);
-                let kk = self.var(&child(&m, "key"));
-                let vv = self.var(&child(&m, "value"));
-                self.map_check(&m, ind);
-                self.line(ind, &format!("w.append(8); w += _U32p(len({m}))"));
-                self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
-                self.guarded(ind + 1, &format!("at_entry(e, {kk}, False)"), |g, ind| {
-                    g.sd(k, &kk, &kk, ind);
-                });
-                self.guarded(ind + 1, &format!("at_entry(e, {kk}, True)"), |g, ind| {
-                    g.sd(v, &vv, &vv, ind);
-                });
-            }
-            NTy::Tuple(items) => {
-                let tv = self.own(expr, hint, ind);
-                self.tuple_check(&tv, items.len(), ind);
-                self.line(ind, &format!("w.append(9); w += _U32p({})", items.len()));
-                for (j, it) in items.iter().enumerate() {
-                    self.guarded(ind, &format!("at_index(e, {j})"), |g, ind| {
-                        g.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
-                    });
-                }
-            }
-            NTy::Union(i) => {
-                let f = &self.ctx.names.union[*i];
-                self.line(ind, &format!("{f}({expr}, w)"));
-            }
-            NTy::Any => self.line(ind, &format!("e_any({expr}, w)")),
-            NTy::Handle(n) => {
-                let me = self.ctx.handle_name(n);
-                self.line(
-                    ind,
-                    &format!("w += {me}_tag; w += _U64p(handle_of({expr}, {me}))"),
-                );
-            }
-            // Function types are only whole parameters and results: never
-            // self-described.
-            NTy::Function(sig) => {
-                let spec = self.ctx.fn_name(sig);
-                self.line(ind, &format!("enc_fn_sd({expr}, w, {spec})"));
-            }
-            NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
-            NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
-                self.line(ind, "raise ArgError(\"unsupported native value shape\")");
-            }
-        }
-    }
-
-    fn test(&self, t: &NTy, exact: bool, v: &str, deep: bool) -> Option<String> {
-        Some(match t {
-            NTy::Null => format!("{v} is None"),
-            NTy::Bool => format!("type({v}) is bool"),
-            NTy::Int | NTy::Bigint => format!("(type({v}) is int or is_int({v}))"),
-            NTy::Float => {
-                if exact {
-                    format!("type({v}) is float")
-                } else {
-                    format!("(type({v}) is int or isinstance({v}, float))")
-                }
-            }
-            NTy::String => format!("(type({v}) is str or is_str({v}))"),
-            NTy::Literal(lit) => {
-                let base = match lit {
-                    Literal::Int(_) | Literal::Bigint(_) => {
-                        format!("(type({v}) is int or is_int({v}))")
-                    }
-                    Literal::Float(_) => format!("type({v}) is float"),
-                    Literal::String(_) => format!("(type({v}) is str or is_str({v}))"),
-                    Literal::Bool(_) => format!("type({v}) is bool"),
-                };
-                format!("{base} and {v} == {}", py_literal(lit))
-            }
-            NTy::BigintLit(vals) => format!("type({v}) is int and {v} in ({},)", vals.join(", ")),
-            NTy::Bytes => format!("isinstance({v}, (bytes, bytearray))"),
-            NTy::Class(n, targs) => {
-                let me = self.ctx.class_name(n, targs);
-                if media_py_class(n).is_some() {
-                    format!("isinstance({v}, {me})")
-                } else if exact && targs.is_empty() {
-                    // An instance of a generic class is of a parametrized
-                    // subclass (`Box[int]`), never exactly `Box`.
-                    format!("type({v}) is {me}")
-                } else {
-                    format!("(isinstance({v}, {me}) or is_mapping({v}))")
-                }
-            }
-            NTy::Enum(n) => {
-                let me = self.ctx.enum_name(n);
-                if exact {
-                    format!("type({v}) is {me}")
-                } else {
-                    format!("is_str({v}) and {v} in {me}_bytes")
-                }
-            }
-            NTy::EnumLit(n, vals) => {
-                let me = self.ctx.enum_name(n);
-                let allowed = self.enum_lit_bytes(n, vals);
-                if exact {
-                    format!("type({v}) is {me} and {me}_bytes[{v}] in {allowed}")
-                } else {
-                    format!("is_str({v}) and {me}_bytes.get({v}) in {allowed}")
-                }
-            }
-            NTy::Optional(inner) => {
-                let inner = self.test(inner, exact, v, deep)?;
-                format!("{v} is None or ({inner})")
-            }
-            NTy::List(inner) => {
-                let x = format!("{v}_");
-                match self.test(inner, exact, &x, false) {
-                    Some(t) if deep => {
-                        let kinds = if exact { "list" } else { "(list, tuple)" };
-                        format!("isinstance({v}, {kinds}) and all({t} for {x} in {v})")
-                    }
-                    _ if exact => format!("isinstance({v}, list)"),
-                    _ => format!("isinstance({v}, (list, tuple))"),
-                }
-            }
-            NTy::Map(_, val) => {
-                let x = format!("{v}_");
-                match self.test(val, exact, &x, false) {
-                    Some(t) if deep => {
-                        format!("isinstance({v}, dict) and all({t} for {x} in {v}.values())")
-                    }
-                    _ => format!("isinstance({v}, dict)"),
-                }
-            }
-            NTy::Tuple(items) => {
-                let kinds = if exact { "tuple" } else { "(tuple, list)" };
-                format!("isinstance({v}, {kinds}) and len({v}) == {}", items.len())
-            }
-            NTy::Function(_) => format!("callable({v})"),
-            NTy::Union(_) | NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
-                return None;
-            }
-            NTy::Any => "True".into(),
-            NTy::Handle(n) => format!("isinstance({v}, {})", self.ctx.handle_name(n)),
-            NTy::HostValue => format!("isinstance({v}, HostValue)"),
-        })
-    }
-
-    fn union_encoder(&mut self, i: usize) {
-        let members = self.ctx.plan.unions[i].members.clone();
-        let numbers = self.ctx.plan.unions[i].numbers.clone();
-        let me = self.ctx.names.union[i].clone();
-        self.begin(false);
-        let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
-        writeln!(self.out, "def {me}(v, w):  # {}", keys.join(" | ")).unwrap();
-        if self.ctx.plan.unions[i].json {
-            self.line(1, "check_json(v)");
-        }
-        self.line(1, "start = len(w)");
-        // A member that fails after registering a host function, pinning a
-        // handle or sending a host value rolls back to here too.
-        self.line(1, "mark = _rt._mark()");
-        self.line(1, "first = None");
-        let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
-        let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
-        for exact in [true, false] {
-            for (idx, m) in members.iter().enumerate() {
-                if matches!(m, NTy::Any) && exact {
-                    continue;
-                }
-                let deep = match m {
-                    NTy::List(_) => lists > 1,
-                    NTy::Map(..) => maps > 1,
-                    _ => false,
-                };
-                let Some(test) = self.test(m, exact, "v", deep) else {
-                    continue;
-                };
-                self.line(1, &format!("if {test}:"));
-                self.line(2, "try:");
-                if matches!(m, NTy::Function(_)) {
-                    let num = numbers[idx];
-                    self.line(3, &format!("w.append(16); w += _U32p({num})"));
-                    self.scoped(|g| g.enc(m, "v", "value", 3));
-                } else {
-                    self.scoped(|g| g.sd(m, "v", "value", 3));
-                }
-                self.line(3, "return");
-                self.line(2, "except MISMATCH as e:");
-                self.line(3, "if isinstance(e, UnicodeError): raise");
-                self.line(3, "del w[start:]");
-                self.line(3, "_rt._rollback(mark)");
-                self.line(3, "if first is None: first = e");
-            }
-        }
-        let labels: Vec<String> = members.iter().map(|m| m.label(&self.ctx.plan)).collect();
-        self.line(
-            1,
-            &format!(
-                "raise ArgError(f\"{{type(v).__name__}} is not a member of {}\" + (\"\" if first is None else \": \" + where_text(first)))",
-                labels
-                    .join(" | ")
-                    .replace('"', "'")
-                    .replace('{', "{{")
-                    .replace('}', "}}")
-            ),
-        );
-        self.out.push('\n');
-    }
-
-    fn dec(&mut self, shape: &NTy, hint: &str, ind: usize) -> String {
-        match shape {
-            NTy::Null => "None".into(),
-            NTy::Literal(lit) => py_literal(lit),
-            NTy::Optional(inner) => {
-                self.line(ind, "if b[p]:");
-                self.line(ind + 1, "p += 1");
-                let x = self.dec(inner, hint, ind + 1);
-                let v = if self.locals.contains(&x) {
-                    x
-                } else {
-                    let v = self.var(hint);
-                    self.line(ind + 1, &format!("{v} = {x}"));
-                    v
-                };
-                self.line(ind, "else:");
-                self.line(ind + 1, &format!("p += 1; {v} = None"));
-                v
-            }
-            NTy::List(inner) => {
-                let v = self.var(hint);
-                let c = self.var(&child(&v, "count"));
-                let ap = self.var(&child(&v, "append"));
-                self.line(
-                    ind,
-                    &format!("{c} = _U32u(b, p)[0]; p += 4; {v} = []; {ap} = {v}.append"),
-                );
-                self.line(ind, &format!("for _ in range({c}):"));
-                let x = self.dec(inner, &child(&v, "item"), ind + 1);
-                self.line(ind + 1, &format!("{ap}({x})"));
-                v
-            }
-            NTy::Map(k, val) => {
-                let v = self.var(hint);
-                let c = self.var(&child(&v, "count"));
-                self.line(ind, &format!("{c} = _U32u(b, p)[0]; p += 4; {v} = {{}}"));
-                self.line(ind, &format!("for _ in range({c}):"));
-                let kx = self.dec(k, &child(&v, "key"), ind + 1);
-                let vx = self.dec(val, &child(&v, "value"), ind + 1);
-                self.line(ind + 1, &format!("{v}[{kx}] = {vx}"));
-                v
-            }
-            NTy::Tuple(items) => {
-                let xs: Vec<String> = items
-                    .iter()
-                    .enumerate()
-                    .map(|(j, t)| self.dec(t, &child(hint, &j.to_string()), ind))
-                    .collect();
-                let v = self.var(hint);
-                self.line(ind, &format!("{v} = ({},)", xs.join(", ")));
-                v
-            }
-            NTy::Union(_) => {
-                let f = self.ctx.dec_of(shape);
-                let v = self.var(hint);
-                self.line(ind, &format!("{v}, p = {f}(b, p)"));
-                v
-            }
-            leaf => {
-                let v = self.var(hint);
-                let read = match leaf {
-                    NTy::Int => format!("{v} = _I64u(b, p)[0]; p += 8"),
-                    NTy::Float => format!("{v} = _F64u(b, p)[0]; p += 8"),
-                    NTy::Bool => format!("{v} = b[p] != 0; p += 1"),
-                    NTy::String => format!(
-                        "n = _U32u(b, p)[0]; q = p + 4 + n; {v} = b[p + 4:q].decode(); p = q"
-                    ),
-                    NTy::Bytes => {
-                        format!("n = _U32u(b, p)[0]; q = p + 4 + n; {v} = b[p + 4:q]; p = q")
-                    }
-                    NTy::Bigint | NTy::BigintLit(_) => format!("{v}, p = d_bigint(b, p)"),
-                    NTy::Class(n, targs) => {
-                        format!("{v}, p = d_{}(b, p)", self.ctx.class_name(n, targs))
-                    }
-                    NTy::Enum(n) | NTy::EnumLit(n, _) => format!(
-                        "{v} = {}_variants[_U32u(b, p)[0]]; p += 4",
-                        self.ctx.enum_name(n)
-                    ),
-                    NTy::Handle(n) => format!(
-                        "{v} = handle_obj({}, _U64u(b, p)[0]); p += 8",
-                        self.ctx.handle_name(n)
-                    ),
-                    NTy::HostValue => {
-                        format!("{v} = host_value_of(_U64u(b, p + 1)[0]); p += 9")
-                    }
-                    NTy::Function(sig) => format!(
-                        "{v} = closure({}, _U64u(b, p)[0]); p += 8",
-                        self.ctx.fn_name(sig)
-                    ),
-                    _ => format!("{v}, p = d_any(b, p)"),
-                };
-                self.line(ind, &read);
-                v
-            }
-        }
-    }
-
-    fn type_encoder(&mut self, name: &str, t: &NTy) {
-        self.begin(true);
-        writeln!(self.out, "def {name}(v, w):  # {}", t.key(&self.ctx.plan)).unwrap();
-        let before = self.out.len();
-        self.enc(t, "v", "v", 1);
-        if self.out.len() == before {
-            self.line(1, "pass");
-        }
-        self.out.push('\n');
-    }
-
-    fn type_decoder(&mut self, name: &str, d: &NTy) {
-        self.begin(false);
-        writeln!(self.out, "def {name}(b, p):  # {}", d.key(&self.ctx.plan)).unwrap();
-        if let NTy::Union(uid) = d {
-            self.line(1, "i = _U32u(b, p)[0]; p += 4");
-            let members: Vec<(u32, NTy)> = self.ctx.plan.unions[*uid]
-                .members_by_wire_order()
-                .into_iter()
-                .map(|(num, m)| (num, m.clone()))
-                .collect();
-            for (num, m) in &members {
-                self.line(1, &format!("if i == {num}:"));
-                self.scoped(|g| {
-                    let v = g.dec(m, "result", 2);
-                    g.line(2, &format!("return {v}, p"));
-                });
-            }
-            self.line(
-                1,
-                "raise ValueError(f\"union member {i} is not one of the SDK's\")",
-            );
-        } else {
-            let v = self.dec(d, "result", 1);
-            self.line(1, &format!("return {v}, p"));
-        }
-        self.out.push('\n');
-    }
-}
-
-fn py_type_expr(ctx: &NativeCtx, t: &NTy) -> Option<String> {
-    Some(match t {
-        NTy::Int | NTy::Bigint => "int".into(),
-        NTy::Float => "float".into(),
-        NTy::String => "str".into(),
-        NTy::Bool => "bool".into(),
-        NTy::Bytes => "bytes".into(),
-        NTy::Null => "type(None)".into(),
-        NTy::Class(n, a) => ctx.names.class[ctx.plan.class_index(n, a)?].clone(),
-        NTy::Enum(n) => ctx.names.enums[*ctx.enum_index.get(n)?].clone(),
-        NTy::Handle(n) => ctx.names.handle[ctx.plan.handles.iter().position(|h| h == n)?].clone(),
-        NTy::List(t) => format!("list[{}]", py_type_expr(ctx, t)?),
-        NTy::Map(k, v) => format!("dict[{}, {}]", py_type_expr(ctx, k)?, py_type_expr(ctx, v)?),
-        NTy::Optional(t) => format!("typing.Optional[{}]", py_type_expr(ctx, t)?),
-        NTy::Tuple(items) => format!(
-            "tuple[{}]",
-            items
-                .iter()
-                .map(|t| py_type_expr(ctx, t))
-                .collect::<Option<Vec<_>>>()?
-                .join(", ")
-        ),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -2475,15 +1162,16 @@ mod tests {
     fn supported_function_gets_a_body_that_calls_the_library() {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
-        // The stub names its types; one runtime routine does the rest.
         assert!(!root.contains("birthday_sync"), "{root}");
         assert!(root.contains(
-            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person, \"async\")\nasync def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return await _baml_f_birthday((p, ), _baml)\n"
+            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (False, ), \"async\")\nasync def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return await _baml_f_birthday((p, ), _baml)\n"
         ), "{root}");
+        // Defaulted parameters are keyword-only and omitted as UNSET.
         assert!(root.contains(
             "async def pick(x=_baml_UNSET, *, opt=_baml_UNSET, _baml=None, **_baml_extra):"
         ));
-        assert!(root.contains("from . import _baml_codecs as _baml_c, _baml_native as _baml_rt\n"));
+        assert!(root.contains("from . import _baml_native as _baml_rt\n"));
+        // No engine, no bytecode, no type map.
         assert!(!root.contains("BamlRuntime"));
         assert!(
             !sdk.files
@@ -2497,107 +1185,33 @@ mod tests {
     }
 
     #[test]
-    fn class_codec_is_straight_line() {
+    fn codecs_file_emits_flat_v7_metadata_without_composite_codecs() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.py");
-        assert!(codecs.contains(
-            "def e_Person(v, w):  # user.Person\n    if type(v) is not Person: v = class_arg(Person, v)\n    name = getattr(v, \"name\", NOFIELD)\n    if name is NOFIELD: missing_field(\"name\")\n    try:\n        if type(name) is not str: name = as_str(name)\n        name_utf8 = name.encode(); w += _U32p(len(name_utf8)); w += name_utf8\n    except ArgError as e: at_field(e, \"name\"); raise\n"
-        ), "{codecs}");
-        assert!(codecs.contains(
-            "    age = getattr(v, \"age\", NOFIELD)\n    if age is NOFIELD: missing_field(\"age\")\n    try:\n        if type(age) is not int: age = as_int(age)\n"
-        ), "{codecs}");
-        assert!(codecs.contains("    o = _new(Person)\n    _osa(o, \"__dict__\", {\"name\": name, \"age\": age, \"nick\": nick})\n"), "{codecs}");
+        // Format v7 metadata is present.
         assert!(
             codecs
-                .contains("FUNCS = (\n    \"birthday\",\n    \"pick\",\n)\nFUNC_ARITY = (1, 2, )")
-        );
-    }
-
-    #[test]
-    fn union_is_written_self_described_and_read_per_occurrence() {
-        let sdk = generate(&pool());
-        let codecs = file(&sdk, "_baml_codecs.py");
-        assert!(codecs.contains(
-            "def e_union_int_string(v, w):  # int | string\n    start = len(w)\n    mark = _rt._mark()\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n            value = v\n"
-        ), "{codecs}");
-        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[start:]\n            _rt._rollback(mark)\n"), "{codecs}");
-        assert!(codecs.contains("def d_union_int_string(b, p):  # union(int|string)\n    i = _U32u(b, p)[0]; p += 4\n    if i == 0:\n"), "{codecs}");
-        assert!(!codecs.contains("UD["), "{codecs}");
-        assert!(!codecs.contains("SITES = "), "{codecs}");
-    }
-
-    #[test]
-    fn names_come_from_baml_names_and_conflicts_qualify_them() {
-        let prop = |n: &str, ty: Ty| ClassProperty {
-            name: BaseName::new(n),
-            docstring: None,
-            ty,
-            json_rename: None,
-            json_flatten: false,
-            json_fallback: false,
-        };
-        let class = |n: Name, props: Vec<ClassProperty>| {
-            Symbol::Class(Class {
-                name: n,
-                generic_params: vec![],
-                docstring: None,
-                properties: props,
-                crossing: ClassCrossing::Fields,
-                json_omit_nulls: false,
-                static_methods: vec![],
-                instance_methods: vec![],
-                origin: origin(0),
-            })
-        };
-        let mut pool = pool();
-        let items = [name(&["a"], "Item"), name(&["b"], "Item")];
-        for n in &items {
-            pool.insert(n.clone(), class(n.clone(), vec![prop("p", Ty::Int)]));
-        }
-        pool.insert(
-            name(&[], "FUNCS"),
-            class(
-                name(&[], "FUNCS"),
-                vec![prop("tags", Ty::List(Box::new(Ty::String)))],
-            ),
-        );
-        let ty = |n: &Name| Ty::Class(n.clone(), Box::new([]));
-        pool.insert(
-            name(&[], "both"),
-            func(
-                "both",
-                vec![
-                    arg("x", ty(&items[0]), None),
-                    arg("y", ty(&items[1]), None),
-                    arg("f", ty(&name(&[], "FUNCS")), None),
-                ],
-                Ty::Map {
-                    key: Box::new(Ty::String),
-                    value: Box::new(ty(&name(&[], "FUNCS"))),
-                },
-                50,
-            ),
-        );
-        let sdk = generate(&pool);
-        let codecs = file(&sdk, "_baml_codecs.py");
-        assert!(codecs.contains("def e_a_Item(v, w):"), "{codecs}");
-        assert!(codecs.contains("def d_b_Item(b, p):"), "{codecs}");
-        assert!(codecs.contains("def e_user_FUNCS(v, w):"), "{codecs}");
-        assert!(
-            codecs.contains("    p_ = _I64u(b, p)[0]; p += 8\n"),
+                .contains("FUNCS = (\n    \"birthday\",\n    \"pick\",\n)\nFUNC_ARITY = (1, 2, )"),
             "{codecs}"
         );
+        assert!(codecs.contains("REF_CLASSES = {}"), "{codecs}");
         assert!(
-            codecs.contains("def d_map_string_user_FUNCS(b, p):"),
+            codecs.contains("REF_CLASSES[\"Person\"] = _cls"),
             "{codecs}"
         );
-        assert!(codecs.contains("    for tags_item in tags:\n"), "{codecs}");
-        assert!(
-            codecs.contains("    count = _U32u(b, p)[0]; p += 4; result = {}\n"),
-            "{codecs}"
-        );
-        for bad in ["e_c0", "d_c0", "C0 ", "s_u0", "f1 ", "x2 "] {
-            assert!(!codecs.contains(bad), "{bad}: {codecs}");
+        assert!(codecs.contains("SHAPES = "), "{codecs}");
+        // Composite wire codecs are gone!
+        for forbidden in [
+            "def e_Person",
+            "def d_Person",
+            "def e_union_",
+            "def d_union_",
+            "SD_CLASS",
+            "SD_ENUM",
+            "e_any",
+            "d_any",
+        ] {
+            assert!(!codecs.contains(forbidden), "{forbidden}:\n{codecs}");
         }
     }
 
@@ -2624,6 +1238,95 @@ mod tests {
     }
 
     #[test]
+    fn bridge3_root_exports_are_reserved_for_root_symbols_and_namespaces() {
+        let mut pool = pool();
+        let list_ref_name = name(&[], "ListRef");
+        pool.insert(
+            list_ref_name.clone(),
+            Symbol::Class(Class {
+                name: list_ref_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![ClassProperty {
+                    name: BaseName::new("count"),
+                    docstring: None,
+                    ty: Ty::Int,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                }],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(45),
+            }),
+        );
+        let list_ref_ty = Ty::Class(list_ref_name, Box::new([]));
+        pool.insert(
+            name(&[], "echo_list_ref"),
+            func(
+                "echo_list_ref",
+                vec![arg("value", list_ref_ty.clone(), None)],
+                list_ref_ty,
+                50,
+            ),
+        );
+        pool.insert(
+            name(&["abi_info"], "ping"),
+            func("ping", vec![], Ty::Int, 55),
+        );
+
+        let sdk = generate(&pool);
+        let root = file(&sdk, "__init__.py");
+        let stub = file(&sdk, "__init__.pyi");
+        let codecs = file(&sdk, "_baml_codecs.py");
+
+        // Runtime Bridge3 exports stay intact at the root.
+        assert!(root.contains("    ListRef as ListRef,\n"), "{root}");
+        assert!(root.contains("    abi_info as abi_info,\n"), "{root}");
+        assert!(stub.contains("ListRef as ListRef"), "{stub}");
+        assert!(stub.contains("abi_info as abi_info"), "{stub}");
+
+        // User class `ListRef` is cleanly disambiguated to `ListRef_` across
+        // `.py`, `.pyi`, and `_baml_codecs.py` while keeping wire name `"ListRef"`.
+        assert!(root.contains("class ListRef_(_baml_rt.BamlRef):"), "{root}");
+        assert!(root.contains("    _baml_qn = \"ListRef\""), "{root}");
+        assert!(!root.contains("class ListRef("), "{root}");
+        assert!(stub.contains("class ListRef_(_BamlRef):"), "{stub}");
+        assert!(!stub.contains("class ListRef("), "{stub}");
+        assert!(
+            stub.contains(
+                "async def echo_list_ref(value: ListRef_, *, _baml: _BamlOptions | None = None) -> ListRef_: ..."
+            ),
+            "{stub}"
+        );
+        assert!(
+            codecs.contains("\"ListRef_\"") && codecs.contains("REF_CLASSES[\"ListRef\"] = _cls"),
+            "{codecs}"
+        );
+
+        // Root namespace `abi_info` is disambiguated to `abi_info_`.
+        assert!(
+            sdk.files
+                .contains_key(std::path::Path::new("abi_info_/__init__.py")),
+            "expected disambiguated namespace package abi_info_/__init__.py"
+        );
+        assert!(
+            !sdk.files
+                .contains_key(std::path::Path::new("abi_info/__init__.py")),
+            "root namespace `abi_info` must not collide with runtime export"
+        );
+        assert!(
+            sdk.renames.iter().any(|r| r.fqn == "user.ListRef"
+                && r.generated == "ListRef_"
+                && r.reason == crate::IdentifierRenameReason::Collision),
+            "{:?}",
+            sdk.renames
+        );
+    }
+
+    #[test]
     fn unsupported_function_keeps_a_raising_binding_and_is_reported() {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
@@ -2640,8 +1343,7 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         assert!(codecs.contains(
             "    \"user.Extract\": \"parameter `shape`: `type` values need handles, not supported natively yet\",\n"
-        )
-        );
+        ));
     }
 
     #[test]
@@ -2748,6 +1450,7 @@ mod tests {
                     associated_types: vec![],
                     self_param: BaseName::new("Self"),
                     requires: vec![],
+                    fields: vec![],
                     methods: vec![],
                     implementations: vec![Implementation {
                         for_ty: cls_ty.clone(),
@@ -2776,7 +1479,6 @@ mod tests {
         assert!(root.contains("    upcast_ = "), "{root}");
         assert!(!root.contains("upcast__sync"), "{root}");
         assert!(root.contains("    def upcast(self, interface):"), "{root}");
-        // View scope allocates async names for `f` and authored `f_sync` and reserves `_baml`.
         assert!(root.contains("    f = _baml_rt.on_target("), "{root}");
         assert!(root.contains("    f_sync = _baml_rt.on_target("), "{root}");
         assert!(!root.contains("f_sync_sync"), "{root}");
@@ -2799,7 +1501,7 @@ mod tests {
         let exp = file(&sdk, "experimental/__init__.py");
         let exp_stub = file(&sdk, "experimental/__init__.pyi");
         assert!(root.contains(
-            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person)\ndef birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday((p, ), _baml)\n"
+            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (False, ))\ndef birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday((p, ), _baml)\n"
         ), "{root}");
         assert!(!root.contains("async def birthday"), "{root}");
         assert!(!root.contains("birthday_sync"), "{root}");
@@ -2811,6 +1513,2136 @@ mod tests {
         assert!(
             exp_stub.contains("\ndef invoke(") && !exp_stub.contains("async def invoke("),
             "{exp_stub}"
+        );
+    }
+
+    #[test]
+    fn native_sdk_emits_single_baml_ref_class_with_zero_pydantic_or_ref_companions() {
+        let mut pool = pool();
+        pool.insert(
+            name(&[], "containers"),
+            func(
+                "containers",
+                vec![
+                    arg("tags", Ty::List(Box::new(Ty::String)), None),
+                    arg(
+                        "roster",
+                        Ty::Map {
+                            key: Box::new(Ty::String),
+                            value: Box::new(Ty::Union(vec![person_ty(), Ty::Null].into())),
+                        },
+                        None,
+                    ),
+                    arg("pair", Ty::Tuple(vec![Ty::Int, Ty::String].into()), None),
+                    arg("raw", Ty::Uint8Array, None),
+                    arg("big", Ty::Bigint, None),
+                ],
+                Ty::Future(Box::new(person_ty()), Box::new(Ty::Never)),
+                50,
+            ),
+        );
+        let sdk = generate(&pool);
+
+        // Zero pydantic dependency anywhere in the generated native SDK!
+        for (path, content) in &sdk.files {
+            if path.as_path() == std::path::Path::new("_baml_native.py") {
+                continue;
+            }
+            assert!(
+                !content.contains("import pydantic") && !content.contains("BaseModel"),
+                "{} still references pydantic/BaseModel:\n{content}",
+                path.display()
+            );
+            if path.extension().and_then(|e| e.to_str()) == Some("py") {
+                assert!(
+                    !content.contains("import typing_extensions"),
+                    "{} still imports typing_extensions at runtime:\n{content}",
+                    path.display()
+                );
+            }
+        }
+
+        let root = file(&sdk, "__init__.py");
+        assert!(root.contains("class Person(_baml_rt.BamlRef):"), "{root}");
+        assert!(root.contains("    _baml_qn = \"Person\""), "{root}");
+        assert!(
+            root.contains("    def __new__(cls, name, age, nick=None):"),
+            "{root}"
+        );
+        assert!(
+            root.contains("    @property\n    def name(self):"),
+            "{root}"
+        );
+        assert!(!root.contains("PersonRef"), "{root}");
+        assert!(!root.contains("StringRef"), "{root}");
+        assert!(!root.contains("BytesRef"), "{root}");
+        assert!(!root.contains("BigIntRef"), "{root}");
+        assert!(!root.contains("from_py"), "{root}");
+        assert!(!root.contains("to_py"), "{root}");
+
+        let stub = file(&sdk, "__init__.pyi");
+        assert!(stub.contains("class Person(_BamlRef):"), "{stub}");
+        assert!(
+            stub.contains("    def __init__(self, name: str, age: int, nick: typing.Optional[str] = None) -> None: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("    def downgrade(self) -> _WeakRef[Person]: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("    def release(self) -> None: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("    @property\n    def name(self) -> str: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("    @name.setter\n    def name(self, value: str) -> None: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains(
+                "async def birthday(p: Person, *, _baml: _BamlOptions | None = None) -> Person: ..."
+            ),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("async def containers(tags: _ListRef[str], roster: _MapRef[str, typing.Optional[Person]], pair: _TupleRef[int, str], raw: bytes, big: int, *, _baml: _BamlOptions | None = None) -> _FutureRef[Person]: ..."),
+            "{stub}"
+        );
+        assert!(!stub.contains("PersonRef"), "{stub}");
+        assert!(!stub.contains("StringRef"), "{stub}");
+        assert!(!stub.contains("BytesRef"), "{stub}");
+        assert!(!stub.contains("BigIntRef"), "{stub}");
+        assert!(!stub.contains("from_py"), "{stub}");
+        assert!(!stub.contains("to_py"), "{stub}");
+    }
+
+    fn realized_ty_to_expected_json(
+        ty: &baml_type::RealizedTy<baml_type::realized_wire::WireHead>,
+    ) -> serde_json::Value {
+        use baml_type::{Freshness, FunctionParamMode, Literal, RealizedTy};
+        use serde_json::json;
+
+        let head_json = |h: &baml_type::realized_wire::WireHead| {
+            json!({
+                "type_tag": h.type_tag,
+                "describe_type_id": h.describe_type_id,
+                "qualified_name": h.qualified_name,
+            })
+        };
+
+        match ty {
+            RealizedTy::Int => json!({"kind": "int"}),
+            RealizedTy::Bigint => json!({"kind": "bigint"}),
+            RealizedTy::Float => json!({"kind": "float"}),
+            RealizedTy::String => json!({"kind": "string"}),
+            RealizedTy::Bool => json!({"kind": "bool"}),
+            RealizedTy::Null => json!({"kind": "null"}),
+            RealizedTy::Uint8Array => json!({"kind": "uint8_array"}),
+            RealizedTy::Literal(lit, freshness) => {
+                let freshness_str = match freshness {
+                    Freshness::Regular => "regular",
+                    Freshness::Fresh => "fresh",
+                };
+                match lit {
+                    Literal::Int(v) => json!({
+                        "kind": "literal",
+                        "literal_kind": "int",
+                        "value": v,
+                        "freshness": freshness_str,
+                    }),
+                    Literal::Bigint(v) => json!({
+                        "kind": "literal",
+                        "literal_kind": "bigint",
+                        "value_str": v.to_string(),
+                        "freshness": freshness_str,
+                    }),
+                    Literal::Float(v) => json!({
+                        "kind": "literal",
+                        "literal_kind": "float",
+                        "value": v,
+                        "freshness": freshness_str,
+                    }),
+                    Literal::String(v) => json!({
+                        "kind": "literal",
+                        "literal_kind": "string",
+                        "value": v,
+                        "freshness": freshness_str,
+                    }),
+                    Literal::Bool(v) => json!({
+                        "kind": "literal",
+                        "literal_kind": "bool",
+                        "value": v,
+                        "freshness": freshness_str,
+                    }),
+                }
+            }
+            RealizedTy::Class(head, args) => json!({
+                "kind": "class",
+                "head": head_json(head),
+                "type_args": args.iter().map(realized_ty_to_expected_json).collect::<Vec<_>>(),
+            }),
+            RealizedTy::Interface(head, generics, assoc) => json!({
+                "kind": "interface",
+                "head": head_json(head),
+                "generics": generics.iter().map(realized_ty_to_expected_json).collect::<Vec<_>>(),
+                "associated_types": assoc.iter().map(|(n, t)| json!({
+                    "name": n.to_string(),
+                    "ty": realized_ty_to_expected_json(t),
+                })).collect::<Vec<_>>(),
+            }),
+            RealizedTy::Enum(head) => json!({
+                "kind": "enum",
+                "head": head_json(head),
+            }),
+            RealizedTy::EnumVariant(head, variant) => json!({
+                "kind": "enum_variant",
+                "head": head_json(head),
+                "variant": variant.to_string(),
+            }),
+            RealizedTy::List(elem) => json!({
+                "kind": "list",
+                "element": realized_ty_to_expected_json(elem),
+            }),
+            RealizedTy::Map { key, value } => json!({
+                "kind": "map",
+                "key": realized_ty_to_expected_json(key),
+                "value": realized_ty_to_expected_json(value),
+            }),
+            RealizedTy::Union(members) => json!({
+                "kind": "union",
+                "members": members.iter().map(realized_ty_to_expected_json).collect::<Vec<_>>(),
+            }),
+            RealizedTy::Function {
+                params,
+                ret,
+                throws,
+            } => json!({
+                "kind": "function",
+                "params": params.iter().map(|p| json!({
+                    "name": p.name.as_ref().map(ToString::to_string),
+                    "ty": realized_ty_to_expected_json(&p.ty),
+                    "mode": match p.mode {
+                        FunctionParamMode::Required => "required",
+                        FunctionParamMode::Optional => "optional",
+                    },
+                })).collect::<Vec<_>>(),
+                "ret": realized_ty_to_expected_json(ret),
+                "throws": realized_ty_to_expected_json(throws),
+            }),
+            RealizedTy::Future(val, throws) => json!({
+                "kind": "future",
+                "value": realized_ty_to_expected_json(val),
+                "throws": realized_ty_to_expected_json(throws),
+            }),
+            RealizedTy::Type => json!({"kind": "type"}),
+            RealizedTy::Resource => json!({"kind": "resource"}),
+            RealizedTy::PromptAst => json!({"kind": "prompt_ast"}),
+            RealizedTy::TypeAlias(head) => json!({
+                "kind": "type_alias",
+                "head": head_json(head),
+            }),
+            RealizedTy::Unknown => json!({"kind": "unknown"}),
+            RealizedTy::Never => json!({"kind": "never"}),
+            RealizedTy::Tuple(elems) => json!({
+                "kind": "tuple",
+                "elements": elems.iter().map(realized_ty_to_expected_json).collect::<Vec<_>>(),
+            }),
+        }
+    }
+
+    #[test]
+    fn decode_realized_ty_matches_all_golden_fixtures_in_python() {
+        use std::{
+            io::Write as _,
+            process::{Command, Stdio},
+        };
+
+        let mut fixtures = baml_type::realized_wire::golden_fixtures();
+        // Extra edge cases: i64::MIN / i64::MAX literals and describe_type_id = Some(0).
+        fixtures.push((
+            "literal_i64_min",
+            baml_type::RealizedTy::Literal(
+                baml_type::Literal::Int(i64::MIN),
+                baml_type::Freshness::Regular,
+            ),
+        ));
+        fixtures.push((
+            "literal_i64_max",
+            baml_type::RealizedTy::Literal(
+                baml_type::Literal::Int(i64::MAX),
+                baml_type::Freshness::Fresh,
+            ),
+        ));
+        fixtures.push((
+            "class_describe_id_zero",
+            baml_type::RealizedTy::Class(
+                baml_type::realized_wire::WireHead::new(0, Some(0), "user.Zero"),
+                Box::new([]),
+            ),
+        ));
+
+        let payload: Vec<serde_json::Value> = fixtures
+            .iter()
+            .map(|(label, ty)| {
+                let raw = baml_type::realized_wire::encode_realized_ty(ty);
+                let mut hex = String::with_capacity(raw.len() * 2);
+                for b in &raw {
+                    let _ = write!(hex, "{b:02x}");
+                }
+                serde_json::json!({
+                    "label": label,
+                    "hex": hex,
+                    "expected": realized_ty_to_expected_json(ty),
+                })
+            })
+            .collect();
+
+        let runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("native_runtime.py");
+
+        let py_script = r#"
+import importlib.util, json, struct, sys
+
+spec = importlib.util.spec_from_file_location("_baml_native", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+def normalize_expected(node):
+    if isinstance(node, dict):
+        if node.get("kind") == "literal" and node.get("literal_kind") == "bigint":
+            return {
+                "kind": "literal",
+                "literal_kind": "bigint",
+                "value": int(node["value_str"]),
+                "freshness": node["freshness"],
+            }
+        return {k: normalize_expected(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [normalize_expected(x) for x in node]
+    return node
+
+cases = json.load(sys.stdin)
+assert len(cases) >= 27, f"expected >= 27 fixtures, got {len(cases)}"
+seen_kinds = set()
+for case in cases:
+    label = case["label"]
+    raw = bytes.fromhex(case["hex"])
+    got = mod._decode_realized_ty(raw)
+    exp = normalize_expected(case["expected"])
+    assert got == exp, f"fixture {label!r} mismatch:\n  got: {got!r}\n  exp: {exp!r}"
+    seen_kinds.add(got["kind"])
+    desc = mod._realized_ty_to_desc(got)
+    assert isinstance(desc, dict) and "kind" in desc, f"bad desc for {label!r}: {desc!r}"
+
+assert len(seen_kinds) == 24, f"expected all 24 RealizedTy variants, saw {len(seen_kinds)}: {sorted(seen_kinds)}"
+
+# Empty bytes for Literal::Bigint decodes to 0.
+assert mod._decode_realized_ty(bytes([8, 1, 0, 0, 0, 0, 1])) == {
+    "kind": "literal",
+    "literal_kind": "bigint",
+    "value": 0,
+    "freshness": "regular",
+}
+
+# Depth limit: MAX_WIRE_DEPTH (100) succeeds, 101 and deep payloads fail cleanly.
+at_limit = bytes([13] * 99 + [0])
+decoded_at_limit = mod._decode_realized_ty(at_limit)
+assert decoded_at_limit["kind"] == "list"
+for bad_label, bad_bytes in [
+    ("over_limit", bytes([13] * 100 + [0])),
+    ("very_deep", bytes([13] * 5000 + [0])),
+    ("empty", b""),
+    ("trailing_bytes", b"\x00\x00"),
+    ("unknown_discriminant", b"\x07"),
+    ("truncated_list", b"\x0d"),
+    ("bad_freshness", b"\x08\x00" + struct.pack("<q", 1) + b"\x63"),
+    ("bad_param_mode", bytes([16, 1, 0, 0, 0, 0, 0, 42, 5, 28])),
+    ("bad_head_option", bytes([11]) + struct.pack("<Q", 1) + bytes([2, 0, 0, 0, 0])),
+    ("bad_param_option", bytes([16, 1, 0, 0, 0, 2, 0, 0, 5, 28])),
+    ("bad_literal_tag", bytes([8, 9, 1])),
+    ("bad_bool_byte", bytes([8, 4, 2, 1])),
+    ("huge_union_len", bytes([15, 0xFF, 0xFF, 0xFF, 0xFF])),
+    ("invalid_utf8", bytes([11]) + struct.pack("<Q", 1) + bytes([0, 2, 0, 0, 0, 0xFF, 0xFE])),
+]:
+    try:
+        mod._decode_realized_ty(bad_bytes)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"expected ValueError for malformed input {bad_label!r}")
+
+# Spot-check `_realized_ty_to_desc` translations
+assert mod._realized_ty_to_desc({"kind": "uint8_array"}) == {"kind": "bytes"}
+assert mod._realized_ty_to_desc({
+    "kind": "union",
+    "members": [{"kind": "int"}, {"kind": "null"}],
+}) == {"kind": "optional", "of": {"kind": "int"}}
+assert mod._realized_ty_to_desc({
+    "kind": "list",
+    "element": {
+        "kind": "union",
+        "members": [
+            {"kind": "int"},
+            {"kind": "literal", "literal_kind": "string", "value": "foo", "freshness": "regular"},
+        ],
+    },
+}) == {
+    "kind": "list",
+    "of": {"kind": "union", "members": [{"kind": "int"}, {"kind": "literal", "value": "foo"}]},
+}
+print("GOLDEN_REALIZED_TY_DECODE_OK")
+"#;
+
+        let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let mut child = Command::new(py)
+            .arg("-c")
+            .arg(py_script)
+            .arg(&runtime_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn python3");
+        {
+            let stdin = child.stdin.as_mut().expect("stdin");
+            stdin
+                .write_all(serde_json::to_string(&payload).unwrap().as_bytes())
+                .expect("write fixtures JSON");
+        }
+        let output = child.wait_with_output().expect("wait python3");
+        assert!(
+            output.status.success(),
+            "Python RealizedTy golden fixture test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("GOLDEN_REALIZED_TY_DECODE_OK"),
+            "missing success marker"
+        );
+    }
+
+    #[test]
+    fn future_return_imports_inner_ok_type_across_leaves() {
+        let mut p = SymbolPool::new();
+        let widget_name = name(&["models"], "Widget");
+        let err_name = name(&["errs"], "Boom");
+        p.insert(
+            widget_name.clone(),
+            Symbol::Class(Class {
+                name: widget_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![ClassProperty {
+                    name: BaseName::new("id"),
+                    docstring: None,
+                    ty: Ty::Int,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                }],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            err_name.clone(),
+            Symbol::Class(Class {
+                name: err_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(1),
+            }),
+        );
+        p.insert(
+            name(&["api"], "fetch"),
+            func(
+                "fetch",
+                vec![],
+                Ty::Future(
+                    Box::new(Ty::Class(widget_name, Box::new([]))),
+                    Box::new(Ty::Class(err_name, Box::new([]))),
+                ),
+                2,
+            ),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let api_pyi = &files[&std::path::PathBuf::from("api/__init__.pyi")];
+        assert!(
+            api_pyi.contains("from .. import models"),
+            "expected Future ok-type leaf import in api/__init__.pyi:\n{api_pyi}"
+        );
+        assert!(
+            api_pyi.contains("_FutureRef[models.Widget]"),
+            "expected _FutureRef[models.Widget] in api/__init__.pyi:\n{api_pyi}"
+        );
+        assert!(
+            !api_pyi.contains("from .. import errs"),
+            "err type of Future is not rendered in Python and should not be imported:\n{api_pyi}"
+        );
+    }
+
+    #[test]
+    fn view_fields_substitute_direct_and_inherited_interface_type_args() {
+        use baml_sdkgen_types::{
+            Implementation, ImplementationMethod, Interface, InterfaceMethod, InterfaceRequirement,
+            MethodAccess, ParamTy,
+        };
+
+        let mut p = SymbolPool::new();
+        let tag_name = name(&["models"], "Tag");
+        p.insert(
+            tag_name.clone(),
+            Symbol::Class(Class {
+                name: tag_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(0),
+            }),
+        );
+
+        let parent_name = name(&[], "Parent");
+        let cell_name = name(&[], "Cell");
+        let fixed_child_name = name(&[], "FixedChild");
+        let int_cell_name = name(&[], "IntCell");
+        let pair_name = name(&[], "Pair");
+        let box_name = name(&[], "Holder");
+
+        let prop = |n: &str, ty: Ty| ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+        let tv = |i: u32, n: &str| Ty::TypeVar(ParamTy::new(i, BaseName::new(n)));
+
+        p.insert(
+            int_cell_name.clone(),
+            Symbol::Class(Class {
+                name: int_cell_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![prop("value", Ty::Int), prop("parent_val", Ty::Int)],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(1),
+            }),
+        );
+        p.insert(
+            pair_name.clone(),
+            Symbol::Class(Class {
+                name: pair_name.clone(),
+                generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                docstring: None,
+                properties: vec![prop("a", tv(0, "A")), prop("b", tv(1, "B"))],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(2),
+            }),
+        );
+        p.insert(
+            box_name.clone(),
+            Symbol::Class(Class {
+                name: box_name.clone(),
+                generic_params: vec![BaseName::new("X")],
+                docstring: None,
+                properties: vec![prop("own", tv(0, "X"))],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(3),
+            }),
+        );
+
+        let get_fn = |ret: Ty| Function {
+            name: BaseName::new("get"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![],
+            return_type: ret,
+            throws: None,
+            watchers: vec![],
+            origin: origin(10),
+        };
+
+        p.insert(
+            parent_name.clone(),
+            Symbol::Interface(Interface {
+                name: parent_name.clone(),
+                generic_params: vec![BaseName::new("U")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![prop("parent_val", tv(0, "U"))],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(4),
+            }),
+        );
+        p.insert(
+            cell_name.clone(),
+            Symbol::Interface(Interface {
+                name: cell_name,
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name.clone(),
+                    args: vec![tv(0, "T")],
+                }],
+                fields: vec![prop("value", tv(0, "T"))],
+                methods: vec![InterfaceMethod {
+                    function: get_fn(tv(0, "T")),
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![
+                    Implementation {
+                        for_ty: Ty::Class(int_cell_name, Box::new([])),
+                        generic_params: vec![],
+                        interface_args: vec![Ty::Int],
+                        associated_types: vec![],
+                        methods: vec![ImplementationMethod {
+                            function: get_fn(Ty::Int),
+                            is_instance: true,
+                            default: false,
+                            access: MethodAccess::Plain,
+                        }],
+                    },
+                    Implementation {
+                        for_ty: Ty::Class(pair_name, Box::new([tv(0, "A"), tv(1, "B")])),
+                        generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                        interface_args: vec![tv(1, "B")],
+                        associated_types: vec![],
+                        methods: vec![ImplementationMethod {
+                            function: get_fn(tv(1, "B")),
+                            is_instance: true,
+                            default: false,
+                            access: MethodAccess::Plain,
+                        }],
+                    },
+                ],
+                origin: origin(5),
+            }),
+        );
+        p.insert(
+            fixed_child_name.clone(),
+            Symbol::Interface(Interface {
+                name: fixed_child_name,
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name,
+                    args: vec![Ty::Class(tag_name, Box::new([]))],
+                }],
+                fields: vec![prop("own", tv(0, "T"))],
+                methods: vec![InterfaceMethod {
+                    function: get_fn(tv(0, "T")),
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![Implementation {
+                    for_ty: Ty::Class(box_name, Box::new([tv(0, "X")])),
+                    generic_params: vec![BaseName::new("X")],
+                    interface_args: vec![tv(0, "X")],
+                    associated_types: vec![],
+                    methods: vec![ImplementationMethod {
+                        function: get_fn(tv(0, "X")),
+                        is_instance: true,
+                        default: false,
+                        access: MethodAccess::Plain,
+                    }],
+                }],
+                origin: origin(6),
+            }),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let root_pyi = &files[&std::path::PathBuf::from("__init__.pyi")];
+
+        // IntCell view: T -> int, U -> int (no undeclared T/U).
+        let int_view_start = root_pyi
+            .find("class _IntCellAs")
+            .expect("IntCell view in __init__.pyi");
+        let int_view =
+            &root_pyi[int_view_start..int_view_start + 300.min(root_pyi.len() - int_view_start)];
+        assert!(
+            int_view.contains("    value: int\n") && int_view.contains("    parent_val: int\n"),
+            "IntCell view fields should substitute to int:\n{int_view}"
+        );
+        assert!(
+            !int_view.contains("value: T") && !int_view.contains("parent_val: U"),
+            "IntCell view fields must not leak uninstantiated TypeVars:\n{int_view}"
+        );
+
+        // Pair<A, B> view for Cell<B>: value: B, parent_val: B.
+        let pair_view_start = root_pyi
+            .find("class _PairAs")
+            .expect("Pair view in __init__.pyi");
+        let pair_view =
+            &root_pyi[pair_view_start..pair_view_start + 300.min(root_pyi.len() - pair_view_start)];
+        assert!(
+            pair_view.contains("    value: B\n") && pair_view.contains("    parent_val: B\n"),
+            "Pair view fields should substitute to B:\n{pair_view}"
+        );
+
+        // Holder<X> view for FixedChild<X> requires Parent<models.Tag>: own: X, parent_val: models.Tag,
+        // and `from . import models` must be imported!
+        let holder_view_start = root_pyi
+            .find("class _HolderAs")
+            .expect("Holder view in __init__.pyi");
+        let holder_view = &root_pyi
+            [holder_view_start..holder_view_start + 300.min(root_pyi.len() - holder_view_start)];
+        assert!(
+            holder_view.contains("    own: X\n")
+                && holder_view.contains("    parent_val: models.Tag\n"),
+            "Holder view fields should substitute inherited requires arg:\n{holder_view}"
+        );
+        assert!(
+            root_pyi.contains("from . import models"),
+            "Holder view substituted field type should pull in `models` import:\n{root_pyi}"
+        );
+    }
+
+    #[test]
+    fn interface_requires_substitutes_type_args_in_stub_and_virtual_method() {
+        use baml_sdkgen_types::{Interface, InterfaceMethod, InterfaceRequirement, ParamTy};
+
+        let mut p = SymbolPool::new();
+        let tv = |i: u32, n: &str| Ty::TypeVar(ParamTy::new(i, BaseName::new(n)));
+        let prop = |n: &str, ty: Ty| ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+
+        let parent_name = name(&[], "Parent");
+        let child_name = name(&[], "Child");
+        let str_child_name = name(&[], "StrChild");
+
+        p.insert(
+            parent_name.clone(),
+            Symbol::Interface(Interface {
+                name: parent_name.clone(),
+                generic_params: vec![BaseName::new("U"), BaseName::new("V")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![prop("p_field", tv(0, "U"))],
+                methods: vec![InterfaceMethod {
+                    function: Function {
+                        name: BaseName::new("peek"),
+                        generic_params: vec![],
+                        docstring: None,
+                        arguments: vec![arg("x", tv(0, "U"), None)],
+                        return_type: tv(1, "V"),
+                        throws: None,
+                        watchers: vec![],
+                        origin: origin(1),
+                    },
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![],
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            child_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_name,
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name.clone(),
+                    args: vec![Ty::String, tv(0, "T")],
+                }],
+                fields: vec![prop("c_field", tv(0, "T"))],
+                methods: vec![InterfaceMethod {
+                    function: Function {
+                        name: BaseName::new("own"),
+                        generic_params: vec![],
+                        docstring: None,
+                        arguments: vec![],
+                        return_type: tv(0, "T"),
+                        throws: None,
+                        watchers: vec![],
+                        origin: origin(3),
+                    },
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![],
+                origin: origin(2),
+            }),
+        );
+        p.insert(
+            str_child_name.clone(),
+            Symbol::Interface(Interface {
+                name: str_child_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name,
+                    args: vec![Ty::String, Ty::Int],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(4),
+            }),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let root_pyi = &files[&std::path::PathBuf::from("__init__.pyi")];
+        let root_py = &files[&std::path::PathBuf::from("__init__.py")];
+
+        // Child<T> requires Parent<string, T>: stub substitutes U -> str, V -> _Child_T.
+        assert!(
+            root_pyi.contains("    p_field: str\n")
+                && root_pyi.contains(
+                    "    def peek(self, x: str, *, _baml: _BamlOptions | None = None) -> _Child_T: ...\n"
+                ),
+            "Child stub should substitute Parent's type args:\n{root_pyi}"
+        );
+        assert!(
+            !root_pyi.contains("_Child__U") && !root_pyi.contains("_Child__V"),
+            "Child stub must not invent stray TypeVars for substituted Parent params:\n{root_pyi}"
+        );
+        // StrChild requires Parent<string, int>: stub substitutes U -> str, V -> int.
+        assert!(
+            root_pyi.contains(
+                "    def peek(self, x: str, *, _baml: _BamlOptions | None = None) -> int: ...\n"
+            ),
+            "StrChild stub should substitute Parent<string, int>:\n{root_pyi}"
+        );
+
+        // Runtime virtual_method carries owner_type_params, def_arg_tmpls, and owner_qn.
+        assert!(
+            root_py.contains(
+                r#"    peek = _baml_rt.virtual_method("<dyn Parent>.peek", "sync", ["self", "x"], [], ["U", "V"], "peek", ["T"], [{"kind": "string"}, {"kind": "erased", "type_param": 0}], "Child")"#
+            ),
+            "Child.peek should pass substituted def_arg_tmpls to virtual_method:\n{root_py}"
+        );
+        assert!(
+            root_py.contains(
+                r#"    peek = _baml_rt.virtual_method("<dyn Parent>.peek", "sync", ["self", "x"], [], ["U", "V"], "peek", [], [{"kind": "string"}, {"kind": "int"}], "StrChild")"#
+            ),
+            "StrChild.peek should pass fixed def_arg_tmpls to virtual_method:\n{root_py}"
+        );
+    }
+
+    #[test]
+    fn native_interface_tokens_transitive_closure_follows_fields_and_methods() {
+        use baml_sdkgen_types::{Interface, InterfaceMethod, InterfaceRequirement};
+
+        let dep_name = |n: &str| Name::new(BaseName::new("dep"), vec![], BaseName::new(n));
+        let empty_iface = |n: Name, span: u32| {
+            Symbol::Interface(Interface {
+                name: n,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(span),
+            })
+        };
+
+        let field_iface = dep_name("FieldIface");
+        let param_iface = dep_name("ParamIface");
+        let ret_iface = dep_name("RetIface");
+        let future_err_iface = dep_name("FutureErrIface");
+        let throws_iface = dep_name("ThrowsIface");
+        let req_iface = dep_name("ReqIface");
+        let req_arg_iface = dep_name("ReqArgIface");
+
+        let mut p = SymbolPool::new();
+        for (i, n) in [
+            &field_iface,
+            &param_iface,
+            &ret_iface,
+            &future_err_iface,
+            &throws_iface,
+            &req_arg_iface,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            p.insert(
+                n.clone(),
+                empty_iface(n.clone(), u32::try_from(i).unwrap_or(u32::MAX)),
+            );
+        }
+        p.insert(
+            req_iface.clone(),
+            Symbol::Interface(Interface {
+                name: req_iface.clone(),
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(10),
+            }),
+        );
+        p.insert(
+            name(&[], "Root"),
+            Symbol::Interface(Interface {
+                name: name(&[], "Root"),
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: req_iface,
+                    args: vec![Ty::Interface(req_arg_iface, Box::new([]), Box::new([]))],
+                }],
+                fields: vec![ClassProperty {
+                    name: BaseName::new("items"),
+                    docstring: None,
+                    ty: Ty::List(Box::new(Ty::Interface(
+                        field_iface,
+                        Box::new([]),
+                        Box::new([]),
+                    ))),
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                }],
+                methods: vec![InterfaceMethod {
+                    function: Function {
+                        name: BaseName::new("work"),
+                        generic_params: vec![],
+                        docstring: None,
+                        arguments: vec![arg(
+                            "m",
+                            Ty::Map {
+                                key: Box::new(Ty::String),
+                                value: Box::new(Ty::Interface(
+                                    param_iface,
+                                    Box::new([]),
+                                    Box::new([]),
+                                )),
+                            },
+                            None,
+                        )],
+                        return_type: Ty::Future(
+                            Box::new(Ty::Interface(ret_iface, Box::new([]), Box::new([]))),
+                            Box::new(Ty::Interface(future_err_iface, Box::new([]), Box::new([]))),
+                        ),
+                        throws: Some(Ty::Interface(throws_iface, Box::new([]), Box::new([]))),
+                        watchers: vec![],
+                        origin: origin(12),
+                    },
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![],
+                origin: origin(11),
+            }),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let dep_py = &files[&std::path::PathBuf::from("vendor/dep/__init__.py")];
+        let dep_pyi = &files[&std::path::PathBuf::from("vendor/dep/__init__.pyi")];
+        for iface in [
+            "FieldIface",
+            "ParamIface",
+            "RetIface",
+            "FutureErrIface",
+            "ThrowsIface",
+            "ReqIface",
+            "ReqArgIface",
+        ] {
+            assert!(
+                dep_py.contains(&format!("class {iface}(_baml_rt.BamlInterface):")),
+                "expected `{iface}` in dep/__init__.py:\n{dep_py}"
+            );
+            assert!(
+                dep_pyi.contains(&format!("class {iface}(")),
+                "expected `{iface}` in dep/__init__.pyi:\n{dep_pyi}"
+            );
+        }
+    }
+
+    #[test]
+    fn shapes_json_includes_impls_and_iface_requires() {
+        use baml_sdkgen_types::{Implementation, Interface, InterfaceRequirement, ParamTy};
+
+        let tv = |i: u32, n: &str| Ty::TypeVar(ParamTy::new(i, BaseName::new(n)));
+        let mut p = SymbolPool::new();
+        let pair_name = name(&[], "Pair");
+        let int_box_name = name(&[], "IntBox");
+        let parent_name = name(&[], "Parent");
+        let child_name = name(&[], "Child");
+
+        p.insert(
+            pair_name.clone(),
+            Symbol::Class(Class {
+                name: pair_name.clone(),
+                generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            int_box_name.clone(),
+            Symbol::Class(Class {
+                name: int_box_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(1),
+            }),
+        );
+        p.insert(
+            parent_name.clone(),
+            Symbol::Interface(Interface {
+                name: parent_name.clone(),
+                generic_params: vec![BaseName::new("U"), BaseName::new("V")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(2),
+            }),
+        );
+        p.insert(
+            child_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_name,
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name,
+                    args: vec![Ty::String, tv(0, "T")],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![
+                    Implementation {
+                        for_ty: Ty::Class(pair_name, Box::new([tv(0, "A"), tv(1, "B")])),
+                        generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                        interface_args: vec![tv(1, "B")],
+                        associated_types: vec![],
+                        methods: vec![],
+                    },
+                    Implementation {
+                        for_ty: Ty::Class(int_box_name, Box::new([])),
+                        generic_params: vec![],
+                        interface_args: vec![Ty::Int],
+                        associated_types: vec![],
+                        methods: vec![],
+                    },
+                ],
+                origin: origin(3),
+            }),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let codecs = &files[&std::path::PathBuf::from("_baml_codecs.py")];
+        let shapes_line = codecs
+            .lines()
+            .find(|l| l.starts_with("SHAPES = "))
+            .expect("SHAPES line in _baml_codecs.py");
+        let shapes_str: String =
+            serde_json::from_str(&shapes_line["SHAPES = ".len()..]).expect("SHAPES string literal");
+        let shapes: Json = serde_json::from_str(&shapes_str).expect("SHAPES JSON");
+
+        assert_eq!(
+            shapes["impls"]["Pair"],
+            json!([[
+                "Child",
+                [{"kind": "erased", "type_param": 0}, {"kind": "erased", "type_param": 1}],
+                [{"kind": "erased", "type_param": 1}]
+            ]])
+        );
+        assert_eq!(
+            shapes["impls"]["IntBox"],
+            json!([["Child", [], [{"kind": "int"}]]])
+        );
+        assert_eq!(
+            shapes["iface_requires"]["Child"],
+            json!([["Parent", [{"kind": "string"}, {"kind": "erased", "type_param": 0}]]])
+        );
+    }
+
+    #[test]
+    fn native_runtime_interface_resolution_and_exact_narrowing_in_python() {
+        use std::process::Command;
+
+        let runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("native_runtime.py");
+
+        let py_script = r#"
+import importlib.util, sys
+
+spec = importlib.util.spec_from_file_location("_baml_native", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Build a lightweight _State without loading a native .so.
+st = object.__new__(mod._State)
+st.types = [
+    {"id": 0, "name": "Box", "qualified_name": "Box", "kind": "class", "type_params": 1, "fields": []},
+    {"id": 1, "name": "Pair", "qualified_name": "Pair", "kind": "class", "type_params": 2, "fields": []},
+    {"id": 2, "name": "IntBox", "qualified_name": "IntBox", "kind": "class", "type_params": 0, "fields": []},
+    {"id": 3, "name": "Mapped", "qualified_name": "Mapped", "kind": "class", "type_params": 1, "fields": []},
+    {"id": 4, "name": "HiddenPair", "qualified_name": "HiddenPair", "kind": "class", "type_params": 2, "fields": []},
+    {"id": 5, "name": "Named", "qualified_name": "Named", "kind": "interface", "fields": []},
+    {"id": 6, "name": "OtherIface", "qualified_name": "OtherIface", "kind": "interface", "fields": []},
+    {
+        "id": 7, "name": "Container", "qualified_name": "Container", "kind": "interface", "type_params": 1,
+        "fields": [{"name": "value", "type": {"kind": "erased", "type_param": 0}}],
+    },
+    {
+        "id": 8, "name": "Parent", "qualified_name": "Parent", "kind": "interface", "type_params": 2,
+        "fields": [
+            {"name": "p_first", "type": {"kind": "erased", "type_param": 0}},
+            {"name": "p_second", "type": {"kind": "erased", "type_param": 1}},
+        ],
+    },
+    {"id": 9, "name": "Child", "qualified_name": "Child", "kind": "interface", "type_params": 1, "fields": []},
+    {"id": 10, "name": "StrChild", "qualified_name": "StrChild", "kind": "interface", "fields": []},
+]
+st.type_by_name = {t["qualified_name"]: t for t in st.types}
+st.class_qn = {}
+st.describe = {
+    "types": st.types,
+    "functions": [
+        # Unlisted/dynamic class HiddenPair<A, B> implements Container<B> discovered via describe.functions
+        {
+            "id": 100,
+            "name": "<HiddenPair<A, B> as Container<B>>.peek",
+            "class": 4,
+            "method_of": 4,
+            "interface": {
+                "kind": "interface",
+                "id": 7,
+                "name": "Container",
+                "args": [{"kind": "erased", "type_param": 1}],
+            },
+            "params": [
+                {
+                    "name": "self",
+                    "type": {
+                        "kind": "class",
+                        "id": 4,
+                        "name": "HiddenPair",
+                        "args": [
+                            {"kind": "erased", "type_param": 0},
+                            {"kind": "erased", "type_param": 1},
+                        ],
+                    },
+                }
+            ],
+            "returns": {"kind": "erased", "type_param": 1},
+        },
+    ],
+}
+shapes = {
+    "impls": {
+        "Pair": [
+            [
+                "Container",
+                [{"kind": "erased", "type_param": 0}, {"kind": "erased", "type_param": 1}],
+                [{"kind": "erased", "type_param": 1}],
+            ],
+        ],
+        "IntBox": [
+            ["Container", [], [{"kind": "int"}]],
+            ["StrChild", [], []],
+        ],
+        "Mapped": [
+            ["Container", [{"kind": "erased", "type_param": 0}], [{"kind": "int"}]],
+        ],
+        "Box": [
+            ["Container", [{"kind": "erased", "type_param": 0}], [{"kind": "erased", "type_param": 0}]],
+            ["Container", [{"kind": "int"}], [{"kind": "string"}]],
+            ["Child", [{"kind": "erased", "type_param": 0}], [{"kind": "erased", "type_param": 0}]],
+        ],
+    },
+    "iface_requires": {
+        "Child": [["Parent", [{"kind": "string"}, {"kind": "erased", "type_param": 0}]]],
+        "StrChild": [["Parent", [{"kind": "string"}, {"kind": "int"}]]],
+    },
+}
+st._load_interface_metadata(shapes)
+
+class Box(mod.BamlRef):
+    _baml_qn = "Box"
+    _baml_type_id = 0
+
+class Pair(mod.BamlRef):
+    _baml_qn = "Pair"
+    _baml_type_id = 1
+
+class IntBox(mod.BamlRef):
+    _baml_qn = "IntBox"
+    _baml_type_id = 2
+
+class Mapped(mod.BamlRef):
+    _baml_qn = "Mapped"
+    _baml_type_id = 3
+
+class Named(mod.BamlInterface):
+    _baml_qn = "Named"
+    _baml_type_id = 5
+
+class OtherIface(mod.BamlInterface):
+    _baml_qn = "OtherIface"
+    _baml_type_id = 6
+
+class Container(mod.BamlInterface):
+    _baml_qn = "Container"
+    _baml_type_id = 7
+
+class Parent(mod.BamlInterface):
+    _baml_qn = "Parent"
+    _baml_type_id = 8
+
+class Child(mod.BamlInterface):
+    _baml_qn = "Child"
+    _baml_type_id = 9
+
+class StrChild(mod.BamlInterface):
+    _baml_qn = "StrChild"
+    _baml_type_id = 10
+
+for cls in (Box, Pair, IntBox, Mapped, Named, OtherIface, Container, Parent, Child, StrChild):
+    st.class_qn[cls] = cls._baml_qn
+
+def make_ref(cls, desc_ty, type_args=()):
+    obj = object.__new__(cls)
+    object.__setattr__(obj, "_baml_state", st)
+    object.__setattr__(obj, "_baml_hid", 1)
+    object.__setattr__(obj, "_baml_ref", None)
+    object.__setattr__(obj, "_baml_fin", None)
+    object.__setattr__(obj, "_baml_released", False)
+    object.__setattr__(obj, "_baml_realized_ty", None)
+    object.__setattr__(obj, "_baml_type_args", tuple(type_args))
+    object.__setattr__(obj, "_baml_rtid", 0xFFFFFFFF)
+    object.__setattr__(obj, "_baml_desc_ty", desc_ty)
+    object.__setattr__(obj, "_baml_inst_kind", mod._HANDLE_KIND_INSTANCE)
+    object.__setattr__(obj, "_baml_inst_tid", cls._baml_type_id)
+    return obj
+
+box_int = make_ref(Box, {"kind": "class", "id": 0, "qualified_name": "Box", "args": [{"kind": "int"}]}, ({"kind": "int"},))
+box_bool = make_ref(Box, {"kind": "class", "id": 0, "qualified_name": "Box", "args": [{"kind": "bool"}]}, ({"kind": "bool"},))
+box_named = make_ref(
+    Box,
+    {"kind": "class", "id": 0, "qualified_name": "Box", "args": [{"kind": "interface", "id": 5, "qualified_name": "Named"}]},
+    ({"kind": "interface", "id": 5, "qualified_name": "Named"},),
+)
+box_container_int = make_ref(
+    Box,
+    {"kind": "class", "id": 0, "qualified_name": "Box", "args": [{"kind": "interface", "id": 7, "qualified_name": "Container", "args": [{"kind": "int"}]}]},
+    ({"kind": "interface", "id": 7, "qualified_name": "Container", "args": [{"kind": "int"}]},),
+)
+pair_str_int = make_ref(
+    Pair,
+    {"kind": "class", "id": 1, "qualified_name": "Pair", "args": [{"kind": "string"}, {"kind": "int"}]},
+    ({"kind": "string"}, {"kind": "int"}),
+)
+int_box = make_ref(IntBox, {"kind": "class", "id": 2, "qualified_name": "IntBox"}, ())
+mapped_str = make_ref(
+    Mapped,
+    {"kind": "class", "id": 3, "qualified_name": "Mapped", "args": [{"kind": "string"}]},
+    ({"kind": "string"},),
+)
+hidden_pair = make_ref(
+    Container,
+    {"kind": "class", "id": 4, "qualified_name": "HiddenPair", "args": [{"kind": "string"}, {"kind": "int"}]},
+    ({"kind": "int"},),
+)
+
+# --- Finding #7: exact invariant narrowing ---
+assert isinstance(box_int, Box[int]) is True
+assert isinstance(box_int, Box[Named]) is False
+assert box_int.as_concrete(Box[Named]) is None
+assert isinstance(box_named, Box[Named]) is True
+assert isinstance(box_named, Box[OtherIface]) is False
+assert box_named.as_concrete(Box[OtherIface]) is None
+assert isinstance(box_container_int, Box[Container[int]]) is True
+assert isinstance(box_container_int, Box[Container[str]]) is False
+
+# --- Findings #6/#8/#9: st.resolve_iface_args ---
+assert st.resolve_iface_args(pair_str_int, "Container") == [{"kind": "int"}]
+assert st.resolve_iface_args(int_box, "Container") == [{"kind": "int"}]
+assert st.resolve_iface_args(mapped_str, "Container") == [{"kind": "int"}]
+# Specialized Box<int> -> Container<string> beats generic Box<T> -> Container<T>
+assert st.resolve_iface_args(box_int, "Container") == [{"kind": "string"}]
+assert st.resolve_iface_args(box_bool, "Container") == [{"kind": "bool"}]
+# Transitive requires: Box<int> -> Child<int> -> Parent<string, int>
+assert st.resolve_iface_args(box_int, "Parent") == [{"kind": "string"}, {"kind": "int"}]
+# Non-generic transitive requires: IntBox -> StrChild -> Parent<string, int>
+assert st.resolve_iface_args(int_box, "Parent") == [{"kind": "string"}, {"kind": "int"}]
+# Unlisted class from describe.functions fallback
+assert st.resolve_iface_args(hidden_pair, "Container") == [{"kind": "int"}]
+
+# --- Finding #6: _infer on interface parameter ---
+tmpl_container_t = {"kind": "interface", "id": 7, "name": "Container", "args": [{"kind": "erased", "type_param": 0}]}
+obs = [[]]
+mod._infer(st, tmpl_container_t, pair_str_int, obs, False)
+assert mod._resolve_obs(obs[0], None) == {"kind": "int"}, obs
+
+obs = [[]]
+mod._infer(st, tmpl_container_t, int_box, obs, False)
+assert mod._resolve_obs(obs[0], None) == {"kind": "int"}, obs
+
+# Nested list<Container<T>> with ListRef[Pair[str, int]]
+list_ref = object.__new__(mod.ListRef)
+object.__setattr__(list_ref, "_elem_t", pair_str_int._baml_desc_ty)
+obs = [[]]
+mod._infer(st, {"kind": "list", "of": tmpl_container_t}, list_ref, obs, False)
+assert mod._resolve_obs(obs[0], None) == {"kind": "int"}, obs
+
+# --- Finding #4 & #8: virtual_method & _GenericCall._type_args ---
+parent_peek_entry = {
+    "id": 200,
+    "name": "<dyn Parent>.peek",
+    "type_param_names": ["U", "V"],
+    "params": [{"name": "self", "type": {"kind": "interface", "id": 8, "name": "Parent"}}],
+}
+container_peek_entry = {
+    "id": 201,
+    "name": "<dyn Container>.peek",
+    "type_param_names": ["T"],
+    "params": [{"name": "self", "type": {"kind": "interface", "id": 7, "name": "Container"}}],
+}
+
+# Child<T> requires Parent<string, T>: Child[int].peek(obj) binds U=string, V=int
+child_peek = mod.virtual_method(
+    "<dyn Parent>.peek", "sync", ["self"], [], ["U", "V"], "peek",
+    ["T"], [{"kind": "string"}, {"kind": "erased", "type_param": 0}], "Child",
+)
+assert child_peek._call._type_args(st, parent_peek_entry, {"self": box_int}, None, None, iface_args=(int,)) == [
+    {"kind": "string"},
+    {"kind": "int"},
+]
+# Unsubscripted Child.peek(box_int) also binds U=string, V=int
+assert child_peek._call._type_args(st, parent_peek_entry, {"self": box_int}, None, None) == [
+    {"kind": "string"},
+    {"kind": "int"},
+]
+# Arity mismatch on Child[int, str].peek(...) raises TypeError
+try:
+    child_peek._bind_iface_args((int, str))(box_int)
+except TypeError:
+    pass
+else:
+    raise AssertionError("expected TypeError for Child[int, str].peek arity mismatch")
+
+# StrChild requires Parent<string, int>: StrChild.peek(int_box) binds U=string, V=int
+str_child_peek = mod.virtual_method(
+    "<dyn Parent>.peek", "sync", ["self"], [], ["U", "V"], "peek",
+    [], [{"kind": "string"}, {"kind": "int"}], "StrChild",
+)
+assert str_child_peek._call._type_args(st, parent_peek_entry, {"self": int_box}, None, None) == [
+    {"kind": "string"},
+    {"kind": "int"},
+]
+
+# Unspecialized Container.peek(pair_str_int) binds T=int (NOT str!)
+container_peek = mod.virtual_method("<dyn Container>.peek", "sync", ["self"], [], ["T"], "peek")
+assert container_peek._call._type_args(st, container_peek_entry, {"self": pair_str_int}, None, None) == [
+    {"kind": "int"},
+]
+# Unspecialized Container.peek(int_box) binds T=int
+assert container_peek._call._type_args(st, container_peek_entry, {"self": int_box}, None, None) == [
+    {"kind": "int"},
+]
+
+# --- Finding #9: _iface_field_desc uses resolved interface type args ---
+assert pair_str_int._iface_field_desc("Container", "value") == (7, 0, {"kind": "int"})
+assert int_box._iface_field_desc("Container", "value") == (7, 0, {"kind": "int"})
+assert mapped_str._iface_field_desc("Container", "value") == (7, 0, {"kind": "int"})
+assert box_int._iface_field_desc("Parent", "p_first") == (8, 0, {"kind": "string"})
+assert box_int._iface_field_desc("Parent", "p_second") == (8, 1, {"kind": "int"})
+
+print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
+"#;
+
+        let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let output = Command::new(py)
+            .arg("-c")
+            .arg(py_script)
+            .arg(&runtime_path)
+            .output()
+            .expect("spawn python3");
+        assert!(
+            output.status.success(),
+            "Python interface runtime test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("PYTHON_INTERFACE_RUNTIME_TESTS_OK"),
+            "missing success marker"
+        );
+    }
+
+    #[test]
+    fn interface_stub_methods_include_baml_options_and_sanitize_params() {
+        use baml_sdkgen_types::{Interface, InterfaceMethod};
+
+        let mut p = SymbolPool::new();
+        let iface_name = name(&["ifaces"], "Greeter");
+        p.insert(
+            iface_name.clone(),
+            Symbol::Interface(Interface {
+                name: iface_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![
+                    InterfaceMethod {
+                        function: Function {
+                            name: BaseName::new("ping"),
+                            generic_params: vec![],
+                            docstring: None,
+                            arguments: vec![],
+                            return_type: Ty::String,
+                            throws: None,
+                            watchers: vec![],
+                            origin: origin(1),
+                        },
+                        is_instance: true,
+                        default: false,
+                    },
+                    InterfaceMethod {
+                        function: Function {
+                            name: BaseName::new("greet"),
+                            generic_params: vec![],
+                            docstring: None,
+                            arguments: vec![
+                                arg("from", Ty::String, None),
+                                arg("self", Ty::Int, None),
+                                arg("_baml", Ty::Bool, Some(FunctionArgumentDefault::Null)),
+                            ],
+                            return_type: Ty::String,
+                            throws: None,
+                            watchers: vec![],
+                            origin: origin(2),
+                        },
+                        is_instance: true,
+                        default: false,
+                    },
+                ],
+                implementations: vec![],
+                origin: origin(0),
+            }),
+        );
+
+        let sync_files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let sync_pyi = &sync_files[&std::path::PathBuf::from("ifaces/__init__.pyi")];
+        assert_eq!(
+            sync_pyi
+                .matches("from .._invocation_types import BamlOptions as _BamlOptions")
+                .count(),
+            1,
+            "interface-only leaf should import _BamlOptions exactly once:\n{sync_pyi}"
+        );
+        assert!(
+            sync_pyi
+                .contains("    def ping(self, *, _baml: _BamlOptions | None = None) -> str: ...\n"),
+            "zero-arg interface method stub should accept _baml:\n{sync_pyi}"
+        );
+        assert!(
+            sync_pyi.contains(
+                "    def greet(self, from_: str, self_: int, _baml_: bool = ..., *, _baml: _BamlOptions | None = None) -> str: ...\n"
+            ),
+            "interface method stub should sanitize keywords/collisions and append _baml:\n{sync_pyi}"
+        );
+
+        let async_files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Async,
+        )
+        .files;
+        let async_pyi = &async_files[&std::path::PathBuf::from("ifaces/__init__.pyi")];
+        assert!(
+            async_pyi.contains(
+                "    async def ping(self, *, _baml: _BamlOptions | None = None) -> str: ...\n"
+            ),
+            "async interface method stub should accept _baml:\n{async_pyi}"
+        );
+
+        // A leaf that already has a function should not duplicate the _BamlOptions import.
+        p.insert(
+            name(&["ifaces"], "helper"),
+            func("helper", vec![], Ty::Int, 3),
+        );
+        let mixed_files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let mixed_pyi = &mixed_files[&std::path::PathBuf::from("ifaces/__init__.pyi")];
+        assert_eq!(
+            mixed_pyi
+                .matches("from .._invocation_types import BamlOptions as _BamlOptions")
+                .count(),
+            1,
+            "mixed leaf must not duplicate _BamlOptions import:\n{mixed_pyi}"
+        );
+    }
+
+    #[test]
+    fn property_field_name_does_not_shadow_property_decorator_on_interfaces_or_views() {
+        use std::process::Command;
+
+        use baml_sdkgen_types::{
+            Implementation, ImplementationMethod, Interface, InterfaceMethod, MethodAccess,
+        };
+
+        let prop = |n: &str, ty: Ty| ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+
+        let iface_name = name(&[], "HasProp");
+        let cls_name = name(&[], "Item");
+        let ping_fn = Function {
+            name: BaseName::new("ping"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![],
+            return_type: Ty::String,
+            throws: None,
+            watchers: vec![],
+            origin: origin(3),
+        };
+
+        let mut p = SymbolPool::new();
+        p.insert(
+            cls_name.clone(),
+            Symbol::Class(Class {
+                name: cls_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![prop("property", Ty::String), prop("other", Ty::Int)],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            iface_name.clone(),
+            Symbol::Interface(Interface {
+                name: iface_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![prop("property", Ty::String), prop("other", Ty::Int)],
+                methods: vec![InterfaceMethod {
+                    function: ping_fn.clone(),
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![Implementation {
+                    for_ty: Ty::Class(cls_name, Box::new([])),
+                    generic_params: vec![],
+                    interface_args: vec![],
+                    associated_types: vec![],
+                    methods: vec![ImplementationMethod {
+                        function: ping_fn,
+                        is_instance: true,
+                        default: false,
+                        access: MethodAccess::ViewAmbiguous,
+                    }],
+                }],
+                origin: origin(1),
+            }),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let root_py = &files[&std::path::PathBuf::from("__init__.py")];
+        assert!(
+            root_py.contains("class HasProp(_baml_rt.BamlInterface):")
+                && root_py.contains("    @_baml_rt._property\n    def property(self):")
+                && root_py.contains("    @_baml_rt._property\n    def other(self):"),
+            "interface and view with a `property` field must use @_baml_rt._property:\n{root_py}"
+        );
+        assert!(
+            !root_py.contains("    @property\n"),
+            "no bare @property should remain on classes/interfaces/views with a `property` field:\n{root_py}"
+        );
+
+        // Execute the generated class/interface/view definitions in Python to verify
+        // class creation succeeds (no `TypeError: 'property' object is not callable`).
+        let runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("native_runtime.py");
+        let py_script = r#"
+import importlib.util, sys, types
+
+pkg = types.ModuleType("fake_pkg")
+pkg.__path__ = []
+sys.modules["fake_pkg"] = pkg
+codecs = types.ModuleType("fake_pkg._baml_codecs")
+codecs._OK = [False] * 16
+sys.modules["fake_pkg._baml_codecs"] = codecs
+
+spec = importlib.util.spec_from_file_location("fake_pkg._baml_native", sys.argv[1])
+rt = importlib.util.module_from_spec(spec)
+sys.modules["fake_pkg._baml_native"] = rt
+spec.loader.exec_module(rt)
+
+src = sys.argv[2]
+inv = types.ModuleType("fake_pkg._invocation_types")
+inv.BamlOptions = dict
+sys.modules["fake_pkg._invocation_types"] = inv
+ref = types.ModuleType("fake_pkg.reflect")
+sys.modules["fake_pkg.reflect"] = ref
+ns = {"__name__": "fake_pkg", "__package__": "fake_pkg"}
+exec(compile(src, "<generated>", "exec"), ns)
+
+HasProp = ns["HasProp"]
+Item = ns["Item"]
+assert isinstance(HasProp.property, property)
+assert isinstance(HasProp.other, property)
+assert isinstance(Item.property, property)
+assert isinstance(Item.other, property)
+view_classes = [v for k, v in ns.items() if isinstance(v, type) and issubclass(v, rt.View) and v is not rt.View]
+assert len(view_classes) == 1, view_classes
+V = view_classes[0]
+assert isinstance(V.property, property)
+assert isinstance(V.other, property)
+print("PROPERTY_SHADOW_TEST_OK")
+"#;
+        let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let output = Command::new(py)
+            .arg("-c")
+            .arg(py_script)
+            .arg(&runtime_path)
+            .arg(root_py)
+            .output()
+            .expect("spawn python3");
+        assert!(
+            output.status.success(),
+            "Python property-shadowing test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("PROPERTY_SHADOW_TEST_OK"),
+            "missing success marker"
+        );
+    }
+
+    #[test]
+    fn ty_to_desc_json_expands_non_recursive_aliases_and_preserves_recursive() {
+        use baml_sdkgen_types::TypeAlias;
+
+        let mut p = SymbolPool::new();
+        let str_alias = name(&[], "StrAlias");
+        let chain_alias = name(&[], "ListStrAlias");
+        let rec_alias = name(&[], "JsonVal");
+        let loop_a = name(&[], "LoopA");
+        let loop_b = name(&[], "LoopB");
+
+        p.insert(
+            str_alias.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: str_alias.clone(),
+                resolves_to: Ty::String,
+                recursive: false,
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            chain_alias.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: chain_alias.clone(),
+                resolves_to: Ty::List(Box::new(Ty::TypeAlias(str_alias.clone()))),
+                recursive: false,
+                origin: origin(1),
+            }),
+        );
+        p.insert(
+            rec_alias.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: rec_alias.clone(),
+                resolves_to: Ty::Union(
+                    vec![
+                        Ty::Int,
+                        Ty::List(Box::new(Ty::TypeAlias(rec_alias.clone()))),
+                    ]
+                    .into(),
+                ),
+                recursive: true,
+                origin: origin(2),
+            }),
+        );
+        p.insert(
+            loop_a.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: loop_a.clone(),
+                resolves_to: Ty::TypeAlias(loop_b.clone()),
+                recursive: false,
+                origin: origin(3),
+            }),
+        );
+        p.insert(
+            loop_b.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: loop_b,
+                resolves_to: Ty::TypeAlias(loop_a.clone()),
+                recursive: false,
+                origin: origin(4),
+            }),
+        );
+
+        let empty_tp = HashMap::new();
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(str_alias), &empty_tp, None, &p),
+            json!({"kind": "string"})
+        );
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(chain_alias), &empty_tp, None, &p),
+            json!({"kind": "list", "of": {"kind": "string"}})
+        );
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(rec_alias), &empty_tp, None, &p),
+            json!({"kind": "alias", "qualified_name": "JsonVal"})
+        );
+        // Cycle guard terminates safely and emits alias descriptor on back-edge.
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(loop_a), &empty_tp, None, &p),
+            json!({"kind": "alias", "qualified_name": "LoopA"})
+        );
+    }
+
+    #[test]
+    fn native_runtime_reused_unlisted_handle_honors_interface_in_both_crossing_orders() {
+        use std::process::Command;
+
+        let runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("native_runtime.py");
+
+        let py_script = r#"
+import gc, importlib.util, json, sys, threading, weakref
+
+spec = importlib.util.spec_from_file_location("_baml_native", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Build a lightweight mock native library tracking handle releases, field gets/sets,
+# and handle_is_type conformance checks.
+released_hids = []
+field_store = {}  # (hid, tid, idx) -> str value
+conformance = {
+    # Concrete unlisted class Secret (rtid=0) implements Named (id=2), OtherIface (id=3),
+    # ReleaseIface (id=4), and Container<int> (id=5).
+    (0, "Named"): True,
+    (0, "OtherIface"): True,
+    (0, "ReleaseIface"): True,
+    (0, "Container"): True,
+    # Registered concrete class Person (rtid=1) implements Named (id=2).
+    (1, "Named"): True,
+}
+
+class FakeLib:
+    def baml_lib_release(self, hid):
+        released_hids.append(hid)
+        return mod._OK
+
+    def baml_lib_handle_is_type(self, hid, tj, n, out_ptr):
+        desc = json.loads(bytes(tj[:n]).decode("utf-8"))
+        # Look up rtid via handle table
+        rtid = handle_rtids.get(hid, -1)
+        qn = desc.get("qualified_name") or (
+            st.types[desc["id"]]["qualified_name"]
+            if desc.get("id") is not None and desc["id"] < len(st.types)
+            else None
+        )
+        ok = conformance.get((rtid, qn), False)
+        if ok and qn == "Container":
+            args = desc.get("args") or []
+            ok = len(args) == 1 and args[0].get("kind") == "int"
+        out_ptr._obj.value = 1 if ok else 0
+        return mod._OK
+
+    def baml_lib_field_get(self, hid, tid, idx, buf, cap, out_len_ptr, take_id_ptr):
+        val = field_store[(hid, tid, idx)]
+        w = bytearray()
+        if isinstance(val, int):
+            w.append(mod._SLOT_INT)
+            w += mod._I64p(val)
+        else:
+            b = val.encode("utf-8")
+            w.append(mod._SLOT_STRING)
+            w += mod._U32p(len(b))
+            w += b
+        buf[: len(w)] = bytes(w)
+        out_len_ptr._obj.value = len(w)
+        return mod._OK
+
+    def baml_lib_field_set(self, hid, tid, idx, raw, n):
+        val, _ = st.decode_slot(bytes(raw[:n]), 0, None)
+        field_store[(hid, tid, idx)] = val
+        return mod._OK
+
+handle_rtids = {}
+
+st = object.__new__(mod._State)
+mod._state = st
+st.lib = FakeLib()
+st.release = st.lib.baml_lib_release
+st.broken = None
+st._intern_lock = threading.Lock()
+st._intern = weakref.WeakValueDictionary()
+st._rt_lock = threading.Lock()
+st._is_type_cache = {}
+st._realized_types = {
+    0: {"kind": "class", "head": {"qualified_name": "Secret", "describe_type_id": 0}, "args": []},
+    1: {"kind": "class", "head": {"qualified_name": "Person", "describe_type_id": 1}, "args": []},
+}
+st._realized_descs = {
+    0: {"kind": "class", "id": 0, "qualified_name": "Secret"},
+    1: {"kind": "class", "id": 1, "qualified_name": "Person"},
+}
+st.types = [
+    {"id": 0, "name": "Secret", "qualified_name": "Secret", "kind": "class", "fields": []},
+    {"id": 1, "name": "Person", "qualified_name": "Person", "kind": "class", "fields": []},
+    {
+        "id": 2, "name": "Named", "qualified_name": "Named", "kind": "interface",
+        "fields": [{"name": "name", "type": {"kind": "string"}}],
+    },
+    {
+        "id": 3, "name": "OtherIface", "qualified_name": "OtherIface", "kind": "interface",
+        "fields": [{"name": "tag", "type": {"kind": "string"}}],
+    },
+    {
+        "id": 4, "name": "ReleaseIface", "qualified_name": "ReleaseIface", "kind": "interface",
+        "fields": [],
+    },
+    {
+        "id": 5, "name": "Container", "qualified_name": "Container", "kind": "interface", "type_params": 1,
+        "fields": [{"name": "item", "type": {"kind": "erased", "type_param": 0}}],
+    },
+]
+st.type_by_name = {t["qualified_name"]: t for t in st.types}
+st.describe = {"types": st.types, "functions": []}
+st._impls = {}
+st._iface_requires = {}
+
+class Person(mod.BamlRef):
+    _baml_qn = "Person"
+    _baml_type_id = 1
+
+class Named(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.Named"
+    _baml_qn = "Named"
+    _baml_type_id = 2
+    __slots__ = ()
+
+    @property
+    def name(self):
+        return self._iface_field_get("Named", "name")
+
+    @name.setter
+    def name(self, value):
+        self._iface_field_set("Named", "name", value)
+
+    def label(self):
+        return f"label:{self.name}"
+
+class OtherIface(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.OtherIface"
+    _baml_qn = "OtherIface"
+    _baml_type_id = 3
+    __slots__ = ()
+
+    @property
+    def tag(self):
+        return self._iface_field_get("OtherIface", "tag")
+
+    def describe_tag(self):
+        return f"tag:{self.tag}"
+
+class ReleaseIface(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.ReleaseIface"
+    _baml_qn = "ReleaseIface"
+    _baml_type_id = 4
+    __slots__ = ()
+
+    def release(self):
+        return "custom-virtual-release"
+
+class Container(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.Container"
+    _baml_qn = "Container"
+    _baml_type_id = 5
+    __slots__ = ()
+
+    @property
+    def item(self):
+        return self._iface_field_get("Container", "item")
+
+st.ref_class_by_tid = {1: Person}
+st.ref_class_by_qn = {"Person": Person}
+st._iface_by_tid = {2: Named, 3: OtherIface, 4: ReleaseIface, 5: Container}
+st._iface_by_qn = {"Named": Named, "OtherIface": OtherIface, "ReleaseIface": ReleaseIface, "Container": Container}
+st.class_qn = {
+    Person: "Person",
+    Named: "Named",
+    OtherIface: "OtherIface",
+    ReleaseIface: "ReleaseIface",
+    Container: "Container",
+}
+
+named_t = {"kind": "interface", "id": 2, "qualified_name": "Named"}
+other_t = {"kind": "interface", "id": 3, "qualified_name": "OtherIface"}
+release_t = {"kind": "interface", "id": 4, "qualified_name": "ReleaseIface"}
+container_int_t = {"kind": "interface", "id": 5, "qualified_name": "Container", "args": [{"kind": "int"}]}
+unknown_t = {"kind": "unknown"}
+
+# === Order 1: unknown FIRST, then Named, then OtherIface, then Container[int] (all alive simultaneously) ===
+hid1 = 0x101
+handle_rtids[hid1] = 0
+field_store[(hid1, 2, 0)] = "alice"
+field_store[(hid1, 3, 0)] = "vip"
+field_store[(hid1, 5, 0)] = 42
+
+raw1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, unknown_t)
+assert type(raw1) is mod.BamlRef
+assert released_hids == []
+
+v_named1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, named_t)
+# Duplicate C ABI refcount was released on intern hit.
+assert released_hids == [hid1]
+assert v_named1.name == "alice"
+assert v_named1.label() == "label:alice"
+v_named1.name = "bob"
+assert field_store[(hid1, 2, 0)] == "bob"
+assert v_named1.name == "bob"
+assert isinstance(v_named1, Named)
+assert isinstance(v_named1, mod.BamlInterface)
+assert isinstance(v_named1, mod.BamlRef)
+assert v_named1 == raw1 and raw1 == v_named1
+assert hash(v_named1) == hash(raw1)
+assert v_named1._baml_hid == raw1._baml_hid == hid1
+assert v_named1.as_concrete() is raw1
+
+# Passing the interface view back across the wire works for Named, OtherIface, and unknown.
+for target_t in (named_t, other_t, unknown_t):
+    with mod._EncodeFrame(st) as frame:
+        buf = bytearray()
+        st.encode_slot(v_named1, target_t, buf)
+        frame.take()
+        assert buf[0] == mod._SLOT_HANDLE
+        assert mod._U64u(buf, 1)[0] == hid1
+
+# Same handle requested as OtherIface while both raw1 and v_named1 are alive.
+v_other1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, other_t)
+assert released_hids == [hid1, hid1]
+assert v_other1.tag == "vip"
+assert v_other1.describe_tag() == "tag:vip"
+assert v_other1 == v_named1 and v_other1 == raw1
+assert hash(v_other1) == hash(v_named1)
+
+# Generic interface Container[int] on unlisted field-only class resolves item: int via view's iargs.
+v_cont1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, container_int_t)
+assert isinstance(v_cont1, Container[int])
+assert not isinstance(v_cont1, Container[str])
+assert v_cont1.item == 42
+
+# Dropping raw1 while views remain alive must NOT release the underlying handle.
+released_hids.clear()
+del raw1, v_other1, v_cont1
+gc.collect()
+assert released_hids == []
+assert v_named1.name == "bob"
+
+# Dropping the last view releases the canonical owner's handle exactly once.
+del v_named1
+gc.collect()
+assert released_hids == [hid1]
+
+# === Order 2: Named FIRST, then unknown, then OtherIface (all alive simultaneously) ===
+released_hids.clear()
+hid2 = 0x202
+handle_rtids[hid2] = 0
+field_store[(hid2, 2, 0)] = "carol"
+field_store[(hid2, 3, 0)] = "beta"
+
+v_named2 = st.wrap_ref_handle(hid2, mod._HANDLE_KIND_INSTANCE, 0, named_t)
+assert released_hids == []
+assert v_named2.name == "carol"
+assert v_named2.label() == "label:carol"
+assert isinstance(v_named2, Named)
+
+raw2 = st.wrap_ref_handle(hid2, mod._HANDLE_KIND_INSTANCE, 0, unknown_t)
+assert released_hids == [hid2]
+assert type(raw2) is mod.BamlRef
+assert raw2 == v_named2 and v_named2 == raw2
+assert hash(raw2) == hash(v_named2)
+
+v_other2 = st.wrap_ref_handle(hid2, mod._HANDLE_KIND_INSTANCE, 0, other_t)
+assert v_other2.tag == "beta"
+assert v_other2 == v_named2
+
+# Explicit release() on one view releases the canonical owner and marks all wrappers released.
+released_hids.clear()
+v_named2.release()
+assert released_hids == [hid2]
+assert raw2._baml_released is True
+assert v_other2._baml_released is True
+assert not isinstance(v_named2, Named)
+try:
+    _ = v_other2.tag
+except mod.ReleasedHandleError:
+    pass
+else:
+    raise AssertionError("expected ReleasedHandleError after sibling view release()")
+
+# === Interface declaring a BAML method named `release` ===
+released_hids.clear()
+hid3 = 0x303
+handle_rtids[hid3] = 0
+v_rel = st.wrap_ref_handle(hid3, mod._HANDLE_KIND_INSTANCE, 0, release_t)
+assert v_rel.release() == "custom-virtual-release"
+assert released_hids == []
+mod.release(v_rel)
+assert released_hids == [hid3]
+assert v_rel._baml_released is True
+
+# === Registered concrete class keeps strict `a is b` identity across crossing orders ===
+released_hids.clear()
+hid4 = 0x404
+handle_rtids[hid4] = 1
+p_unknown = st.wrap_ref_handle(hid4, mod._HANDLE_KIND_INSTANCE, 1, unknown_t)
+p_named = st.wrap_ref_handle(hid4, mod._HANDLE_KIND_INSTANCE, 1, named_t)
+assert type(p_unknown) is Person
+assert p_named is p_unknown
+assert released_hids == [hid4]
+
+print("REUSED_HANDLE_INTERFACE_TESTS_OK")
+"#;
+
+        let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let output = Command::new(py)
+            .arg("-c")
+            .arg(py_script)
+            .arg(&runtime_path)
+            .output()
+            .expect("spawn python3");
+        assert!(
+            output.status.success(),
+            "Python reused-handle interface test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("REUSED_HANDLE_INTERFACE_TESTS_OK"),
+            "missing success marker"
         );
     }
 }

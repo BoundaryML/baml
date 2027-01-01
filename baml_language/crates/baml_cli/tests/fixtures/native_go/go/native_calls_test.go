@@ -23,6 +23,7 @@ import (
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
 	baml_go "baml.local/sdk/baml_sdk/baml_go"
+	"baml.local/sdk/baml_sdk/baml_go/bamllib"
 )
 
 func bamlError(t *testing.T, err error) *baml_go.BamlError {
@@ -64,11 +65,18 @@ func TestCallbackPrimitive(t *testing.T) {
 
 func TestCallbackStructuredValues(t *testing.T) {
 	ctx := context.Background()
-	name, err := baml_sdk.ApplyPerson(ctx, func(_ context.Context, p baml_sdk.Person) baml_sdk.Person {
-		p.Name = strings.ToUpper(p.Name)
-		p.Age++
+	ada, err := baml_sdk.NewPerson(ctx, "ada", 36)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ada.Close()
+	name, err := baml_sdk.ApplyPerson(ctx, func(inner context.Context, p *baml_sdk.Person) *baml_sdk.Person {
+		n, _ := p.Name(inner)
+		a, _ := p.Age(inner)
+		_ = p.SetName(inner, strings.ToUpper(n))
+		_ = p.SetAge(inner, a+1)
 		return p
-	}, baml_sdk.Person{Name: "ada", Age: 36})
+	}, ada)
 	if err != nil || name != "ADA" {
 		t.Fatalf("ApplyPerson = %q, %v", name, err)
 	}
@@ -81,9 +89,21 @@ func TestCallbackStructuredValues(t *testing.T) {
 	if err != nil || mood != baml_sdk.MoodSad {
 		t.Fatalf("ApplyMood = %v, %v", mood, err)
 	}
-	xs, err := baml_sdk.ApplyList(ctx, func(_ context.Context, xs []int64) []int64 { return append(xs, 9) }, []int64{1, 2})
-	if err != nil || !reflect.DeepEqual(xs, []int64{1, 2, 9}) {
+	inList, err := baml_sdk.NewListRef[int64](ctx, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inList.Close()
+	xs, err := baml_sdk.ApplyList(ctx, func(inner context.Context, xs *bamllib.ListRef[int64]) *bamllib.ListRef[int64] {
+		_ = xs.Push(inner, 9)
+		return xs
+	}, inList)
+	if err != nil {
 		t.Fatalf("ApplyList = %v, %v", xs, err)
+	}
+	xsSlice, err := xs.Slice(ctx, 0, 10)
+	if err != nil || !reflect.DeepEqual(xsSlice, []int64{1, 2, 9}) {
+		t.Fatalf("ApplyList slice = %v, %v", xsSlice, err)
 	}
 	u, err := baml_sdk.ApplyUnion(ctx, func(_ context.Context, x int64) baml_sdk.IntOrString {
 		if x > 0 {
@@ -91,13 +111,13 @@ func TestCallbackStructuredValues(t *testing.T) {
 		}
 		return baml_sdk.NewIntOrStringFromInt(x)
 	}, 5)
-	if s, ok := u.AsString(); err != nil || !ok || s != "positive" {
+	if s, ok := u.(baml_sdk.IntOrStringString); err != nil || !ok || s.Value != "positive" {
 		t.Fatalf("ApplyUnion(5) = %#v, %v", u, err)
 	}
 	u, err = baml_sdk.ApplyUnion(ctx, func(_ context.Context, x int64) baml_sdk.IntOrString {
 		return baml_sdk.NewIntOrStringFromInt(x)
 	}, -3)
-	if i, ok := u.AsInt(); err != nil || !ok || i != -3 {
+	if i, ok := u.(baml_sdk.IntOrStringInt); err != nil || !ok || i.Value != -3 {
 		t.Fatalf("ApplyUnion(-3) = %#v, %v", u, err)
 	}
 	var seen atomic.Int64
@@ -173,8 +193,12 @@ func TestReentrantCallbacks(t *testing.T) {
 
 func TestCallbackThrowsADeclaredValue(t *testing.T) {
 	ctx := context.Background()
-	got, err := baml_sdk.CallCatch(ctx, func(_ context.Context, x int64) (int64, error) {
-		return 0, baml_go.Throw(baml_sdk.MyError{Code: x, Message: "bad"})
+	got, err := baml_sdk.CallCatch(ctx, func(inner context.Context, x int64) (int64, error) {
+		e, err := baml_sdk.NewMyError(inner, x, "bad")
+		if err != nil {
+			return 0, err
+		}
+		return 0, baml_go.Throw(e)
 	}, 7)
 	if err != nil || got != "caught 7" {
 		t.Fatalf("CallCatch = %q, %v", got, err)
@@ -183,13 +207,22 @@ func TestCallbackThrowsADeclaredValue(t *testing.T) {
 	if err != nil || got != "ok 3" {
 		t.Fatalf("CallCatch ok = %q, %v", got, err)
 	}
-	_, err = baml_sdk.CallPropagate(ctx, func(_ context.Context, x int64) (int64, error) {
-		return 0, baml_go.Throw(baml_sdk.MyError{Code: x, Message: "up"})
+	_, err = baml_sdk.CallPropagate(ctx, func(inner context.Context, x int64) (int64, error) {
+		e, err := baml_sdk.NewMyError(inner, x, "up")
+		if err != nil {
+			return 0, err
+		}
+		return 0, baml_go.Throw(e)
 	}, 9)
 	failure := bamlError(t, err)
-	if failure.Kind != "error" || failure.ClassName != "user.MyError" ||
-		!reflect.DeepEqual(failure.Value, map[string]any{"code": int64(9), "message": "up"}) {
+	var thrown *baml_sdk.ThrownError[*baml_sdk.MyError]
+	if failure.Kind != "error" || failure.ClassName != "user.MyError" || !errors.As(err, &thrown) {
 		t.Fatalf("propagated throw = %#v", failure)
+	}
+	code, err1 := thrown.Value.Code(ctx)
+	msg, err2 := thrown.Value.Message(ctx)
+	if err1 != nil || err2 != nil || code != 9 || msg != "up" {
+		t.Fatalf("propagated MyError fields = %d %q (%v, %v)", code, msg, err1, err2)
 	}
 }
 
@@ -208,10 +241,14 @@ func TestCallbackGoErrorIsAHostCallable(t *testing.T) {
 	if failure.Kind != "error" || failure.ClassName != "baml.errors.HostCallable" {
 		t.Fatalf("uncaught Go error = %#v", failure)
 	}
-	if value, ok := failure.Value.(map[string]any); !ok || value["class_name"] != "PathError" || value["language"] != "go" {
-		t.Fatalf("HostCallable fields = %#v", failure.Value)
-	} else if _, ok := value["_handle"].(baml_go.HostValue); !ok {
-		t.Fatalf("HostCallable._handle = %T, want a baml_go.HostValue", value["_handle"])
+	var thrown *baml_sdk.ThrownError[*baml.ErrorsHostCallable]
+	if !errors.As(err, &thrown) {
+		t.Fatalf("expected *ThrownError[*baml.ErrorsHostCallable], got %T: %v", err, err)
+	}
+	cn, _ := thrown.Value.ClassName(ctx)
+	lang, _ := thrown.Value.Language(ctx)
+	if cn != "PathError" || lang != "go" {
+		t.Fatalf("HostCallable fields = class_name=%q language=%q", cn, lang)
 	}
 }
 
@@ -226,8 +263,12 @@ func TestCallbackThrowsValuesOrHostCallable(t *testing.T) {
 	if err != nil || got != 5 {
 		t.Fatalf("PassValuesOrHost = %v, %v", got, err)
 	}
-	_, err = baml_sdk.PassValuesOrHost(ctx, func(_ context.Context, k int64) (int64, error) {
-		return 0, baml_go.Throw(baml_sdk.NewMyErrorOrOtherErrorFromOtherError(baml_sdk.OtherError{Code: k}))
+	_, err = baml_sdk.PassValuesOrHost(ctx, func(inner context.Context, k int64) (int64, error) {
+		oe, err := baml_sdk.NewOtherError(inner, k)
+		if err != nil {
+			return 0, err
+		}
+		return 0, baml_go.Throw(baml_sdk.NewMyErrorOrOtherErrorFromOtherError(oe))
 	}, 6)
 	if failure := bamlError(t, err); failure.ClassName != "user.OtherError" {
 		t.Fatalf("thrown OtherError = %#v", failure)
@@ -243,12 +284,28 @@ func TestCallbackThrowsValuesOrHostCallable(t *testing.T) {
 // An empty list inside a list of a four-member union names its member, as it
 // does as a direct argument.
 func TestEmptyListInsideAListOfAWideUnion(t *testing.T) {
-	got, err := baml_sdk.CountWide(context.Background(), []baml_sdk.BoolOrFloatOrIntListOrStringList{
-		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromIntList([]int64{}),
-		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromStringList([]string{"a"}),
+	ctx := context.Background()
+	emptyInts, err := baml_sdk.NewListRef[int64](ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptyInts.Close()
+	strs, err := baml_sdk.NewListRef[string](ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strs.Close()
+	wide, err := baml_sdk.NewListRef[baml_sdk.BoolOrFloatOrIntListOrStringList](ctx,
+		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromIntList(emptyInts),
+		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromStringList(strs),
 		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromBool(true),
 		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromFloat(1.5),
-	})
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wide.Close()
+	got, err := baml_sdk.CountWide(ctx, wide)
 	if err != nil || got != 4 {
 		t.Fatalf("CountWide = %v, %v", got, err)
 	}
@@ -265,8 +322,10 @@ func TestCallbackPanics(t *testing.T) {
 	_, err = baml_sdk.Apply(ctx, func(context.Context, int64) int64 { panic("exploded") }, 1)
 	if failure := bamlError(t, err); failure.ClassName != "baml.errors.HostCallable" {
 		t.Fatalf("uncaught panic = %#v", failure)
-	} else if value, _ := failure.Value.(map[string]any); value["class_name"] != "Error" {
-		t.Fatalf("panic class name = %v", value["class_name"])
+	} else if hc, ok := failure.Value.(*baml.ErrorsHostCallable); !ok {
+		t.Fatalf("panic value = %T", failure.Value)
+	} else if cn, _ := hc.ClassName(ctx); cn != "Error" {
+		t.Fatalf("panic class name = %q", cn)
 	}
 	// runtime.Goexit ends only the callback's goroutine.
 	_, err = baml_sdk.Apply(ctx, func(context.Context, int64) int64 {
@@ -415,24 +474,24 @@ func TestFunctionValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := add.Call(ctx, 5); got != 15 {
-		t.Fatalf("add(5) = %d", got)
+	if got, err := add(ctx, 5); err != nil || got != 15 {
+		t.Fatalf("add(5) = %d, %v", got, err)
 	}
-	if got := add.Call(ctx, 7); got != 17 {
-		t.Fatalf("add(7) = %d", got)
+	if got, err := add(ctx, 7); err != nil || got != 17 {
+		t.Fatalf("add(7) = %d, %v", got, err)
 	}
 	greet, err := baml_sdk.MakeGreeter(ctx, "hi")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := greet.Call(ctx, "ada", 2); got != "hi ada;hi ada;" {
-		t.Fatalf("greet = %q", got)
+	if got, err := greet(ctx, "ada", 2); err != nil || got != "hi ada;hi ada;" {
+		t.Fatalf("greet = %q, %v", got, err)
 	}
 	thrower, err := baml_sdk.MakeThrower(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := thrower.Call(ctx, 4); bamlError(t, err).ClassName != "user.MyError" {
+	if _, err := thrower(ctx, 4); bamlError(t, err).ClassName != "user.MyError" {
 		t.Fatalf("thrower = %v", err)
 	}
 	// A function value that calls back into Go.
@@ -440,11 +499,17 @@ func TestFunctionValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := wrapped.Call(ctx, 3); got != 31 {
-		t.Fatalf("wrapped(3) = %d", got)
+	if got, err := wrapped(ctx, 3); err != nil || got != 31 {
+		t.Fatalf("wrapped(3) = %d, %v", got, err)
 	}
 	// A function value passed back to BAML (as a Go function).
-	got, err := baml_sdk.Apply(ctx, func(inner context.Context, x int64) int64 { return add.Call(inner, x) }, 1)
+	got, err := baml_sdk.Apply(ctx, func(inner context.Context, x int64) int64 {
+		v, err := add(inner, x)
+		if err != nil {
+			panic(err)
+		}
+		return v
+	}, 1)
 	if err != nil || got != 11 {
 		t.Fatalf("Apply(add) = %d, %v", got, err)
 	}
@@ -455,13 +520,13 @@ func TestFunctionValueWaitsAndIsCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := sleeper.Call(context.Background(), 10); err != nil || got != 10 {
+	if got, err := sleeper(context.Background(), 10); err != nil || got != 10 {
 		t.Fatalf("sleeper(10) = %d, %v", got, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := sleeper.Call(ctx, 5000); err != ctx.Err() || !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := sleeper(ctx, 5000); err != ctx.Err() || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("sleeper past its deadline = %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -472,24 +537,32 @@ func TestFunctionValueWaitsAndIsCancelled(t *testing.T) {
 func TestMethods(t *testing.T) {
 	ctx := context.Background()
 	c, err := baml_sdk.CounterZero(ctx)
-	if err != nil || c.N != 0 {
+	if err != nil {
 		t.Fatalf("CounterZero = %#v, %v", c, err)
 	}
-	c, err = c.Bump(ctx, 5)
-	if err != nil || c.N != 5 {
-		t.Fatalf("Bump = %#v, %v", c, err)
+	defer c.Close()
+	if n, err := c.N(ctx); err != nil || n != 0 {
+		t.Fatalf("CounterZero.N = %d, %v", n, err)
 	}
-	n, err := c.WaitAndRead(ctx, 5)
+	c2, err := c.Bump(ctx, 5)
+	if err != nil {
+		t.Fatalf("Bump = %#v, %v", c2, err)
+	}
+	defer c2.Close()
+	if n, err := c2.N(ctx); err != nil || n != 5 {
+		t.Fatalf("Bump.N = %d, %v", n, err)
+	}
+	n, err := c2.WaitAndRead(ctx, 5)
 	if err != nil || n != 5 {
 		t.Fatalf("WaitAndRead = %d, %v", n, err)
 	}
-	n, err = c.Apply(ctx, func(_ context.Context, x int64) int64 { return x * 3 })
+	n, err = c2.Apply(ctx, func(_ context.Context, x int64) int64 { return x * 3 })
 	if err != nil || n != 15 {
 		t.Fatalf("Counter.Apply = %d, %v", n, err)
 	}
 	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer cancel()
-	if _, err := c.WaitAndRead(short, 5000); err != short.Err() {
+	if _, err := c2.WaitAndRead(short, 5000); err != short.Err() {
 		t.Fatalf("method deadline = %v", err)
 	}
 }
@@ -498,12 +571,23 @@ func TestMethods(t *testing.T) {
 
 func TestUnionsOfTwoListsNameTheirMember(t *testing.T) {
 	ctx := context.Background()
+	intList, _ := baml_sdk.NewListRef[int64](ctx, 1, 2)
+	strList, _ := baml_sdk.NewListRef[string](ctx, "a")
+	emptyIntList, _ := baml_sdk.NewListRef[int64](ctx)
+	emptyStrList, _ := baml_sdk.NewListRef[string](ctx)
+	strListX, _ := baml_sdk.NewListRef[string](ctx, "x")
+	defer intList.Close()
+	defer strList.Close()
+	defer emptyIntList.Close()
+	defer emptyStrList.Close()
+	defer strListX.Close()
+
 	for _, tc := range []struct {
 		value baml_sdk.IntListOrStringList
 		kind  string
 	}{
-		{baml_sdk.NewIntListOrStringListFromIntList([]int64{1, 2}), "ints"},
-		{baml_sdk.NewIntListOrStringListFromStringList([]string{"a"}), "strings"},
+		{baml_sdk.NewIntListOrStringListFromIntList(intList), "ints"},
+		{baml_sdk.NewIntListOrStringListFromStringList(strList), "strings"},
 	} {
 		kind, err := baml_sdk.ListKind(ctx, tc.value)
 		if err != nil || kind != tc.kind {
@@ -511,32 +595,39 @@ func TestUnionsOfTwoListsNameTheirMember(t *testing.T) {
 		}
 	}
 	// An empty list is accepted under either member and comes back as the
-	// member it was sent as. (Which arm BAML's own match takes for an empty
-	// list is the compiled code's business: today it takes the first.)
+	// member it was sent as.
 	for _, tc := range []struct {
-		value baml_sdk.IntListOrStringList
+		value   baml_sdk.IntListOrStringList
+		wantInt bool
 	}{
-		{baml_sdk.NewIntListOrStringListFromIntList([]int64{})},
-		{baml_sdk.NewIntListOrStringListFromStringList([]string{})},
+		{baml_sdk.NewIntListOrStringListFromIntList(emptyIntList), true},
+		{baml_sdk.NewIntListOrStringListFromStringList(emptyStrList), false},
 	} {
 		if _, err := baml_sdk.ListKind(ctx, tc.value); err != nil {
 			t.Fatalf("ListKind(%#v): %v", tc.value, err)
 		}
 		back, err := baml_sdk.PickLists(ctx, tc.value)
-		if err != nil || back.Kind() != tc.value.Kind() {
+		_, isInt := back.(baml_sdk.IntListOrStringListIntList)
+		if err != nil || isInt != tc.wantInt {
 			t.Fatalf("PickLists(%#v) = %#v, %v", tc.value, back, err)
 		}
 	}
-	got, err := baml_sdk.PickLists(ctx, baml_sdk.NewIntListOrStringListFromStringList([]string{"x"}))
-	if s, ok := got.AsStringList(); err != nil || !ok || !reflect.DeepEqual(s, []string{"x"}) {
+	got, err := baml_sdk.PickLists(ctx, baml_sdk.NewIntListOrStringListFromStringList(strListX))
+	if s, ok := got.(baml_sdk.IntListOrStringListStringList); err != nil || !ok {
 		t.Fatalf("PickLists = %#v, %v", got, err)
+	} else if sl, err := s.Value.Slice(ctx, 0, 10); err != nil || !reflect.DeepEqual(sl, []string{"x"}) {
+		t.Fatalf("PickLists slice = %v, %v", sl, err)
 	}
+	intMap, _ := baml_sdk.NewMapRefFrom[string, int64](ctx, map[string]int64{"a": 1})
+	strMap, _ := baml_sdk.NewMapRefFrom[string, string](ctx, map[string]string{"a": "b"})
+	defer intMap.Close()
+	defer strMap.Close()
 	for _, tc := range []struct {
 		value baml_sdk.StringToIntMapOrStringToStringMap
 		kind  string
 	}{
-		{baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToIntMap(map[string]int64{"a": 1}), "ints"},
-		{baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToStringMap(map[string]string{"a": "b"}), "strings"},
+		{baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToIntMap(intMap), "ints"},
+		{baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToStringMap(strMap), "strings"},
 	} {
 		kind, err := baml_sdk.MapKind(ctx, tc.value)
 		if err != nil || kind != tc.kind {
@@ -555,7 +646,12 @@ func TestHostValues(t *testing.T) {
 	if err != nil || back.Value() != any(original) || !back.Equal(sent) {
 		t.Fatalf("EchoHost = %v, %v", back.Value(), err)
 	}
-	two, err := baml_sdk.TwiceHost(ctx, sent)
+	twoRef, err := baml_sdk.TwiceHost(ctx, sent)
+	if err != nil {
+		t.Fatalf("TwiceHost = %v", err)
+	}
+	defer twoRef.Close()
+	two, err := twoRef.Slice(ctx, 0, 10)
 	if err != nil || len(two) != 2 || !two[0].Equal(sent) || !two[1].Equal(sent) {
 		t.Fatalf("TwiceHost = %v, %v", two, err)
 	}
@@ -654,10 +750,18 @@ func TestContractViolationsArePanics(t *testing.T) {
 // end.
 func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 	ctx := context.Background()
+	emptyStrs, _ := baml_sdk.NewListRef[string](ctx)
+	emptyInts, _ := baml_sdk.NewListRef[int64](ctx)
+	ints12, _ := baml_sdk.NewListRef[int64](ctx, 1, 2)
+	strA, _ := baml_sdk.NewListRef[string](ctx, "a")
+	defer emptyStrs.Close()
+	defer emptyInts.Close()
+	defer ints12.Close()
+	defer strA.Close()
 	for _, value := range []baml_sdk.IntListOrStringList{
-		baml_sdk.NewIntListOrStringListFromStringList([]string{}),
-		baml_sdk.NewIntListOrStringListFromIntList([]int64{}),
-		baml_sdk.NewIntListOrStringListFromIntList([]int64{1, 2}),
+		baml_sdk.NewIntListOrStringListFromStringList(emptyStrs),
+		baml_sdk.NewIntListOrStringListFromIntList(emptyInts),
+		baml_sdk.NewIntListOrStringListFromIntList(ints12),
 	} {
 		n, err := baml_sdk.ListsFromCallback(ctx, func(context.Context, int64) baml_sdk.IntListOrStringList { return value }, 1)
 		if err != nil {
@@ -668,10 +772,12 @@ func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reader.Call(ctx, baml_sdk.NewIntListOrStringListFromStringList([]string{"a"})); got != 101 {
-		t.Fatalf("lists reader = %d", got)
+	if got, err := reader(ctx, baml_sdk.NewIntListOrStringListFromStringList(strA)); err != nil || got != 101 {
+		t.Fatalf("lists reader = %d, %v", got, err)
 	}
-	reader.Call(ctx, baml_sdk.NewIntListOrStringListFromIntList([]int64{}))
+	if _, err := reader(ctx, baml_sdk.NewIntListOrStringListFromIntList(emptyInts)); err != nil {
+		t.Fatalf("lists reader empty ints: %v", err)
+	}
 }
 
 // Empty containers the library sends under two list or two map members (a
@@ -679,38 +785,36 @@ func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 // are.
 func TestEmptyContainersReachTheHostAsTheirMember(t *testing.T) {
 	ctx := context.Background()
-	for which, want := range []baml_sdk.IntListOrStringListKind{
-		baml_sdk.NewIntListOrStringListFromStringList(nil).Kind(),
-		baml_sdk.NewIntListOrStringListFromIntList(nil).Kind(),
-	} {
-		var got baml_sdk.IntListOrStringListKind
+	for which, wantInt := range []bool{false, true} {
+		var isInt bool
 		if _, err := baml_sdk.ListsToCallback(ctx, func(_ context.Context, xs baml_sdk.IntListOrStringList) int64 {
-			got = xs.Kind()
+			_, isInt = xs.(baml_sdk.IntListOrStringListIntList)
 			return 0
-		}, int64(which)); err != nil || got != want {
-			t.Fatalf("lists to callback %d: %q, %v; want %q", which, got, err, want)
+		}, int64(which)); err != nil || isInt != wantInt {
+			t.Fatalf("lists to callback %d: isInt=%v, %v; want %v", which, isInt, err, wantInt)
 		}
 	}
-	for which, want := range []baml_sdk.StringToIntMapOrStringToStringMapKind{
-		baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToIntMap(nil).Kind(),
-		baml_sdk.NewStringToIntMapOrStringToStringMapFromStringToStringMap(nil).Kind(),
-	} {
-		var got baml_sdk.StringToIntMapOrStringToStringMapKind
+	for which, wantInt := range []bool{true, false} {
+		var isInt bool
 		if _, err := baml_sdk.MapsToCallback(ctx, func(_ context.Context, m baml_sdk.StringToIntMapOrStringToStringMap) int64 {
-			got = m.Kind()
+			_, isInt = m.(baml_sdk.StringToIntMapOrStringToStringMapStringToIntMap)
 			return 0
-		}, int64(which)); err != nil || got != want {
-			t.Fatalf("maps to callback %d: %q, %v; want %q", which, got, err, want)
+		}, int64(which)); err != nil || isInt != wantInt {
+			t.Fatalf("maps to callback %d: isInt=%v, %v; want %v", which, isInt, err, wantInt)
 		}
 	}
 	maker, err := baml_sdk.MakeListsMaker(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := maker.Call(ctx, 0); got.Kind() != baml_sdk.NewIntListOrStringListFromStringList(nil).Kind() {
+	if got, err := maker(ctx, 0); err != nil {
+		t.Fatalf("lists maker(0): %v", err)
+	} else if _, ok := got.(baml_sdk.IntListOrStringListStringList); !ok {
 		t.Fatalf("lists maker(0) = %#v", got)
 	}
-	if got := maker.Call(ctx, 1); got.Kind() != baml_sdk.NewIntListOrStringListFromIntList(nil).Kind() {
+	if got, err := maker(ctx, 1); err != nil {
+		t.Fatalf("lists maker(1): %v", err)
+	} else if _, ok := got.(baml_sdk.IntListOrStringListIntList); !ok {
 		t.Fatalf("lists maker(1) = %#v", got)
 	}
 }
@@ -765,7 +869,12 @@ func TestHandles(t *testing.T) {
 	if err != nil || !fired {
 		t.Fatalf("TokenFired after = %v, %v", fired, err)
 	}
-	many, err := baml_sdk.Tokens(ctx, 3)
+	manyRef, err := baml_sdk.Tokens(ctx, 3)
+	if err != nil {
+		t.Fatalf("Tokens = %v", err)
+	}
+	defer manyRef.Close()
+	many, err := manyRef.Slice(ctx, 0, 10)
 	if err != nil || len(many) != 3 {
 		t.Fatalf("Tokens = %v, %v", many, err)
 	}
@@ -808,14 +917,17 @@ func TestHandlesInsideFunctionTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reader.Call(ctx, token, 5); got != 1005 {
-		t.Fatalf("token reader = %d", got)
+	if got, err := reader(ctx, token, 5); err != nil || got != 1005 {
+		t.Fatalf("token reader = %d, %v", got, err)
 	}
 	maker, err := baml_sdk.MakeTokenMaker(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh := maker.Call(ctx, 1)
+	fresh, err := maker(ctx, 1)
+	if err != nil {
+		t.Fatalf("token maker = %v", err)
+	}
 	if fired, err := baml_sdk.TokenFired(ctx, fresh); err != nil || fired {
 		t.Fatalf("token from a function value = %v, %v", fired, err)
 	}

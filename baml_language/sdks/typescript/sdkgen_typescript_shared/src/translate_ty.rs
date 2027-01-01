@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use baml_base::{Literal, MediaKind};
 use baml_sdkgen_types::{ClassCrossing, CodegenFunctionParamMode, Name, Symbol, SymbolPool, Ty};
@@ -54,7 +54,14 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         }
         Ty::Never => TranslatedType::bare("never"),
         Ty::Type => TranslatedType::bare("BamlType"),
-        Ty::Resource | Ty::PromptAst | Ty::Future(..) => TranslatedType::bare("unknown"),
+        Ty::Resource | Ty::PromptAst => TranslatedType::bare("unknown"),
+        Ty::Future(ok, _) => {
+            let inner = translate_ty(ok, ctx);
+            TranslatedType {
+                expr: format!("_FutureRef<{}>", inner.expr),
+                imports: inner.imports,
+            }
+        }
 
         Ty::Literal(Literal::Int(value), ..) => TranslatedType::bare(format!("{value}")),
         Ty::Literal(Literal::Bigint(value), ..) => TranslatedType::bare(format!("{value}n")),
@@ -255,6 +262,353 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
     }
 }
 
+/// Translate a BAML type for the native Bridge3 single-type handle-only SDK.
+///
+/// Every non-function type has the exact same TypeScript type on both input and output:
+/// - `class Person` -> `Person` (live `_BamlRef` subclass, no `Ref` suffix)
+/// - `string` -> `string`, `uint8array` -> `Uint8Array`, `bigint` -> `bigint`
+/// - `T[]` -> `_ListRef<T>`, `map<K, V>` -> `_MapRef<K, V>`, `(T1, T2)` -> `_TupleRef<[T1, T2]>`
+/// - `Future<T, E>` -> `_FutureRef<T>`
+///
+/// `is_output` affects `Ty::Function` (and `Ty::TypeAlias` definitions that
+/// contain a function type in a direction-sensitive position):
+/// - `true` (returned BAML closure): `(((...) => Promise<R>) & { callSync(...): R })`
+/// - `false` (host callback passed to BAML): `(...) => R | Promise<R>`
+///   (type aliases containing function types expand in input position so plain
+///   host callbacks are accepted, while output positions keep the alias name)
+pub(crate) fn translate_native_ty(ty: &Ty, ctx: &TranslateCtx, is_output: bool) -> TranslatedType {
+    translate_native_ty_inner(ty, ctx, is_output, &mut HashSet::new())
+}
+
+/// Whether `ty` contains a `Ty::Function` in a position whose TypeScript type
+/// differs between input (host callback) and output (returned BAML closure
+/// with `.callSync`).
+fn alias_differs_by_direction(ty: &Ty, pool: &SymbolPool, visiting: &mut HashSet<Name>) -> bool {
+    match ty {
+        Ty::Function { .. } => true,
+        Ty::List(inner) => alias_differs_by_direction(inner, pool, visiting),
+        Ty::Map { value, .. } => alias_differs_by_direction(value, pool, visiting),
+        Ty::Tuple(items) | Ty::Union(items) => items
+            .iter()
+            .any(|item| alias_differs_by_direction(item, pool, visiting)),
+        Ty::TypeAlias(name) => {
+            if !visiting.insert(name.clone()) {
+                return false;
+            }
+            let differs = match pool.get(name) {
+                Some(Symbol::TypeAlias(alias)) => {
+                    alias_differs_by_direction(&alias.resolves_to, pool, visiting)
+                }
+                _ => false,
+            };
+            visiting.remove(name);
+            differs
+        }
+        Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Uint8Array
+        | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
+        | Ty::Interface(..)
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::Never
+        | Ty::Type
+        | Ty::Literal(..)
+        | Ty::Media(..)
+        | Ty::Future(..)
+        | Ty::Class(..)
+        | Ty::Enum(..)
+        | Ty::EnumVariant(..)
+        | Ty::TypeVar(..) => false,
+    }
+}
+
+/// Whether `ty` is directly a `Ty::Function`, or a chain of `Ty::TypeAlias`
+/// definitions that resolves directly to one.
+fn resolves_to_function(ty: &Ty, pool: &SymbolPool) -> bool {
+    let mut cur = ty;
+    let mut seen = HashSet::new();
+    while let Ty::TypeAlias(name) = cur {
+        if !seen.insert(name.clone()) {
+            return false;
+        }
+        match pool.get(name) {
+            Some(Symbol::TypeAlias(alias)) => cur = &alias.resolves_to,
+            _ => return false,
+        }
+    }
+    matches!(cur, Ty::Function { .. })
+}
+
+fn translate_native_ty_inner(
+    ty: &Ty,
+    ctx: &TranslateCtx,
+    is_output: bool,
+    visiting: &mut HashSet<Name>,
+) -> TranslatedType {
+    match ty {
+        Ty::Int | Ty::Float => TranslatedType::bare("number"),
+        Ty::Bigint => TranslatedType::bare("bigint"),
+        Ty::String => TranslatedType::bare("string"),
+        Ty::Bool => TranslatedType::bare("boolean"),
+        Ty::Null => TranslatedType::bare("null"),
+        Ty::Uint8Array => TranslatedType::bare("Uint8Array"),
+        Ty::Interface(name, args, _) => {
+            let mut result = render_name_ref(name, ctx);
+            if !args.is_empty() {
+                let mut arg_imports = BTreeSet::new();
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        let t = translate_native_ty_inner(a, ctx, true, visiting);
+                        arg_imports.extend(t.imports);
+                        t.expr
+                    })
+                    .collect();
+                result.expr = format!("{}<{}>", result.expr, arg_strs.join(", "));
+                result.imports.extend(arg_imports);
+            }
+            result
+        }
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } | Ty::Resource | Ty::PromptAst => {
+            TranslatedType::bare("unknown")
+        }
+        Ty::Never => TranslatedType::bare("never"),
+        Ty::Type => TranslatedType::bare("BamlType"),
+
+        Ty::Literal(Literal::Int(value), ..) => TranslatedType::bare(format!("{value}")),
+        Ty::Literal(Literal::Bigint(value), ..) => TranslatedType::bare(format!("{value}n")),
+        Ty::Literal(Literal::String(value), ..) => TranslatedType::bare(ts_string(value)),
+        Ty::Literal(Literal::Bool(true), ..) => TranslatedType::bare("true"),
+        Ty::Literal(Literal::Bool(false), ..) => TranslatedType::bare("false"),
+        Ty::Literal(Literal::Float(_), ..) => TranslatedType::bare("number"),
+
+        Ty::Media(MediaKind::Image) => media_ref("Image", ctx),
+        Ty::Media(MediaKind::Audio) => media_ref("Audio", ctx),
+        Ty::Media(MediaKind::Video) => media_ref("Video", ctx),
+        Ty::Media(MediaKind::Pdf) => media_ref("Pdf", ctx),
+        Ty::Media(MediaKind::Generic) => TranslatedType::bare("unknown"),
+
+        Ty::List(inner) => {
+            let t = translate_native_ty_inner(inner, ctx, is_output, visiting);
+            TranslatedType {
+                expr: format!("_ListRef<{}>", t.expr),
+                imports: t.imports,
+            }
+        }
+        Ty::Map { key, value, .. } => {
+            let kt = translate_native_ty_inner(key, ctx, true, visiting);
+            let vt = translate_native_ty_inner(value, ctx, is_output, visiting);
+            let mut imports = kt.imports;
+            imports.extend(vt.imports);
+            TranslatedType {
+                expr: format!("_MapRef<{}, {}>", kt.expr, vt.expr),
+                imports,
+            }
+        }
+        Ty::Tuple(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_native_ty_inner(item, ctx, is_output, visiting);
+                    imports.extend(t.imports);
+                    t.expr
+                })
+                .collect();
+            TranslatedType {
+                expr: format!("_TupleRef<[{}]>", parts.join(", ")),
+                imports,
+            }
+        }
+        Ty::Future(ok, _) => {
+            let t = translate_native_ty_inner(ok, ctx, true, visiting);
+            TranslatedType {
+                expr: format!("_FutureRef<{}>", t.expr),
+                imports: t.imports,
+            }
+        }
+        Ty::Class(name, args) => {
+            if is_reflect_kind_type(name) {
+                return TranslatedType::bare("BamlType");
+            }
+            if matches!(ctx.crossing(name), Some(ClassCrossing::HostValue)) {
+                debug_assert!(args.is_empty(), "`{name}` takes no type arguments");
+                return TranslatedType::bare("_BamlHandle");
+            }
+            let mut result = render_name_ref(name, ctx);
+            if !args.is_empty() {
+                let mut arg_imports = BTreeSet::new();
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        let t = translate_native_ty_inner(a, ctx, true, visiting);
+                        arg_imports.extend(t.imports);
+                        t.expr
+                    })
+                    .collect();
+                result.expr = format!("{}<{}>", result.expr, arg_strs.join(", "));
+                result.imports.extend(arg_imports);
+            }
+            result
+        }
+        Ty::Enum(name) => render_name_ref(name, ctx),
+        Ty::EnumVariant(name, variant) => {
+            let mut result = render_name_ref(name, ctx);
+            result.expr.push('.');
+            result.expr.push_str(variant.as_str());
+            result
+        }
+        Ty::TypeAlias(name) => {
+            if !is_output
+                && !visiting.contains(name)
+                && let Some(Symbol::TypeAlias(alias)) = ctx.pool.get(name)
+                && alias_differs_by_direction(
+                    &alias.resolves_to,
+                    ctx.pool,
+                    &mut HashSet::from([name.clone()]),
+                )
+            {
+                visiting.insert(name.clone());
+                let expanded = translate_native_ty_inner(&alias.resolves_to, ctx, false, visiting);
+                visiting.remove(name);
+                expanded
+            } else {
+                render_name_ref(name, ctx)
+            }
+        }
+        Ty::TypeVar(name) => TranslatedType::bare(name.as_str().to_string()),
+        Ty::Union(items) => {
+            let mut imports = BTreeSet::new();
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    let t = translate_native_ty_inner(item, ctx, is_output, visiting);
+                    imports.extend(t.imports);
+                    if matches!(item, Ty::Function { .. }) || t.expr.contains("=>") {
+                        format!("({})", t.expr)
+                    } else {
+                        t.expr
+                    }
+                })
+                .collect();
+            TranslatedType {
+                expr: parts.join(" | "),
+                imports,
+            }
+        }
+        Ty::Function { params, ret, .. } => {
+            let required_names: Vec<String> = params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.mode != CodegenFunctionParamMode::Optional)
+                .map(|(idx, p)| {
+                    p.name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string())
+                })
+                .collect();
+            let required_refs: Vec<&str> = required_names.iter().map(String::as_str).collect();
+            let has_optional = params
+                .iter()
+                .any(|p| p.mode == CodegenFunctionParamMode::Optional);
+            if is_output {
+                // Returned BAML closure: async callable + `.callSync(...)` with trailing `$opts`.
+                let ret_t = translate_native_ty_inner(ret, ctx, true, visiting);
+                let mut imports = ret_t.imports;
+                let mut projected_required =
+                    crate::leaf::safe_required_param_names(&required_refs, true).into_iter();
+                let mut positional = Vec::new();
+                let mut optional = Vec::new();
+                for (idx, p) in params.iter().enumerate() {
+                    let pt = translate_native_ty_inner(&p.ty, ctx, false, visiting);
+                    imports.extend(pt.imports);
+                    let name = p
+                        .name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string());
+                    if p.mode == CodegenFunctionParamMode::Optional {
+                        optional.push(format!(
+                            "{}?: {} | undefined",
+                            crate::leaf::option_field_name(&name),
+                            pt.expr
+                        ));
+                    } else {
+                        let safe = projected_required
+                            .next()
+                            .expect("every required callback parameter has a projected name");
+                        positional.push(format!("{safe}: {}", pt.expr));
+                    }
+                }
+                let up = "../".repeat(ctx.current_leaf.segments.len());
+                let prefix = if up.is_empty() { "./" } else { &up };
+                optional.push(format!(
+                    "$baml?: import(\"{prefix}_invocation.js\").BamlOptions | null | undefined"
+                ));
+                positional.push(format!("$opts?: {{ {} }} | undefined", optional.join("; ")));
+                let args = positional.join(", ");
+                let r = ret_t.expr;
+                TranslatedType {
+                    expr: format!("((({args}) => Promise<{r}>) & {{ callSync({args}): {r} }})"),
+                    imports,
+                }
+            } else {
+                // Host callback passed to BAML: receives live native values, returns sync or Promise.
+                let ret_t = translate_native_ty_inner(ret, ctx, false, visiting);
+                let mut imports = ret_t.imports;
+                let mut projected_required =
+                    crate::leaf::safe_required_param_names(&required_refs, has_optional)
+                        .into_iter();
+                let mut positional = Vec::new();
+                let mut optional = Vec::new();
+                for (idx, p) in params.iter().enumerate() {
+                    let pt = translate_native_ty_inner(&p.ty, ctx, true, visiting);
+                    imports.extend(pt.imports);
+                    let name = p
+                        .name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{idx}"), |n| n.as_str().to_string());
+                    if p.mode == CodegenFunctionParamMode::Optional {
+                        optional.push(format!(
+                            "{}?: {} | undefined",
+                            crate::leaf::option_field_name(&name),
+                            pt.expr
+                        ));
+                    } else {
+                        let safe = projected_required
+                            .next()
+                            .expect("every required callback parameter has a projected name");
+                        positional.push(format!("{safe}: {}", pt.expr));
+                    }
+                }
+                if !optional.is_empty() {
+                    positional.push(format!("$opts?: {{ {} }}", optional.join("; ")));
+                }
+                let r = ret_t.expr;
+                let ret_expr = if matches!(ret.as_ref(), Ty::Function { .. })
+                    || (resolves_to_function(ret, ctx.pool) && r.contains("=>"))
+                {
+                    format!("({r})")
+                } else {
+                    r
+                };
+                TranslatedType {
+                    expr: format!(
+                        "({}) => {ret_expr} | Promise<{ret_expr}>",
+                        positional.join(", ")
+                    ),
+                    imports,
+                }
+            }
+        }
+    }
+}
+
 fn is_reflect_kind_type(name: &Name) -> bool {
     const KINDS: &[&str] = &[
         "Array",
@@ -310,9 +664,17 @@ fn render_name_ref(name: &Name, ctx: &TranslateCtx) -> TranslatedType {
 /// Returned engine functions carry invocation controls; application callbacks
 /// keep their application-only signatures.
 pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
+    translate_return_ty_inner(ty, ctx, &mut HashSet::new())
+}
+
+fn translate_return_ty_inner(
+    ty: &Ty,
+    ctx: &TranslateCtx,
+    visiting: &mut HashSet<Name>,
+) -> TranslatedType {
     match ty {
         Ty::Function { params, ret, .. } => {
-            let result = translate_return_ty(ret, ctx);
+            let result = translate_return_ty_inner(ret, ctx, visiting);
             let mut imports = result.imports;
             let mut positional = Vec::new();
             let mut optional = Vec::new();
@@ -366,8 +728,11 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
             }
         }
         Ty::List(inner) => {
-            let mut result = translate_return_ty(inner, ctx);
-            if matches!(inner.as_ref(), Ty::Union(..) | Ty::Function { .. }) {
+            let mut result = translate_return_ty_inner(inner, ctx, visiting);
+            let needs_parens = matches!(inner.as_ref(), Ty::Union(..) | Ty::Function { .. })
+                || (matches!(inner.as_ref(), Ty::TypeAlias(_))
+                    && (result.expr.contains(" | ") || result.expr.contains("=>")));
+            if needs_parens {
                 result.expr = format!("({})[]", result.expr);
             } else {
                 result.expr = format!("{}[]", result.expr);
@@ -377,7 +742,7 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
         Ty::Map { key, value, .. } => {
             let key_ty = key;
             let key = translate_ty(key, ctx);
-            let value = translate_return_ty(value, ctx);
+            let value = translate_return_ty_inner(value, ctx, visiting);
             let mut imports = key.imports;
             imports.extend(value.imports);
             let expr = map_expr(key_ty, &key.expr, &value.expr);
@@ -388,7 +753,7 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
             let parts: Vec<_> = items
                 .iter()
                 .map(|item| {
-                    let result = translate_return_ty(item, ctx);
+                    let result = translate_return_ty_inner(item, ctx, visiting);
                     imports.extend(result.imports);
                     result.expr
                 })
@@ -403,7 +768,7 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
             let parts: Vec<_> = items
                 .iter()
                 .map(|item| {
-                    let result = translate_return_ty(item, ctx);
+                    let result = translate_return_ty_inner(item, ctx, visiting);
                     imports.extend(result.imports);
                     result.expr
                 })
@@ -411,6 +776,23 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
             TranslatedType {
                 expr: parts.join(" | "),
                 imports,
+            }
+        }
+        Ty::TypeAlias(name) => {
+            if !visiting.contains(name)
+                && let Some(Symbol::TypeAlias(alias)) = ctx.pool.get(name)
+                && alias_differs_by_direction(
+                    &alias.resolves_to,
+                    ctx.pool,
+                    &mut HashSet::from([name.clone()]),
+                )
+            {
+                visiting.insert(name.clone());
+                let expanded = translate_return_ty_inner(&alias.resolves_to, ctx, visiting);
+                visiting.remove(name);
+                expanded
+            } else {
+                render_name_ref(name, ctx)
             }
         }
         _ => translate_ty(ty, ctx),
@@ -422,6 +804,8 @@ pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType
 fn map_expr(key: &Ty, key_expr: &str, value_expr: &str) -> String {
     if key_expr == "string" {
         format!("{{ [key: string]: {value_expr} }}")
+    } else if key_expr == "boolean" {
+        format!("{{ true?: {value_expr}; false?: {value_expr} }}")
     } else if matches!(key, Ty::TypeVar(_)) {
         format!("{{ [key in {key_expr} & string]?: {value_expr} }}")
     } else {
@@ -1131,5 +1515,219 @@ mod tests {
         for case in &cases {
             assert_ty(case);
         }
+    }
+
+    #[test]
+    fn translate_native_ty_uses_single_handle_types_for_input_and_output() {
+        let person = class_ty(name("user", &[], "Person"), vec![]);
+        let cases: &[(&str, Ty, &str)] = &[
+            ("string", Ty::String, "string"),
+            ("uint8array", Ty::Uint8Array, "Uint8Array"),
+            ("bigint", Ty::Bigint, "bigint"),
+            ("class", person.clone(), "Person"),
+            ("list_string", list(boxed(Ty::String)), "_ListRef<string>"),
+            (
+                "list_class",
+                list(boxed(person.clone())),
+                "_ListRef<Person>",
+            ),
+            (
+                "map_opt_class",
+                Ty::Map {
+                    key: boxed(Ty::String),
+                    value: boxed(union(vec![person.clone(), Ty::Null])),
+                },
+                "_MapRef<string, Person | null>",
+            ),
+            (
+                "tuple",
+                Ty::Tuple(vec![Ty::Int, Ty::String].into()),
+                "_TupleRef<[number, string]>",
+            ),
+            (
+                "future",
+                Ty::Future(boxed(person.clone()), boxed(Ty::Never)),
+                "_FutureRef<Person>",
+            ),
+        ];
+        for (label, ty, expected) in cases {
+            assert_eq!(
+                translate_native_ty(ty, &ctx(&[]), false).expr,
+                *expected,
+                "input mismatch for {label}"
+            );
+            assert_eq!(
+                translate_native_ty(ty, &ctx(&[]), true).expr,
+                *expected,
+                "output mismatch for {label}"
+            );
+        }
+
+        // Callbacks (input) vs returned closures (output)
+        let cb = callable(vec![callable_param(person)], boxed(Ty::Null));
+        assert_eq!(
+            translate_native_ty(&cb, &ctx(&[]), false).expr,
+            "(arg0: Person) => null | Promise<null>"
+        );
+        assert_eq!(
+            translate_native_ty(&cb, &ctx(&[]), true).expr,
+            "(((arg0: Person, $opts?: { $baml?: import(\"./_invocation.js\").BamlOptions | null | undefined } | undefined) => Promise<null>) & { callSync(arg0: Person, $opts?: { $baml?: import(\"./_invocation.js\").BamlOptions | null | undefined } | undefined): null })"
+        );
+    }
+
+    #[test]
+    fn native_and_bridge_callback_type_aliases_use_distinct_input_and_output_types() {
+        let origin = baml_sdkgen_types::Origin {
+            source_file_path: "test.baml".to_string(),
+            span_start: 0,
+        };
+        let mut pool = SymbolPool::new();
+        let insert_alias = |pool: &mut SymbolPool, bare: &str, resolves_to: Ty, recursive: bool| {
+            let n = name("user", &[], bare);
+            pool.insert(
+                n.clone(),
+                Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+                    name: n.clone(),
+                    resolves_to,
+                    recursive,
+                    origin: origin.clone(),
+                }),
+            );
+            n
+        };
+
+        let int_fn = callable(
+            vec![baml_sdkgen_types::CallableParam {
+                name: Some(BaseName::new("x")),
+                ty: Ty::Int,
+                mode: CodegenFunctionParamMode::Required,
+            }],
+            boxed(Ty::Int),
+        );
+        let transform = insert_alias(&mut pool, "Transform", int_fn, false);
+        let maybe_transform = insert_alias(
+            &mut pool,
+            "MaybeTransform",
+            union(vec![alias_ty(transform.clone()), Ty::Null]),
+            false,
+        );
+        let pair_transform = insert_alias(
+            &mut pool,
+            "PairTransform",
+            Ty::Tuple(vec![alias_ty(transform.clone()), alias_ty(transform.clone())].into()),
+            false,
+        );
+        let factory = insert_alias(
+            &mut pool,
+            "Factory",
+            callable(vec![], boxed(alias_ty(transform.clone()))),
+            false,
+        );
+        let higher_order = insert_alias(
+            &mut pool,
+            "HigherOrder",
+            callable(
+                vec![baml_sdkgen_types::CallableParam {
+                    name: Some(BaseName::new("f")),
+                    ty: alias_ty(transform.clone()),
+                    mode: CodegenFunctionParamMode::Required,
+                }],
+                boxed(alias_ty(transform.clone())),
+            ),
+            false,
+        );
+        let user_id = insert_alias(&mut pool, "UserId", Ty::String, false);
+        let step_name = name("user", &[], "Step");
+        insert_alias(
+            &mut pool,
+            "Step",
+            callable(
+                vec![baml_sdkgen_types::CallableParam {
+                    name: Some(BaseName::new("x")),
+                    ty: Ty::Int,
+                    mode: CodegenFunctionParamMode::Required,
+                }],
+                boxed(union(vec![alias_ty(step_name.clone()), Ty::Null])),
+            ),
+            true,
+        );
+
+        let ctx = TranslateCtx {
+            current_leaf: leaf(&[]),
+            pool: &pool,
+        };
+
+        // Direct callback alias: input expands to host callback, output keeps alias.
+        assert_eq!(
+            translate_native_ty(&alias_ty(transform.clone()), &ctx, false).expr,
+            "(x: number) => number | Promise<number>"
+        );
+        assert_eq!(
+            translate_native_ty(&alias_ty(transform.clone()), &ctx, true).expr,
+            "Transform"
+        );
+
+        // Union & tuple wrappers containing callback alias expand on input, stay named on output.
+        assert_eq!(
+            translate_native_ty(&alias_ty(maybe_transform.clone()), &ctx, false).expr,
+            "((x: number) => number | Promise<number>) | null"
+        );
+        assert_eq!(
+            translate_native_ty(&alias_ty(maybe_transform), &ctx, true).expr,
+            "MaybeTransform"
+        );
+        assert_eq!(
+            translate_native_ty(&alias_ty(pair_transform.clone()), &ctx, false).expr,
+            "_TupleRef<[(x: number) => number | Promise<number>, (x: number) => number | Promise<number>]>"
+        );
+        assert_eq!(
+            translate_native_ty(&alias_ty(pair_transform), &ctx, true).expr,
+            "PairTransform"
+        );
+
+        // Factory returning aliased callback parenthesizes the expanded return callback.
+        assert_eq!(
+            translate_native_ty(&alias_ty(factory), &ctx, false).expr,
+            "() => ((x: number) => number | Promise<number>) | Promise<((x: number) => number | Promise<number>)>"
+        );
+
+        // Higher-order alias flips direction on its parameter: host callback receives
+        // BAML closure `Transform` (with `.callSync`) and returns plain host callback.
+        assert_eq!(
+            translate_native_ty(&alias_ty(higher_order), &ctx, false).expr,
+            "(f: Transform) => ((x: number) => number | Promise<number>) | Promise<((x: number) => number | Promise<number>)>"
+        );
+
+        // Non-function aliases keep their alias name in both directions.
+        assert_eq!(
+            translate_native_ty(&alias_ty(user_id.clone()), &ctx, false).expr,
+            "UserId"
+        );
+        assert_eq!(
+            translate_native_ty(&alias_ty(user_id), &ctx, true).expr,
+            "UserId"
+        );
+
+        // Recursive callback aliases terminate cleanly without infinite recursion.
+        assert_eq!(
+            translate_native_ty(&alias_ty(step_name.clone()), &ctx, false).expr,
+            "(x: number) => Step | null | Promise<Step | null>"
+        );
+        assert_eq!(
+            translate_native_ty(&alias_ty(step_name), &ctx, true).expr,
+            "Step"
+        );
+
+        // Non-native mode: `translate_ty` keeps `Transform` (input form), while
+        // `translate_return_ty` expands to the `callSync`-bearing closure type.
+        assert_eq!(
+            translate_ty(&alias_ty(transform.clone()), &ctx).expr,
+            "Transform"
+        );
+        let returned = translate_return_ty(&alias_ty(transform), &ctx).expr;
+        assert!(
+            returned.contains("): Promise<number>; callSync(x: number"),
+            "{returned}"
+        );
     }
 }
