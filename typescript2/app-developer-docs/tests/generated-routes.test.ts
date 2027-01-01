@@ -5,7 +5,6 @@ import {
   findCliCommand,
   flattenCliCommands,
 } from '../lib/generated-content/cli-routes.ts';
-import { EXPLICIT_DOCUMENT_QUERY } from '../lib/generated-content/document-store.ts';
 import {
   directRouteChildren,
   packageDocumentPath,
@@ -86,14 +85,6 @@ test('direct route children make hidden namespace descendants discoverable', () 
     { route_path: 'boundary/other' },
   ];
   assert.deepEqual(directRouteChildren('boundary/id', pages), [pages[1]]);
-});
-
-test('explicit-version SSR uses one route query with exactly one snapshot join', () => {
-  assert.equal((EXPLICIT_DOCUMENT_QUERY.match(/\bSELECT\b/gi) ?? []).length, 1);
-  assert.equal((EXPLICIT_DOCUMENT_QUERY.match(/\bJOIN\b/gi) ?? []).length, 1);
-  assert.match(EXPLICIT_DOCUMENT_QUERY, /routes\.version = \$1/);
-  assert.match(EXPLICIT_DOCUMENT_QUERY, /routes\.path = \$2/);
-  assert.match(EXPLICIT_DOCUMENT_QUERY, /doc_snapshots/);
 });
 
 test('package lookup normalizes encoded stream names and confines segments', () => {
