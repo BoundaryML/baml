@@ -8,6 +8,7 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
+mod compress;
 mod extract;
 mod paths;
 mod scan;
@@ -18,7 +19,11 @@ use baml_native_rt::host::payload_fits;
 use std_rawfs::{Fs, spawn_blocking};
 
 use crate::{
-    bindings::{OwnedThrow, archive::Format, errors::Io},
+    bindings::{
+        OwnedThrow,
+        archive::Format,
+        errors::{InvalidArgument, Io},
+    },
     paths::archive_path,
     scan::{Kind, append, scan},
 };
@@ -67,6 +72,37 @@ impl crate::bindings::archive::Rust for Natives {
         spawn_blocking(move || entries(&data, format, limit))
             .await
             .map_err(io_err)
+    }
+}
+
+fn invalid_argument(message: String) -> OwnedThrow<InvalidArgument::Owned> {
+    OwnedThrow::Error(InvalidArgument::Owned { message })
+}
+
+impl crate::bindings::compress::Rust for Natives {
+    async fn _gzip(
+        data: Vec<u8>,
+        level: i64,
+    ) -> Result<Vec<u8>, OwnedThrow<InvalidArgument::Owned>> {
+        spawn_blocking(move || compress::gzip(&data, level))
+            .await
+            .map_err(invalid_argument)
+    }
+
+    async fn _gunzip(
+        data: Vec<u8>,
+        max_size: Option<i64>,
+    ) -> Result<Vec<u8>, OwnedThrow<InvalidArgument::Owned>> {
+        let bytes = spawn_blocking(move || compress::gunzip(&data, max_size))
+            .await
+            .map_err(invalid_argument)?;
+        if !payload_fits(bytes.len()) {
+            return Err(invalid_argument(format!(
+                "baml.compress.gunzip: the output of {} bytes does not fit in the heap; raise the `maxHeapBytes` option",
+                bytes.len()
+            )));
+        }
+        Ok(bytes)
     }
 }
 

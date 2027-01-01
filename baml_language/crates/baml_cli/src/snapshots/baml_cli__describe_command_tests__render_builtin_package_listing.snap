@@ -25,6 +25,8 @@ class            baml.Uint8Array                  <builtin>/baml/uint8array.baml
 function         baml.archive.extract             <builtin>/baml/archive/archive.baml:11
 function         baml.archive.read_file           <builtin>/baml/archive/archive.baml:32
 function         baml.archive.entries             <builtin>/baml/archive/archive.baml:53
+function         baml.compress.gzip               <builtin>/baml/compress/compress.baml:8
+function         baml.compress.gunzip             <builtin>/baml/compress/compress.baml:27
 class            baml.crypto.Aes256GcmSiv         <builtin>/baml/crypto/aes_gcm_siv.baml:29
 class            baml.crypto.Aes128GcmSiv         <builtin>/baml/crypto/aes_gcm_siv.baml:111
 class            baml.crypto.ChaCha20Poly1305     <builtin>/baml/crypto/chacha20poly1305.baml:38
