@@ -43,14 +43,11 @@ workloads/<category>/<slug>/
 Python, `String` in JS). A workload that needs state built once and kept, such
 as a large live graph, also defines `setup()` and `run(state)`: the harness
 then calls `setup()` once, untimed, and times `run(state)`. `main()` stays a
-complete job (`run(setup())`), so every `main.baml` is runnable on its own and
-compiles into the divan benches (`crates/baml_tests/build.rs` generates one
-`vm_speedtest_*` bench per workload).
+complete job (`run(setup())`), so every `main.baml` is runnable on its own.
 
 `jobs` is how many jobs one trial times, `warmup` how many untimed jobs run
 first; size `jobs` so a VM trial times roughly half a second. `category::name`
-is the workload's identity: divan bench names and saved baselines derive
-from it.
+is the workload's identity: saved baselines derive from it.
 
 `main.go` is `package main` with no `func main`: it defines `func Main() T`
 (`T` an `int`, `string` or `bool`), plus `Setup()` and `Run(state)` when the

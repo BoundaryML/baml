@@ -261,11 +261,10 @@ macro_rules! emit_cranelift_corpus_suites {
         $test:ident:
             root = $root:literal,
             suite = $suite:literal,
-            files = [$($file:literal),* $(,)?],
-            excludes = [$($exclude:literal),* $(,)?],
-            cranelift_excludes = [$($cl_exclude:literal),* $(,)?],
-            wasm_excludes = [$($wasm_exclude:literal),* $(,)?],
-            cranelift_envs = [$($env:expr),* $(,)?];
+            files = [$($file:literal),* $(,)?]
+            $(, excludes = [$($exclude:literal),* $(,)?])?
+            $(, wasm_excludes = [$($wasm_exclude:literal),* $(,)?])?
+            $(, cranelift_envs = [$($env:expr),* $(,)?])?;
     )*) => {
         $(
             #[test]
@@ -273,8 +272,8 @@ macro_rules! emit_cranelift_corpus_suites {
                 let summary = run_baml_test_suite_from_root(
                     $root,
                     &[$($file),*],
-                    &[$($exclude,)* $($cl_exclude),*],
-                    &[$($env),*],
+                    &[$($($exclude),*)?],
+                    &[$($($env),*)?],
                 );
                 eprintln!("{}: {summary}", $suite);
             }
@@ -3499,20 +3498,12 @@ emit_cranelift_corpus_suites! {
     e2e_baml_suite_http_server:
         root = "baml_src",
         suite = "http_server",
-        files = ["http_server/http_server.baml", "http_server/http_client.baml"],
-        excludes = [],
-        cranelift_excludes = [],
-        wasm_excludes = [],
-        cranelift_envs = [];
+        files = ["http_server/http_server.baml", "http_server/http_client.baml"];
 
     e2e_baml_suite_streaming_sse_primitives:
         root = "baml_src",
         suite = "streaming_sse_primitives",
-        files = ["streaming_sse_primitives/streaming_sse_primitives.baml"],
-        excludes = [],
-        cranelift_excludes = [],
-        wasm_excludes = [],
-        cranelift_envs = [];
+        files = ["streaming_sse_primitives/streaming_sse_primitives.baml"];
 }
 
 #[test]

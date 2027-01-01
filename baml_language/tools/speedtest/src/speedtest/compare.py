@@ -1,11 +1,7 @@
 
-import json as json_mod
 import sys
 
-from speedtest.fmt import (
-    BOLD, DIM, GREEN, RED, RESET, color_delta, fmt_delta_pct, fmt_ms,
-    sig_marker,
-)
+from speedtest.fmt import fmt_ms, sig_marker
 from speedtest.storage import resolve_ref, results_dir
 
 
@@ -26,120 +22,7 @@ def cmd_compare(args):
         print(f"ERROR: '{args.b}' not found in {rdir}", file=sys.stderr)
         sys.exit(1)
 
-    return _render_md(args, a, b)
-    a_vcs = _cli_vcs(a)
-    b_vcs = _cli_vcs(b)
-    a_commit = a_vcs.get("commit", "?")[:7]
-    b_commit = b_vcs.get("commit", "?")[:7]
-    a_label = args.a
-    b_label = args.b
-
-    max_label = 20
-    a_disp = a_label[:max_label] if len(a_label) > max_label else a_label
-    b_disp = b_label[:max_label] if len(b_label) > max_label else b_label
-
-    b_by_name = {w["name"]: w for w in b.get("workloads", [])}
-
-    print()
-    print(f"  {BOLD}{a_disp}{RESET} ({a_commit}) → {BOLD}{b_disp}{RESET} ({b_commit})")
-    if a_vcs.get("message"):
-        print(f"  before: {DIM}{a_vcs['message'][:60]}{RESET}")
-    if b_vcs.get("message"):
-        print(f"  after:  {DIM}{b_vcs['message'][:60]}{RESET}")
-    print()
-
-    NAME_W = 30
-    NUM_W = 12
-
-    categories = {}
-    for w in a.get("workloads", []):
-        cat = w.get("category", "other")
-        if cat not in categories:
-            categories[cat] = []
-        categories[cat].append(w)
-    for w in b.get("workloads", []):
-        cat = w.get("category", "other")
-        if cat not in categories:
-            categories[cat] = []
-        if not any(x["name"] == w["name"] for x in categories[cat]):
-            categories[cat].append(w)
-
-    total_faster = total_slower = total_unchanged = 0
-
-    for cat, workloads in categories.items():
-        if args.filter and not any(f.lower() in cat.lower() for f in args.filter):
-            if not any(any(f.lower() in w["name"].lower() for f in args.filter) for w in workloads):
-                continue
-
-        print(f"  {DIM}── {cat.upper()} ──{RESET}")
-        print(f"  {'workload':<{NAME_W}s} {a_disp:>{NUM_W}s} {'→':>3s} {b_disp:>{NUM_W}s} {'change':>{NUM_W}s}")
-        print(f"  {'-'*NAME_W} {'-'*NUM_W} {'':>3s} {'-'*NUM_W} {'-'*NUM_W}")
-
-        cat_faster = cat_slower = cat_unchanged = 0
-
-        for wA in workloads:
-            name = wA["name"]
-            if args.filter and not any(f.lower() in name.lower() for f in args.filter):
-                continue
-
-            wB = b_by_name.get(name)
-            display = name
-
-            a_baml = (wA.get("results") or {}).get("baml")
-            b_baml = (wB.get("results") or {}).get("baml") if wB else None
-
-            a_med = a_baml["med"] if a_baml else None
-            b_med = b_baml["med"] if b_baml else None
-            a_sd = a_baml.get("sd", 0) if a_baml else 0
-            b_sd = b_baml.get("sd", 0) if b_baml else 0
-
-            a_str = fmt_ms(a_med) if a_med else "—"
-            b_str = fmt_ms(b_med) if b_med else "—"
-            delta = fmt_delta_pct(a_med, b_med)
-
-            is_sig = sig_marker(b_med, b_sd, a_med, a_sd) if (a_med and b_med) else False
-            pct_val = ((b_med - a_med) / a_med * 100) if (a_med and b_med and a_med > 0) else None
-            abs_pct = abs(pct_val) if pct_val is not None else 0
-            notable = is_sig or abs_pct > 5
-
-            if args.threshold and abs_pct < args.threshold:
-                cat_unchanged += 1
-                continue
-
-            marker = " *" if is_sig else " ~" if notable and not is_sig else ""
-            delta_colored = color_delta(delta, notable)
-
-            src_flag = ""
-            if wB:
-                a_src = wA.get("source", {}).get("baml", "")
-                b_src = wB.get("source", {}).get("baml", "")
-                if a_src and b_src and a_src != b_src:
-                    src_flag = f" {DIM}(src changed){RESET}"
-
-            print(f"  {display:<{NAME_W}s} {a_str:>{NUM_W}s}  →  {b_str:>{NUM_W}s} {delta_colored:>{NUM_W + 10}s}{marker}{src_flag}")
-
-            if notable and pct_val is not None:
-                if pct_val < 0:
-                    cat_faster += 1
-                else:
-                    cat_slower += 1
-            else:
-                cat_unchanged += 1
-
-        total_faster += cat_faster
-        total_slower += cat_slower
-        total_unchanged += cat_unchanged
-        print()
-
-    parts = []
-    if total_faster:
-        parts.append(f"{GREEN}{total_faster} faster{RESET}")
-    if total_slower:
-        parts.append(f"{RED}{total_slower} slower{RESET}")
-    if total_unchanged:
-        parts.append(f"{DIM}{total_unchanged} unchanged{RESET}")
-    print(f"  {', '.join(parts)}")
-    print()
+    _render_md(args, a, b)
 
 
 def _render_md(args, a, b):

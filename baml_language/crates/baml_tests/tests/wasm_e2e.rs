@@ -223,11 +223,10 @@ macro_rules! emit_wasm_corpus_suites {
         $test:ident:
             root = $root:literal,
             suite = $suite:literal,
-            files = [$($file:literal),* $(,)?],
-            excludes = [$($exclude:literal),* $(,)?],
-            cranelift_excludes = [$($cl_exclude:literal),* $(,)?],
-            wasm_excludes = [$($wasm_exclude:literal),* $(,)?],
-            cranelift_envs = [$($env:expr),* $(,)?];
+            files = [$($file:literal),* $(,)?]
+            $(, excludes = [$($exclude:literal),* $(,)?])?
+            $(, wasm_excludes = [$($wasm_exclude:literal),* $(,)?])?
+            $(, cranelift_envs = [$($env:expr),* $(,)?])?;
     )*) => {
         $(
             #[test]
@@ -236,7 +235,7 @@ macro_rules! emit_wasm_corpus_suites {
                     $root,
                     $suite,
                     &[$($file),*],
-                    &[$($exclude,)* $($wasm_exclude),*],
+                    &[$($($exclude,)*)? $($($wasm_exclude),*)?],
                     &[],
                 ) {
                     eprintln!("wasm {}: {summary}", $suite);
