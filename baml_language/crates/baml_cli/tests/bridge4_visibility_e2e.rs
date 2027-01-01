@@ -819,10 +819,15 @@ function get_partial() -> WarnPartial {
             rust_lib.contains("pub fn GetPartial(") || rust_lib.contains("pub fn get_partial("),
             "{rust_lib}"
         );
-        // Non-constructible Rust class must NOT emit `pub fn new(`.
+        // Non-constructible Rust class must NOT emit a `pub fn new` inside `impl WarnPartial`.
+        let warn_impl = rust_lib
+            .split("impl WarnPartial {")
+            .nth(1)
+            .and_then(|s| s.split("\n}").next())
+            .expect("expected `impl WarnPartial` block in Rust lib.rs");
         assert!(
-            !rust_lib.contains("pub fn new(PublicLabel") && !rust_lib.contains("pub fn new(label"),
-            "partial-visibility Rust class should not expose constructor:\n{rust_lib}"
+            !warn_impl.contains("pub fn new"),
+            "partial-visibility Rust class should not expose constructor:\n{warn_impl}"
         );
 
         let ts_index =

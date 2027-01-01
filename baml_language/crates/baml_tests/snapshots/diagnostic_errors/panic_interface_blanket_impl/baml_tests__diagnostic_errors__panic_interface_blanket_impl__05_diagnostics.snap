@@ -10,8 +10,8 @@ source: crates/baml_tests/src/generated_tests.rs
    · ───────────────────────────────────────
    ╰────
   ╰─▶   ☞ conflicting implementation is here
-          ╭─[panics.baml:23:16]
-       23 │     implements Panic {}
+          ╭─[panics.baml:24:16]
+       24 │     implements Panic {}
           ·                ─────
           ╰────
 

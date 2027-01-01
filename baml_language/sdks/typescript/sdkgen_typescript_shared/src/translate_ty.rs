@@ -640,13 +640,7 @@ pub(crate) const ROOT_ALIAS: &str = "_bamlRoot";
 
 fn render_name_ref(name: &Name, ctx: &TranslateCtx) -> TranslatedType {
     let routed = route(name);
-    let explicit = match ctx.pool.get(name) {
-        Some(Symbol::Class(c)) => c.explicit_name.as_deref(),
-        Some(Symbol::Enum(e)) => e.explicit_name.as_deref(),
-        Some(Symbol::Function(f)) => f.explicit_name.as_deref(),
-        _ => None,
-    };
-    let ident = crate::emit::ts_symbol_name(name, explicit);
+    let ident = crate::emit::ts_allocated_symbol_name(name, ctx.pool);
     if routed == ctx.current_leaf {
         return TranslatedType::bare(ident);
     }

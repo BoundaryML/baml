@@ -710,13 +710,18 @@ pub fn pool_from_bmeta_for_bridge(
                             &imp.for_ty,
                             &imp.generic_params,
                             &non_rec_aliases,
-                            0,
+                            &mut HashSet::new(),
                         ),
                         interface_args: imp
                             .interface_args
                             .iter()
                             .map(|arg| {
-                                normalize_impl_ty(arg, &imp.generic_params, &non_rec_aliases, 0)
+                                normalize_impl_ty(
+                                    arg,
+                                    &imp.generic_params,
+                                    &non_rec_aliases,
+                                    &mut HashSet::new(),
+                                )
                             })
                             .collect(),
                     });
@@ -1367,8 +1372,43 @@ impl ClosureCtx<'_> {
                 if name.is_local() {
                     return self.root_exported_classes.contains_key(name);
                 }
-                !is_prelude_internal(name, &self.meta.prelude_packages)
-                    && self.allowed_packages.contains(name.package().as_str())
+                if is_prelude_internal(name, &self.meta.prelude_packages)
+                    || !self.allowed_packages.contains(name.package().as_str())
+                {
+                    return false;
+                }
+                if !seen.insert(name.clone()) {
+                    return true;
+                }
+                if let Some(cmeta) = self.meta.classes.get(name) {
+                    if !cmeta
+                        .generic_bounds
+                        .iter()
+                        .all(|b| self.ty_can_be_exported_silently(b, seen))
+                    {
+                        return false;
+                    }
+                    let effective_fields_default = cmeta
+                        .class_export
+                        .as_ref()
+                        .and_then(|e| e.fields)
+                        .unwrap_or(false);
+                    if let Some(Symbol::Class(cls)) = self.pool.get(name) {
+                        for (idx, fexp) in cmeta.field_exports.iter().enumerate() {
+                            let visible = fexp
+                                .as_ref()
+                                .and_then(|fe| fe.visible)
+                                .unwrap_or(effective_fields_default);
+                            if visible
+                                && let Some(prop) = cls.properties.get(idx)
+                                && !self.ty_can_be_exported_silently(&prop.ty, seen)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
             }
             cg::Ty::Enum(name) | cg::Ty::EnumVariant(name, _) => {
                 if name.is_local() {
@@ -1759,11 +1799,8 @@ fn normalize_impl_ty(
     ty: &cg::Ty,
     generic_params: &[Name],
     non_rec_aliases: &HashMap<cg::Name, cg::Ty>,
-    depth: usize,
+    expanding_aliases: &mut HashSet<cg::Name>,
 ) -> cg::Ty {
-    if depth > 64 {
-        return cg::Ty::Unknown;
-    }
     match ty {
         cg::Ty::TypeVar(param) => {
             if let Some(idx) = generic_params.iter().position(|g| g == param.name()) {
@@ -1775,15 +1812,18 @@ fn normalize_impl_ty(
         cg::Ty::Media(kind) => cg::Ty::Class(media_class_name(*kind), Box::new([])),
         cg::Ty::Literal(lit, _) => cg::Ty::Literal(lit.clone(), cg::Freshness::Regular),
         cg::Ty::TypeAlias(name) => match non_rec_aliases.get(name) {
-            Some(resolved) => {
-                normalize_impl_ty(resolved, generic_params, non_rec_aliases, depth + 1)
+            Some(resolved) if expanding_aliases.insert(name.clone()) => {
+                let out =
+                    normalize_impl_ty(resolved, generic_params, non_rec_aliases, expanding_aliases);
+                expanding_aliases.remove(name);
+                out
             }
-            None => ty.clone(),
+            _ => ty.clone(),
         },
         cg::Ty::Class(name, args) => cg::Ty::Class(
             name.clone(),
             args.iter()
-                .map(|a| normalize_impl_ty(a, generic_params, non_rec_aliases, depth + 1))
+                .map(|a| normalize_impl_ty(a, generic_params, non_rec_aliases, expanding_aliases))
                 .collect(),
         ),
         cg::Ty::Interface(name, args, assoc) => {
@@ -1792,7 +1832,7 @@ fn normalize_impl_ty(
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        normalize_impl_ty(v, generic_params, non_rec_aliases, depth + 1),
+                        normalize_impl_ty(v, generic_params, non_rec_aliases, expanding_aliases),
                     )
                 })
                 .collect();
@@ -1800,7 +1840,9 @@ fn normalize_impl_ty(
             cg::Ty::Interface(
                 name.clone(),
                 args.iter()
-                    .map(|a| normalize_impl_ty(a, generic_params, non_rec_aliases, depth + 1))
+                    .map(|a| {
+                        normalize_impl_ty(a, generic_params, non_rec_aliases, expanding_aliases)
+                    })
                     .collect(),
                 norm_assoc.into_boxed_slice(),
             )
@@ -1809,32 +1851,32 @@ fn normalize_impl_ty(
             inner,
             generic_params,
             non_rec_aliases,
-            depth + 1,
+            expanding_aliases,
         ))),
         cg::Ty::Map { key, value } => cg::Ty::Map {
             key: Box::new(normalize_impl_ty(
                 key,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
             value: Box::new(normalize_impl_ty(
                 value,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
         },
         cg::Ty::Tuple(items) => cg::Ty::Tuple(
             items
                 .iter()
-                .map(|i| normalize_impl_ty(i, generic_params, non_rec_aliases, depth + 1))
+                .map(|i| normalize_impl_ty(i, generic_params, non_rec_aliases, expanding_aliases))
                 .collect(),
         ),
         cg::Ty::Union(items) => cg::Ty::Union(
             items
                 .iter()
-                .map(|i| normalize_impl_ty(i, generic_params, non_rec_aliases, depth + 1))
+                .map(|i| normalize_impl_ty(i, generic_params, non_rec_aliases, expanding_aliases))
                 .collect(),
         )
         .canonicalize(),
@@ -1847,7 +1889,12 @@ fn normalize_impl_ty(
                 .iter()
                 .map(|p| cg::CallableParam {
                     name: None,
-                    ty: normalize_impl_ty(&p.ty, generic_params, non_rec_aliases, depth + 1),
+                    ty: normalize_impl_ty(
+                        &p.ty,
+                        generic_params,
+                        non_rec_aliases,
+                        expanding_aliases,
+                    ),
                     mode: p.mode,
                 })
                 .collect(),
@@ -1855,13 +1902,13 @@ fn normalize_impl_ty(
                 ret,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
             throws: Box::new(normalize_impl_ty(
                 throws,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
         },
         cg::Ty::Future(v, e) => cg::Ty::Future(
@@ -1869,13 +1916,13 @@ fn normalize_impl_ty(
                 v,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
             Box::new(normalize_impl_ty(
                 e,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
         ),
         cg::Ty::AssociatedTypeProjection {
@@ -1887,14 +1934,16 @@ fn normalize_impl_ty(
                 base,
                 generic_params,
                 non_rec_aliases,
-                depth + 1,
+                expanding_aliases,
             )),
             interface: Box::new(cg::InterfaceBound::new(
                 interface.name.clone(),
                 interface
                     .generics
                     .iter()
-                    .map(|g| normalize_impl_ty(g, generic_params, non_rec_aliases, depth + 1))
+                    .map(|g| {
+                        normalize_impl_ty(g, generic_params, non_rec_aliases, expanding_aliases)
+                    })
                     .collect(),
                 interface
                     .associated_types
@@ -1902,7 +1951,12 @@ fn normalize_impl_ty(
                     .map(|(k, v)| {
                         (
                             k.clone(),
-                            normalize_impl_ty(v, generic_params, non_rec_aliases, depth + 1),
+                            normalize_impl_ty(
+                                v,
+                                generic_params,
+                                non_rec_aliases,
+                                expanding_aliases,
+                            ),
                         )
                     })
                     .collect(),

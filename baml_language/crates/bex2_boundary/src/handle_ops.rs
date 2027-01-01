@@ -244,6 +244,82 @@ fn resolve_class_field_ty(
     Ok(substitute(&field.ty, &targs))
 }
 
+fn mark_template_type_args<N: Clone>(ty: &baml_type::TyTemplate<N>, used: &mut [bool]) {
+    use baml_type::TyTemplate;
+    match ty {
+        TyTemplate::TypeArgRef(i) => {
+            if let Some(slot) = used.get_mut(*i as usize) {
+                *slot = true;
+            }
+        }
+        TyTemplate::Class(_, args) => {
+            for a in args {
+                mark_template_type_args(a, used);
+            }
+        }
+        TyTemplate::Interface(_, args, assoc) => {
+            for a in args {
+                mark_template_type_args(a, used);
+            }
+            for (_, a) in assoc {
+                mark_template_type_args(a, used);
+            }
+        }
+        TyTemplate::List(inner) => mark_template_type_args(inner, used),
+        TyTemplate::Map { key, value } => {
+            mark_template_type_args(key, used);
+            mark_template_type_args(value, used);
+        }
+        TyTemplate::Tuple(items) | TyTemplate::Union(items) => {
+            for item in items {
+                mark_template_type_args(item, used);
+            }
+        }
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            for p in params {
+                mark_template_type_args(&p.ty, used);
+            }
+            mark_template_type_args(ret, used);
+            mark_template_type_args(throws, used);
+        }
+        TyTemplate::Future(v, e) => {
+            mark_template_type_args(v, used);
+            mark_template_type_args(e, used);
+        }
+        TyTemplate::AssociatedTypeProjection {
+            base, interface, ..
+        } => {
+            mark_template_type_args(base, used);
+            for g in &interface.generics {
+                mark_template_type_args(g, used);
+            }
+            for (_, a) in &interface.associated_types {
+                mark_template_type_args(a, used);
+            }
+        }
+        TyTemplate::Null
+        | TyTemplate::Bool
+        | TyTemplate::Int
+        | TyTemplate::Bigint
+        | TyTemplate::Float
+        | TyTemplate::String
+        | TyTemplate::Uint8Array
+        | TyTemplate::Unknown
+        | TyTemplate::Never
+        | TyTemplate::Type
+        | TyTemplate::Resource
+        | TyTemplate::PromptAst
+        | TyTemplate::Literal(..)
+        | TyTemplate::Enum(_)
+        | TyTemplate::EnumVariant(..)
+        | TyTemplate::TypeAlias(_) => {}
+    }
+}
+
 /// Validates that `val` is a concrete `InstanceObject` matching `expected_type_id`
 /// (either a class `TypeId` or an interface `TypeId` with declared fields),
 /// returning its resolved field `Ty` and concrete 0-based field index.
@@ -385,8 +461,14 @@ fn validate_instance_field(
             } else if let Some(cls_field) =
                 unsafe { actual_cls.as_ref().fields().get(concrete_idx) }
             {
+                let mut used_targs = vec![false; cls_type_args];
+                mark_template_type_args(&cls_field.ty, &mut used_targs);
                 let mut targs = Vec::with_capacity(cls_type_args);
-                for i in 0..cls_type_args {
+                for (i, is_used) in used_targs.into_iter().enumerate() {
+                    if !is_used {
+                        targs.push(Ty::Unknown);
+                        continue;
+                    }
                     let ta_tp = Worker::instance_type_arg(val, i).and_then(Worker::value_as_type);
                     let ta = if strict_generic_args {
                         let tp = ta_tp.ok_or_else(|| {

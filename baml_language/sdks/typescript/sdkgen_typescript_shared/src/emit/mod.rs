@@ -52,7 +52,8 @@ pub(crate) fn build_emitted(
     let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
     entries.sort_by_key(|e| e.0);
 
-    let free_names = allocate_free_callable_names(&entries);
+    let free_names = allocate_free_callable_names(pool, &entries);
+    let symbol_names = allocate_ts_symbol_names(pool);
     let mut out: Vec<(LeafPath, EmittedSymbol, SortKey)> = Vec::new();
 
     for (key, symbol) in entries {
@@ -63,7 +64,10 @@ pub(crate) fn build_emitted(
             Symbol::Class(c) if c.crossing == ClassCrossing::HostValue => {}
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
-                let ts_name = ts_symbol_name(key, c.explicit_name.as_deref());
+                let ts_name = symbol_names
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| ts_symbol_name(key, c.explicit_name.as_deref()));
                 let properties: Vec<TypeScriptClassProperty> = c
                     .properties
                     .iter()
@@ -121,7 +125,10 @@ pub(crate) fn build_emitted(
             }
             Symbol::Enum(e) => {
                 let sort_key = origin_key(&e.origin);
-                let ts_name = ts_symbol_name(key, e.explicit_name.as_deref());
+                let ts_name = symbol_names
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| ts_symbol_name(key, e.explicit_name.as_deref()));
                 let variants = e
                     .variants
                     .iter()
@@ -623,11 +630,8 @@ const LEAF_HELPER_NAMES: &[&str] = &[
     "setTypeMap",
 ];
 
-/// Resolve a top-level TypeScript symbol name (class, enum, or function).
-/// Explicit `@baml.bridge.Export(name = ...)` overrides that would collide with
-/// TypeScript/JS reserved words or generated runtime bindings (such as `class`
-/// or `_BamlRef`) are suffixed with `_` so declarations and type references
-/// always stay valid and consistent.
+/// Resolve a top-level TypeScript symbol name (class, enum, or function)
+/// before leaf-level collision resolution.
 pub(crate) fn ts_symbol_name(name: &Name, explicit: Option<&str>) -> String {
     match explicit {
         Some(s) => {
@@ -641,29 +645,87 @@ pub(crate) fn ts_symbol_name(name: &Name, explicit: Option<&str>) -> String {
     }
 }
 
-fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String, (String, String)> {
+/// Allocate distinct top-level TypeScript symbol names per leaf so explicit
+/// `@baml.bridge.Export(name = ...)` values that escape reserved names (e.g.
+/// `UNSET` -> `UNSET_`) never collide with sibling declarations (e.g. `UNSET_`).
+pub(crate) fn allocate_ts_symbol_names(pool: &SymbolPool) -> HashMap<Name, String> {
+    let mut by_leaf: HashMap<LeafPath, Vec<(&Name, &Symbol)>> = HashMap::new();
+    for (key, sym) in pool {
+        by_leaf.entry(route(key)).or_default().push((key, sym));
+    }
+    let mut out = HashMap::new();
+    for mut syms in by_leaf.into_values() {
+        syms.sort_by_key(|(k, _)| *k);
+        allocate_leaf_ts_symbol_names(&syms, &mut out);
+    }
+    out
+}
+
+pub(crate) fn ts_allocated_symbol_name(name: &Name, pool: &SymbolPool) -> String {
+    let target_leaf = route(name);
+    let mut syms: Vec<(&Name, &Symbol)> = pool
+        .iter()
+        .filter(|(k, _)| route(k) == target_leaf)
+        .collect();
+    syms.sort_by_key(|(k, _)| *k);
+    let mut out = HashMap::new();
+    allocate_leaf_ts_symbol_names(&syms, &mut out);
+    out.remove(name)
+        .unwrap_or_else(|| name.name().as_str().to_string())
+}
+
+fn allocate_leaf_ts_symbol_names(syms: &[(&Name, &Symbol)], out: &mut HashMap<Name, String>) {
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut escaped_pending: Vec<(&Name, String)> = Vec::new();
+    for &(key, sym) in syms {
+        let explicit = match sym {
+            Symbol::Class(c) => c.explicit_name.as_deref(),
+            Symbol::Enum(e) => e.explicit_name.as_deref(),
+            Symbol::Function(f) => f.explicit_name.as_deref(),
+            Symbol::TypeAlias(_) => None,
+            Symbol::Interface(_) => continue,
+        };
+        let is_escaped = explicit
+            .is_some_and(|s| crate::leaf::is_js_reserved(s) || LEAF_HELPER_NAMES.contains(&s));
+        let candidate = ts_symbol_name(key, explicit);
+        if is_escaped {
+            escaped_pending.push((key, candidate));
+        } else {
+            used.insert(candidate.clone());
+            out.insert(key.clone(), candidate);
+        }
+    }
+    for (key, mut candidate) in escaped_pending {
+        while used.contains(&candidate)
+            || crate::leaf::is_js_reserved(&candidate)
+            || LEAF_HELPER_NAMES.contains(&candidate.as_str())
+        {
+            candidate.push('_');
+        }
+        used.insert(candidate.clone());
+        out.insert(key.clone(), candidate);
+    }
+}
+
+fn allocate_free_callable_names(
+    pool: &SymbolPool,
+    entries: &[(&Name, &Symbol)],
+) -> HashMap<String, (String, String)> {
+    let symbol_names = allocate_ts_symbol_names(pool);
     let mut functions: HashMap<LeafPath, Vec<(&Name, String)>> = HashMap::new();
     let mut exports: HashMap<LeafPath, Vec<String>> = HashMap::new();
     for (key, symbol) in entries {
         let leaf = route(key);
+        let display = symbol_names
+            .get(*key)
+            .cloned()
+            .unwrap_or_else(|| key.name().as_str().to_string());
         match symbol {
-            Symbol::Function(f) => {
-                let display = ts_symbol_name(key, f.explicit_name.as_deref());
+            Symbol::Function(_) => {
                 functions.entry(leaf).or_default().push((key, display));
             }
-            Symbol::Class(c) => {
-                let display = ts_symbol_name(key, c.explicit_name.as_deref());
-                exports.entry(leaf).or_default().push(display);
-            }
-            Symbol::Enum(e) => {
-                let display = ts_symbol_name(key, e.explicit_name.as_deref());
-                exports.entry(leaf).or_default().push(display);
-            }
             _ => {
-                exports
-                    .entry(leaf)
-                    .or_default()
-                    .push(key.name().as_str().to_string());
+                exports.entry(leaf).or_default().push(display);
             }
         }
     }
