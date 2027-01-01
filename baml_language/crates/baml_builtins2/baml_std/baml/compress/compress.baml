@@ -4,7 +4,7 @@
 ///
 /// # Throws
 ///
-/// - `InvalidArgument` if `level` is not between 0 and 9.
+/// - `InvalidArgument` if `level` is not between 0 and 9, or the output does not fit in memory.
 function gzip(data: uint8array, level: int = 6) -> uint8array throws root.errors.InvalidArgument {
     _gzip(data, level)
 }
