@@ -47,6 +47,7 @@ The first row that applies:
 
 | Build | Linker |
 |---|---|
+| WebAssembly | `BAML_LLD`, or `rust-lld` from rustup when the Rust version that built the archives is installed, because it links them over twice as fast. Otherwise the toolchain's `baml-lld`, with the same output. |
 | `BAML_CC` is set | That command, as a C compiler driver (macOS, Linux) or an MSVC-style linker (Windows). It brings its own system libraries. |
 | Pure BAML, for the host, with an archive from outside the toolchain (`--boundary-lib`, `--runtime-lib`, `--std-lib-dir`, or their variables) | The system linker, unless `BAML_LLD` or `BAML_SYSROOT` is set. The stubs only have what the toolchain's own archives import. Linux musl uses the next row, as its sysroot has all of libc. |
 | Other pure BAML | `BAML_LLD`, or the toolchain's `baml-lld`, with `BAML_SYSROOT`, or `lib/<target>/sysroot/` |

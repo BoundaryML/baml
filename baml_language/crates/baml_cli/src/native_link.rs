@@ -495,7 +495,7 @@ pub fn link_wasm_artifact(
     export_runtime_for_dynamic: bool,
     dynamic_std_exports: &[String],
 ) -> Result<()> {
-    let lld = resolve_baml_lld()?;
+    let lld = resolve_wasm_lld()?;
     let tmp = tempfile::Builder::new()
         .prefix("baml-wasm-link-")
         .tempdir()
@@ -1103,13 +1103,31 @@ fn validate_static_lib_file(
     )
 }
 
-pub(crate) fn resolve_baml_lld() -> Result<PathBuf> {
+/// The linker for WebAssembly. Rust's own build of it is over twice as fast at
+/// optimizing our archives as `baml-lld`, with the same output, so it is used when
+/// the Rust that made them is installed. An older one cannot read them.
+pub(crate) fn resolve_wasm_lld() -> Result<PathBuf> {
     let env_val = non_empty_os_var(BAML_LLD_ENV);
     let mut env = ToolchainEnv::from_process();
     if env_val.is_none() {
+        let pinned = run_rustc_print_sysroot(OsStr::new("rustc"), Some(crate::rust::RUST_VERSION));
+        if let Some(lld) = pinned.map(|sysroot| rustup_lld(&sysroot, &env.host_triple))
+            && lld.is_file()
+        {
+            return Ok(lld);
+        }
         env = env.with_pinned_rustc_sysroot();
     }
     resolve_baml_lld_in(&env, env_val.as_deref())
+}
+
+fn rustup_lld(sysroot: &Path, host_triple: &str) -> PathBuf {
+    sysroot
+        .join("lib")
+        .join("rustlib")
+        .join(host_triple)
+        .join("bin")
+        .join(format!("rust-lld{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// The linker for Cargo, which tells how to call it by its name, so it cannot be
@@ -1185,12 +1203,7 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
     }
 
     if let Some(sysroot) = &env.rustc_sysroot {
-        let host_candidate = sysroot
-            .join("lib")
-            .join("rustlib")
-            .join(&env.host_triple)
-            .join("bin")
-            .join(&rust_lld_name);
+        let host_candidate = rustup_lld(sysroot, &env.host_triple);
         if host_candidate.is_file() {
             return Ok(host_candidate);
         }
