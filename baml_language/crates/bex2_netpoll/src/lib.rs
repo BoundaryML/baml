@@ -5,7 +5,8 @@
 //!   and `EVFILT_PROC` + `NOTE_EXIT` for child processes).
 //! - **Linux**: raw `libc::epoll` (`EPOLL_CLOEXEC`, `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`,
 //!   one non-blocking `eventfd` per [`NetPollWaker`], and `pidfd_open` for child processes).
-//! - **Windows**: compiling `SysPoller` adapter stub preserving cross-platform builds.
+//! - **Windows**: `mio` (AFD through an I/O completion port) for sockets, which
+//!   [`InFlightGuard::clear_ready_if_gen`] has to rearm. Child processes are not supported.
 //! - **Type-stable [`PollDescriptorSlab`]**: 2-level lock-free directory (`4096 × 256` slots) with
 //!   single-word `[fd_generation: 39 | CLOSED: 1 | refs: 24]` lifecycle CAS (zero TOCTOU between
 //!   generation validation, close, and `in_flight` syscall refcounting) and per-direction
@@ -143,6 +144,14 @@ impl InFlightGuard<'_> {
     pub fn clear_ready_if_gen(&self, mode: PollMode, expected_gen: u64) {
         // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
         unsafe { &*self.desc }.clear_ready_if_gen(mode, expected_gen);
+        #[cfg(windows)]
+        self.rearm();
+    }
+
+    /// Asks for the next readiness, for a wait that does not follow a `WouldBlock`.
+    #[cfg(windows)]
+    pub fn rearm(&self) {
+        self.poller.sys.rearm(self.fd);
     }
 }
 
@@ -176,6 +185,12 @@ unsafe impl Sync for OwnedPollHandle {}
 
 #[cfg(not(baml_loom))]
 impl OwnedPollHandle {
+    /// Takes over the non-blocking socket `fd`, unless this fails.
+    #[cfg(windows)]
+    pub fn register(fd: i64, interest: Interest) -> io::Result<Self> {
+        BexNetPoller::global().register_fd_handle(fd, interest)
+    }
+
     #[cfg(unix)]
     pub fn register(fd: std::os::fd::RawFd, interest: Interest) -> io::Result<Self> {
         BexNetPoller::global().register_fd_handle(fd, interest)

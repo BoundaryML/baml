@@ -178,6 +178,7 @@ jiff = { version = "0.2" }
 la-arena = { version = "0.3" }
 junction = "2.0.0"
 libc = "0.2.169"
+mio = { version = "1.2", default-features = false }
 libloading = "0.8"
 log = "0.4.20"
 logos = { version = "0.15" }

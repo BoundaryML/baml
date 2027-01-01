@@ -1,4 +1,3 @@
-#![cfg(unix)]
 #![allow(
     unsafe_code,
     clippy::cast_possible_truncation,
@@ -685,6 +684,69 @@ fn an_address_that_never_answers_does_not_use_up_the_connect_limit() {
 
     let (port, _) = connect(&["127.0.0.1:1"], Duration::from_millis(100));
     assert_eq!(port, Err(std::io::ErrorKind::TimedOut));
+}
+
+/// On Windows this connect stays pending for a while before it is refused.
+#[test]
+fn a_pending_connect_is_not_reported_as_connected() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let result = run_on_scheduler(1, async move {
+        AsyncTcpStream::connect_addr(closed)
+            .await
+            .map(drop)
+            .map_err(|e| e.kind())
+    });
+    assert_eq!(result, Err(std::io::ErrorKind::ConnectionRefused));
+}
+
+/// On Windows, asking a socket about its connect can block the thread for a tick of the
+/// system clock, which is 15.6 ms.
+#[test]
+fn connects_do_not_block_their_thread() {
+    const COUNT: usize = 500;
+    let took = run_on_scheduler(1, async {
+        let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = spawn_native(async move {
+            for _ in 0..COUNT {
+                drop(listener.accept().await.unwrap());
+            }
+        });
+        let mut took = Vec::new();
+        for _ in 0..COUNT {
+            let start = Instant::now();
+            let stream = AsyncTcpStream::connect_addr(addr).await.unwrap();
+            took.push(start.elapsed());
+            drop(stream);
+        }
+        took
+    });
+    let slow = took
+        .iter()
+        .filter(|took| **took > Duration::from_millis(5))
+        .count();
+    assert!(slow < COUNT / 20, "{slow} of {COUNT} connects were slow");
+}
+
+#[test]
+fn readable_reports_data_that_came_after_the_last_read() {
+    run_on_scheduler(1, async {
+        let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = AsyncTcpStream::connect_addr(addr).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        for _ in 0..3 {
+            client.write_all(b"a").await.unwrap();
+            timeout(Duration::from_secs(5), server.readable())
+                .await
+                .expect("the data was not reported")
+                .unwrap();
+            assert_eq!(server.read(&mut [0; 16]).await.unwrap(), 1);
+        }
+    });
 }
 
 #[test]

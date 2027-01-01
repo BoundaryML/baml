@@ -571,11 +571,6 @@ fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
     ))
 }
 
-/// Whether a native program needed a socket, which Windows does not have yet.
-fn unsupported(build: Build, ran: &Ran) -> bool {
-    cfg!(windows) && build == Build::Native && ran.stderr.contains("Windows backend not yet wired")
-}
-
 fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
     if !wasm_ready(name) {
         return;
@@ -630,13 +625,6 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
                     let ran = run(command, row);
                     if print {
                         eprintln!("{} {:?} on {build:?}: {ran}", row.function, row.args);
-                    }
-                    if unsupported(*build, &ran) {
-                        eprintln!(
-                            "not checked: {} {:?} on {build:?} needs what this target lacks",
-                            row.function, row.args
-                        );
-                        continue;
                     }
                     if let Some(problem) = problem(row, *build, &ran) {
                         problems.lock().unwrap().push((index, problem));

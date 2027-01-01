@@ -15,6 +15,9 @@ pub(crate) fn servers() -> [(&'static str, &'static str); 2] {
     [("PARITY_PEER", &ADDRS.0), ("PARITY_CLOSED", &ADDRS.1)]
 }
 
+/// How the system words that nothing listens on a port.
+const REFUSED: &str = if cfg!(windows) { "actively refused it" } else { "onnection refused" };
+
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
 function peer() -> string { baml.env.get("PARITY_PEER") ?? "" }
@@ -63,7 +66,7 @@ function ws_close(code: int) -> string {
         json!("http_with_header", r#"{"name":"X-A","value":"é✓"}"#, prints("x-a: é✓")),
         json!("http_with_header", r#"{"name":"x a","value":"v"}"#, throws("Invalid HTTP header name")),
         json!("http_response_header", "{}", prints("héllo ✓")),
-        json!("http_refused", "{}", throws("onnection refused")).known(
+        json!("http_refused", "{}", throws(REFUSED)).known(
             WASM,
             throws("ECONNREFUSED"),
             "gives the reason in Node's words",

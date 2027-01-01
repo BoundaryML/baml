@@ -3,16 +3,16 @@ use std::os::fd::{BorrowedFd, RawFd};
 use std::{
     future::Future,
     io,
-    net::{
-        IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs,
-    },
+    net::{Shutdown, SocketAddr, ToSocketAddrs},
     pin::{Pin, pin},
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
 
-use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
+#[cfg(unix)]
+use bex2_netpoll::Interest;
+use bex2_netpoll::{OwnedPollHandle, PollMode};
 use futures::future::{Either, select};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
@@ -35,13 +35,17 @@ pub async fn resolve_socket_addrs(addr: &str) -> io::Result<Vec<SocketAddr>> {
     .await
 }
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(unix)]
 mod sys_sock {
-    use std::ptr;
-
-    use super::{
-        IpAddr, Ipv4Addr, Ipv6Addr, RawFd, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, io,
+    use std::{
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
+        ptr,
     };
+
+    use super::{RawFd, Shutdown, SocketAddr, io};
 
     #[cfg(target_os = "linux")]
     pub(super) const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
@@ -515,14 +519,6 @@ impl AsyncTcpStream {
         Ok(Self::from_inner(inner))
     }
 
-    #[cfg(windows)]
-    pub async fn connect_addr(_addr: SocketAddr) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "AsyncTcpStream Windows backend not yet wired",
-        ))
-    }
-
     #[inline]
     pub fn split(&self) -> (AsyncTcpReadHalf, AsyncTcpWriteHalf) {
         (
@@ -561,31 +557,16 @@ impl AsyncTcpStream {
         sys_sock::getsockname(guard.raw_fd() as RawFd)
     }
 
-    #[cfg(windows)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
     #[cfg(unix)]
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::getpeername(guard.raw_fd() as RawFd)
     }
 
-    #[cfg(windows)]
-    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
     #[cfg(unix)]
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::set_tcp_nodelay(guard.raw_fd() as RawFd, nodelay)
-    }
-
-    #[cfg(windows)]
-    pub fn set_nodelay(&self, _nodelay: bool) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     /// Has the kernel probe the connection once it is idle for `time`, every
@@ -622,25 +603,10 @@ impl AsyncTcpStream {
         socket2::SockRef::from(&fd).keepalive()
     }
 
-    #[cfg(windows)]
-    pub fn set_keepalive(
-        &self,
-        _time: Duration,
-        _interval: Duration,
-        _retries: u32,
-    ) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
     #[cfg(unix)]
     pub fn set_recv_buffer_size(&self, size: usize) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_RCVBUF, size)
-    }
-
-    #[cfg(windows)]
-    pub fn set_recv_buffer_size(&self, _size: usize) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     #[cfg(unix)]
@@ -649,20 +615,10 @@ impl AsyncTcpStream {
         sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_SNDBUF, size)
     }
 
-    #[cfg(windows)]
-    pub fn set_send_buffer_size(&self, _size: usize) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
     #[cfg(unix)]
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::shutdown_fd(guard.raw_fd() as RawFd, how)
-    }
-
-    #[cfg(windows)]
-    pub fn shutdown(&self, _how: Shutdown) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     #[cfg(unix)]
@@ -712,16 +668,6 @@ impl AsyncTcpStream {
         }
     }
 
-    #[cfg(windows)]
-    fn try_read_with_gen(&self, _buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_read(&self, _buf: &mut [u8]) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
     #[cfg(unix)]
     fn try_write_with_gen(&self, buf: &[u8]) -> Result<usize, (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
@@ -746,16 +692,6 @@ impl AsyncTcpStream {
     #[cfg(unix)]
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
         self.try_write_with_gen(buf).map_err(|(e, _)| e)
-    }
-
-    #[cfg(windows)]
-    fn try_write_with_gen(&self, _buf: &[u8]) -> Result<usize, (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_write(&self, _buf: &[u8]) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -858,6 +794,11 @@ impl Future for ReadyFuture<'_> {
                 .poll_ready(self.mode, self.registered_waker, cx)
         };
         self.registered_waker = waiter_id;
+        // The last event may be from before a read or write that did not block.
+        #[cfg(windows)]
+        if res.is_pending() && self.observed_gen.is_none() {
+            self.inner.handle.try_acquire()?.rearm();
+        }
         res
     }
 }
@@ -936,7 +877,7 @@ impl Future for ConnectFuture<'_> {
                 }
                 let conn = match sys_sock::getpeername(raw_fd) {
                     Ok(_) => true,
-                    Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => {
+                    Err(e) if e.kind() == io::ErrorKind::NotConnected => {
                         guard.clear_ready_if_gen(PollMode::Write, obs_gen);
                         false
                     }
@@ -1097,48 +1038,37 @@ impl Read for AsyncTcpStream {
         if cap == 0 {
             return Poll::Ready(Ok(()));
         }
-        #[cfg(unix)]
-        {
-            loop {
-                // SAFETY: `recv` writes `n <= cap` initialized bytes into `unfilled`, and we
-                // immediately call `buf.advance(n)` on success.
-                let unfilled = unsafe { buf.as_mut() };
-                let dst = unfilled.as_mut_ptr().cast::<u8>();
-                match this.try_read_raw_with_gen(dst, unfilled.len()) {
-                    Ok(n) => {
-                        this.hyper_read_waker = 0;
-                        // SAFETY: Kernel initialized the first `n` bytes.
-                        unsafe { buf.advance(n) };
-                        return Poll::Ready(Ok(()));
-                    }
-                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, waiter_id) = this.inner.handle.poll_ready_since(
-                            PollMode::Read,
-                            obs_gen,
-                            this.hyper_read_waker,
-                            cx,
-                        );
-                        this.hyper_read_waker = waiter_id;
-                        match res {
-                            Poll::Ready(Ok(())) => continue,
-                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                            Poll::Pending => return Poll::Pending,
-                        }
-                    }
-                    Err((e, _)) => {
-                        this.hyper_read_waker = 0;
-                        return Poll::Ready(Err(e));
+        loop {
+            // SAFETY: `recv` writes `n <= cap` initialized bytes into `unfilled`, and we
+            // immediately call `buf.advance(n)` on success.
+            let unfilled = unsafe { buf.as_mut() };
+            let dst = unfilled.as_mut_ptr().cast::<u8>();
+            match this.try_read_raw_with_gen(dst, unfilled.len()) {
+                Ok(n) => {
+                    this.hyper_read_waker = 0;
+                    // SAFETY: Kernel initialized the first `n` bytes.
+                    unsafe { buf.advance(n) };
+                    return Poll::Ready(Ok(()));
+                }
+                Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let (res, waiter_id) = this.inner.handle.poll_ready_since(
+                        PollMode::Read,
+                        obs_gen,
+                        this.hyper_read_waker,
+                        cx,
+                    );
+                    this.hyper_read_waker = waiter_id;
+                    match res {
+                        Poll::Ready(Ok(())) => continue,
+                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                        Poll::Pending => return Poll::Pending,
                     }
                 }
+                Err((e, _)) => {
+                    this.hyper_read_waker = 0;
+                    return Poll::Ready(Err(e));
+                }
             }
-        }
-        #[cfg(windows)]
-        {
-            let _ = (this, cx);
-            Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported",
-            )))
         }
     }
 }
@@ -1237,23 +1167,10 @@ impl AsyncTcpListener {
         Ok(Self { inner })
     }
 
-    #[cfg(windows)]
-    pub fn bind_addr(_addr: SocketAddr) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "AsyncTcpListener Windows backend not yet wired",
-        ))
-    }
-
     #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::getsockname(guard.raw_fd() as RawFd)
-    }
-
-    #[cfg(windows)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     #[inline]
@@ -1314,16 +1231,6 @@ impl AsyncTcpListener {
     #[cfg(unix)]
     pub fn try_accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
         self.try_accept_with_gen().map_err(|(e, _)| e)
-    }
-
-    #[cfg(windows)]
-    fn try_accept_with_gen(&self) -> Result<(AsyncTcpStream, SocketAddr), (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     pub async fn accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
@@ -1427,23 +1334,10 @@ impl AsyncUdpSocket {
         Ok(Self { inner })
     }
 
-    #[cfg(windows)]
-    pub fn bind_addr(_addr: SocketAddr) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "AsyncUdpSocket Windows backend not yet wired",
-        ))
-    }
-
     #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::getsockname(guard.raw_fd() as RawFd)
-    }
-
-    #[cfg(windows)]
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     #[inline]
@@ -1506,20 +1400,6 @@ impl AsyncUdpSocket {
         self.try_send_to_with_gen(buf, target).map_err(|(e, _)| e)
     }
 
-    #[cfg(windows)]
-    fn try_send_to_with_gen(
-        &self,
-        _buf: &[u8],
-        _target: SocketAddr,
-    ) -> Result<usize, (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_send_to(&self, _buf: &[u8], _target: SocketAddr) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
-    }
-
     #[cfg(unix)]
     fn try_recv_from_with_gen(
         &self,
@@ -1561,19 +1441,6 @@ impl AsyncUdpSocket {
     #[cfg(unix)]
     pub fn try_recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         self.try_recv_from_with_gen(buf).map_err(|(e, _)| e)
-    }
-
-    #[cfg(windows)]
-    fn try_recv_from_with_gen(
-        &self,
-        _buf: &mut [u8],
-    ) -> Result<(usize, SocketAddr), (io::Error, u64)> {
-        Err((io::Error::new(io::ErrorKind::Unsupported, "unsupported"), 0))
-    }
-
-    #[cfg(windows)]
-    pub fn try_recv_from(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     pub async fn send_to(&self, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
@@ -1721,7 +1588,7 @@ impl Drop for UdpRecvFromFuture<'_> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 

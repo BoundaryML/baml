@@ -1085,7 +1085,7 @@ fn switching_protocols(key: &HeaderValue) -> HttpResponse<ServerBody> {
         .unwrap_or_else(|_| internal_error())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;

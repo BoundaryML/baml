@@ -1149,6 +1149,7 @@ dependencies = [
  "bex2_scheduler_test_support",
  "libc",
  "loom",
+ "mio",
 ]
 
 [[package]]

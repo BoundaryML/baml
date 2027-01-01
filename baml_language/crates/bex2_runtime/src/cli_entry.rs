@@ -7,7 +7,7 @@
 //! error) is in [`crate::call`], which wasm modules run too.
 
 use std::{
-    ffi::{CStr, c_char, c_int},
+    ffi::{c_char, c_int},
     io::Write,
     sync::Arc,
 };
@@ -1140,6 +1140,35 @@ struct MainCliPayload {
 // SAFETY: Program metadata tables emitted by Cranelift are immutable `'static` globals.
 unsafe impl Send for MainCliPayload {}
 
+/// On Windows, `argv` is in the ANSI code page and has lost what that cannot hold.
+#[cfg(windows)]
+unsafe fn command_line_args(_argc: c_int, _argv: *const *const c_char) -> Vec<String> {
+    std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[cfg(not(windows))]
+unsafe fn command_line_args(argc: c_int, argv: *const *const c_char) -> Vec<String> {
+    let mut args = Vec::new();
+    if argc > 0 && !argv.is_null() {
+        #[allow(clippy::cast_sign_loss)]
+        let count = argc as usize;
+        for i in 0..count {
+            let ptr = unsafe { *argv.add(i) };
+            if ptr.is_null() {
+                args.push(String::new());
+            } else {
+                let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+                    .to_string_lossy()
+                    .into_owned();
+                args.push(s);
+            }
+        }
+    }
+    args
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_main(
     argc: c_int,
@@ -1161,22 +1190,7 @@ pub unsafe extern "C" fn baml_rt_main(
     crate::macro_pipe::take();
     #[cfg(unix)]
     crash_signal_handler::install_signal_handlers_once();
-    let mut args = Vec::new();
-    if argc > 0 && !argv.is_null() {
-        #[allow(clippy::cast_sign_loss)]
-        let count = argc as usize;
-        for i in 0..count {
-            let ptr = unsafe { *argv.add(i) };
-            if ptr.is_null() {
-                args.push(String::new());
-            } else {
-                let s = unsafe { CStr::from_ptr(ptr) }
-                    .to_string_lossy()
-                    .into_owned();
-                args.push(s);
-            }
-        }
-    }
+    let args = unsafe { command_line_args(argc, argv) };
 
     // Invert OS Thread 0: reserve Thread 0 for `OsThread::main()`'s mailbox
     // (0% idle CPU, zero macOS WindowServer/AppKit touch until user code asks for it)
