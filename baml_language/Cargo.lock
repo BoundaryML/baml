@@ -704,6 +704,7 @@ dependencies = [
  "bex2_heap_types",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "bex2_tokio_compat",
  "serde",
  "tokio",
@@ -1052,6 +1053,7 @@ dependencies = [
  "bex2_netpoll",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "bytes",
  "futures",
  "http",
@@ -1103,6 +1105,7 @@ dependencies = [
  "bex2_heap_types",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
 ]
 
 [[package]]
@@ -1143,6 +1146,7 @@ dependencies = [
  "bex2_heap_types",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "libc",
  "loom",
 ]
@@ -1156,6 +1160,7 @@ dependencies = [
  "bex2_heap",
  "bex2_heap_types",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "borsh",
  "libc",
  "num-bigint",
@@ -1171,8 +1176,18 @@ dependencies = [
  "bex2_abi",
  "bex2_heap",
  "bex2_heap_types",
+ "bex2_scheduler_test_support",
  "libc",
  "loom",
+]
+
+[[package]]
+name = "bex2_scheduler_test_support"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_abi",
+ "bex2_heap_types",
+ "bex2_scheduler",
 ]
 
 [[package]]
@@ -4878,6 +4893,7 @@ dependencies = [
  "bex2_netpoll",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "bytes",
  "futures",
  "h2",
@@ -4934,6 +4950,7 @@ dependencies = [
  "bex2_netpoll",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "futures",
  "std_common_bindings",
 ]
@@ -4961,6 +4978,7 @@ dependencies = [
  "bex2_netpoll",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "libc",
  "std_common_bindings",
 ]
@@ -5074,6 +5092,7 @@ dependencies = [
  "bex2_netpoll",
  "bex2_runtime",
  "bex2_scheduler",
+ "bex2_scheduler_test_support",
  "http",
  "hyper",
  "rustls",

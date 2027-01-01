@@ -572,10 +572,6 @@ impl BexStackArenaPool {
         self.inner.lock().unwrap().warm_free.len()
     }
 
-    pub fn cold_count(&self) -> usize {
-        self.inner.lock().unwrap().cold_free.len()
-    }
-
     pub fn max_warm_stacks(&self) -> usize {
         self.max_warm_stacks
     }

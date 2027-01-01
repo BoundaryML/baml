@@ -1,3 +1,4 @@
+//! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_async_await`,
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
@@ -35,13 +36,18 @@ use bex2_scheduler::{
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
-    CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner, TelemetryHooks,
-    alloc_rust_task_closure, baml_rt_channel_capacity, baml_rt_channel_close,
-    baml_rt_channel_is_closed, baml_rt_channel_last_status, baml_rt_channel_len,
-    baml_rt_channel_wait, baml_rt_future_cancel, baml_rt_semaphore_admit, baml_rt_semaphore_new,
-    baml_rt_semaphore_wait_permit, baml_rt_task_id_hash, baml_rt_task_id_to_string,
-    monotonic_now_ns, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
-    task_spawn_simple, task_yield, wake_task_from_io,
+    CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner, NATIVE_ASYNC_DONE,
+    NATIVE_ASYNC_WAIT, NativeAsyncOps, TelemetryHooks, baml_rt_channel_capacity,
+    baml_rt_channel_close, baml_rt_channel_is_closed, baml_rt_channel_last_status,
+    baml_rt_channel_len, baml_rt_channel_wait, baml_rt_future_cancel,
+    baml_rt_semaphore_admit_permit, baml_rt_semaphore_new, baml_rt_semaphore_wait_permit,
+    baml_rt_task_id_hash, baml_rt_task_id_to_string, monotonic_now_ns, register_native_async_ops,
+    wake_task_from_io,
+};
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use bex2_scheduler_test_support::{
+    RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_sleep_ns,
+    task_spawn_simple, task_yield,
 };
 
 struct TestClassBox {
@@ -170,17 +176,18 @@ fn chase_lev_deque_multithreaded_steal_conservation() {
         handles.push(thread::spawn(move || {
             let local = ChaseLevDeque::<usize>::new();
             b.wait();
+            let steal = || {
+                v.steal_half_into(&local, |overflow| {
+                    s_sum.fetch_add(overflow as usize, Ordering::Relaxed);
+                    s_cnt.fetch_add(1, Ordering::Relaxed);
+                })
+            };
             loop {
-                if let Some(p) = local.pop_bottom().or_else(|| {
-                    v.steal_half_into(&local, |overflow| {
-                        s_sum.fetch_add(overflow as usize, Ordering::Relaxed);
-                        s_cnt.fetch_add(1, Ordering::Relaxed);
-                    })
-                }) {
+                if let Some(p) = local.pop_bottom().or_else(steal) {
                     s_sum.fetch_add(p as usize, Ordering::Relaxed);
                     s_cnt.fetch_add(1, Ordering::Relaxed);
                 } else if d.load(Ordering::Acquire) {
-                    if let Some(p) = local.pop_bottom().or_else(|| v.steal_one()) {
+                    if let Some(p) = local.pop_bottom().or_else(steal) {
                         s_sum.fetch_add(p as usize, Ordering::Relaxed);
                         s_cnt.fetch_add(1, Ordering::Relaxed);
                     } else {
@@ -401,9 +408,55 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     sched.detach();
 }
 
+/// `NativeAsyncOp` that another thread completes by setting `ready` and waking the task.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+struct ExternalOp {
+    ready: AtomicBool,
+    /// Polls that found the operation pending.
+    pending_polls: AtomicUsize,
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+impl ExternalOp {
+    const fn new() -> Self {
+        Self {
+            ready: AtomicBool::new(false),
+            pending_polls: AtomicUsize::new(0),
+        }
+    }
+
+    /// Installs the vtable that lets tasks await an `ExternalOp`.
+    fn register_ops() {
+        static OPS: NativeAsyncOps = NativeAsyncOps {
+            poll: ExternalOp::poll,
+            drop_op: ExternalOp::drop_op,
+        };
+        unsafe { register_native_async_ops(&raw const OPS) };
+    }
+
+    unsafe extern "C" fn poll(
+        _worker: *mut OSWorker,
+        op_ptr: *mut std::ffi::c_void,
+        _out: *mut Value,
+    ) -> u64 {
+        let op = unsafe { &*op_ptr.cast::<ExternalOp>() };
+        if op.ready.swap(false, Ordering::SeqCst) {
+            return NATIVE_ASYNC_DONE;
+        }
+        op.pending_polls.fetch_add(1, Ordering::SeqCst);
+        NATIVE_ASYNC_WAIT
+    }
+
+    unsafe extern "C" fn drop_op(_worker: *mut OSWorker, _op_ptr: *mut std::ffi::c_void) {}
+
+    fn as_op_ptr(&'static self) -> *mut std::ffi::c_void {
+        ptr::from_ref(self).cast_mut().cast()
+    }
+}
+
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
-fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
+fn root_task_yield_sleep_async_await_and_telemetry_hooks() {
     static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
     static TELEM_PARK: AtomicUsize = AtomicUsize::new(0);
     static TELEM_RESUME: AtomicUsize = AtomicUsize::new(0);
@@ -422,7 +475,9 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
         TELEM_GC.fetch_add(1, Ordering::Relaxed);
     }
 
+    // 3. `baml_rt_async_await` woken from an external OS thread via `wake_task_from_io`
     static IO_RESULT: AtomicI64 = AtomicI64::new(0);
+    static OP: ExternalOp = ExternalOp::new();
 
     unsafe extern "C" fn test_root_trampoline(
         mut worker: *mut OSWorker,
@@ -440,16 +495,17 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
             t0.elapsed()
         );
 
+        // 3. Exercise `task_async_await` + `wake_task_from_io` from a background thread!
         let w = unsafe { &mut *worker };
         let task_ptr = w.ext.current_task.cast::<BexTask>();
         let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
         let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
         let task_addr = task_ptr as usize;
-        unsafe { (*task_ptr).io_notified.store(false, Ordering::Release) };
 
         let waker_thread = thread::spawn(move || {
             thread::sleep(Duration::from_millis(10));
             IO_RESULT.store(42, Ordering::Release);
+            OP.ready.store(true, Ordering::SeqCst);
             unsafe {
                 wake_task_from_io(
                     rt_ptr as *const Runtime,
@@ -458,7 +514,7 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
                 );
             }
         });
-        worker = unsafe { task_io_wait(worker, 0xDEAD, 0) };
+        (worker, _) = unsafe { task_async_await(worker, OP.as_op_ptr(), false) };
         waker_thread.join().unwrap();
         assert_eq!(IO_RESULT.load(Ordering::Acquire), 42);
 
@@ -471,6 +527,7 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
     let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    ExternalOp::register_ops();
     sched.set_telemetry_hooks(TelemetryHooks {
         on_worker_idle: None,
         on_task_spawn: Some(on_spawn),
@@ -751,7 +808,8 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
         let (sem_hdr, sem_pay) = value_to_parts(sem_val);
         let mut held = Value::NULL;
         unsafe {
-            baml_rt_semaphore_admit(worker, sem_hdr, sem_pay, &raw mut held);
+            let cls_raw = WRAPPER_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+            baml_rt_semaphore_admit_permit(worker, cls_raw, sem_hdr, sem_pay, &raw mut held);
         }
         WAITER_PARKED.store(true, Ordering::Release);
         let (held_hdr, held_pay) = value_to_parts(held);
@@ -780,10 +838,9 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
         {
             let sem_live = unsafe { (&*worker).get_global(0) };
             let (sem_hdr, sem_pay) = value_to_parts(sem_live);
-            let mut held1 = Value::NULL;
+            let mut permit1 = Value::NULL;
             unsafe {
-                baml_rt_semaphore_admit(worker, sem_hdr, sem_pay, &raw mut held1);
-                let permit1 = semaphore_permit(&mut *worker, cls_raw, held1);
+                baml_rt_semaphore_admit_permit(worker, cls_raw, sem_hdr, sem_pay, &raw mut permit1);
                 (&mut *worker).set_global(2, permit1);
             }
         }
@@ -827,12 +884,12 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
 
 #[test]
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-fn io_wait_dekker_stress_never_loses_wakeup() {
+fn async_await_dekker_stress_never_loses_wakeup() {
     use std::sync::atomic::AtomicUsize;
 
     const ITERS: usize = 2_000;
     static COMPLETED: AtomicUsize = AtomicUsize::new(0);
-    static GO: AtomicUsize = AtomicUsize::new(0);
+    static OP: ExternalOp = ExternalOp::new();
     static DONE: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn root_body(
@@ -847,12 +904,14 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
         let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
         let task_addr = task_ptr as usize;
 
+        // Dedicated OS waker thread tightly racing `wake_task_from_io` against `task_async_await`
         let waker = thread::spawn(move || {
             let mut last_seen = 0usize;
             while !DONE.load(Ordering::Acquire) {
-                let cur = GO.load(Ordering::Acquire);
+                let cur = OP.pending_polls.load(Ordering::SeqCst);
                 if cur > last_seen {
                     last_seen = cur;
+                    OP.ready.store(true, Ordering::SeqCst);
                     unsafe {
                         wake_task_from_io(
                             rt_ptr as *const Runtime,
@@ -866,10 +925,9 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
             }
         });
 
-        for iter in 1..=ITERS {
-            unsafe { (*task_ptr).io_notified.store(false, Ordering::SeqCst) };
-            GO.store(iter, Ordering::Release);
-            worker = unsafe { task_io_wait(worker, 0, 0) };
+        // Each await is pending once, which releases the waker while the task parks.
+        for _ in 0..ITERS {
+            (worker, _) = unsafe { task_async_await(worker, OP.as_op_ptr(), false) };
             COMPLETED.fetch_add(1, Ordering::Relaxed);
         }
 
@@ -880,9 +938,9 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     }
 
     COMPLETED.store(0, Ordering::SeqCst);
-    GO.store(0, Ordering::SeqCst);
     DONE.store(false, Ordering::SeqCst);
 
+    ExternalOp::register_ops();
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
     let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
@@ -890,6 +948,7 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     assert!(!worker.has_exception());
     assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
     assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
+    assert!(OP.pending_polls.load(Ordering::SeqCst) >= ITERS);
     sched.detach();
 }
 
@@ -1085,7 +1144,7 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
 fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     use std::{ffi::c_void, sync::atomic::AtomicUsize};
 
-    use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn};
+    use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn, register_io_poller_raw};
 
     struct PreemptMonitorMock {
         has_waiters: AtomicBool,
@@ -1142,17 +1201,38 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
         has_waiters: has_waiters_fn,
     };
 
-    let mock = Box::new(PreemptMonitorMock {
+    // The poller is process-wide, and workers of other tests would poll it too.
+    if std::env::var_os("BAML_NB50_POLLER_CHILD").is_none() {
+        let exe = std::env::current_exe().expect("current test binary");
+        let out = std::process::Command::new(exe)
+            .env("BAML_NB50_POLLER_CHILD", "1")
+            .args([
+                "--exact",
+                "nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency",
+                "--nocapture",
+            ])
+            .output()
+            .expect("spawn child test");
+        assert!(
+            out.status.success(),
+            "child test failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    // The process-wide poller keeps its state forever.
+    let mock: &'static PreemptMonitorMock = Box::leak(Box::new(PreemptMonitorMock {
         has_waiters: AtomicBool::new(true),
         blocking_polls: AtomicUsize::new(0),
         nonblocking_polls: AtomicUsize::new(0),
         woken: AtomicBool::new(false),
-    });
+    }));
 
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
-    let mock_ptr = ptr::from_ref(&*mock).cast_mut().cast::<c_void>();
-    unsafe { sched.set_local_io_poller(&raw const OPS, mock_ptr) };
+    let mock_ptr = ptr::from_ref(mock).cast_mut().cast::<c_void>();
+    assert!(unsafe { register_io_poller_raw(&raw const OPS, mock_ptr) });
 
     // Warm the process monotonic clock epoch before sleeping so at least
     // `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed (`last_netpoll_ns == 0`) even
@@ -1248,7 +1328,7 @@ fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
         let clo = alloc_rust_task_closure(unsafe { &mut *worker }, fn_ptr, &[]);
         let mut res = Value::NULL;
         unsafe {
-            bex2_scheduler::baml_rt_rust_closure_trampoline(
+            bex2_scheduler_test_support::rust_closure_trampoline(
                 worker.cast::<std::ffi::c_void>(),
                 &raw const clo,
                 1,
@@ -1270,7 +1350,7 @@ fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
     if std::env::var_os("BAML_RUST_CLO_TRAP_CHILD").is_some() {
         let arg = Value::boolean(true);
         let _ = unsafe { sched.run_rust_root_task(&mut worker, call_nested, &raw const arg, 1) };
-        unreachable!("parking inside nested baml_rt_rust_closure_trampoline must abort");
+        unreachable!("parking inside nested rust_closure_trampoline must abort");
     }
 
     let arg = Value::boolean(false);

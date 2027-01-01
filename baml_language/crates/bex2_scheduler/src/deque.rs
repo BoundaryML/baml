@@ -153,42 +153,6 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    #[inline]
-    pub fn steal_one(&self) -> Option<*mut T> {
-        let mut attempts = 0u32;
-        while attempts < 4 {
-            attempts += 1;
-            let head = self.head.load(Ordering::Acquire);
-            let (steal, real) = unpack_head(head);
-            if steal != real {
-                return None;
-            }
-            // Acquire pairs with owner's `tail.store(..., Release)` so `buffer[real]` is visible.
-            let tail = self.tail.load(Ordering::Acquire);
-            if tail == real {
-                return None;
-            }
-            let next_real = real.wrapping_add(1);
-            // Claim 1 slot exclusively: `steal` stays at `real` until copy finishes.
-            if self
-                .head
-                .compare_exchange_weak(
-                    head,
-                    pack_head(real, next_real),
-                    Ordering::AcqRel,
-                    Ordering::Relaxed,
-                )
-                .is_err()
-            {
-                continue;
-            }
-            let item = self.buffer[real as usize & DEQUE_MASK].load(Ordering::Relaxed);
-            self.release_steal(real);
-            return Some(item);
-        }
-        None
-    }
-
     pub fn steal_half_into(
         &self,
         dst: &Self,

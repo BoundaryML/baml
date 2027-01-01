@@ -1,3 +1,4 @@
+//! 5. `IoPollerOps` + naked `baml_rt_async_await` + `baml_rt_arm_native_timer_cancellable`
 #![cfg(not(stackless))]
 #![cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #![allow(
@@ -23,19 +24,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
 use bex2_scheduler::{
     BexScheduler, BexTask, CancelNode, CancelTokenInner, IoPollerOps, IoWakeCallbackFn,
-    NET_WAIT_READY, NET_WAIT_TIMED_OUT, NetWaitOps, alloc_rust_task_closure,
-    baml_rt_arm_native_timer, baml_rt_cancel_native_future, baml_rt_drop_native_future_handle,
-    baml_rt_future_cancel, baml_rt_net_wait, baml_rt_nf_waker_clone, baml_rt_nf_waker_drop,
-    baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref, baml_rt_spawn_closure,
-    baml_rt_spawn_native_future, future_status, monotonic_now_ns, task_await_future, task_sleep_ns,
-    task_yield, value_as_future,
+    NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, NativeAsyncOps, baml_rt_arm_native_timer_cancellable,
+    baml_rt_cancel_native_future, baml_rt_drop_native_future_handle, baml_rt_future_cancel,
+    baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
+    baml_rt_nf_waker_wake_by_ref, baml_rt_spawn_closure_typed, baml_rt_spawn_native_future,
+    future_status, monotonic_now_ns, register_io_poller_raw, register_native_async_ops,
+    value_as_future, wake_task_from_io,
+};
+use bex2_scheduler_test_support::{
+    RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_sleep_ns,
+    task_yield,
 };
 
 #[test]
@@ -76,11 +79,12 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         let mark = unsafe { (*w).root_mark() };
         let r_clo = unsafe { (*w).push_root(child_clo) };
 
+        // Spawn 20,000 children directly via `baml_rt_spawn_closure_typed` (zero Plan alloc, zero stack switch!).
         for _ in 0..FANOUT {
             let clo_now = unsafe { (*w).get_root(r_clo) };
             let (ch, cp) = value_to_parts(clo_now);
             let mut fut_out = Value::NULL;
-            unsafe { baml_rt_spawn_closure(w, ch, cp, &raw mut fut_out) };
+            unsafe { baml_rt_spawn_closure_typed(w, ch, cp, 0, 0, &raw mut fut_out) };
         }
         unsafe { (*w).pop_roots_to(mark) };
 
@@ -106,7 +110,7 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         let parent_clo = unsafe { alloc_rust_task_closure(&mut *w, fanout_parent, &[]) };
         let (ph, pp) = value_to_parts(parent_clo);
         let mut parent_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, ph, pp, &raw mut parent_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, ph, pp, 0, 0, &raw mut parent_fut) };
 
         unsafe { (&mut *w).set_global(0, parent_fut) };
 
@@ -226,7 +230,7 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
                 let saved = unsafe { (*worker).saved_stack_limit() };
                 unsafe { (*worker).set_task_stack_limit(saved) };
                 if let Some(sched) = BexScheduler::from_worker(unsafe { &*worker })
-                    && sched.take_preempt_request(unsafe { &*worker })
+                    && sched.take_preempt_request_from_anchor(unsafe { &*worker })
                 {
                     PREEMPT_YIELDS.fetch_add(1, Ordering::Relaxed);
                     worker = unsafe { task_yield(worker) };
@@ -271,14 +275,14 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
             let clo = unsafe { (&*w).get_global(0) };
             let (ch, cp) = value_to_parts(clo);
             let mut fut = Value::NULL;
-            unsafe { baml_rt_spawn_closure(w, ch, cp, &raw mut fut) };
+            unsafe { baml_rt_spawn_closure_typed(w, ch, cp, 0, 0, &raw mut fut) };
             unsafe { (&mut *w).set_global(2 + i, fut) };
         }
 
         let tclo = unsafe { (&*w).get_global(1) };
         let (th, tp) = value_to_parts(tclo);
         let mut timer_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, th, tp, &raw mut timer_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, th, tp, 0, 0, &raw mut timer_fut) };
         unsafe { (&mut *w).set_global(2 + WORKERS, timer_fut) };
 
         let tfut_now = unsafe { (&*w).get_global(2 + WORKERS) };
@@ -551,7 +555,7 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         let gc_clo = unsafe { alloc_rust_task_closure(&mut *w, grandchild_body, &[]) };
         let (ch, cp) = value_to_parts(gc_clo);
         let mut gc_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, ch, cp, &raw mut gc_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, ch, cp, 0, 0, &raw mut gc_fut) };
         if !out.is_null() {
             unsafe { *out = gc_fut };
         }
@@ -568,7 +572,7 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         let mp_clo = unsafe { alloc_rust_task_closure(&mut *w, middle_parent_body, &[]) };
         let (mh, mp) = value_to_parts(mp_clo);
         let mut mp_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, mh, mp, &raw mut mp_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, mh, mp, 0, 0, &raw mut mp_fut) };
         let (w2, _gc_fut) = unsafe { task_await_future(w, mp_fut, false) };
         w = w2;
         w = unsafe { task_sleep_ns(w, 60_000_000_000, false) };
@@ -611,7 +615,7 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         let c_clo = unsafe { alloc_rust_task_closure(&mut *w, token_child_body, &[]) };
         let (ch, cp) = value_to_parts(c_clo);
         let mut c_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, ch, cp, &raw mut c_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, ch, cp, 0, 0, &raw mut c_fut) };
         if !out.is_null() {
             unsafe { *out = c_fut };
         }
@@ -635,12 +639,12 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
 
         let (gh, gp) = value_to_parts(unsafe { (&*w).get_global(0) });
         let mut gp_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, gh, gp, &raw mut gp_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, gh, gp, 0, 0, &raw mut gp_fut) };
         unsafe { (&mut *w).set_global(2, gp_fut) };
 
         let (th, tp) = value_to_parts(unsafe { (&*w).get_global(1) });
         let mut tp_fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, th, tp, &raw mut tp_fut) };
+        unsafe { baml_rt_spawn_closure_typed(w, th, tp, 0, 0, &raw mut tp_fut) };
 
         let (w2, _c_fut) = unsafe { task_await_future(w, tp_fut, false) };
         w = w2;
@@ -697,10 +701,12 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
     sched.detach();
 }
 
+// 5. IoPollerOps + baml_rt_async_await + baml_rt_arm_native_timer_cancellable
 #[test]
-fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
+fn torture_io_poller_ops_async_await_and_native_timer_integration() {
     struct MockPoller {
-        waiter: Mutex<Option<(*mut BexTask, u32)>>,
+        /// Runtime, task and generation to wake.
+        waiter: Mutex<Option<(usize, *mut BexTask, u32)>>,
         ready: AtomicBool,
         has_waiters: AtomicBool,
         woken_blocking: AtomicBool,
@@ -713,15 +719,15 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
 
     unsafe extern "C" fn mock_poll_nonblocking(
         state: *mut c_void,
-        wake_cb: IoWakeCallbackFn,
-        sched_ctx: *mut c_void,
+        _wake_cb: IoWakeCallbackFn,
+        _sched_ctx: *mut c_void,
     ) -> usize {
         let p = unsafe { &*state.cast::<MockPoller>() };
         if p.ready.load(Ordering::Acquire)
-            && let Some((task, task_gen)) = p.waiter.lock().unwrap().take()
+            && let Some((rt, task, task_gen)) = p.waiter.lock().unwrap().take()
         {
             p.has_waiters.store(false, Ordering::Release);
-            unsafe { wake_cb(sched_ctx, task.cast::<u8>(), task_gen, ptr::null()) };
+            unsafe { wake_task_from_io(rt as *const Runtime, task, task_gen) };
             return 1;
         }
         0
@@ -747,6 +753,8 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
                 Duration::from_nanos(timeout_ns).min(Duration::from_millis(50))
             };
             let _ = p.cv.wait_timeout(guard, dur).unwrap();
+        } else {
+            drop(guard);
         }
         unsafe { mock_poll_nonblocking(state, wake_cb, sched_ctx) }
     }
@@ -769,43 +777,28 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         u8::from(p.has_waiters.load(Ordering::Acquire))
     }
 
-    unsafe extern "C" fn mock_try_arm(
-        poll_desc: *mut c_void,
-        _mode: u32,
-        task: *mut BexTask,
-        task_gen: u32,
-        wake_gate: *const c_void,
-        _gate_wake: bex2_scheduler::WakeGateWakeFn,
-        gate_drop: bex2_scheduler::WakeGateDropFn,
-    ) -> i64 {
-        unsafe { gate_drop(wake_gate) };
-        let p = unsafe { &*poll_desc.cast::<MockPoller>() };
-        if p.ready.load(Ordering::Acquire) {
-            return 1;
+    /// Polls the operation whose state is the `MockPoller`: done once it is ready,
+    /// otherwise registers the running task as its waiter.
+    unsafe extern "C" fn mock_async_poll(
+        worker: *mut OSWorker,
+        op_ptr: *mut c_void,
+        out: *mut Value,
+    ) -> u64 {
+        let p = unsafe { &*op_ptr.cast::<MockPoller>() };
+        if p.ready.swap(false, Ordering::SeqCst) {
+            unsafe { *out = Value::int(5) };
+            return NATIVE_ASYNC_DONE;
         }
-        *p.waiter.lock().unwrap() = Some((task, task_gen));
+        let w = unsafe { &*worker };
+        let task = w.ext.current_task.cast::<BexTask>();
+        let task_gen = unsafe { (*task).generation(Ordering::Acquire) };
+        let rt = Arc::as_ptr(w.runtime()) as usize;
+        *p.waiter.lock().unwrap() = Some((rt, task, task_gen));
         p.has_waiters.store(true, Ordering::Release);
-        if p.ready.load(Ordering::SeqCst) {
-            let _ = p.waiter.lock().unwrap().take();
-            p.has_waiters.store(false, Ordering::Release);
-            return 1;
-        }
-        0
+        NATIVE_ASYNC_WAIT
     }
 
-    unsafe extern "C" fn mock_cancel_wait(
-        poll_desc: *mut c_void,
-        _mode: u32,
-        task: *mut BexTask,
-        task_gen: u32,
-    ) {
-        let p = unsafe { &*poll_desc.cast::<MockPoller>() };
-        let mut g = p.waiter.lock().unwrap();
-        if *g == Some((task, task_gen)) {
-            *g = None;
-            p.has_waiters.store(false, Ordering::Release);
-        }
-    }
+    unsafe extern "C" fn mock_async_drop(_worker: *mut OSWorker, _op_ptr: *mut c_void) {}
 
     static MOCK_IO_OPS: IoPollerOps = IoPollerOps {
         poll_nonblocking: mock_poll_nonblocking,
@@ -816,9 +809,9 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         has_waiters: mock_has_waiters,
     };
 
-    static MOCK_NET_WAIT_OPS: NetWaitOps = NetWaitOps {
-        try_arm: mock_try_arm,
-        cancel_wait: mock_cancel_wait,
+    static MOCK_ASYNC_OPS: NativeAsyncOps = NativeAsyncOps {
+        poll: mock_async_poll,
+        drop_op: mock_async_drop,
     };
 
     static NATIVE_TIMER_FIRED: AtomicBool = AtomicBool::new(false);
@@ -828,102 +821,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         NATIVE_TIMER_FIRED.store(true, Ordering::Release);
     }
 
-    #[cfg(target_arch = "aarch64")]
-    unsafe fn call_net_wait_on_worker(
-        worker: *mut OSWorker,
-        poll_desc: *mut c_void,
-        mode: usize,
-        deadline_ns: u64,
-        shielded: bool,
-    ) -> (*mut OSWorker, i64) {
-        let status: i64;
-        let out_worker: *mut OSWorker;
-        // SAFETY: Invokes naked `baml_rt_net_wait` with pinned `x21 = worker` from task stack.
-        unsafe {
-            core::arch::asm!(
-                "blr {stub}",
-                stub = in(reg) baml_rt_net_wait as *const () as usize,
-                in("x0") poll_desc as usize,
-                in("x1") mode,
-                in("x2") deadline_ns as usize,
-                in("x3") usize::from(shielded),
-                inlateout("x21") worker => out_worker,
-                lateout("x0") status,
-                lateout("x1") _,
-                clobber_abi("C"),
-            );
-        }
-        (out_worker, status)
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    #[unsafe(naked)]
-    unsafe extern "C" fn bridge_net_wait(
-        _worker: *mut OSWorker,
-        _poll_desc: usize,
-        _mode: usize,
-        _deadline_ns: usize,
-        _shielded: usize,
-        _out_status: *mut i64,
-    ) -> *mut OSWorker {
-        core::arch::naked_asm!(
-            "push rbp",
-            "mov rbp, rsp",
-            "push rbx",
-            "push r15",
-            "sub rsp, 48",
-            "mov rbx, r9",
-            "mov r15, rdi",
-            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
-            "mov [rsp + 0], r10",
-            "mov [rsp + 8], rbp",
-            "mov qword ptr [rsp + 16], 0",
-            "mov qword ptr [rsp + 24], 0",
-            "mov qword ptr [rsp + 32], 0",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
-            "mov rdi, rsi",
-            "mov rsi, rdx",
-            "mov rdx, rcx",
-            "mov rcx, r8",
-            "call {net_wait_fn}",
-            "mov [rbx], rax",
-            "mov r10, [rsp + 0]",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
-            "mov rax, r15",
-            "add rsp, 48",
-            "pop r15",
-            "pop rbx",
-            "pop rbp",
-            "ret",
-            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-            net_wait_fn = sym baml_rt_net_wait,
-        );
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    unsafe fn call_net_wait_on_worker(
-        worker: *mut OSWorker,
-        poll_desc: *mut c_void,
-        mode: usize,
-        deadline_ns: u64,
-        shielded: bool,
-    ) -> (*mut OSWorker, i64) {
-        let mut status: i64 = 0;
-        // SAFETY: Invokes naked `bridge_net_wait` with sentinel `AnchorSegment` and pinned `r15 = worker`.
-        let out_worker = unsafe {
-            bridge_net_wait(
-                worker,
-                poll_desc as usize,
-                mode,
-                deadline_ns as usize,
-                usize::from(shielded),
-                &raw mut status,
-            )
-        };
-        (out_worker, status)
-    }
-
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let poller = Arc::new(MockPoller {
             waiter: Mutex::new(None),
@@ -946,23 +843,23 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
             let mut w = worker;
             let p_ptr = POLLER_PTR.load(Ordering::Acquire) as *mut c_void;
 
-            let rc = unsafe {
-                baml_rt_arm_native_timer(
+            // 1. Arm a native timer via `baml_rt_arm_native_timer_cancellable` (5 ms).
+            let handle = unsafe {
+                baml_rt_arm_native_timer_cancellable(
                     w,
+                    ptr::null(),
                     monotonic_now_ns() + 5_000_000,
                     native_timer_cb,
                     ptr::null_mut(),
                 )
             };
-            assert_eq!(rc, 1);
+            assert_ne!(handle, 0);
 
-            let (w1, status_to) = unsafe {
-                call_net_wait_on_worker(w, p_ptr, 0, monotonic_now_ns() + 10_000_000, false)
-            };
-            w = w1;
-            assert_eq!(status_to, NET_WAIT_TIMED_OUT);
+            // 2. The timer fires while the task sleeps.
+            w = unsafe { task_sleep_ns(w, 10_000_000, false) };
             assert!(NATIVE_TIMER_FIRED.load(Ordering::Acquire));
 
+            // 3. `baml_rt_async_await` is woken by external I/O readiness via `IoPollerOps`.
             let p_addr = p_ptr as usize;
             let notifier = thread::spawn(move || {
                 thread::sleep(Duration::from_millis(8));
@@ -971,10 +868,10 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
                 unsafe { mock_wake(p_addr as *mut c_void) };
             });
 
-            let (w2, status_ok) = unsafe { call_net_wait_on_worker(w, p_ptr, 0, u64::MAX, false) };
+            let (w2, res) = unsafe { task_async_await(w, p_ptr, false) };
             w = w2;
             notifier.join().unwrap();
-            assert_eq!(status_ok, NET_WAIT_READY);
+            assert_eq!(res.as_int(), Some(5));
 
             if !out.is_null() {
                 unsafe { *out = Value::int(77) };
@@ -985,11 +882,14 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
         let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 2);
         unsafe {
-            sched.set_local_io_poller(
+            register_native_async_ops(&raw const MOCK_ASYNC_OPS);
+            // The process-wide poller keeps its state forever.
+            assert!(register_io_poller_raw(
                 &raw const MOCK_IO_OPS,
-                Arc::as_ptr(&poller).cast::<c_void>().cast_mut(),
-            );
-            sched.set_local_net_wait_ops(&raw const MOCK_NET_WAIT_OPS);
+                Arc::into_raw(Arc::clone(&poller))
+                    .cast::<c_void>()
+                    .cast_mut(),
+            ));
         }
         let mut worker = OSWorker::new(rt);
 

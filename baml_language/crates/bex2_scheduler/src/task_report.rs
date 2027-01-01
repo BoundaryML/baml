@@ -562,9 +562,7 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
         } else {
             "baml.sync.Channel.recv"
         }),
-        ActiveWait::IoWait { .. } | ActiveWait::AsyncOp { .. } | ActiveWait::NetWait { .. } => {
-            RawWait::SysOp("baml.io")
-        }
+        ActiveWait::AsyncOp { .. } => RawWait::SysOp("baml.io"),
         ActiveWait::FinalizerEpoch { .. } => RawWait::SysOp("baml.sys.collect_garbage"),
         ActiveWait::FinalizerQueue => RawWait::SysOp("baml.sys.finalizer"),
     }
@@ -591,11 +589,7 @@ unsafe fn waits_for_tasks_only(task: &BexTask, live: &HashSet<u64>) -> bool {
         ActiveWait::ChannelWait { deadline_ns, .. } => matches!(*deadline_ns, 0 | u64::MAX),
         // The finalizer task, with nothing to clean up, and a task that waits for it.
         ActiveWait::FinalizerQueue | ActiveWait::FinalizerEpoch { .. } => true,
-        ActiveWait::None
-        | ActiveWait::Sleep { .. }
-        | ActiveWait::IoWait { .. }
-        | ActiveWait::AsyncOp { .. }
-        | ActiveWait::NetWait { .. } => false,
+        ActiveWait::None | ActiveWait::Sleep { .. } | ActiveWait::AsyncOp { .. } => false,
     }
 }
 

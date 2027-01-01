@@ -1823,7 +1823,7 @@ impl<'a> FuncLowerer<'a, '_> {
             // Detect modifier-free plain `spawn { body }` where `Plan.new` was
             // inlined into `Aggregate::Class(Plan, [body, _, [], [], false])`:
             // skip the dead Plan & empty-array allocations and emit direct C-ABI
-            // `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)`.
+            // `baml_rt_spawn_closure_typed(worker, body, future_type, out_ptr)`.
             let plain_spawn = if ta_chain.is_none()
                 && matches!(mir_bb.terminator, Some(Terminator::Spawn { .. }))
             {

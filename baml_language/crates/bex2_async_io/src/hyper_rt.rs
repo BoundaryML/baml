@@ -1,3 +1,4 @@
+//! [`BexSleep`] (backed by `baml_rt_arm_native_timer_cancellable`), and zero-Tokio
 use std::{
     collections::BTreeMap,
     ffi::c_void,
@@ -536,6 +537,7 @@ impl hyper::rt::Timer for BexHyperTimer {
     }
 }
 
+/// Zero-Tokio async sleep backed by [`BexHyperTimer`] / `baml_rt_arm_native_timer_cancellable`.
 #[inline]
 pub fn sleep(duration: Duration) -> BexSleep {
     BexSleep::for_duration(duration)

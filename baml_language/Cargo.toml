@@ -96,6 +96,7 @@ bex2_heap_types_macros = { path = "crates/bex2_heap_types_macros" }
 bex2_netpoll = { path = "crates/bex2_netpoll" }
 bex2_runtime = { path = "crates/bex2_runtime" }
 bex2_scheduler = { path = "crates/bex2_scheduler" }
+bex2_scheduler_test_support = { path = "crates/bex2_scheduler_test_support" }
 bex2_tokio_compat = { path = "crates/bex2_tokio_compat" }
 std_archive = { path = "crates/std_archive" }
 std_common_bindings = { path = "crates/std_common_bindings" }
@@ -299,6 +300,8 @@ unreachable_pub = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(fuzzing)",
   "cfg(baml_loom)",
+  # Runs the stackless scheduler on native targets for testing.
+  "cfg(baml_stackless)",
   # Test-only: shrinks the inline int range of `Value` so tests box ints
   # (RUSTFLAGS="--cfg baml_narrow_inline_int").
   "cfg(baml_narrow_inline_int)",

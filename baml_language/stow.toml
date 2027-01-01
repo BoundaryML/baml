@@ -31,6 +31,7 @@ names = [
     "bex2_*",
     "bex2_async_io",
     "bex2_heap_types_macros",
+    "bex2_scheduler_test_support",
     "bex2_tokio_compat",
     # The telemetry pipeline.
     "btel_*",
@@ -65,6 +66,11 @@ reason = "Use thiserror for proper error types in library crates."
 deps = ["baml_test_support"]
 allow_dev = ["*"]
 reason = "Precompiled stdlib test helpers belong in dev-dependencies."
+
+[[rules]]
+deps = ["bex2_scheduler_test_support"]
+allow_dev = ["*"]
+reason = "The scheduler test harness belongs in dev-dependencies."
 
 # ----- baml_*: the compiler and its tools ------------------------------------
 #

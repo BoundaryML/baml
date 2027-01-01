@@ -1,19 +1,16 @@
 //! Once-guard for static program initialization ([`PackageInitTable`]), owned
-//! per-[`bex2_abi::Runtime`] on [`Scheduler`].
+//! per-[`bex2_abi::Runtime`] on [`Scheduler`](crate::scheduler::Scheduler).
 //!
 //! - `baml_program_init` runs inside a real [`BexTask`] after [`bex2_abi::Runtime`] +
-//!   [`OSWorker`] pool + [`Scheduler`] are up, so static `$init` can freely `spawn`,
+//!   [`OSWorker`] pool + [`Scheduler`](crate::scheduler::Scheduler) are up, so static `$init` can freely `spawn`,
 //!   `await`, `sleep`, suspend on async I/O, and migrate across [`OSWorker`]s.
 //! - Guarded per-[`bex2_abi::Runtime`] via `static_init_done: AtomicBool`
 //!   (NEVER a `.bss` process-global static). Once static init succeeds,
-//!   `baml_rt_program_init_once` returns immediately with **zero locks**.
-//! - If a second [`BexTask`] races while static init is in flight, it awaits
-//!   the static init [`bex2_heap_types::FutureObject`] without blocking its
-//!   [`OSWorker`]. If static init throws an exception, the failure is recorded
-//!   in `Failed { error, context }` (GC-rooted!) and propagated to all waiters
-//!   and subsequent callers.
-//! - Tracks `owner_task` (NOT `worker_id`), so cycle detection remains exact even
-//!   when a [`BexTask`] suspends and migrates across [`OSWorker`]s mid-initialization.
+//!   later calls return immediately with **zero locks**.
+//! - A caller outside any [`BexTask`] that races while static init is in flight
+//!   polls safepoints until it finishes. If static init throws an exception, the
+//!   failure is recorded in `Failed { error, context }` (GC-rooted!) and propagated
+//!   to all waiters and subsequent callers.
 //! - Zero-alloc-under-lock STW invariant: the internal mutex is NEVER held
 //!   across heap allocation, GC safepoints, or task suspension.
 //!
@@ -30,27 +27,18 @@ use std::{
 
 use bex2_abi::OSWorker;
 use bex2_heap::RootVisitor;
-use bex2_heap_types::{FUTURE_ERROR, FUTURE_READY, Value};
+use bex2_heap_types::Value;
 
-use crate::{
-    future::{future_settle, value_as_future},
-    scheduler::Scheduler,
-    task::{BexTask, BexTaskRef, BexTaskSlab},
-};
+use crate::task::{BexTask, BexTaskSlab};
 
 #[derive(Debug, Clone, Copy)]
 pub enum PackageInitState {
     Uninit,
+    /// Claimed by a caller that is running `baml_program_init`.
     Initializing {
-        /// Owning [`BexTaskRef`] (`(task_ptr, generation)` — ABA-safe and migration-safe).
-        /// [`BexTaskRef::NONE`] only when started on a raw OS thread outside any `BexTask`.
-        owner_task: BexTaskRef,
-        /// Owning OS thread ID (used for cycle detection ONLY when `owner_task` is null,
-        /// preventing `null == null` false cycle classification across concurrent non-task threads).
+        /// OS thread that claimed initialization, so targets that run it inline can
+        /// report re-entry as a cycle.
         owner_thread: ThreadId,
-        /// Pending [`bex2_heap_types::FutureObject`] awaited by racing [`BexTask`]s
-        /// (GC-rooted while `Initializing`).
-        future: Value,
     },
     Done,
     /// Initialization threw an exception; error and context stay GC-rooted for
@@ -64,11 +52,10 @@ pub enum PackageInitState {
 unsafe impl Send for PackageInitState {}
 unsafe impl Sync for PackageInitState {}
 
-/// Per-[`bex2_abi::Runtime`] static `$init` coordinator owned by [`Scheduler`].
+/// Per-[`bex2_abi::Runtime`] static `$init` coordinator owned by [`Scheduler`](crate::scheduler::Scheduler).
 ///
 /// Completely separate from `Runtime.globals_ptr` so Cheney GC never scans
-/// completed guards and only visits active `Initializing.future` and
-/// `Failed.{error, context}` [`Value`]s.
+/// completed guards and only visits `Failed.{error, context}` [`Value`]s.
 pub struct PackageInitTable {
     /// Fast-path lock-free flag set (`Release`) ONLY once static `baml_program_init`
     /// completes without throwing an exception.
@@ -94,9 +81,8 @@ impl PackageInitTable {
         self.static_init_done.load(Ordering::Acquire)
     }
 
-    /// Visits every active `Initializing.future` and `Failed.{error, context}`
-    /// [`Value`] during Stop-The-World Cheney GC (both pass-1 pointer forwarding
-    /// and pass-2 `StringSliceObject` flattening).
+    /// Visits the `Failed.{error, context}` [`Value`]s during Stop-The-World Cheney GC
+    /// (both pass-1 pointer forwarding and pass-2 `StringSliceObject` flattening).
     ///
     /// # Safety
     /// Must ONLY be called during Stop-The-World GC while all [`OSWorker`]s are stopped.
@@ -105,6 +91,20 @@ impl PackageInitTable {
         // allocation, safepoints, or task suspension.
         let mut guard = self.state.lock().unwrap();
         unsafe { visit_init_state(&mut guard, visitor) };
+    }
+
+    /// Returns `true` iff this OS thread claimed static init and has not finished it.
+    #[cfg(not(any(
+        stackless,
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )))]
+    pub(crate) fn is_initializing_on_this_thread(&self) -> bool {
+        matches!(
+            *self.state.lock().unwrap(),
+            PackageInitState::Initializing { owner_thread }
+                if owner_thread == std::thread::current().id()
+        )
     }
 
     /// Claims static initialization on behalf of a fresh root [`BexTask`]
@@ -128,8 +128,6 @@ impl PackageInitTable {
             Failed(Value, Value),
         }
 
-        let current_thread = std::thread::current().id();
-        let mut prealloc_future: Option<Value> = None;
         let mut prealloc_task: Option<*mut BexTask> = None;
 
         loop {
@@ -138,13 +136,9 @@ impl PackageInitTable {
                 match *guard {
                     PackageInitState::Done => ClaimAction::Done,
                     PackageInitState::Uninit => {
-                        if let (Some(future_val), Some(root_task)) =
-                            (prealloc_future.take(), prealloc_task.take())
-                        {
+                        if let Some(root_task) = prealloc_task.take() {
                             *guard = PackageInitState::Initializing {
-                                owner_task: unsafe { BexTaskRef::from_raw(root_task) },
-                                owner_thread: current_thread,
-                                future: future_val,
+                                owner_thread: std::thread::current().id(),
                             };
                             ClaimAction::Claimed(root_task)
                         } else {
@@ -166,12 +160,7 @@ impl PackageInitTable {
                     return None;
                 }
                 ClaimAction::NeedAlloc => {
-                    if prealloc_future.is_none() {
-                        prealloc_future = Some(worker.alloc_future_val(0));
-                    }
-                    if prealloc_task.is_none() {
-                        prealloc_task = Some(tasks.allocate());
-                    }
+                    prealloc_task = Some(tasks.allocate());
                 }
                 ClaimAction::Claimed(root_task) => return Some(root_task),
                 ClaimAction::Wait => {
@@ -192,54 +181,19 @@ impl PackageInitTable {
         }
     }
 
+    /// transitioning `Initializing -> Done | Failed`.
     pub(crate) unsafe fn complete_static_init_for_root(
         &self,
-        scheduler: &Scheduler,
         has_exc: bool,
         error: Value,
         context: Value,
     ) {
-        let future_val = {
-            let mut guard = self.state.lock().unwrap();
-            let prev_future = match *guard {
-                PackageInitState::Initializing { future, .. } => future,
-                _ => Value::NULL,
-            };
-            if !has_exc {
-                *guard = PackageInitState::Done;
-                self.static_init_done.store(true, Ordering::Release);
-            } else {
-                *guard = PackageInitState::Failed { error, context };
-            }
-            prev_future
-        };
-
-        if let Some(future_ptr) = value_as_future(future_val) {
-            if !has_exc {
-                unsafe {
-                    future_settle(
-                        &scheduler.runtime.heap,
-                        future_ptr,
-                        FUTURE_READY,
-                        Value::NULL,
-                        Value::NULL,
-                        &scheduler.waiters,
-                        |t, g| scheduler.wake_task(t, g),
-                    );
-                }
-            } else {
-                unsafe {
-                    future_settle(
-                        &scheduler.runtime.heap,
-                        future_ptr,
-                        FUTURE_ERROR,
-                        error,
-                        context,
-                        &scheduler.waiters,
-                        |t, g| scheduler.wake_task(t, g),
-                    );
-                }
-            }
+        let mut guard = self.state.lock().unwrap();
+        if has_exc {
+            *guard = PackageInitState::Failed { error, context };
+        } else {
+            *guard = PackageInitState::Done;
+            self.static_init_done.store(true, Ordering::Release);
         }
     }
 }
@@ -253,26 +207,15 @@ impl Default for PackageInitTable {
 #[inline]
 unsafe fn visit_init_state(state: &mut PackageInitState, visitor: &mut dyn RootVisitor) {
     match state {
-        PackageInitState::Uninit | PackageInitState::Done => {}
-        PackageInitState::Initializing { future, .. } => {
-            unsafe { visitor.visit_value(future, false) };
-        }
+        PackageInitState::Uninit
+        | PackageInitState::Initializing { .. }
+        | PackageInitState::Done => {}
         PackageInitState::Failed { error, context } => unsafe {
             visitor.visit_value(error, false);
             visitor.visit_value(context, false);
         },
     }
 }
-
-/// Helper for Rust-written child [`BexTask`] trampolines: executes `f(worker, args, arg_count, out)`
-/// returning the live post-migration `*mut OSWorker`, and updates the pinned worker
-/// register (`x21` / `r15`) before returning to `baml_rt_task_boot_trampoline`.
-pub type RustTaskTrampolineFn = unsafe extern "C" fn(
-    worker: *mut OSWorker,
-    args: *const Value,
-    arg_count: usize,
-    out: *mut Value,
-) -> *mut OSWorker;
 
 #[cfg(not(stackless))]
 #[path = "pkg_init_stackful.rs"]
