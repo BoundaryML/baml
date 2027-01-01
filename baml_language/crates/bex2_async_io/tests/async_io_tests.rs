@@ -702,25 +702,33 @@ fn a_pending_connect_is_not_reported_as_connected() {
     assert_eq!(result, Err(std::io::ErrorKind::ConnectionRefused));
 }
 
-/// On Windows, some calls on a socket that is still connecting block the thread for up to
-/// a tick of the system clock, which is 15.6 ms.
+/// On Windows, asking a socket about its connect can block the thread for a tick of the
+/// system clock, which is 15.6 ms.
 #[test]
-fn a_connect_does_not_block_its_thread() {
-    let mut took = run_on_scheduler(1, async {
+fn connects_do_not_block_their_thread() {
+    const COUNT: usize = 500;
+    let took = run_on_scheduler(1, async {
         let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let _server = spawn_native(async move {
+            for _ in 0..COUNT {
+                drop(listener.accept().await.unwrap());
+            }
+        });
         let mut took = Vec::new();
-        for _ in 0..50 {
+        for _ in 0..COUNT {
             let start = Instant::now();
             let stream = AsyncTcpStream::connect_addr(addr).await.unwrap();
             took.push(start.elapsed());
-            listener.accept().await.unwrap();
             drop(stream);
         }
         took
     });
-    took.sort_unstable();
-    assert!(took[took.len() / 2] < Duration::from_millis(5), "{took:?}");
+    let slow = took
+        .iter()
+        .filter(|took| **took > Duration::from_millis(5))
+        .count();
+    assert!(slow < COUNT / 20, "{slow} of {COUNT} connects were slow");
 }
 
 #[test]

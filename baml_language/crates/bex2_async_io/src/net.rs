@@ -37,8 +37,6 @@ pub async fn resolve_socket_addrs(addr: &str) -> io::Result<Vec<SocketAddr>> {
 
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
-use windows::{RawFd, sys_sock};
 
 #[cfg(unix)]
 mod sys_sock {
@@ -845,11 +843,13 @@ impl AsyncTcpWriteHalf {
     }
 }
 
+#[cfg(unix)]
 struct ConnectFuture<'a> {
     inner: &'a SocketInner,
     registered_waker: u64,
 }
 
+#[cfg(unix)]
 impl Future for ConnectFuture<'_> {
     type Output = io::Result<()>;
 
@@ -910,6 +910,7 @@ impl Future for ConnectFuture<'_> {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ConnectFuture<'_> {
     fn drop(&mut self) {
         if self.registered_waker != 0 {

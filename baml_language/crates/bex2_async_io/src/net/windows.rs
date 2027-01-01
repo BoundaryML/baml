@@ -12,29 +12,9 @@ use std::{
 use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 use socket2::{Domain, SockRef, Socket, Type};
 
-use super::{
-    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, ConnectFuture, ReadyFuture, SocketInner,
-};
+use super::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, ReadyFuture, SocketInner};
 
-pub(super) type RawFd = RawSocket;
-
-/// What the shared code needs under the names of the Unix version.
-pub(super) mod sys_sock {
-    use super::{RawFd, Socket, SocketAddr, io, ip_addr, on_socket};
-
-    pub(in super::super) fn take_so_error(fd: RawFd) -> io::Result<Option<io::Error>> {
-        on_socket(fd, Socket::take_error)
-    }
-
-    /// Unlike the system's version, this fails while the socket is still connecting.
-    pub(in super::super) fn getpeername(fd: RawFd) -> io::Result<SocketAddr> {
-        on_socket(fd, |socket| {
-            // Sends nothing, and fails unless the socket is connected.
-            socket.send(&[])?;
-            ip_addr(&socket.peer_addr()?)
-        })
-    }
-}
+type RawFd = RawSocket;
 
 /// Calls `run` with the socket `fd`, which must stay open meanwhile.
 fn on_socket<T>(fd: RawFd, run: impl FnOnce(&Socket) -> T) -> T {
@@ -107,6 +87,32 @@ impl SocketInner {
         }
     }
 
+    /// Waits until a connect that is in progress succeeds or fails.
+    ///
+    /// Asking the socket for its error or its peer can block the thread for a tick of the
+    /// system clock, even once the connect is over. An empty send never does, and fails
+    /// unless the socket is connected.
+    async fn connected(&self) -> io::Result<()> {
+        loop {
+            ReadyFuture {
+                inner: self,
+                mode: PollMode::Write,
+                observed_gen: None,
+                registered_waker: 0,
+            }
+            .await?;
+            let Err(e) = self.with(|socket| socket.send(&[])) else {
+                return Ok(());
+            };
+            if let Some(reason) = self.with(Socket::take_error)? {
+                return Err(reason);
+            }
+            if e.kind() != io::ErrorKind::NotConnected {
+                return Err(e);
+            }
+        }
+    }
+
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.with(|socket| ip_addr(&socket.local_addr()?))
     }
@@ -123,20 +129,7 @@ impl AsyncTcpStream {
         };
         let inner = SocketInner::register(socket, Interest::ReadWrite)?;
         if in_progress {
-            // Until the connect is over, asking the socket for its error or its peer blocks
-            // the thread, often for a whole tick of the system clock.
-            ReadyFuture {
-                inner: &inner,
-                mode: PollMode::Write,
-                observed_gen: None,
-                registered_waker: 0,
-            }
-            .await?;
-            ConnectFuture {
-                inner: &inner,
-                registered_waker: 0,
-            }
-            .await?;
+            inner.connected().await?;
         }
         Ok(Self::from_inner(inner))
     }
