@@ -90,11 +90,6 @@ impl RevocableSessionSender {
         self.sink.lock().take();
     }
 
-    #[cfg(test)]
-    fn is_closed(&self) -> bool {
-        self.sink.lock().is_none()
-    }
-
     fn send(&self, message: lsp_server::Message) -> Result<(), LspError> {
         let mut sink = self.sink.lock();
         let Some(active) = sink.as_ref() else {
@@ -1124,7 +1119,6 @@ mod tests {
 
         let saturated = sender.send_notification("test/first", serde_json::Value::Null);
         assert!(matches!(saturated, Err(LspError::OutboundSaturated)));
-        assert!(!sender.is_closed());
         assert!(
             sender
                 .send_notification("test/second", serde_json::Value::Null)
@@ -1146,7 +1140,6 @@ mod tests {
             sender.send_notification("test/closed", serde_json::Value::Null),
             Err(LspError::ClientClosed)
         ));
-        assert!(sender.is_closed());
         assert!(matches!(
             sender.send_notification("test/late", serde_json::Value::Null),
             Err(LspError::ClientClosed)

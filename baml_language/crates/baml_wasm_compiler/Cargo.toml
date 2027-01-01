@@ -28,5 +28,8 @@ baml_wasm = { workspace = true }
 bex2_abi = { workspace = true }
 borsh = { workspace = true }
 
+[dev-dependencies]
+baml_db = { workspace = true, features = [ "testing" ] }
+
 [package.metadata.ci]
 wasm_support = true

@@ -26,5 +26,6 @@ text-size = { workspace = true }
 
 [dev-dependencies]
 baml_artifact = { workspace = true }
+baml_db = { workspace = true, features = [ "testing" ] }
 insta = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }

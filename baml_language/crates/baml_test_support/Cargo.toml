@@ -11,7 +11,7 @@ license = { workspace = true }
 doctest = false
 
 [dependencies]
-baml_db = { workspace = true }
+baml_db = { workspace = true, features = [ "testing" ] }
 baml_version = { workspace = true }
 
 [build-dependencies]

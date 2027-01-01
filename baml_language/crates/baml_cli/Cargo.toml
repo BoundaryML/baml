@@ -84,6 +84,7 @@ internal = [  ]
 skip-integ-tests = [  ]
 
 [dev-dependencies]
+baml_db = { workspace = true, features = [ "testing" ] }
 baml_tests = { workspace = true }
 btel_bcs = { workspace = true }
 btel_file = { workspace = true }
