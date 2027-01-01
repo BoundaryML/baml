@@ -1019,7 +1019,17 @@ impl<'db> Checker<'db> {
     /// value.
     pub(crate) fn lends_place(&mut self, place: &Place, expr: ExprId) {
         self.result.places.insert(expr);
+        if let Expr::OptionalChain { expr: inside } = self.body.exprs[expr] {
+            self.result.places.insert(inside);
+        }
         self.may_replace(place);
+    }
+
+    /// What is given another value has to be somewhere, which `x?.y` may not be.
+    pub(crate) fn is_somewhere(&mut self, lent: ExprId) {
+        if matches!(self.body.exprs[lent], Expr::OptionalChain { .. }) {
+            self.report(lent, Problem::MayBeNowhere);
+        }
     }
 
     /// Notes that `place` may get another value, when it is all of a name.

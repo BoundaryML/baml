@@ -4017,6 +4017,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.never_entered();
         }
 
+        // A cancel interrupts a `drop` nowhere, whoever calls it.
+        let is_drop = func_data.params.iter().any(|param| param.is_last);
+        let shield = is_drop.then(|| self.builder.enter_shield());
         self.with_endings(|this| {
             for (index, param) in signature.params.iter().enumerate() {
                 if parameter_defaults.param_default(index).is_none() {
@@ -4034,6 +4037,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             }
             Ok(())
         })?;
+        if let Some(shield) = shield {
+            self.builder.leave_shield(shield);
+        }
 
         self.close_body(self.state.current_scope, None);
         let callee = self.builder.callee().clone();
@@ -6810,6 +6816,7 @@ impl LoweringContext<'_, '_> {
         let result_ty = self.expr_ty(expr_id)?;
         let result = Place::local(self.checked_temp(result_ty.clone()));
         let lhs_ty = self.expr_ty(lhs)?;
+        let origins = self.state.tails.origin_count();
         let lhs_op = self.lower_to_operand(lhs)?;
         let lhs_local = self.operand_to_local(lhs_op, lhs_ty);
         let present_ty = self.present_ty(expr_id)?;
@@ -6817,6 +6824,7 @@ impl LoweringContext<'_, '_> {
         let bb_present = self.builder.create_block();
         let bb_join = self.builder.create_block();
         self.emit_null_test(lhs_local, bb_null, bb_present);
+        self.state.tails.only_through(origins, bb_present);
 
         self.builder.set_current_block(bb_present);
         if matches!(present_ty, RuntimeTy::Never) {

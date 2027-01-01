@@ -100,6 +100,18 @@ impl Tails {
     pub(super) fn lends(&self, expr: AstExprId) -> bool {
         self.exprs.contains(&expr)
     }
+
+    pub(super) fn origin_count(&self) -> usize {
+        self.origins.len()
+    }
+
+    /// The value is from the origins since `start` only on paths through
+    /// `block`.
+    pub(super) fn only_through(&mut self, start: usize, block: BlockId) {
+        for source in &mut self.origins[start..] {
+            source.blocks.push(block);
+        }
+    }
 }
 
 /// The way from a value to a part of it.
@@ -264,7 +276,7 @@ impl LoweringContext<'_, '_> {
 
     /// Puts what was lent since `start` back when the block being lowered ends.
     /// `name` and its `drop` end what no other name borrows.
-    pub(super) fn arm_lent(&mut self, start: LentStart, name: Option<BorrowName>) {
+    pub(super) fn arm_lent(&mut self, start: LentStart, name: Option<&BorrowName>) {
         let lent = self.state.lent.split_off(start.count);
         if self.builder.is_current_terminated() {
             return;
@@ -283,7 +295,7 @@ impl LoweringContext<'_, '_> {
         } in lent
         {
             let entry = entry.unwrap_or(start.entry);
-            let name = own_name.or_else(|| name.clone());
+            let name = own_name.or_else(|| name.cloned());
             let to = match &name {
                 Some(name) => Some(LentTo::Name(name.declared)),
                 None => argument.map(LentTo::Argument),
@@ -415,21 +427,21 @@ impl LoweringContext<'_, '_> {
         })));
     }
 
-    /// What was lent for change since `depth` and stays lent, or not, after the
-    /// function that got it is done. The last comes last.
-    pub(super) fn lent_on(&self, depth: usize, stays: bool) -> Vec<PutBack> {
+    /// What was lent for change since `depth`. The last comes last.
+    pub(super) fn lent_since(&self, depth: usize) -> Vec<PutBack> {
         let endings = self.state.defer_stack[depth..].iter();
         endings
             .filter_map(|cleanup| match cleanup {
                 Cleanup::Armed(Armed {
                     ending: Ending::PutBack(put_back),
                     ..
-                }) if self.stays_lent(put_back) == stays => Some((**put_back).clone()),
+                }) => Some((**put_back).clone()),
                 _ => None,
             })
             .collect()
     }
 
+    /// Whether it may still change after the function that got it is done.
     pub(super) fn stays_lent(&self, put_back: &PutBack) -> bool {
         put_back
             .to
@@ -616,7 +628,7 @@ impl LoweringContext<'_, '_> {
             self.lower_expr(value, name.clone())?;
         }
         let name = self.borrow_name(declared, name);
-        self.arm_lent(start, Some(name));
+        self.arm_lent(start, Some(&name));
         Ok(())
     }
 

@@ -91,6 +91,7 @@ impl Checker<'_> {
                 && takes_a_place(param.hold, param.name.as_ref())
             {
                 lent_for_change.push((index, arg.expr));
+                self.is_somewhere(arg.expr);
                 let place = self.place(arg.expr);
                 if let Some(place) = &place {
                     self.lends_place(place, arg.expr);
@@ -114,8 +115,11 @@ impl Checker<'_> {
         self.result
             .still_lent
             .extend(lent_for_change.into_iter().filter_map(|(param, expr)| {
+                // A part that stays lent is in the value that went back already.
                 let stays = lends.places.iter().any(|lent| {
-                    lent.mutable && usize::try_from(lent.root).is_ok_and(|root| root == param)
+                    lent.mutable
+                        && lent.fields.is_empty()
+                        && usize::try_from(lent.root).is_ok_and(|root| root == param)
                 });
                 stays.then_some(LentTo::Argument(expr))
             }));

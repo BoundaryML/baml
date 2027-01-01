@@ -194,6 +194,9 @@ impl<'db> Checker<'db> {
             self.eval(expr, &Want::own(literal.taker.clone()));
             return;
         }
+        if mark == Some(Hold::Mut) {
+            self.is_somewhere(expr);
+        }
         let position = field.zip(literal.class).and_then(|(field, class)| {
             let fields = layout::class_fields(self.db, class);
             fields.iter().position(|(name, _)| name == field)

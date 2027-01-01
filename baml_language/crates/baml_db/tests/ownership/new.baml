@@ -1449,3 +1449,30 @@ print(z.curr);
 //# a block's last expression keeps nothing of the block
 own n = { own z = Zip { first: [1], second: [2], curr: 0 }; cur(mut z) + 1 };
 print(n);
+
+//# what may be nowhere isn't lent for change
+class Opt { mut at: int? mut items: int[] }
+function bump(mut n: int?) -> void { n = 9; }
+class Holds { mut n: int? }
+function of(mut o: Opt?) -> void {
+  bump(mut o?.at); // error
+  borrow mut h = Holds { n: mut o?.at }; // error
+  drop h;
+  borrow mut n = o?.at;
+  n = 3;
+  drop n;
+  borrow items = o?.items;
+  print(items);
+}
+
+//# a number in a result without a name
+class Opt { mut at: int }
+function whole(mut o: Opt) -> Opt lends mut { mut o } { lend o }
+function look(o: Opt) -> Opt lends { o } { lend o }
+function bump(mut n: int) -> void { n = 9; }
+own o = Opt { at: 1 };
+bump(mut whole(mut o).at);
+whole(mut o).at = 3;
+own n = look(o).at;
+bump(mut look(o).at); // error
+borrow mut m = whole(mut o).at; // error

@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 
-use crate::ast::{Expr, ExprBody, ExprId, Stmt, StmtId, TemplateSegment, TemplateTag};
+use crate::ast::{BinaryOp, Expr, ExprBody, ExprId, Stmt, StmtId, TemplateSegment, TemplateTag};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BodyNode {
@@ -40,7 +40,13 @@ impl ExprBody {
                     tail_expr: Some(tail),
                     ..
                 }
-                | Expr::Scope { body: tail, .. } => open.push(*tail),
+                | Expr::Scope { body: tail, .. }
+                | Expr::OptionalChain { expr: tail } => open.push(*tail),
+                Expr::Binary {
+                    op: BinaryOp::NullCoalesce,
+                    lhs,
+                    rhs,
+                } => open.extend([*rhs, *lhs]),
                 Expr::Upcast { base, .. } if !self.is_place(*base) => open.push(*base),
                 Expr::If {
                     then_branch,

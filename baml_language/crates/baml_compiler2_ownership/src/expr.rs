@@ -447,8 +447,13 @@ impl Checker<'_> {
 
     /// A field or an element of something that has no name: `make().items`.
     fn piece(&mut self, expr: ExprId, base: ExprId, want: &Want) -> Value {
+        let is_copy = want.hold != Hold::Mut && self.copies(&self.type_of(expr));
         let hold = Want {
-            hold: want.hold.min(Hold::Mut),
+            hold: if is_copy {
+                Hold::Look
+            } else {
+                want.hold.min(Hold::Mut)
+            },
             ..Want::look()
         };
         let mut value = self.eval(base, &hold);
@@ -463,8 +468,11 @@ impl Checker<'_> {
         } else {
             value.mutable &= self.member_is_mutable(expr);
         }
-        if self.copies(&self.type_of(expr)) {
+        if is_copy {
             return Value::new();
+        }
+        if want.hold == Hold::Mut {
+            self.result.places.insert(expr);
         }
         value.piece = true;
         self.wanted(value, want, expr)

@@ -35,6 +35,8 @@ pub(crate) enum Problem {
     Frozen { place: String },
     /// A result without a name that can only be looked at.
     ResultIsALook,
+    /// A part of what may be `null`, lent for change.
+    MayBeNowhere,
     /// Something that lives on would hold a borrow.
     KeepsABorrow { taker: Taker },
     /// A list under `borrow mut` can't hold borrows.
@@ -108,6 +110,7 @@ impl OwnershipError {
             | Problem::Global { .. }
             | Problem::Frozen { .. }
             | Problem::ResultIsALook
+            | Problem::MayBeNowhere
             | Problem::ListOfBorrowsCanChange
             | Problem::FieldNeedsMut { .. }
             | Problem::ListToChange { .. }
@@ -172,6 +175,9 @@ impl fmt::Display for Problem {
                 "`{place}` can't change: only a field marked `{MUT}` does, and only inside fields that do"
             ),
             Self::ResultIsALook => f.write_str("this result can only be looked at"),
+            Self::MayBeNowhere => f.write_str(
+                "there may be nothing here to change; check for `null` before you lend a part",
+            ),
             Self::KeepsABorrow { taker } => {
                 write!(f, "this is borrowed, and {taker} would keep it; clone it")
             }

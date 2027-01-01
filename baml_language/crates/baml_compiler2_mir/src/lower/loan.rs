@@ -54,8 +54,9 @@ impl LoweringContext<'_, '_> {
             this.assign_place(Place::local(Local(0)), Place::local(lent));
             this.end_unnamed(statement)?;
             this.join_scopes();
-            let over: Vec<PutBack> = this.lent_on(0, false);
-            for put_back in over.iter().rev() {
+            // The caller may use some of it again right away. Nobody sees the
+            // rest until the loan ends, and that may change it once more.
+            for put_back in this.lent_since(0).iter().rev() {
                 this.lower_put_back(put_back)?;
             }
             let end = this.lower_end_of_loan(statement, away, lent)?;
@@ -70,7 +71,7 @@ impl LoweringContext<'_, '_> {
 
     /// Ends what the statement at `depth` made and doesn't lend.
     fn end_unnamed(&mut self, depth: usize) -> Lowered<()> {
-        for cleanup in self.state.defer_stack[depth..].to_vec().into_iter().rev() {
+        for cleanup in self.state.defer_stack.clone().into_iter().skip(depth).rev() {
             if let Cleanup::Armed(Armed {
                 ending: Ending::Owner(owner),
                 ..
@@ -104,7 +105,7 @@ impl LoweringContext<'_, '_> {
     /// The closure that does everything that still waits, given what is in
     /// `lent` by then. `null` when nothing waits. What the statement at the
     /// depth `statement` made has ended already, unless it is lent. So has every
-    /// borrow below `away` of what the caller may use again.
+    /// borrow below `away` that can't change any more.
     fn lower_end_of_loan(
         &mut self,
         statement: usize,
@@ -185,7 +186,10 @@ impl LoweringContext<'_, '_> {
         let taken = self.swap_loan_end(Operand::Constant(Constant::Null));
         self.assign_operand(Place::local(end), taken);
         let lent = self
-            .lent_on(self.state.block_start, true)
+            .lent_since(self.state.block_start)
+            .into_iter()
+            .filter(|put_back| self.stays_lent(put_back))
+            .collect::<Vec<_>>()
             .into_iter()
             .map(|put_back| self.put_back_later(put_back, entry))
             .collect();

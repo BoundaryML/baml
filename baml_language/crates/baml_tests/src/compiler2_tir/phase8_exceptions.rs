@@ -1389,6 +1389,23 @@ function number(mut n: int) -> int lends mut { mut n } throws Err {
   defer { throw Err { at: 1 }; }
   lend n
 }
+function maybe(mut n: int?) -> int? lends mut { mut n } throws Err {
+  defer { throw Err { at: 1 }; }
+  lend n
+}
+class Shelf {
+  item: Item
+  count: int
+  function first(self) -> Item lends { self } throws Err {
+    defer { throw Err { at: 1 }; }
+    lend self.item
+  }
+  function total(self) -> int lends { self } throws Err {
+    defer { throw Err { at: 1 }; }
+    lend self.count
+  }
+}
+function add(mut n: int) -> int { n += 1; n }
 "#;
 
 #[test]
@@ -1398,6 +1415,10 @@ fn a_catch_around_a_lending_call_is_too_early_for_the_end_of_the_loan() {
         "lent(Item { at: 1 }).at catch (e) { Err => 1 }",
         "own n = 1; borrow m = number(mut n) catch (e) { Err => { return 1; } }; m",
         "{ borrow x = lent(Item { at: 1 }); { drop x; } catch (e) { Err => {} }; 2 }",
+        "own n: int? = 1; borrow m = (maybe(mut n) ?? 4) catch (e) { Err => { return 1; } }; m",
+        "own n = 1; add(mut number(mut n)) catch (e) { Err => 1 }",
+        "own s: Shelf? = null; borrow x = { s?.first() } catch (e) { Err => { return 1; } }; 2",
+        "own s: Shelf? = null; borrow x = s?.total() catch (e) { Err => { return 1; } }; 2",
     ] {
         let output = tir_of(&format!(
             "{LENDS_AND_THROWS}function f() -> int throws never {{ {body} }}"
@@ -1413,6 +1434,8 @@ fn a_catch_around_all_of_a_loan_gets_its_errors() {
         "{ borrow x = lent(Item { at: 1 }); drop x; 2 } catch (e) { Err => 1 }",
         "{ lent(Item { at: 1 }).at } catch (e) { Err => 1 }",
         "own n = 1; own m = number(mut n) catch (e) { Err => 1 }; m",
+        "own n: int? = 1; own m = (maybe(mut n) ?? 4) catch (e) { Err => 1 }; m",
+        "{ own n = 1; add(mut number(mut n)) } catch (e) { Err => 1 }",
     ] {
         let output = tir_of(&format!(
             "{LENDS_AND_THROWS}function f() -> int throws never {{ {body} }}"
@@ -1422,4 +1445,14 @@ fn a_catch_around_all_of_a_loan_gets_its_errors() {
             "{body}\n{output}"
         );
     }
+}
+
+#[test]
+fn what_an_optional_chain_lends_never_gets_its_null() {
+    let output =
+        tir_of("function f(m: baml.Mutex<int>?) -> void { borrow mut x = m?.lock(); x = null; }");
+    assert!(
+        output.contains("its type must be exactly `int | null`; it is `int`"),
+        "{output}"
+    );
 }

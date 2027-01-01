@@ -47,8 +47,10 @@ impl Checker<'_> {
         self.state.unreachable = true;
     }
 
-    /// Notes which names here borrow something that stays lent, or that only
-    /// this function has. The caller may use everything else again.
+    /// Notes which names here may still change after the `lend`: what they
+    /// borrow stays lent, or only this function has it. The caller may use
+    /// everything else again, so a name that may borrow some of that too has its
+    /// last value by now.
     fn note_still_lent(&mut self, at: At) {
         let Some(lends) = self.signature.lends.clone() else {
             return;
@@ -86,8 +88,12 @@ impl Checker<'_> {
                     .map(|source| source.path)
                     .collect()
             };
-            let in_clause = |path: &Path| clause.iter().any(|lent| lent.overlaps(path));
-            if callers.is_empty() || callers.iter().any(in_clause) {
+            let in_clause = |path: &Path| {
+                let holds =
+                    |lent: &Path| lent.root == path.root && path.fields.starts_with(&lent.fields);
+                clause.iter().any(holds)
+            };
+            if callers.iter().all(in_clause) {
                 self.result.still_lent.insert(LentTo::Name(declared));
             }
         }

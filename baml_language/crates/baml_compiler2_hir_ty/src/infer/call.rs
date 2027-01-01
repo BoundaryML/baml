@@ -250,6 +250,7 @@ impl InferenceContext<'_> {
                 let param = &params[index];
                 self.check_expr(body, arg.expr, &param.ty);
                 if param.hold == Hold::Mut {
+                    self.borrowed.extend(body.value_tails(arg.expr));
                     self.check_lent_for_change(body, arg.expr, &param.ty);
                 }
             }
