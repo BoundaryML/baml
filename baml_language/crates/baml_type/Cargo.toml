@@ -13,6 +13,7 @@ baml_base = { workspace = true, default-features = false }
 baml_type_macros = { workspace = true }
 bitflags = { workspace = true }
 borsh = { workspace = true }
+num-bigint = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
