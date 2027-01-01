@@ -118,10 +118,11 @@ well_known_classes! {
         ["message", "path", "reason"];
     DefaultHasher = 23 => ("hash", "DefaultHasher"), [];
     OsThread = 24 => ("sys", "OsThread"), [];
+    Stuck = 25 => ("panics", "Stuck"), ["message"];
 }
 
 impl WellKnownClass {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 26;
 
     pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(20).0;
 

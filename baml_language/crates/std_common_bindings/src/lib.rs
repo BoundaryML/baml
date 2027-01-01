@@ -38,6 +38,7 @@ pub enum Panic<'s> {
     NegativeBitShift(::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>),
     SdkPanic(::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>),
+    Stuck(::baml_native_rt::Root<'s, crate::panics::Stuck::Instance>),
     Todo(::baml_native_rt::Root<'s, crate::panics::Todo::Instance>),
     Unreachable(::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>),
@@ -59,6 +60,7 @@ pub enum Panic<'s> {
         NegativeBitShift,
         SdkPanic,
         StackOverflow,
+        Stuck,
         Todo,
         Unreachable,
         UserPanic
@@ -83,6 +85,7 @@ pub enum AsyncPanic<'s> {
     NegativeBitShift(::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>),
     SdkPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>),
+    Stuck(::baml_native_rt::AsyncRoot<'s, crate::panics::Stuck::Instance>),
     Todo(::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>),
     Unreachable(::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>),
@@ -90,8 +93,8 @@ pub enum AsyncPanic<'s> {
 ::baml_native_rt::__std_throws!(
     async AsyncPanic < '_ >, true, [AllocFailure, AssertionFailed, Cancelled,
     DivisionByZero, Exit, HostContractViolation, HostUnavailable, IndexOutOfBounds,
-    InvalidFieldAccess, MapKeyNotFound, NegativeBitShift, SdkPanic, StackOverflow, Todo,
-    Unreachable, UserPanic]
+    InvalidFieldAccess, MapKeyNotFound, NegativeBitShift, SdkPanic, StackOverflow, Stuck,
+    Todo, Unreachable, UserPanic]
 );
 #[derive(Debug)]
 pub enum OwnedPanic {
@@ -107,6 +110,7 @@ pub enum OwnedPanic {
     NegativeBitShift(crate::panics::NegativeBitShift::Owned),
     SdkPanic(crate::panics::SdkPanic::Owned),
     StackOverflow(crate::panics::StackOverflow::Owned),
+    Stuck(crate::panics::Stuck::Owned),
     Todo(crate::panics::Todo::Owned),
     Unreachable(crate::panics::Unreachable::Owned),
     UserPanic(crate::panics::UserPanic::Owned),
@@ -127,6 +131,7 @@ pub enum OwnedPanic {
         NegativeBitShift,
         SdkPanic,
         StackOverflow,
+        Stuck,
         Todo,
         Unreachable,
         UserPanic
@@ -1725,6 +1730,22 @@ pub mod panics {
                 __baml_class_4_baml_1_6_panics_13_StackOverflow,
                 [message]
             )
+        }
+    }
+    pub mod Stuck {
+        pub struct Instance;
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_5_Stuck);
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_5_Stuck, [message]);
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_6_panics_5_Stuck, [message])
         }
     }
     pub mod Todo {

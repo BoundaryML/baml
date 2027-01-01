@@ -52,6 +52,7 @@ macro_rules! heap_op_table {
                 SyncAdmitted = sync_admitted(permit) => [semaphore_admitted(V(0))];
                 ChannelIsClosed = channel_is_closed(ch) => [channel_is_closed(V(0))];
                 ChannelLen = channel_len(ch) => [channel_len(V(0))];
+                ChannelIsMine = channel_is_mine(ch) => [channel_is_mine(M, V(0))];
                 ChannelCapacity = channel_capacity(ch) => [channel_capacity(V(0))];
                 TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
                 OsThreadIsCurrent = os_thread_is_current(thread) => [os_thread_is_current(V(0))];
@@ -98,6 +99,8 @@ macro_rules! heap_op_table {
                 PermitRelease = permit_release(permit) => [permit_release(M, V(0))];
                 ChannelClose = channel_close(ch) => [channel_close(M, V(0))];
                 ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
+                ChannelHold = channel_hold(ch, held) => [channel_hold(M, V(0), I(1))];
+                NoteWait = note_wait(tasks, kind) => [note_wait(M, V(0), I(1))];
                 SwapLoanEnd = swap_loan_end(end) => [swap_loan_end(M, V(0))];
                 DropBegin = drop_begin(obj) => [drop_begin(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];

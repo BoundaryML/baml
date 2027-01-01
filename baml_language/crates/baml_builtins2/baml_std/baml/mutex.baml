@@ -24,7 +24,6 @@ class Mutex<T> {
             _shared: root.sync._Shared<T> {
                 inside: root.sync._place_of<T>(own value),
                 handles: root.sync._place_of<int>(1),
-                holder: null,
             },
         }
     }
@@ -38,15 +37,13 @@ class Mutex<T> {
     /// A `UserPanic` if this task has the lock already.
     function lock(self) -> T lends mut { self } throws never {
         own shared = root.sys._share(self._shared);
-        own me = root.spawn.TaskId.current();
-        // Only this task writes its own id here, so nobody can change a match.
-        if (shared.holder == me) {
+        if (root.sync._is_held_here<T>(shared.inside)) {
             root.sys.panic("this task has locked this `Mutex` already");
         }
         own value = root.sync._take<T>(shared.inside);
-        shared.holder = me;
+        root.sync._hold<T>(shared.inside, 1);
         defer {
-            shared.holder = null;
+            root.sync._hold<T>(shared.inside, 0);
             root.sync._put<T>(shared.inside, own value);
         }
         lend value;

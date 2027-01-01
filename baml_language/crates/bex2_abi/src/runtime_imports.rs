@@ -302,6 +302,9 @@ macro_rules! with_runtime_imports {
             ChannelTryRecvFast / channel_try_recv_fast : Leaf "baml_rt_channel_try_recv_fast" (Ptr, Value, Ptr) -> (I64) [Int], NONE, Always;
             ChannelClose / channel_close : Leaf "baml_rt_channel_close" (Ptr, Value) -> () [Void], NONE, Always;
             ChannelIsClosed / channel_is_closed : Leaf "baml_rt_channel_is_closed" (Value) -> (I8) [Bool], NONE, Always;
+            ChannelHold / channel_hold : Leaf "baml_rt_channel_hold" (Ptr, Value, I64) -> () [Void], NONE, Always;
+            ChannelIsMine / channel_is_mine : Leaf "baml_rt_channel_is_mine" (Ptr, Value) -> (I8) [Bool], NONE, Always;
+            NoteWait / note_wait : Leaf "baml_rt_note_wait" (Ptr, Value, I64) -> () [Void], NONE, Always;
             ChannelLen / channel_len : Leaf "baml_rt_channel_len" (Value) -> (I64) [Int], NONE, Always;
             ChannelCapacity / channel_capacity : Leaf "baml_rt_channel_capacity" (Value, Ptr) -> () [Out], NONE, Always;
             ChannelDeadlineNs / channel_deadline_ns : Leaf "baml_rt_channel_deadline_ns" (Value) -> (I64) [Int], NONE, Always;

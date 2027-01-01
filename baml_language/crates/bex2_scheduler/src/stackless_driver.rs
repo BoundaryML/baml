@@ -567,6 +567,9 @@ impl BexScheduler {
                         continue;
                     }
                 }
+                if self.look_for_stuck_tasks_when_idle(worker) {
+                    continue;
+                }
                 break;
             };
             if budget_exhausted(items_run) {

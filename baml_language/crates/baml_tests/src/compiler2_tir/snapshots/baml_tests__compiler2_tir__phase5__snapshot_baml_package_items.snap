@@ -346,6 +346,7 @@ namespace baml.panics:
   type Panic
   class SdkPanic { methods: [] }
   class StackOverflow { methods: [] }
+  class Stuck { methods: [] }
   class Todo { methods: [] }
   class Unreachable { methods: [] }
   class UserPanic { methods: [] }
@@ -381,6 +382,7 @@ namespace baml.spawn:
   class Root { methods: [new] }
   class TaskId { methods: [current] }
   function __spawn<T, E>
+  function _note_wait
   function _scope_abandon
   function _scope_join
   function _task_id_eq
@@ -397,6 +399,8 @@ namespace baml.sync:
   class _Queue<T> { methods: [send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _send, _try_send, _try_send_raw, _send_raw, _recv_timeout_raw] }
   class _Shared<T> { methods: [] }
   function _admitted
+  function _hold<T>
+  function _is_held_here<T>
   function _lock
   function _place_of<T>
   function _put<T>

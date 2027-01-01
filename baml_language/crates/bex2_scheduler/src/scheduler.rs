@@ -35,6 +35,7 @@ use crate::{
     },
     park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget},
     pkg_init::PackageInitTable,
+    stuck::{StuckWatch, WhyStuck},
     sync::{
         CancelNode, CancelTokenInner, ChannelInner, ChannelWaiter, PermitHandle, PermitHold,
         SemaphoreCoordinator, SemaphoreInner, TryRecvOutcome, TrySendOutcome, WaiterPollResult,
@@ -884,6 +885,7 @@ pub struct BexScheduler {
     #[cfg(not(target_family = "wasm"))]
     serve_shutdown: AtomicBool,
     finalizers: FinalizerState,
+    pub(crate) stuck_watch: StuckWatch,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
     task_failed_hook: Mutex<Option<(TaskFailedHook, usize)>>,
@@ -1059,6 +1061,7 @@ impl BexScheduler {
             #[cfg(not(target_family = "wasm"))]
             serve_shutdown: AtomicBool::new(false),
             finalizers: FinalizerState::new(),
+            stuck_watch: StuckWatch::default(),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
             task_failed_hook: Mutex::new(None),
@@ -2220,6 +2223,8 @@ impl BexScheduler {
     ) -> Value {
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
+        // SAFETY: `parent` is null or the task that runs here.
+        let is_in_scope = unsafe { BexTask::take_spawns_into_scope(parent) };
         let spawn_pc = capture_spawn_site(worker);
 
         if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() }
@@ -2248,7 +2253,9 @@ impl BexScheduler {
         // from the parent's cancellation tree so cleanup work is not pre-cancelled.
         let mut cancel_wakes = Vec::new();
         let mut already_cancelled = false;
-        if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 } {
+        let is_cancelled_with_parent =
+            !parent.is_null() && unsafe { (*parent).shielded_depth == 0 };
+        if is_cancelled_with_parent {
             // SAFETY: `parent` is the live currently running `BexTask`.
             let parent_gen = unsafe { (*parent).generation(Ordering::Acquire) };
             let parent_node = unsafe { &raw mut (*parent).cancel };
@@ -2278,6 +2285,7 @@ impl BexScheduler {
             (*child).future = future_val;
             (*child).spawn_name = None;
             (*child).spawn_pc = spawn_pc;
+            (*child).note_spawned_by(parent, is_in_scope, is_cancelled_with_parent);
             (*child).inherit_embedder_data(parent);
             install(worker, &mut *child);
             if !parent.is_null() && (*parent).in_finalizer_scope {
@@ -2318,6 +2326,8 @@ impl BexScheduler {
         self.ensure_workers_started();
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
+        // SAFETY: `parent` is null or the task that runs here.
+        let is_in_scope = unsafe { BexTask::take_spawns_into_scope(parent) };
 
         if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
             worker.throw_panic(RtPanic::UserPanic("spawn: invalid Plan object"));
@@ -2387,7 +2397,9 @@ impl BexScheduler {
         let mut cancel_wakes = Vec::new();
         let mut already_cancelled = false;
         let child_node = unsafe { &raw mut (*child).cancel };
-        if !is_root_spawn && !parent.is_null() && unsafe { (*parent).shielded_depth == 0 } {
+        let is_cancelled_with_parent =
+            !is_root_spawn && !parent.is_null() && unsafe { (*parent).shielded_depth == 0 };
+        if is_cancelled_with_parent {
             // SAFETY: `parent` is the live currently running `BexTask`.
             let parent_gen = unsafe { (*parent).generation(Ordering::Acquire) };
             let parent_node = unsafe { &raw mut (*parent).cancel };
@@ -2433,6 +2445,8 @@ impl BexScheduler {
         child_ref.os_thread = os_thread;
         child_ref.spawn_name = spawn_name;
         child_ref.spawn_pc = spawn_pc;
+        unsafe { child_ref.note_spawned_by(parent, is_in_scope, is_cancelled_with_parent) };
+        child_ref.notes.has_token |= !cancel_tokens.is_empty();
         unsafe { child_ref.inherit_embedder_data(parent) };
         if !parent.is_null() && unsafe { (*parent).in_finalizer_scope } {
             child_ref.in_finalizer_scope = true;
@@ -2840,6 +2854,7 @@ impl BexScheduler {
         task: *mut BexTask,
     ) -> Vec<(*mut BexTask, u32)> {
         self.finish_task_cancel_node(slot, task);
+        self.stuck_watch.note_change();
 
         // SAFETY: Exclusive ownership of `TASK_DEAD` `task`.
         let t = unsafe { &mut *task };
@@ -2880,7 +2895,11 @@ impl BexScheduler {
         let t = unsafe { &mut *task };
         // Explicitly abandoned roots (e.g. `close()` / `cancel_root_task`) must
         // retire even shielded waits instead of re-parking with a live stack.
-        let abandoned = self.is_root_abandoned(task);
+        let is_abandoned = self.is_root_abandoned(task);
+        // A stuck wait ends like that too: what it waits for never comes.
+        // Without a reason yet, something else woke the task before.
+        let stuck = (t.notes.stuck.take()).filter(|why| !is_abandoned && why.get().is_some());
+        let abandoned = is_abandoned || stuck.is_some();
         let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
         match wait {
             ActiveWait::None => WaitResolution::Resume,
@@ -2935,7 +2954,7 @@ impl BexScheduler {
                     }
                     if abandoned || (!shielded && t.is_cancelled()) {
                         t.park_val0 = Value::NULL;
-                        Self::set_task_cancelled_exception(worker, task);
+                        Self::stop_waiting(worker, task, stuck.as_ref());
                         return WaitResolution::Resume;
                     }
                     if self.park_on_single_future(slot, worker, task, shielded) {
@@ -2965,7 +2984,7 @@ impl BexScheduler {
                     // SAFETY: Releases task's reference on `group`.
                     unsafe { AwaitAnyGroup::release(group) };
                     t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
+                    Self::stop_waiting(worker, task, stuck.as_ref());
                     return WaitResolution::Resume;
                 }
                 // SAFETY: `group` is alive via our task reference.
@@ -3013,7 +3032,7 @@ impl BexScheduler {
                         let _ = self.cancel_timer(h);
                     }
                     t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
+                    Self::stop_waiting(worker, task, stuck.as_ref());
                     return WaitResolution::Resume;
                 }
                 let now = monotonic_now_ns();
@@ -3051,7 +3070,7 @@ impl BexScheduler {
             ActiveWait::IoWait { shielded } => {
                 let shielded = shielded && !abandoned;
                 if abandoned || (!shielded && t.is_cancelled()) {
-                    Self::set_task_cancelled_exception(worker, task);
+                    Self::stop_waiting(worker, task, stuck.as_ref());
                     return WaitResolution::Resume;
                 }
                 if t.io_notified.load(Ordering::SeqCst) {
@@ -3100,7 +3119,7 @@ impl BexScheduler {
                         // SAFETY: Registered `NetWaitOps::cancel_wait`.
                         unsafe { (ops.cancel_wait)(poll_desc, mode, task, task_gen) };
                     }
-                    Self::set_task_cancelled_exception(worker, task);
+                    Self::stop_waiting(worker, task, stuck.as_ref());
                     return WaitResolution::Resume;
                 }
                 if deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns
@@ -3135,7 +3154,7 @@ impl BexScheduler {
                 }
                 if abandoned || (!shielded && t.is_cancelled()) {
                     t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
+                    Self::stop_waiting(worker, task, stuck.as_ref());
                     return WaitResolution::Resume;
                 }
                 let task_gen = t.generation(Ordering::Acquire);
@@ -3190,7 +3209,7 @@ impl BexScheduler {
                         .lock()
                         .unwrap()
                         .retain(|w| !(w.task == task && w.expected_gen == task_gen));
-                    Self::set_task_cancelled_exception(worker, task);
+                    Self::stop_waiting(worker, task, stuck.as_ref());
                     return WaitResolution::Resume;
                 }
                 match self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded) {
@@ -3244,7 +3263,7 @@ impl BexScheduler {
                     }
                     WaiterPollResult::Cancelled => {
                         t.park_arg = usize::from(CHANNEL_WAIT_OK);
-                        Self::set_task_cancelled_exception(worker, task);
+                        Self::stop_waiting(worker, task, stuck.as_ref());
                     }
                     WaiterPollResult::StillWaiting => unreachable!(),
                 }
@@ -3278,7 +3297,10 @@ impl BexScheduler {
             Ordering::SeqCst,
             Ordering::SeqCst,
         ) {
-            Ok(_) => true,
+            Ok(_) => {
+                self.stuck_watch.note_change();
+                true
+            }
             Err(_) => {
                 t.set_state(TASK_RUNNABLE, Ordering::Release);
                 false
@@ -4233,6 +4255,7 @@ impl BexScheduler {
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) -> StepNext {
+        self.ensure_workers_started();
         let t = unsafe { &mut *task };
         let shielded = t.park_arg != 0 || t.shielded_depth > 0;
         let Some(hold) = extract_permit_hold(t.park_val0) else {
@@ -4321,6 +4344,8 @@ impl BexScheduler {
         existing_timer: Option<TimerHandle>,
         shielded: bool,
     ) -> WaitResolution {
+        // The watchdog finds a program that nobody sends a message any more.
+        self.ensure_workers_started();
         let t = unsafe { &mut *task };
         let task_gen = t.generation(Ordering::Acquire);
         t.set_state(TASK_PARKING, Ordering::SeqCst);
@@ -4472,8 +4497,17 @@ impl BexScheduler {
     }
 
     fn set_task_cancelled_exception(worker: &mut OSWorker, task: *mut BexTask) {
+        Self::stop_waiting(worker, task, None);
+    }
+
+    /// Ends the wait of `task`, which is `stuck` or cancelled, with an error.
+    fn stop_waiting(worker: &mut OSWorker, task: *mut BexTask, stuck: Option<&WhyStuck>) {
         let cause = unsafe { (*task).handling_ctx };
-        let (exc, ctx) = worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause);
+        let panic = match stuck {
+            Some(why) => RtPanic::Stuck(why.get().map_or("", String::as_str)),
+            None => RtPanic::Cancelled("task cancelled"),
+        };
+        let (exc, ctx) = worker.build_panic_with_cause(panic, cause);
         let t = unsafe { &mut *task };
         t.thrown_value = exc;
         t.thrown_context = ctx;

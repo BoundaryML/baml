@@ -895,6 +895,8 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
         own result = if (timeout_ms > 0) {
             own work: baml.future.Future<RunReport, never> = spawn { root._run_body(body) };
             own timer: baml.future.Future<RunReport, never> = spawn {
+                // A test is stuck also while its timer still runs.
+                baml.spawn._note_wait([], 2);
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(timeout_ms));
                 // Read before the race cancels the body: where it is stuck,
                 // and every task it is waiting on. Guard with `catch_all_panics`

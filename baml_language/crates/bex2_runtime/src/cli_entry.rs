@@ -271,6 +271,7 @@ pub unsafe fn run_packed_cli(
     } else {
         Scheduler::new(Arc::clone(worker.runtime()))
     };
+    scheduler.stands_alone();
     let mut session = CliSession {
         scheduler: Some(scheduler),
         worker,

@@ -594,6 +594,9 @@ impl BexScheduler {
                 // long-running tasks yield promptly to let waiting sockets make progress.
                 self.try_poll_io_from_preempt_monitor();
                 self.check_and_preempt_long_runners();
+                if self.stuck_watch.tick(monotonic_now_ns()) {
+                    self.maybe_wake_worker();
+                }
             }
 
             stop_guard = self.backend.preempt_mon_lock.lock().unwrap();
@@ -1120,6 +1123,7 @@ impl BexScheduler {
             }
 
             worker.poll_safepoint();
+            self.look_for_stuck_tasks(worker);
 
             self.poll_worker_timers(slot);
 

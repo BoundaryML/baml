@@ -470,6 +470,7 @@ fn collect_stub_well_known_types(
         ),
         (&["panics"], "Unreachable", WellKnownType::Unreachable),
         (&["panics"], "Cancelled", WellKnownType::Cancelled),
+        (&["panics"], "Stuck", WellKnownType::Stuck),
         (&["panics"], "UserPanic", WellKnownType::UserPanic),
         (&["panics"], "Exit", WellKnownType::Exit),
         (&["panics"], "AllocFailure", WellKnownType::AllocFailure),

@@ -176,7 +176,8 @@ pub enum WellKnownType {
     JsonSerializationError = 22,
     DefaultHasher = 23,
     OsThread = 24,
-    OrderingEnum = 25,
+    Stuck = 25,
+    OrderingEnum = 26,
 }
 
 impl WellKnownType {
@@ -194,6 +195,7 @@ impl WellKnownType {
             | Self::AssertionFailed
             | Self::Unreachable
             | Self::Cancelled
+            | Self::Stuck
             | Self::UserPanic
             | Self::AllocFailure
             | Self::NegativeBitShift

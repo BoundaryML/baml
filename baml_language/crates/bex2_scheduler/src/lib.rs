@@ -17,6 +17,7 @@ pub mod scheduler;
 pub mod stack;
 #[cfg(stackless)]
 pub mod stackless;
+pub mod stuck;
 #[cfg(not(stackless))]
 pub mod switch;
 pub mod sync;
@@ -92,6 +93,7 @@ pub use stackless::{
     baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_yield, call_on_thread_stack,
 };
+pub use stuck::baml_rt_note_wait;
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
@@ -764,6 +766,48 @@ pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: u64, ch_pay: u64, out:
         None => Value::NULL,
     };
     unsafe { write_out(out, res) };
+}
+
+fn current_task_handle(w: &OSWorker) -> u64 {
+    // SAFETY: The current task of a live worker is null or live.
+    unsafe { BexTask::handle_or_none(w.ext.current_task.cast::<BexTask>()) }
+}
+
+/// Says that the current task has the value of the channel and brings it back
+/// (`held`), or has brought it back.
+///
+/// # Safety
+/// `worker` is the live current worker.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_hold(
+    worker: *mut OSWorker,
+    ch_hdr: u64,
+    ch_pay: u64,
+    held: i64,
+) {
+    // SAFETY: The caller says so.
+    let w = unsafe { &*worker };
+    if let Some(ch) = unsafe { borrow_channel(ch_hdr, ch_pay) } {
+        ch.set_holder(if held != 0 { current_task_handle(w) } else { 0 });
+    }
+}
+
+/// Whether the current task is the one that holds the value of the channel.
+///
+/// # Safety
+/// `worker` is the live current worker.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_is_mine(
+    worker: *mut OSWorker,
+    ch_hdr: u64,
+    ch_pay: u64,
+) -> u8 {
+    // SAFETY: The caller says so.
+    let w = unsafe { &*worker };
+    let me = current_task_handle(w);
+    let holder = unsafe { borrow_channel(ch_hdr, ch_pay) }.map_or(0, ChannelInner::holder);
+    // Nobody is 0, also where tasks have no handle.
+    u8::from(holder != 0 && holder == me)
 }
 
 /// Computes the monotonic deadline (ns) from an optional `bigint` nanosecond timeout:

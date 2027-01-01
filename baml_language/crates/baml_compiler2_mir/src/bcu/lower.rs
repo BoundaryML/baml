@@ -70,6 +70,7 @@ pub(super) const PANIC_AND_ERROR_CLASSES: &[(LangItem, Option<WellKnownType>)] =
         lang_item!(Baml: panics.Cancelled),
         Some(WellKnownType::Cancelled),
     ),
+    (lang_item!(Baml: panics.Stuck), Some(WellKnownType::Stuck)),
     (
         lang_item!(Baml: panics.UserPanic),
         Some(WellKnownType::UserPanic),

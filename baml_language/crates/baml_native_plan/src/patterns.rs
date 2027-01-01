@@ -4,8 +4,9 @@ use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId,
     mir::{
-        AggregateKind, BlockId, Constant, Local, LocalUse, MirFunctionBody, MirVisitor, Operand,
-        Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
+        AggregateKind, BlockId, Constant, InPlaceMutHeapOp, InlineHeapOp, Local, LocalUse,
+        MirFunctionBody, MirVisitor, Operand, Place, RuntimeTy, Rvalue, StatementKind, Terminator,
+        TyTemplate,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
@@ -95,6 +96,15 @@ pub fn match_plain_spawn_with_counts(
     for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
         match &stmt.kind {
             StatementKind::Nop => {}
+            // Says that a `scope` waits for the task, right before the spawn.
+            StatementKind::Assign {
+                value:
+                    Rvalue::Heap {
+                        op: InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::NoteWait),
+                        ..
+                    },
+                ..
+            } => {}
             StatementKind::Assign {
                 destination: Place::Local(l),
                 value:

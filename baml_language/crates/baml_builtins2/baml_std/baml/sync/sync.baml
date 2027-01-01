@@ -690,8 +690,6 @@ class _Shared<T> {
     inside: _Queue<T>,
     /// How many handles there are.
     handles: _Queue<int>,
-    /// The task that has the lock.
-    mut holder: root.spawn.TaskId?,
 }
 
 /// (internal) A new place with `value` in it.
@@ -713,6 +711,30 @@ function _put<T>(place: _Queue<T>, own value: T) -> void throws never {
     if (place._try_send_raw(value) != 0) {
         root.sys.panic("this place has a value already");
     }
+}
+
+/// (internal) Says that this task took the value of `place` and brings it back
+/// (`held` is `1`), or that it brings it back now (`0`). The runtime needs it to
+/// find tasks that are stuck.
+//baml:trust_me_bro
+function _hold<T>(place: _Queue<T>, held: int) -> void throws never {
+    `
+        bb0: {
+            _0 = heap.channel_hold(copy _1, copy _2);
+            return;
+        }
+    `
+}
+
+/// (internal) Whether this task holds the value of `place`.
+//baml:trust_me_bro
+function _is_held_here<T>(place: _Queue<T>) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.channel_is_mine(copy _1);
+            return;
+        }
+    `
 }
 
 /// (internal) Allocates a `_Queue<T>` (`capacity < 0` for unbounded).

@@ -1651,6 +1651,9 @@ pub struct ChannelInner {
     state: FastMutex<ChannelState>,
     /// Generational Minor-GC dirty countdown (`0` = clean, `1` = scanned once, `2` = fresh Nursery ref).
     pub gc_nursery_dirty: AtomicU8,
+    /// The task that has the one value of this channel and brings it back, by
+    /// its handle, or 0: the channel is the place of a lock then.
+    holder: AtomicU64,
 }
 
 unsafe impl Send for ChannelInner {}
@@ -1674,7 +1677,16 @@ impl ChannelInner {
                 recv_waiters: WaiterQueue::new(),
             }),
             gc_nursery_dirty: AtomicU8::new(0),
+            holder: AtomicU64::new(0),
         })
+    }
+
+    pub fn holder(&self) -> u64 {
+        self.holder.load(Ordering::Acquire)
+    }
+
+    pub fn set_holder(&self, task: u64) {
+        self.holder.store(task, Ordering::Release);
     }
 
     pub fn bounded(capacity: usize) -> Arc<Self> {

@@ -30,6 +30,7 @@ use crate::{
     future::{AwaitAnyGroup, WaiterNode},
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
+    stuck::WaitNotes,
     sync::{CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
 };
 
@@ -987,6 +988,24 @@ pub enum ActiveWait {
 // `poll_desc`) is exclusively owned or atomically synchronized across `OSWorker`s.
 unsafe impl Send for ActiveWait {}
 
+impl ActiveWait {
+    /// Whether a cancel leaves the wait alone.
+    pub fn is_shielded(&self) -> bool {
+        match *self {
+            Self::SingleFuture { shielded, .. }
+            | Self::AwaitAny { shielded, .. }
+            | Self::Sleep { shielded, .. }
+            | Self::IoWait { shielded }
+            | Self::AsyncOp { shielded, .. }
+            | Self::NetWait { shielded, .. }
+            | Self::SemaphorePermit { shielded, .. }
+            | Self::FinalizerEpoch { shielded, .. }
+            | Self::ChannelWait { shielded, .. } => shielded,
+            Self::None | Self::SpawnSemaphores { .. } | Self::FinalizerQueue => false,
+        }
+    }
+}
+
 /// Task-owned GC-rooted argument and type-argument buffers filled by
 /// [`RootCall::prepare`] on the worker thread before entering compiled BAML.
 pub struct BootSlots<'a> {
@@ -1122,6 +1141,10 @@ pub struct BexTask {
     pub transfer_target: Value,
     pub transfer_ctx: Value,
     pub loan_end: Value,
+    /// What this task is to the others while it waits.
+    pub notes: WaitNotes,
+    /// The task that waits for this one unless it is a root, by its handle.
+    pub spawned_by: u64,
     pub cancel: CancelNode,
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
     pub active_wait: ActiveWait,
@@ -1236,6 +1259,8 @@ impl BexTask {
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
             loan_end: Value::NULL,
+            notes: WaitNotes::default(),
+            spawned_by: 0,
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
             active_wait: ActiveWait::None,
@@ -1279,6 +1304,43 @@ impl BexTask {
     #[inline]
     pub fn handle(&self) -> u64 {
         pack_task_handle(self.slab_index, self.generation(Ordering::Acquire))
+    }
+
+    /// Whether the task that `parent` spawns now is in a `scope`.
+    ///
+    /// # Safety
+    /// `parent` is null or the running task.
+    pub(crate) unsafe fn take_spawns_into_scope(parent: *mut Self) -> bool {
+        // SAFETY: The caller says so.
+        unsafe { parent.as_mut() }
+            .is_some_and(|parent| std::mem::take(&mut parent.notes.spawns_into_scope))
+    }
+
+    /// Notes what this task is to `parent`, which spawns it.
+    ///
+    /// # Safety
+    /// `parent` is null or the running task.
+    pub(crate) unsafe fn note_spawned_by(
+        &mut self,
+        parent: *const Self,
+        is_in_scope: bool,
+        is_cancelled_with_parent: bool,
+    ) {
+        // SAFETY: The caller says so.
+        if let Some(parent) = unsafe { parent.as_ref() } {
+            self.spawned_by = parent.handle();
+            self.notes.has_token = is_cancelled_with_parent && parent.notes.has_token;
+        }
+        self.notes.is_in_scope = is_in_scope;
+    }
+
+    /// The handle of `task`, or 0 when it is null.
+    ///
+    /// # Safety
+    /// `task` is null or live.
+    pub unsafe fn handle_or_none(task: *const Self) -> u64 {
+        // SAFETY: The caller says so.
+        unsafe { task.as_ref() }.map_or(0, Self::handle)
     }
 
     #[inline]
@@ -1432,6 +1494,8 @@ impl BexTask {
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
         self.loan_end = Value::NULL;
+        self.notes = WaitNotes::default();
+        self.spawned_by = 0;
         self.held_semaphores.clear();
         self.active_wait = ActiveWait::None;
         self.cached_channel_waiter = None;

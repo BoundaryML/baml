@@ -196,12 +196,14 @@ builtin function __spawn<T, E>(own plan: Plan<T, E>) -> root.future.Future<T, E>
 /// When this throws, an error of a task or this task's own cancellation, tasks
 /// may still be running: the compiler calls [`_scope_abandon`] next.
 function _scope_join(tasks: root.future.Future<unknown, unknown>[]) -> void throws unknown {
+    _note_wait(tasks, 0);
     for (own task in tasks) {
         own _ = root.future.__await_any([task]);
         if (task._failed_unobserved()) {
             own _ = await task;
         }
     }
+    _note_wait([], 0);
     root.sys._end_abandoned(tasks);
 }
 
@@ -212,10 +214,27 @@ function _scope_abandon(tasks: root.future.Future<unknown, unknown>[]) -> void t
     for (own task in tasks) {
         own _ = task.cancel();
     }
+    _note_wait(tasks, 1);
     for (own task in tasks) {
         own _ = root.future.__await_any([task]);
     }
+    _note_wait([], 0);
     root.sys._end_abandoned(tasks);
+}
+
+/// (internal) Says what this task is to the others while it waits, so that the
+/// runtime finds the ones that are stuck. `kind`: `0` it is at the end of a
+/// `scope` with these `tasks`, `1` an error is leaving that `scope`, `2` nobody
+/// waits for what this task does, such as the timer of a test. The compiler says
+/// `3` before it spawns a task into a `scope`.
+//baml:trust_me_bro
+function _note_wait(tasks: root.future.Future<unknown, unknown>[], kind: int) -> void throws never {
+    `
+        bb0: {
+            _0 = heap.note_wait(copy _1, copy _2);
+            return;
+        }
+    `
 }
 
 /// An opaque, non-numeric identity for a running green thread.

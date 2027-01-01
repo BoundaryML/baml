@@ -111,6 +111,25 @@ class Cancelled {
     implements Panic {}
 }
 
+/// A `scope`, or a task outside of every `scope`, waits for something that can
+/// never come: everyone who could bring it is stuck too.
+///
+/// It is thrown at the end of the innermost `scope` around the stuck tasks,
+/// once those are cancelled. `message` says where each of them waits. Nothing
+/// that is only slow is stuck: a timer, the network, a process or the host may
+/// still come.
+///
+/// # Examples
+///
+/// ```baml
+/// own inbox = baml.sync.Channel.bounded<int>(1);
+/// inbox.recv(); // panics: nobody is left who could send
+/// ```
+class Stuck {
+    message: string,
+    implements Panic {}
+}
+
 /// A user-caused panic from `baml.sys.panic`.
 ///
 /// # Examples

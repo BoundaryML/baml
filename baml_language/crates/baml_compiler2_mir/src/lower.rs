@@ -35,10 +35,11 @@ use crate::{
     builder::MirBuilder,
     inference_provider::{MethodCallee, PathBase, Receiver},
     ir::{
-        AggregateKind, BasicBlock, BinOp, BlockId, Constant, InPlaceMutAllocHeapOp, IndexKind,
-        InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
-        MirFunctionKind, MirInternalError, Operand, OperandKind, Place, Rvalue, SiteToken,
-        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TypeTest,
+        AggregateKind, BasicBlock, BinOp, BlockId, Constant, InPlaceMutAllocHeapOp,
+        InPlaceMutHeapOp, IndexKind, InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl,
+        MirFunction, MirFunctionBody, MirFunctionKind, MirInternalError, Operand, OperandKind,
+        Place, Rvalue, SiteToken, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator,
+        TypeTest,
     },
     optimize::{self, contract},
 };
@@ -2981,11 +2982,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// Put the future a `spawn` just wrote into `future` on the list of the
-    /// `scope` it belongs to, if it belongs to one.
-    fn register_scope_task(&mut self, spawn: AstExprId, future: &Place) {
-        let tasks = self
-            .state
+    /// The list of tasks of the `scope` that `spawn` belongs to, if it belongs
+    /// to one.
+    fn scope_tasks(&self, spawn: AstExprId) -> Option<Local> {
+        self.state
             .defer_stack
             .iter()
             .rev()
@@ -2995,11 +2995,32 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     _ => None,
                 },
                 Cleanup::Armed(_) => None,
-            });
-        let Some(tasks) = tasks else {
-            return;
-        };
-        self.push_to_list(tasks, future);
+            })
+    }
+
+    /// Spawns `plan` into `future`. The `scope` it belongs to, if any, puts it
+    /// on its list, and the runtime knows that a scope waits for it.
+    fn spawn_into(&mut self, spawn: AstExprId, plan: Operand, future: &Place) {
+        let tasks = self.scope_tasks(spawn);
+        if tasks.is_some() {
+            let noted = self.temp(RuntimeTy::Null);
+            self.builder.assign(
+                Place::local(noted),
+                Rvalue::Heap {
+                    op: InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::NoteWait),
+                    args: vec![
+                        Operand::Constant(Constant::Null),
+                        Operand::Constant(Constant::Int(3)),
+                    ],
+                },
+            );
+        }
+        let target = self.builder.create_block();
+        self.builder.spawn(plan, future.clone(), target);
+        self.builder.set_current_block(target);
+        if let Some(tasks) = tasks {
+            self.push_to_list(tasks, future);
+        }
     }
 
     fn push_to_list(&mut self, list: Local, item: &Place) {
@@ -7384,16 +7405,13 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         if self.check_spawn(callee) {
             let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
-            let target = self.builder.create_block();
             let plan_operand = arg_operands
                 .into_iter()
                 .next()
                 .expect("__spawn takes exactly one (plan) argument");
             let (call_dest, projection) =
                 self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
-            self.builder.spawn(plan_operand, call_dest.clone(), target);
-            self.builder.set_current_block(target);
-            self.register_scope_task(expr_id, &call_dest);
+            self.spawn_into(expr_id, plan_operand, &call_dest);
             self.store_call_result_in_new_block(call_dest, projection);
             return Ok(());
         }

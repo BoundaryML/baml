@@ -592,6 +592,7 @@ pub enum RtPanic<'a> {
     AssertionFailed(&'a str),
     Unreachable(&'a str),
     Cancelled(&'a str),
+    Stuck(&'a str),
     UserPanic(&'a str),
     Exit {
         code: i64,
@@ -759,6 +760,7 @@ impl OSWorker {
             RtPanic::Cancelled(msg) => {
                 self.alloc_well_known_strs(WellKnownClass::Cancelled, &[Some(msg)])
             }
+            RtPanic::Stuck(msg) => self.alloc_well_known_strs(WellKnownClass::Stuck, &[Some(msg)]),
             RtPanic::UserPanic(msg) => {
                 self.alloc_well_known_strs(WellKnownClass::UserPanic, &[Some(msg)])
             }

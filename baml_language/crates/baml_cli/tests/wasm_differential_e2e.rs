@@ -152,6 +152,7 @@ diff_tests!(
     generics_and_tuples,
     int_operators,
     runtime_hooks,
+    stuck_tasks,
     strings,
     tail_call_stack_args,
 );

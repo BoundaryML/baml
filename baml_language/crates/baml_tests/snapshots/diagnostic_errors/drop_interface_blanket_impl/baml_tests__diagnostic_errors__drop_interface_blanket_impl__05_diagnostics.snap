@@ -11,8 +11,8 @@ source: crates/baml_tests/src/generated_tests.rs
  4 │ ╰─▶ }
    ╰────
   ╰─▶   ☞ conflicting implementation is here
-          ╭─[mutex.baml:65:16]
-       65 │     implements Drop {
+          ╭─[mutex.baml:62:16]
+       62 │     implements Drop {
           ·                ────
           ╰────
 
