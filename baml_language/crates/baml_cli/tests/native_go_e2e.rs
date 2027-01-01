@@ -289,14 +289,14 @@ fn go_native_sysop_overrides() {
     .unwrap();
     fs::write(
         dir.join("baml_src/main.baml"),
-        "function read_env(key: string) -> string? {\n\
+        "@baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n\
-         function fetch_text(url: string) -> string {\n\
+         @baml.bridge.Export\nfunction fetch_text(url: string) -> string {\n\
              let resp = baml.http.fetch(url);\n\
              resp.text()\n\
          }\n\
-         function check_file(path: string) -> bool {\n\
+         @baml.bridge.Export\nfunction check_file(path: string) -> bool {\n\
              baml.fs.exists(path)\n\
          }\n",
     )
@@ -432,17 +432,17 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     .unwrap();
     fs::write(
         alpha_dir.join("baml_src/main.baml"),
-        "class Tag {\n\
+        "@baml.bridge.Export\nclass Tag {\n\
              label: string\n\
              count: int\n\
          }\n\
-         function describe(t: Tag) -> string {\n\
+         @baml.bridge.Export\nfunction describe(t: Tag) -> string {\n\
              `alpha:${t.label}:${t.count}`\n\
          }\n\
-         function apply(x: int, cb: (int) -> int) -> int {\n\
+         @baml.bridge.Export\nfunction apply(x: int, cb: (int) -> int) -> int {\n\
              cb(x) + 100\n\
          }\n\
-         function read_env(key: string) -> string? {\n\
+         @baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n",
     )
@@ -458,17 +458,17 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     .unwrap();
     fs::write(
         beta_dir.join("baml_src/main.baml"),
-        "class Tag {\n\
+        "@baml.bridge.Export\nclass Tag {\n\
              code: int\n\
              active: bool\n\
          }\n\
-         function describe(t: Tag) -> string {\n\
+         @baml.bridge.Export\nfunction describe(t: Tag) -> string {\n\
              `beta:${t.code}:${t.active}`\n\
          }\n\
-         function apply(x: int, cb: (int) -> int) -> int {\n\
+         @baml.bridge.Export\nfunction apply(x: int, cb: (int) -> int) -> int {\n\
              cb(x) + 200\n\
          }\n\
-         function read_env(key: string) -> string? {\n\
+         @baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n",
     )

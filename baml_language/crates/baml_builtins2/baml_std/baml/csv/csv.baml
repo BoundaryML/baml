@@ -39,6 +39,7 @@ enum ErrorKind {
 /// does — `line` and `record` whenever a record is in hand, `field` and
 /// `column` when one cell is at fault, `expected` and `found` only for
 /// `FieldCount`.
+@root.bridge.Export(fields = true)
 class Error {
     kind: ErrorKind,
     message: string,
@@ -62,6 +63,7 @@ class Error {
 /// is what a text editor shows, and `record` is what the data means. A quoted
 /// field spanning newlines makes them diverge, which is exactly when a bare
 /// line number would mislead.
+@root.bridge.Export(fields = true)
 class Position {
     /// 0-based byte offset into the source.
     byte: int,
@@ -78,6 +80,7 @@ class Position {
 /// `Error { kind: Options }` at construction, as do negative `skip_lines`,
 /// `max_skipped`, or `limit`. Validating up front means a misconfiguration
 /// surfaces from `reader` / `open`, not a million records in.
+@root.bridge.Export(fields = true)
 class ReaderOptions {
     /// Field separator. Exactly one ASCII byte. Default `","` (`"\t"` for TSV).
     delimiter: string?,
@@ -137,6 +140,7 @@ class ReaderOptions {
 /// As with `ReaderOptions`, `delimiter`, `quote`, and `escape` must be single
 /// ASCII bytes (never CR or LF) and mutually distinct; violations throw
 /// `Error { kind: Options }` when the writer is constructed.
+@root.bridge.Export(fields = true)
 class WriterOptions {
     /// Field separator. Exactly one ASCII byte. Default `","`.
     delimiter: string?,
@@ -249,14 +253,17 @@ rust "std_csv" class Record {
     /// text spelled it. Padding and truncation under `ReaderOptions.ragged`
     /// are reflected here, so the length matches `length()`.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust function fields(self) -> string[] throws never
 
     /// Number of cells in this record.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust function length(self) -> int throws never
 
     /// The position of the start of this record in the source.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust function position(self) -> Position throws never
 
     /// Applies the full typed-decode rules to this one record — useful for
@@ -293,6 +300,7 @@ rust "std_csv" class Record {
     /// - `Error { kind: Header }` when headers are unavailable or duplicated
     ///   — a duplicate name would silently lose a column.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust function to_map(self) -> map<string, string> throws Error
 }
 
@@ -397,6 +405,7 @@ class Reader {
     /// - `Error { kind: Quote }` or `Error { kind: Encoding }` if the header
     ///   record itself is malformed. Every later call rethrows the same error.
     /// - `baml.errors.Io` if the source cannot be read.
+    @root.bridge.Export
     function headers(self) -> string[]? throws Error | root.errors.Io {
         while (true) {
             match (self._poll_headers()) {
@@ -445,6 +454,7 @@ class Reader {
     /// rest. Use `ReaderOptions.on_skip` to observe every skip, and
     /// `skipped_count()` for the true total.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust "std_csv" function skipped(self) -> Error[] throws never
 
     /// Exact count of records skipped under `on_error = "skip"`.
@@ -452,11 +462,13 @@ class Reader {
     /// Unaffected by `max_skipped` — the counter is kept even once retention
     /// stops.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust "std_csv" function skipped_count(self) -> int throws never
 
     /// The position of the start of the next unread record. Its `record`
     /// field counts all data records consumed so far, including skipped ones.
     //rust:allow_object_writes
+    @root.bridge.Export
     rust "std_csv" function position(self) -> Position throws never
 
     /// Releases the reader. Idempotent.
@@ -685,6 +697,7 @@ class Writer {
     /// The underlying file handle is closed only when the writer owns it
     /// (created by `create`); a handle passed to `writer(file)` stays open,
     /// since its lifecycle belongs to the caller.
+    @root.bridge.Export
     function close(self) -> null throws root.errors.Io {
         self._mark_closed();
         match (self._file) {

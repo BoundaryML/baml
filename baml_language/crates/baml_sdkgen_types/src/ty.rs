@@ -1,7 +1,7 @@
 pub use baml_type::{
     CodegenFunctionParamTy as CallableParam, CodegenInterface as InterfaceBound, CodegenTy as Ty,
-    Freshness, FunctionParamMode as CodegenFunctionParamMode, ParamTy, QualifiedTypeName as Name,
-    is_synthetic_effect_param,
+    Freshness, FunctionParamMode as CodegenFunctionParamMode, Package, ParamTy,
+    QualifiedTypeName as Name, is_synthetic_effect_param,
 };
 
 pub fn any_type_child(ty: &Ty, mut predicate: impl FnMut(&Ty) -> bool) -> bool {

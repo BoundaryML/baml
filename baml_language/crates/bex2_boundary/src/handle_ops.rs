@@ -285,7 +285,7 @@ fn validate_instance_field(
         ));
     };
     match (&def.runtime, &def.kind) {
-        (RuntimeType::Class(want_cls), TypeKind::Class { fields }) => {
+        (RuntimeType::Class(want_cls), TypeKind::Class { fields, .. }) => {
             if actual_cls != *want_cls {
                 let actual_name = qualified_class_name(actual_cls);
                 return Err(set_last_error_detail(
@@ -312,7 +312,7 @@ fn validate_instance_field(
                 ));
             };
             let fty = resolve_class_field_ty(lib, val, def, field, strict_generic_args)?;
-            Ok((fty, idx))
+            Ok((fty, field.slot_index))
         }
         (RuntimeType::Interface(iface_ptr), TypeKind::Interface { fields }) => {
             let slot_idx = match unsafe {
@@ -355,8 +355,10 @@ fn validate_instance_field(
             };
             let fty = if let Some(concrete_tid) = lib.program.class_id(actual_cls) {
                 let concrete_def = lib.program.type_def(concrete_tid);
-                if let TypeKind::Class { fields: cfields } = &concrete_def.kind
-                    && let Some(cf) = cfields.get(concrete_idx)
+                if let TypeKind::Class {
+                    fields: cfields, ..
+                } = &concrete_def.kind
+                    && let Some(cf) = cfields.iter().find(|f| f.slot_index == concrete_idx)
                 {
                     resolve_class_field_ty(lib, val, concrete_def, cf, strict_generic_args)?
                 } else {
@@ -392,15 +394,34 @@ pub fn alloc(lib: &Library, type_id: u32, bytes: &[u8]) -> Result<u64, i32> {
         ));
     }
     let def = lib.program.type_def(type_id);
-    if !matches!(def.kind, TypeKind::Class { .. }) {
-        return Err(set_last_error(
-            RC_ERR_INVALID_OPERATION,
-            "invalid_operation",
-            format!(
-                "type `{}` cannot be allocated via baml_lib_alloc",
-                def.qualified_name
-            ),
-        ));
+    match &def.kind {
+        TypeKind::Class {
+            constructible: true,
+            ..
+        } => {}
+        TypeKind::Class {
+            constructible: false,
+            ..
+        } => {
+            return Err(set_last_error(
+                RC_ERR_INVALID_OPERATION,
+                "invalid_operation",
+                format!(
+                    "class `{}` cannot be constructed from host (contains hidden fields)",
+                    def.qualified_name
+                ),
+            ));
+        }
+        _ => {
+            return Err(set_last_error(
+                RC_ERR_INVALID_OPERATION,
+                "invalid_operation",
+                format!(
+                    "type `{}` cannot be allocated via baml_lib_alloc",
+                    def.qualified_name
+                ),
+            ));
+        }
     }
     if def.type_params > 0 {
         return Err(set_last_error(
@@ -1644,7 +1665,7 @@ pub fn repr(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
             let r_val = scope.push(val);
             let mut ancestors = Vec::new();
             let mut budget = ReprBudget::new();
-            format_repr(scope, r_val, 0, &mut ancestors, &mut budget);
+            format_repr(&lib.program, scope, r_val, 0, &mut ancestors, &mut budget);
             budget.finish()
         });
         Ok(OutputPayload {
@@ -1655,6 +1676,7 @@ pub fn repr(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
 }
 
 fn format_repr<'s>(
+    program: &crate::program::Program,
     scope: &mut RootScope<'s, '_, '_>,
     r_val: Root<'s>,
     depth: usize,
@@ -1714,9 +1736,35 @@ fn format_repr<'s>(
             budget.push_str(name);
         }
         Some(ObjectLayout::Instance) => {
-            let cls_name = class_of(val)
+            let cls_opt = class_of(val);
+            let cls_name = cls_opt
                 .map(qualified_class_name)
                 .unwrap_or_else(|| "Instance".to_string());
+            if program.has_explicit_class_exports {
+                match cls_opt.and_then(|c| program.class_id(c)) {
+                    None => {
+                        let _ = std::fmt::Write::write_fmt(
+                            budget,
+                            format_args!("<unexported {cls_name}>"),
+                        );
+                        return;
+                    }
+                    Some(tid)
+                        if match &program.type_def(tid).kind {
+                            TypeKind::Opaque => true,
+                            TypeKind::Class {
+                                fields,
+                                constructible: false,
+                            } => fields.is_empty(),
+                            _ => false,
+                        } =>
+                    {
+                        let _ = std::fmt::Write::write_fmt(budget, format_args!("<{cls_name}>"));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if is_cycle {
                 let _ = std::fmt::Write::write_fmt(budget, format_args!("{cls_name}(<cycle>)"));
                 return;
@@ -1728,32 +1776,64 @@ fn format_repr<'s>(
             ancestors.push(r_val);
             budget.push_str(&cls_name);
             budget.push_str(" { ");
-            if let Some(cls) = class_of(val) {
-                let fields = unsafe { cls.as_ref().fields() };
-                let mut hit_budget = false;
-                for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
-                    if budget.is_exhausted() {
-                        if !budget.is_truncated() {
-                            if i > 0 {
-                                budget.push_str(", ");
+            if let Some(cls) = cls_opt {
+                if program.has_explicit_class_exports
+                    && let Some(tid) = program.class_id(cls)
+                    && let TypeKind::Class { fields, .. } = &program.type_def(tid).kind
+                {
+                    let mut hit_budget = false;
+                    for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
+                        if budget.is_exhausted() {
+                            if !budget.is_truncated() {
+                                if i > 0 {
+                                    budget.push_str(", ");
+                                }
+                                budget.push_str("...");
                             }
-                            budget.push_str("...");
+                            hit_budget = true;
+                            break;
                         }
-                        hit_budget = true;
-                        break;
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str(&f.name);
+                        budget.push_str(": ");
+                        let live_inst = scope.get(r_val);
+                        let fv =
+                            Worker::instance_field(live_inst, f.slot_index).unwrap_or(Value::NULL);
+                        let r_fv = scope.push(fv);
+                        format_repr(program, scope, r_fv, depth + 1, ancestors, budget);
                     }
-                    if i > 0 {
-                        budget.push_str(", ");
+                    if !hit_budget && fields.len() > MAX_REPR_ITEMS {
+                        budget.push_str(", ...");
                     }
-                    budget.push_str(&f.name);
-                    budget.push_str(": ");
-                    let live_inst = scope.get(r_val);
-                    let fv = Worker::instance_field(live_inst, i).unwrap_or(Value::NULL);
-                    let r_fv = scope.push(fv);
-                    format_repr(scope, r_fv, depth + 1, ancestors, budget);
-                }
-                if !hit_budget && fields.len() > MAX_REPR_ITEMS {
-                    budget.push_str(", ...");
+                } else {
+                    let fields = unsafe { cls.as_ref().fields() };
+                    let mut hit_budget = false;
+                    for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
+                        if budget.is_exhausted() {
+                            if !budget.is_truncated() {
+                                if i > 0 {
+                                    budget.push_str(", ");
+                                }
+                                budget.push_str("...");
+                            }
+                            hit_budget = true;
+                            break;
+                        }
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str(&f.name);
+                        budget.push_str(": ");
+                        let live_inst = scope.get(r_val);
+                        let fv = Worker::instance_field(live_inst, i).unwrap_or(Value::NULL);
+                        let r_fv = scope.push(fv);
+                        format_repr(program, scope, r_fv, depth + 1, ancestors, budget);
+                    }
+                    if !hit_budget && fields.len() > MAX_REPR_ITEMS {
+                        budget.push_str(", ...");
+                    }
                 }
             }
             budget.push_str(" }");
@@ -1796,7 +1876,7 @@ fn format_repr<'s>(
                 if i > 0 {
                     budget.push_str(", ");
                 }
-                format_repr(scope, r_it, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_it, depth + 1, ancestors, budget);
                 shown += 1;
             }
             if !hit_budget && total > shown {
@@ -1845,13 +1925,13 @@ fn format_repr<'s>(
                 if i > 0 {
                     budget.push_str(", ");
                 }
-                format_repr(scope, r_k, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_k, depth + 1, ancestors, budget);
                 if budget.is_truncated() {
                     hit_budget = true;
                     break;
                 }
                 budget.push_str(": ");
-                format_repr(scope, r_v, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_v, depth + 1, ancestors, budget);
                 shown += 1;
             }
             if !hit_budget && total > shown {
@@ -1893,7 +1973,7 @@ fn format_repr<'s>(
                 let live_tup = scope.get(r_val);
                 let item = Worker::tuple_get(live_tup, i).unwrap_or(Value::NULL);
                 let r_it = scope.push(item);
-                format_repr(scope, r_it, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_it, depth + 1, ancestors, budget);
             }
             if !hit_budget && len > MAX_REPR_ITEMS {
                 budget.push_str(", ...");

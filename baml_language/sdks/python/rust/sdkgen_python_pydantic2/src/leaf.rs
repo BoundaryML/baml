@@ -1759,30 +1759,39 @@ fn render_native_class_py(
     let _ = writeln!(out, "    _baml_qn = {}", py_string(&qn));
 
     // Constructor `__new__(cls, f1, f2=None, ...)` -> allocates directly on `bex2_heap`.
-    // Only trailing nullable fields get `=None` so Python parameter ordering stays valid.
-    let last_required = props.iter().rposition(|p| !p.nullable);
-    let cls_param = if props.iter().any(|p| p.name == "cls") {
-        "_baml_cls"
-    } else {
-        "cls"
-    };
-    let mut init_params = vec![cls_param.to_string()];
-    let mut map_entries = Vec::with_capacity(props.len());
-    for (idx, prop) in props.iter().enumerate() {
-        let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
-        if can_default {
-            init_params.push(format!("{}=None", prop.name));
+    // Omitted (raises TypeError) whenever any field is hidden (`!c.constructible`).
+    if c.constructible {
+        let last_required = props.iter().rposition(|p| !p.nullable);
+        let cls_param = if props.iter().any(|p| p.name == "cls") {
+            "_baml_cls"
         } else {
-            init_params.push(prop.name.clone());
+            "cls"
+        };
+        let mut init_params = vec![cls_param.to_string()];
+        let mut map_entries = Vec::with_capacity(props.len());
+        for (idx, prop) in props.iter().enumerate() {
+            let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
+            if can_default {
+                init_params.push(format!("{}=None", prop.name));
+            } else {
+                init_params.push(prop.name.clone());
+            }
+            map_entries.push(format!("{}: {}", py_string(&prop.wire_name), prop.name));
         }
-        map_entries.push(format!("{}: {}", py_string(&prop.wire_name), prop.name));
+        let _ = writeln!(out, "    def __new__({}):", init_params.join(", "));
+        let _ = writeln!(
+            out,
+            "        return {cls_param}._alloc_from_mapping({{{}}})",
+            map_entries.join(", ")
+        );
+    } else {
+        let _ = writeln!(out, "    def __new__(cls, *args, **kwargs):");
+        let _ = writeln!(
+            out,
+            "        raise TypeError({} + \" cannot be constructed directly from Python\")",
+            py_string(&c.py_name)
+        );
     }
-    let _ = writeln!(out, "    def __new__({}):", init_params.join(", "));
-    let _ = writeln!(
-        out,
-        "        return {cls_param}._alloc_from_mapping({{{}}})",
-        map_entries.join(", ")
-    );
 
     // Field `@property` getters and setters (skipping any colliding with method names).
     let method_names: BTreeSet<&str> = c
@@ -1841,27 +1850,34 @@ fn render_native_class_pyi(out: &mut String, c: &crate::emit::class::PyClass, ct
     };
     let props = c.properties();
     let _ = writeln!(out, "class {}({bases}):", c.py_name);
-    let last_required = props.iter().rposition(|p| !p.nullable);
-    let self_param = if props.iter().any(|p| p.name == "self") {
-        "_baml_self"
-    } else {
-        "self"
-    };
-    let mut init_params = vec![self_param.to_string()];
-    for (idx, prop) in props.iter().enumerate() {
-        let pty = translate_ty(&prop.ty, ctx);
-        let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
-        if can_default {
-            init_params.push(format!("{}: {pty} = None", prop.name));
+    if c.constructible {
+        let last_required = props.iter().rposition(|p| !p.nullable);
+        let self_param = if props.iter().any(|p| p.name == "self") {
+            "_baml_self"
         } else {
-            init_params.push(format!("{}: {pty}", prop.name));
+            "self"
+        };
+        let mut init_params = vec![self_param.to_string()];
+        for (idx, prop) in props.iter().enumerate() {
+            let pty = translate_ty(&prop.ty, ctx);
+            let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
+            if can_default {
+                init_params.push(format!("{}: {pty} = None", prop.name));
+            } else {
+                init_params.push(format!("{}: {pty}", prop.name));
+            }
         }
+        let _ = writeln!(
+            out,
+            "    def __init__({}) -> None: ...",
+            init_params.join(", ")
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn: ..."
+        );
     }
-    let _ = writeln!(
-        out,
-        "    def __init__({}) -> None: ...",
-        init_params.join(", ")
-    );
     let method_names: BTreeSet<&str> = c
         .static_methods
         .iter()
@@ -2359,7 +2375,7 @@ fn required_positional_count(
 /// ]
 /// ```
 pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<String>) -> String {
-    if body.is_empty() {
+    if body.is_empty() && body.leaf.segments != ["baml"] {
         return String::new();
     }
 
@@ -3435,7 +3451,7 @@ pub(crate) fn render_leaf_body_pyi(
     body: &LeafBody,
     callable_child_bodies: &BTreeMap<String, &LeafBody>,
 ) -> String {
-    if body.is_empty() {
+    if body.is_empty() && body.leaf.segments != ["baml"] {
         return String::new();
     }
 

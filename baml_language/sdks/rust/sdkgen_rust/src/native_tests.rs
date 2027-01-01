@@ -43,6 +43,7 @@ fn origin() -> Origin {
 
 fn function(n: &Name, args: Vec<(&str, Ty)>, ret: Ty) -> Function {
     Function {
+        explicit_name: None,
         name: n.name().clone(),
         generic_params: Vec::new(),
         docstring: None,
@@ -64,6 +65,8 @@ fn function(n: &Name, args: Vec<(&str, Ty)>, ret: Ty) -> Function {
 
 fn class(n: &Name, fields: Vec<(&str, Ty)>) -> Symbol {
     Symbol::Class(Class {
+        explicit_name: None,
+        constructible: true,
         crossing: ClassCrossing::Fields,
         name: n.clone(),
         generic_params: Vec::new(),
@@ -71,6 +74,7 @@ fn class(n: &Name, fields: Vec<(&str, Ty)>) -> Symbol {
         properties: fields
             .into_iter()
             .map(|(field, ty)| ClassProperty {
+                explicit_name: None,
                 name: baml_base::Name::new(field),
                 docstring: None,
                 ty,
@@ -1659,11 +1663,14 @@ fn generic_class_named_h_allocates_distinct_hash_type_parameter() {
     pool.insert(
         box_name.clone(),
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: ClassCrossing::Fields,
             name: box_name,
             generic_params: vec![baml_base::Name::new("H")],
             docstring: None,
             properties: vec![ClassProperty {
+                explicit_name: None,
                 name: baml_base::Name::new("value"),
                 docstring: None,
                 ty: h_var,
@@ -1687,11 +1694,14 @@ fn generic_class_named_h_allocates_distinct_hash_type_parameter() {
     pool.insert(
         box2_name.clone(),
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: ClassCrossing::Fields,
             name: box2_name,
             generic_params: vec![baml_base::Name::new("__H")],
             docstring: None,
             properties: vec![ClassProperty {
+                explicit_name: None,
                 name: baml_base::Name::new("value"),
                 docstring: None,
                 ty: double_h_var,
@@ -1786,11 +1796,14 @@ fn class_constructors_check_sdk_type_ok_before_allocation() {
     pool.insert(
         boxed.clone(),
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: ClassCrossing::Fields,
             name: boxed,
             generic_params: vec![baml_base::Name::new("T")],
             docstring: None,
             properties: vec![ClassProperty {
+                explicit_name: None,
                 name: baml_base::Name::new("value"),
                 docstring: None,
                 ty: t_var,

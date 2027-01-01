@@ -5,10 +5,12 @@ type RecList = int | RecList[]
 type Nested = Nested[]
 type Tree = map<string, Tree>
 
+@baml.bridge.Export
 function echo_rec_list(r: RecList) -> RecList {
   r
 }
 
+@baml.bridge.Export
 function rec_list_depth(r: RecList) -> int {
   match (r) {
     let n: int => 0,
@@ -23,14 +25,17 @@ function rec_list_depth(r: RecList) -> int {
   }
 }
 
+@baml.bridge.Export
 function echo_nested(n: Nested) -> Nested {
   n
 }
 
+@baml.bridge.Export
 function echo_tree(t: Tree) -> Tree {
   t
 }
 
+@baml.bridge.Export
 function rec_list_through(r: RecList, f: (RecList) -> RecList) -> RecList {
   f(r)
 }

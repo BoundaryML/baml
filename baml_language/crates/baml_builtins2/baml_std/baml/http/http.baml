@@ -108,6 +108,7 @@ class ServerRequest {
 }
 
 /// An HTTP response returned by `baml.http.fetch` or `baml.http.send`.
+@root.bridge.Export(fields = true)
 class Response {
     /// The [HTTP response status code](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status)
     status_code: int,
@@ -115,6 +116,7 @@ class Response {
     headers: map<string, string>,
     /// The URL the response came from.
     url: string,
+    @root.bridge.Export(visible = false)
     _body: _ResponseBody,
 
     /// Returns the response body as a string. Live client responses are decoded
@@ -122,6 +124,7 @@ class Response {
     /// responses use strict UTF-8 decoding.
     /// Throws `Timeout` if the request deadline elapses while reading the body,
     /// or `Io` if the body was unavailable or buffered bytes were not valid UTF-8.
+    @root.bridge.Export
     function text(self) -> string throws root.errors.Io | root.errors.Timeout {
         self._body.text()
     }
@@ -129,11 +132,13 @@ class Response {
     /// Returns the response body as raw bytes.
     /// Throws `Timeout` if the request deadline elapses while reading the body,
     /// or `Io` if the body was unavailable.
+    @root.bridge.Export
     function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout {
         self._body.bytes()
     }
 
     /// Returns `true` if `status_code` is in the 200–299 range.
+    @root.bridge.Export
     function ok(self) -> bool {
         self.status_code >= 200 && self.status_code < 300
     }
@@ -219,11 +224,13 @@ class SseStream {
 
     /// Only returns `null` if the stream is done/closed.
     /// Otherwise, waits until a new event is available.
+    @root.bridge.Export
     function next(self) -> string? throws root.errors.Io | root.errors.Timeout {
         self._state.next()
     }
 
     /// Closes the SSE stream and releases the underlying connection.
+    @root.bridge.Export
     function close(self) -> null throws never {
         self._state.close()
     }

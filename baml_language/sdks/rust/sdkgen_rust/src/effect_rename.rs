@@ -215,6 +215,7 @@ mod tests {
 
     fn function_taking(arg_name: &str, ty: Ty) -> Function {
         Function {
+            explicit_name: None,
             name: BaseName::new("apply"),
             generic_params: Vec::new(),
             docstring: None,

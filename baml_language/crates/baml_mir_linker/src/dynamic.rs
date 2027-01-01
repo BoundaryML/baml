@@ -542,6 +542,7 @@ mod tests {
             is_tagged_template_tag: false,
             inline: None,
             origin: FunctionOrigin::UserDefined,
+            bridge_export: None,
         }
     }
 
@@ -573,6 +574,7 @@ mod tests {
                     is_panic: false,
                     crossing: ClassCrossing::Fields,
                     json_omit_nulls: false,
+                    bridge_export: None,
                 },
             )]
             .into_iter()

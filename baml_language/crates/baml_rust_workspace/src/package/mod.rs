@@ -627,6 +627,7 @@ mod tests {
             is_panic: false,
             crossing,
             json_omit_nulls: false,
+            bridge_export: None,
         }
     }
 
@@ -662,6 +663,7 @@ mod tests {
             is_tagged_template_tag: false,
             inline: None,
             origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+            bridge_export: None,
         }
     }
 

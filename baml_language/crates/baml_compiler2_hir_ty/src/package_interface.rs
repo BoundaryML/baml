@@ -1250,6 +1250,8 @@ fn exported_function<'db>(
             baml_compiler2_hir::loc::DeclRef::Source(func_loc),
         ),
     });
+    let func_tags = &crate::tags::checked_function_tags(db, func_loc).tags;
+    let bridge_export = crate::tags::stdlib_tags(db, func_tags).bridge_export;
     ExportedFunction {
         name: func_data.name.clone(),
         docstring: func_data.docstring.clone(),
@@ -1264,6 +1266,7 @@ fn exported_function<'db>(
         is_tagged_template_tag: func_data.is_tagged_template_tag,
         origin: map_function_origin(func_data.metadata.origin),
         inline,
+        bridge_export,
     }
 }
 
@@ -1285,6 +1288,7 @@ fn lower_class_export<'db>(
                 json_rename: field.tags.json_rename,
                 json_flatten: field.tags.json_flatten,
                 json_fallback: field.tags.json_fallback,
+                bridge_export: field.tags.bridge_export,
             };
             (field.name.clone(), field.ty.into_owned(), attrs)
         })
@@ -1303,6 +1307,7 @@ fn lower_class_export<'db>(
         None => ExportedClassBody::Fields(fields),
     };
     let class_tags = &crate::tags::checked_class_tags(db, class_loc).class_tags;
+    let class_stdlib_tags = crate::tags::stdlib_tags(db, class_tags);
     let crossing =
         crate::layout::class_crossing(db, baml_compiler2_hir::loc::DeclRef::Source(class_loc));
     ExportedType::Class {
@@ -1317,7 +1322,8 @@ fn lower_class_export<'db>(
         generic_params: class_frame,
         is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
         crossing,
-        json_omit_nulls: crate::tags::stdlib_tags(db, class_tags).json_omit_nulls,
+        json_omit_nulls: class_stdlib_tags.json_omit_nulls,
+        bridge_export: class_stdlib_tags.bridge_export,
     }
 }
 
@@ -1326,13 +1332,19 @@ fn lower_enum_export<'db>(
     enum_loc: EnumLoc<'db>,
 ) -> ExportedType {
     let enum_data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
+    let checked = crate::tags::checked_enum_tags(db, enum_loc);
+    let enum_bridge_export = crate::tags::stdlib_tags(db, &checked.enum_tags).bridge_export;
     let variant_attrs = enum_data
         .variants
         .iter()
-        .zip(&crate::tags::checked_enum_tags(db, enum_loc).variant_tags)
-        .map(|(variant, tags)| ExportedEnumVariantAttrs {
-            docstring: variant.docstring.clone(),
-            json_rename: crate::tags::stdlib_tags(db, tags).json_rename,
+        .zip(&checked.variant_tags)
+        .map(|(variant, tags)| {
+            let st = crate::tags::stdlib_tags(db, tags);
+            ExportedEnumVariantAttrs {
+                docstring: variant.docstring.clone(),
+                json_rename: st.json_rename,
+                bridge_export: st.bridge_export,
+            }
         })
         .collect();
     ExportedType::Enum {
@@ -1340,6 +1352,7 @@ fn lower_enum_export<'db>(
         docstring: enum_data.docstring.clone(),
         variants: enum_data.variants.iter().map(|v| v.name.clone()).collect(),
         variant_attrs,
+        bridge_export: enum_bridge_export,
     }
 }
 

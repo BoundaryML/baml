@@ -391,6 +391,7 @@ impl GoNames {
     ) -> Self {
         let mut requests = Vec::new();
         let mut wire_overrides = HashMap::new();
+        let mut explicit_overrides: HashMap<NameRequest, String> = HashMap::new();
         for (name, symbol) in pool {
             let fqn = BamlFqn::symbol(name);
             let kind = match symbol {
@@ -443,7 +444,26 @@ impl GoNames {
                     continue;
                 }
             };
-            requests.push(NameRequest::new(fqn.clone(), kind, GoVisibility::Exported));
+            let sym_req = NameRequest::new(fqn.clone(), kind, GoVisibility::Exported);
+            match symbol {
+                Symbol::Class(c) => {
+                    if let Some(explicit) = &c.explicit_name {
+                        explicit_overrides.insert(sym_req.clone(), explicit.clone());
+                    }
+                }
+                Symbol::Enum(e) => {
+                    if let Some(explicit) = &e.explicit_name {
+                        explicit_overrides.insert(sym_req.clone(), explicit.clone());
+                    }
+                }
+                Symbol::Function(f) => {
+                    if let Some(explicit) = &f.explicit_name {
+                        explicit_overrides.insert(sym_req.clone(), explicit.clone());
+                    }
+                }
+                _ => {}
+            }
+            requests.push(sym_req);
 
             if let Symbol::Function(function) = symbol {
                 requests.extend(
@@ -493,12 +513,16 @@ impl GoNames {
                 );
             }
             if let Symbol::Class(class) = symbol {
-                if class.crossing == ClassCrossing::Fields {
-                    requests.push(NameRequest::new(
+                if class.crossing == ClassCrossing::Fields && class.constructible {
+                    let ctor_req = NameRequest::new(
                         fqn.clone(),
                         GoNameKind::ClassConstructor,
                         GoVisibility::Exported,
-                    ));
+                    );
+                    if let Some(explicit) = &class.explicit_name {
+                        explicit_overrides.insert(ctor_req.clone(), format!("New{explicit}"));
+                    }
+                    requests.push(ctor_req);
                 }
                 requests.extend(class.generic_params.iter().map(|parameter| {
                     NameRequest::new(
@@ -507,13 +531,17 @@ impl GoNames {
                         GoVisibility::Exported,
                     )
                 }));
-                requests.extend(class.properties.iter().map(|property| {
-                    NameRequest::new(
+                for property in &class.properties {
+                    let field_req = NameRequest::new(
                         fqn.member(&property.name),
                         GoNameKind::Field,
                         GoVisibility::Exported,
-                    )
-                }));
+                    );
+                    if let Some(explicit) = &property.explicit_name {
+                        explicit_overrides.insert(field_req.clone(), explicit.clone());
+                    }
+                    requests.push(field_req);
+                }
                 for (method, is_static) in class
                     .static_methods
                     .iter()
@@ -522,11 +550,15 @@ impl GoNames {
                 {
                     let method_fqn = fqn.member(&method.name);
                     if is_static || !method.generic_params.is_empty() {
-                        requests.push(NameRequest::new(
+                        let helper_req = NameRequest::new(
                             method_fqn.clone(),
                             GoNameKind::MethodHelper,
                             GoVisibility::Exported,
-                        ));
+                        );
+                        if let Some(explicit) = &method.explicit_name {
+                            explicit_overrides.insert(helper_req.clone(), explicit.clone());
+                        }
+                        requests.push(helper_req);
                         requests.extend(
                             class
                                 .generic_params
@@ -548,11 +580,15 @@ impl GoNames {
                         );
                     }
                     if !is_static {
-                        requests.push(NameRequest::new(
+                        let method_req = NameRequest::new(
                             method_fqn.clone(),
                             GoNameKind::Method,
                             GoVisibility::Exported,
-                        ));
+                        );
+                        if let Some(explicit) = &method.explicit_name {
+                            explicit_overrides.insert(method_req.clone(), explicit.clone());
+                        }
+                        requests.push(method_req);
                     }
                     if method
                         .arguments
@@ -600,6 +636,9 @@ impl GoNames {
                         request.clone(),
                         BamlWireName::Key(baml_base::Name::new(&variant.value)),
                     );
+                    if let Some(explicit) = &variant.explicit_name {
+                        explicit_overrides.insert(request.clone(), explicit.clone());
+                    }
                     requests.push(request);
                 }
             }
@@ -697,6 +736,7 @@ impl GoNames {
             |request| packages.get(request.fqn.symbol.package()).go_name().clone(),
             &generated_package_aliases,
             &wire_overrides,
+            &explicit_overrides,
             &canonical_classes,
             &reference_classes,
         );
@@ -800,6 +840,7 @@ impl GoNames {
             |_| package.clone(),
             &BTreeSet::default(),
             &HashMap::new(),
+            &HashMap::new(),
             &BTreeSet::default(),
             &BTreeSet::default(),
         )
@@ -816,6 +857,7 @@ impl GoNames {
             |_| package.clone(),
             &BTreeSet::default(),
             wire_overrides,
+            &HashMap::new(),
             &BTreeSet::default(),
             &BTreeSet::default(),
         )
@@ -826,6 +868,7 @@ impl GoNames {
         package_for: impl Fn(&NameRequest) -> GoPackageName,
         generated_package_aliases: &BTreeSet<String>,
         wire_overrides: &HashMap<NameRequest, BamlWireName>,
+        explicit_overrides: &HashMap<NameRequest, String>,
         canonical_classes: &BTreeSet<BamlFqn>,
         reference_classes: &BTreeSet<BamlFqn>,
     ) -> Self {
@@ -834,11 +877,14 @@ impl GoNames {
             let scope = request.scope();
             let wrapper_method = matches!(request.kind, GoNameKind::Method)
                 && matches!(&scope, NameScope::Class(class) if reference_classes.contains(class));
-            let base = scope.escape_reserved(
-                project_base(package_for(&request), &request),
-                generated_package_aliases,
-                wrapper_method,
-            );
+            let projected = match explicit_overrides.get(&request) {
+                Some(explicit) => GoIdent {
+                    package: package_for(&request),
+                    name: explicit.as_str().into(),
+                },
+                None => project_base(package_for(&request), &request),
+            };
+            let base = scope.escape_reserved(projected, generated_package_aliases, wrapper_method);
             groups
                 .entry(scope)
                 .or_default()

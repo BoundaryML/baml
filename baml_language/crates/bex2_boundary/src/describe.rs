@@ -48,9 +48,15 @@ pub fn describe(program: &Program) -> Json {
                 "qualified_name": t.qualified_name,
             });
             match &t.kind {
-                TypeKind::Class { fields } => {
+                TypeKind::Class {
+                    fields,
+                    constructible,
+                } => {
                     j["kind"] = json!("class");
                     j["type_params"] = json!(t.type_params);
+                    if !constructible {
+                        j["constructible"] = json!(false);
+                    }
                     j["fields"] = fields
                         .iter()
                         .map(|f| json!({"name": f.name, "type": ty_json(program, &f.ty)}))

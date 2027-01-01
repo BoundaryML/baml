@@ -10,6 +10,7 @@ rust "std_fs" class File {
     ///
     /// - `Io` if an I/O error occurs while reading (for example, the file is closed).
     /// - `ParseError` if the remaining bytes are not valid UTF-8.
+    @root.bridge.Export
     function text(self) -> string throws root.errors.Io | root.errors.ParseError {
         self.upcast<root.io.Read>().text()
     }
@@ -19,6 +20,7 @@ rust "std_fs" class File {
     /// # Throws
     ///
     /// - `Io` if an I/O error occurs while reading (for example, the file is closed).
+    @root.bridge.Export
     function bytes(self) -> uint8array throws root.errors.Io {
         self.upcast<root.io.Read>().bytes()
     }
@@ -96,6 +98,7 @@ rust "std_fs" class File {
     ///
     /// - `Io` if the data cannot be written (for example, the file is closed
     ///   or was opened read-only).
+    @root.bridge.Export
     function write(self, data: string | uint8array) -> int throws root.errors.Io {
         self.upcast<root.io.Write>().write(data)
     }

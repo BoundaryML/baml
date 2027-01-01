@@ -17,6 +17,7 @@ interface Panic {}
 /// ```baml
 /// let result = 1 / 0; // panics
 /// ```
+@root.bridge.Export(fields = true)
 class DivisionByZero {
     /// The left operand, in whichever integer type the division used.
     dividend: int | bigint,
@@ -31,6 +32,7 @@ class DivisionByZero {
 /// let arr = [1, 2, 3];
 /// let result = arr[5]; // panics
 /// ```
+@root.bridge.Export(fields = true)
 class IndexOutOfBounds {
     index: int,
     length: int,
@@ -39,6 +41,7 @@ class IndexOutOfBounds {
 
 /// Raised when VM field access targets a stale or invalid field slot.
 /// TODO: this should be an internal vm error, NOT a user-facing panic.
+@root.bridge.Export(fields = true)
 class InvalidFieldAccess {
     field_index: int,
     field_count: int,
@@ -53,6 +56,7 @@ class InvalidFieldAccess {
 /// let map = { "key": 42 };
 /// let result = map["nonexistent"]; // panics
 /// ```
+@root.bridge.Export(fields = true)
 class MapKeyNotFound {
     key: string,
     implements Panic {}
@@ -67,6 +71,7 @@ class MapKeyNotFound {
 ///     infinite_recursion(); // panics
 /// }
 /// ```
+@root.bridge.Export(fields = true)
 class StackOverflow {
     message: string,
     implements Panic {}
@@ -79,6 +84,7 @@ class StackOverflow {
 /// ```baml
 /// assert.equal(1, 2); // panics
 /// ```
+@root.bridge.Export(fields = true)
 class AssertionFailed {
     message: string,
     implements Panic {}
@@ -90,6 +96,7 @@ class AssertionFailed {
 /// # Examples
 ///
 /// TODO: `unreachable()` needs to be added back as an alternative to `panic` and `exit`
+@root.bridge.Export(fields = true)
 class Unreachable {
     message: string,
     implements Panic {}
@@ -106,6 +113,7 @@ class Unreachable {
 /// fut.cancel();
 /// await fut; // panics (propagated)
 /// ```
+@root.bridge.Export(fields = true)
 class Cancelled {
     message: string,
     implements Panic {}
@@ -118,6 +126,7 @@ class Cancelled {
 /// ```baml
 /// baml.sys.panic("something went wrong");
 /// ```
+@root.bridge.Export(fields = true)
 class UserPanic {
     message: string,
     implements Panic {}
@@ -134,6 +143,7 @@ class UserPanic {
 /// ```baml
 /// baml.sys.exit(0);
 /// ```
+@root.bridge.Export(fields = true)
 class Exit {
     code: int,
     implements Panic {}
@@ -148,6 +158,7 @@ class Exit {
 /// ```baml
 /// let too_big = uint8array.zeroes(int.max_value()); // panics
 /// ```
+@root.bridge.Export(fields = true)
 class AllocFailure {
     message: string,
     implements Panic {}
@@ -162,6 +173,7 @@ class AllocFailure {
 /// ```baml
 /// baml.fs.open("file.txt"); // panics on browser
 /// ```
+@root.bridge.Export(fields = true)
 class HostUnavailable {
     resource: string,
     message: string,
@@ -176,6 +188,7 @@ class HostUnavailable {
 /// ```baml
 /// let result = 4 << -1; // panics
 /// ```
+@root.bridge.Export(fields = true)
 class NegativeBitShift {
     message: string,
     implements Panic {}
@@ -185,6 +198,7 @@ class NegativeBitShift {
 /// engine error (an `EngineError` variant) is carried as text in `message`,
 /// since these are engine/VM-internal failures with nothing host-actionable to
 /// branch on. Synthesized host-side from any `EngineError`.
+@root.bridge.Export(fields = true)
 class SdkPanic {
     message: string,
     implements Panic {}
@@ -193,6 +207,7 @@ class SdkPanic {
 /// A host callable violated its typed contract: it returned a value of the
 /// wrong type, or threw a value that does not match its declared error
 /// contract. Catchable like any other panic.
+@root.bridge.Export(fields = true)
 class HostContractViolation {
     message: string,
     class_name: string?,
@@ -201,6 +216,7 @@ class HostContractViolation {
 }
 
 /// A `rust function` was called whose Rust code is still a `baml_todo!`.
+@root.bridge.Export(fields = true)
 class Todo {
     message: string,
     implements Panic {}

@@ -163,11 +163,20 @@ impl RustNames {
                 })
                 .partition(|(name, _)| emitted.contains(*name));
             let reserved_types: &[String] = if path.is_empty() { &root_types } else { &[] };
-            let types = allocate(
-                declared
-                    .iter()
-                    .chain(&skipped)
-                    .map(|(name, _)| ((*name).clone(), name.name().as_str(), Case::UpperCamel)),
+            let types = allocate_with_explicit(
+                declared.iter().chain(&skipped).map(|(name, sym)| {
+                    let explicit = match sym {
+                        Symbol::Class(c) => c.explicit_name.as_deref(),
+                        Symbol::Enum(e) => e.explicit_name.as_deref(),
+                        _ => None,
+                    };
+                    (
+                        (*name).clone(),
+                        name.name().as_str(),
+                        explicit,
+                        Case::UpperCamel,
+                    )
+                }),
                 convention,
                 reserved_types.iter().map(String::as_str),
             );
@@ -224,11 +233,12 @@ impl RustNames {
         for (name, symbol) in symbols {
             match symbol {
                 Symbol::Class(class) => {
-                    names.fields.extend(allocate(
+                    names.fields.extend(allocate_with_explicit(
                         class.properties.iter().map(|property| {
                             (
                                 (name.clone(), property.name.clone()),
                                 property.name.as_str(),
+                                property.explicit_name.as_deref(),
                                 Case::Snake,
                             )
                         }),
@@ -254,11 +264,12 @@ impl RustNames {
                     names.allocate_callables(methods, convention, &[]);
                     names.allocate_constructor(name, class);
                 }
-                Symbol::Enum(enum_) => names.variants.extend(allocate(
+                Symbol::Enum(enum_) => names.variants.extend(allocate_with_explicit(
                     enum_.variants.iter().map(|variant| {
                         (
                             (name.clone(), variant.name.clone()),
                             variant.name.as_str(),
+                            variant.explicit_name.as_deref(),
                             Case::UpperCamel,
                         )
                     }),
@@ -425,10 +436,10 @@ impl RustNames {
         reserved: &[&str],
     ) {
         let callables: Vec<_> = callables.filter(|(_, raw, _)| !raw.contains('$')).collect();
-        let direct = allocate(
-            callables
-                .iter()
-                .map(|(id, raw, _)| (id.clone(), *raw, Case::Snake)),
+        let direct = allocate_with_explicit(
+            callables.iter().map(|(id, raw, func)| {
+                (id.clone(), *raw, func.explicit_name.as_deref(), Case::Snake)
+            }),
             convention,
             reserved.iter().copied(),
         );
@@ -528,12 +539,27 @@ fn allocate<'a, 'r, K: Eq + std::hash::Hash>(
     convention: NamingConvention,
     reserved: impl IntoIterator<Item = &'r str>,
 ) -> HashMap<K, String> {
+    allocate_with_explicit(
+        names.map(|(key, raw, case)| (key, raw, None, case)),
+        convention,
+        reserved,
+    )
+}
+
+fn allocate_with_explicit<'a, 'r, K: Eq + std::hash::Hash>(
+    names: impl Iterator<Item = (K, &'a str, Option<&'a str>, Case)>,
+    convention: NamingConvention,
+    reserved: impl IntoIterator<Item = &'r str>,
+) -> HashMap<K, String> {
     let candidates = names
-        .map(|(key, raw, case)| {
-            let spelling = spell(raw, case, convention);
+        .map(|(key, raw, explicit, case)| {
+            let spelling = match explicit {
+                Some(explicit) => idents::dir_segment(explicit),
+                None => spell(raw, case, convention),
+            };
             Candidate {
                 key,
-                authored: spelling == raw,
+                authored: explicit.is_some() || spelling == raw,
                 spelling,
             }
         })
@@ -561,6 +587,7 @@ mod tests {
 
     fn function(leaf: &str, params: &[&str]) -> Function {
         Function {
+            explicit_name: None,
             name: baml_base::Name::new(leaf),
             generic_params: Vec::new(),
             docstring: None,
@@ -585,6 +612,8 @@ mod tests {
 
     fn class(n: &Name, fields: &[&str]) -> Symbol {
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             name: n.clone(),
             generic_params: Vec::new(),
@@ -592,6 +621,7 @@ mod tests {
             properties: fields
                 .iter()
                 .map(|field| ClassProperty {
+                    explicit_name: None,
                     name: baml_base::Name::new(*field),
                     docstring: None,
                     ty: Ty::String,

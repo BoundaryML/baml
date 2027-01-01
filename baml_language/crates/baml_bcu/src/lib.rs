@@ -56,9 +56,10 @@ pub use mangle::{
     mangle_rust_method,
 };
 pub use meta::{
-    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEnumVariantAttrs,
-    ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedInline, ExportedType,
-    ExportedValue, InlineBodyId, InlineMirSection, PackageInterface, QuoteFile, ReExport,
+    BcuMeta, BridgeExportAttrs, BridgeRenameCase, COMPILER_VERSION, ExportedAssociatedType,
+    ExportedClassBody, ExportedEnumVariantAttrs, ExportedFieldAttrs, ExportedFunction,
+    ExportedImpl, ExportedInline, ExportedType, ExportedValue, InlineBodyId, InlineMirSection,
+    PackageInterface, QuoteFile, ReExport,
 };
 pub use mir::RustFnMeta;
 pub use module::{

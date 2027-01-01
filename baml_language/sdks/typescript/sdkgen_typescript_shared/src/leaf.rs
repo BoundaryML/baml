@@ -979,7 +979,13 @@ fn render_native_class_ts(
         let out_t = crate::translate_ty::translate_native_ty(&p.ty, ctx, true);
         state.merge(&inp);
         state.merge(&out_t);
-        props.push((p.name.as_str(), p.name.as_str(), p.nullable, inp, out_t));
+        props.push((
+            p.name.as_str(),
+            p.wire_name.as_str(),
+            p.nullable,
+            inp,
+            out_t,
+        ));
     }
 
     let types_field = is_generic.then(|| {
@@ -993,18 +999,20 @@ fn render_native_class_ts(
         format!("{{ {fields} }}")
     });
 
-    if props.is_empty() && types_field.is_none() {
-        out.push_str("  constructor(init?: {});\n");
-    } else {
-        out.push_str("  constructor(init: {\n");
-        for (name, _, nullable, inp, _) in &props {
-            let marker = if *nullable { "?" } else { "" };
-            let _ = writeln!(out, "    {name}{marker}: {};", inp.expr);
+    if c.constructible {
+        if props.is_empty() && types_field.is_none() {
+            out.push_str("  constructor(init?: {});\n");
+        } else {
+            out.push_str("  constructor(init: {\n");
+            for (name, _, nullable, inp, _) in &props {
+                let marker = if *nullable { "?" } else { "" };
+                let _ = writeln!(out, "    {name}{marker}: {};", inp.expr);
+            }
+            if let Some(types_ty) = &types_field {
+                let _ = writeln!(out, "    $types: {types_ty};");
+            }
+            out.push_str("  });\n");
         }
-        if let Some(types_ty) = &types_field {
-            let _ = writeln!(out, "    $types: {types_ty};");
-        }
-        out.push_str("  });\n");
     }
     out.push_str("  /** @internal */\n");
     out.push_str(
@@ -1014,7 +1022,33 @@ fn render_native_class_ts(
     out.push_str("    if (initOrToken === _REF_HANDLE_TOKEN) {\n");
     out.push_str("      super(_REF_HANDLE_TOKEN, st, hid, realizedTy, descTy, undefined, undefined, rtid);\n");
     out.push_str("    } else {\n");
-    out.push_str("      super(_REF_ALLOC_TOKEN, new.target, initOrToken ?? {});\n");
+    if c.constructible {
+        let has_renamed_field = props.iter().any(|(name, wire, ..)| name != wire);
+        if has_renamed_field {
+            let mut entries = Vec::with_capacity(props.len() + usize::from(is_generic));
+            for (name, wire, ..) in &props {
+                let w = crate::ts_string(wire);
+                let n = crate::ts_string(name);
+                entries.push(format!("{w}: initOrToken?.[{n}]"));
+            }
+            if is_generic {
+                entries.push("$types: initOrToken?.$types".to_string());
+            }
+            let _ = writeln!(
+                out,
+                "      super(_REF_ALLOC_TOKEN, new.target, {{ {} }});",
+                entries.join(", ")
+            );
+        } else {
+            out.push_str("      super(_REF_ALLOC_TOKEN, new.target, initOrToken ?? {});\n");
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "      throw new TypeError({} + \" cannot be constructed directly from TypeScript\");",
+            crate::ts_string(&c.name)
+        );
+    }
     out.push_str("    }\n");
     out.push_str("  }\n");
 
@@ -2286,10 +2320,12 @@ mod tests {
             generic_params: Vec::new(),
             docstring: None,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
+            constructible: true,
             properties: props
                 .into_iter()
                 .map(|(pn, ty)| crate::emit::class::TypeScriptClassProperty {
                     name: pn.to_string(),
+                    wire_name: pn.to_string(),
                     nullable: baml_sdkgen_types::is_nullable(&ty, &SymbolPool::new()),
                     ty,
                     docstring: None,

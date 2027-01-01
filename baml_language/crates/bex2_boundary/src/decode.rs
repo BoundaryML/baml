@@ -834,6 +834,18 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
     fn alloc_instance_from_slots(&mut self, id: TypeId, args: &[Ty]) -> Result<Value, String> {
         let program = self.program;
         let def = program.type_def(id);
+        if matches!(
+            def.kind,
+            crate::program::TypeKind::Class {
+                constructible: false,
+                ..
+            }
+        ) {
+            return Err(format!(
+                "class `{}` cannot be constructed from host (contains hidden fields)",
+                def.qualified_name
+            ));
+        }
         let RuntimeType::Class(class) = def.runtime else {
             return Err("class without a run-time object".to_string());
         };

@@ -43,7 +43,7 @@ use bex2_heap_types::{
 };
 use serde_json::Value as Json;
 
-use crate::manifest::{Manifest, NotExported};
+use crate::manifest::{ClassExportManifest, Manifest, NotExported};
 
 pub type FuncId = u32;
 pub type TypeId = u32;
@@ -130,24 +130,32 @@ pub struct Projection {
 }
 
 impl Projection {
-    /// The binding for a base with no type parameter left: an implementor
-    /// with no type parameter equal to it first, else the first pattern
-    /// that matches. None when no implementation matches.
+    /// The binding for a base whose nominal head is known: an implementor
+    /// with no type parameter equal to it first, else the first matching
+    /// pattern. Non-concrete bases only match non-blanket patterns so generic
+    /// default interface methods (e.g. `<Peekable<T, E> as Iterator>.map`)
+    /// resolve `Self.Item` to `T` rather than erasing it.
     fn resolve(&self, base: &Ty) -> Option<Ty> {
-        if !concrete(base) {
+        if matches!(base, Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..)) {
             return None;
         }
-        if let Some((_, binding)) = self.impls.iter().find(|(p, _)| concrete(p) && p == base) {
+        let base_concrete = concrete(base);
+        if base_concrete
+            && let Some((_, binding)) = self.impls.iter().find(|(p, _)| concrete(p) && p == base)
+        {
             return Some(binding.clone());
         }
         self.impls.iter().find_map(|(pattern, binding)| {
+            if !base_concrete && matches!(pattern, Ty::TypeParam(_)) {
+                return None;
+            }
             let mut bound: Vec<Option<Ty>> = Vec::new();
             if !unify(pattern, base, &mut bound) {
                 return None;
             }
             let args: Vec<Ty> = bound.into_iter().collect::<Option<_>>()?;
             let t = Program::substitute(binding, &args);
-            concrete(&t).then_some(t)
+            (!base_concrete || concrete(&t)).then_some(t)
         })
     }
 }
@@ -381,16 +389,25 @@ pub struct Bound {
 }
 
 pub enum TypeKind {
-    Class { fields: Vec<Field> },
+    Class {
+        fields: Vec<Field>,
+        constructible: bool,
+    },
     Opaque,
-    Enum { variants: Vec<String> },
-    Interface { fields: Vec<Field> },
+    Enum {
+        variants: Vec<String>,
+    },
+    Interface {
+        fields: Vec<Field>,
+    },
     HostValue,
 }
 
 pub struct Field {
     pub name: String,
     pub ty: Ty,
+    /// Physical 0-based field slot in the runtime `ClassObject`.
+    pub slot_index: usize,
 }
 
 pub struct TypeDef {
@@ -434,6 +451,9 @@ pub struct Program {
     /// Derived ids start at `functions.len() + derived_base`: ids below
     /// that were handed out by earlier libraries of this process (before a
     /// restart) and stay unknown.
+    /// True when the manifest carried explicit bridge `class_exports` entries
+    /// (so unexported classes & hidden fields are redacted in `repr`).
+    pub has_explicit_class_exports: bool,
     derived_base: u32,
 }
 
@@ -468,6 +488,16 @@ impl Program {
                     (
                         (c.package.clone(), c.namespace.clone(), c.name.clone()),
                         c.fields.clone(),
+                    )
+                })
+                .collect(),
+            class_exports: manifest
+                .class_exports
+                .iter()
+                .map(|c| {
+                    (
+                        (c.package.clone(), c.namespace.clone(), c.name.clone()),
+                        c.clone(),
                     )
                 })
                 .collect(),
@@ -632,9 +662,11 @@ impl Program {
             let fields: Vec<Field> = idef
                 .fields
                 .iter()
-                .map(|f| Field {
+                .enumerate()
+                .map(|(i, f)| Field {
                     name: f.name.clone(),
                     ty: b.template_json(&f.ty),
+                    slot_index: i,
                 })
                 .collect();
             b.types[tid as usize].kind = TypeKind::Interface { fields };
@@ -724,6 +756,7 @@ impl Program {
             interfaces: b.interfaces,
             aliases,
             derived: std::sync::Mutex::new(Vec::new()),
+            has_explicit_class_exports: !manifest.class_exports.is_empty(),
             derived_base: 0,
         })
     }
@@ -994,7 +1027,7 @@ impl Program {
 
     pub fn fields(&self, id: TypeId) -> &[Field] {
         match &self.type_def(id).kind {
-            TypeKind::Class { fields } => fields,
+            TypeKind::Class { fields, .. } => fields,
             _ => &[],
         }
     }
@@ -1481,6 +1514,7 @@ pub unsafe fn raw_str(ptr: *const u8, len: usize) -> &'static str {
 struct Builder {
     root_package: Option<String>,
     generic_fields: HashMap<(String, String, String), Vec<Json>>,
+    class_exports: HashMap<(String, String, String), ClassExportManifest>,
     types: Vec<TypeDef>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
@@ -1970,10 +2004,21 @@ impl Builder {
                 let qualified_name =
                     self.qualified(c.package().as_ref(), c.namespace_path().as_deref(), &name);
                 let host_value = qualified_name == HOST_VALUE_CLASS;
-                // Only a Rust-backed class crosses as a handle: a field's
-                // name means nothing to the bridge, a leading underscore
-                // included.
+                let pkg_key = c
+                    .package()
+                    .map(|p| unsafe { p.as_ref() }.claimed_name.to_string())
+                    .unwrap_or_default();
+                let ns_key = c
+                    .namespace_path()
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_default();
+                let class_export = self
+                    .class_exports
+                    .get(&(pkg_key, ns_key, name.clone()))
+                    .cloned();
                 let opaque = !host_value && c.kind().contains(bex2_heap_types::ClassKind::RUST);
+                let constructible = class_export.as_ref().map_or(!opaque, |ce| ce.constructible);
                 let id = self.types.len() as TypeId;
                 self.types.push(TypeDef {
                     name,
@@ -1983,7 +2028,10 @@ impl Builder {
                     } else if opaque {
                         TypeKind::Opaque
                     } else {
-                        TypeKind::Class { fields: Vec::new() }
+                        TypeKind::Class {
+                            fields: Vec::new(),
+                            constructible,
+                        }
                     },
                     type_params: u32::from(*c.type_args()),
                     runtime: RuntimeType::Class(class),
@@ -2082,19 +2130,44 @@ impl Builder {
                 .get(&key)
                 .filter(|t| t.len() == c.fields().len())
                 .cloned();
-            let fields = c
-                .fields()
-                .iter()
-                .enumerate()
-                .map(|(i, f)| Field {
-                    name: f.name.to_string(),
-                    ty: match &templates {
-                        Some(t) => self.template_json(&t[i]),
-                        None => unsafe { self.template(&f.ty) },
-                    },
-                })
-                .collect();
-            self.types[id as usize].kind = TypeKind::Class { fields };
+            let class_export = self.class_exports.get(&key).cloned();
+            let (fields, constructible) = if let Some(ce) = class_export {
+                let fields = ce
+                    .slots
+                    .iter()
+                    .filter_map(|&slot| {
+                        let f = c.fields().get(slot)?;
+                        Some(Field {
+                            name: f.name.to_string(),
+                            ty: match &templates {
+                                Some(t) => self.template_json(&t[slot]),
+                                None => unsafe { self.template(&f.ty) },
+                            },
+                            slot_index: slot,
+                        })
+                    })
+                    .collect();
+                (fields, ce.constructible)
+            } else {
+                let fields = c
+                    .fields()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| Field {
+                        name: f.name.to_string(),
+                        ty: match &templates {
+                            Some(t) => self.template_json(&t[i]),
+                            None => unsafe { self.template(&f.ty) },
+                        },
+                        slot_index: i,
+                    })
+                    .collect();
+                (fields, true)
+            };
+            self.types[id as usize].kind = TypeKind::Class {
+                fields,
+                constructible,
+            };
         }
         self.pending.clear();
     }
@@ -2342,8 +2415,22 @@ mod tests {
             runtime: super::RuntimeType::None,
         };
         let types = vec![
-            def("Person", super::TypeKind::Class { fields: Vec::new() }, 0),
-            def("Box", super::TypeKind::Class { fields: Vec::new() }, 1),
+            def(
+                "Person",
+                super::TypeKind::Class {
+                    fields: Vec::new(),
+                    constructible: true,
+                },
+                0,
+            ),
+            def(
+                "Box",
+                super::TypeKind::Class {
+                    fields: Vec::new(),
+                    constructible: true,
+                },
+                1,
+            ),
             def(
                 "Mood",
                 super::TypeKind::Enum {
@@ -2368,6 +2455,7 @@ mod tests {
             interfaces: HashMap::default(),
             aliases: Vec::new(),
             derived: std::sync::Mutex::new(Vec::new()),
+            has_explicit_class_exports: false,
             derived_base: 0,
         }
     }

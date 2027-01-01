@@ -130,12 +130,25 @@ pub struct NotExported {
     pub reason: String,
 }
 
+/// Explicit bridge export layout for a class: physical field slots exposed,
+/// whether host construction is permitted, and whether it crosses as opaque.
+#[derive(Clone, Debug, Default)]
+pub struct ClassExportManifest {
+    pub package: String,
+    pub namespace: String,
+    pub name: String,
+    pub slots: Vec<usize>,
+    pub constructible: bool,
+    pub opaque: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
     pub root_package: Option<String>,
     pub functions: Vec<FunctionFacts>,
     pub not_exported: Vec<NotExported>,
     pub generic_classes: Vec<GenericClass>,
+    pub class_exports: Vec<ClassExportManifest>,
     pub interfaces: Vec<InterfaceDef>,
     pub aliases: Vec<AliasDef>,
     pub coverage: Option<Json>,
@@ -345,8 +358,36 @@ impl Manifest {
                     .collect()
             })
             .unwrap_or_default();
+        let class_exports = j
+            .get("class_exports")
+            .and_then(Json::as_array)
+            .map(|cs| {
+                cs.iter()
+                    .map(|c| ClassExportManifest {
+                        package: str_of(c, "p").unwrap_or_default(),
+                        namespace: str_of(c, "ns").unwrap_or_default(),
+                        name: str_of(c, "n").unwrap_or_default(),
+                        slots: c
+                            .get("slots")
+                            .and_then(Json::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_u64().map(|n| n as usize))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        constructible: c
+                            .get("constructible")
+                            .and_then(Json::as_bool)
+                            .unwrap_or(true),
+                        opaque: c.get("opaque").and_then(Json::as_bool).unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             generic_classes,
+            class_exports,
             interfaces,
             aliases,
             root_package: str_of(&j, "root_package"),

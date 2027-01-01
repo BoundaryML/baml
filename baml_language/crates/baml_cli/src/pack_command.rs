@@ -447,16 +447,50 @@ impl PackArgs {
                 } else {
                     None
                 };
-            let plan = crate::boundary_manifest::plan_exports_for_targets(
-                &linked,
-                self.export_packages.as_deref(),
-                selected_roots.as_deref(),
-            );
-            let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
-            let manifest =
-                crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
+            let bridge_plan_result = if selected_roots.is_none() {
+                crate::sdk_pool::symbol_pool_for_bridge(
+                    &db,
+                    package,
+                    &baml_sdkpool::BridgeExportOptions::default(),
+                )
+                .ok()
+            } else {
+                None
+            };
+            let (plan, manifest, vtable_roots) = if let Some(br) = bridge_plan_result {
+                let plan = crate::boundary_manifest::plan_exports_for_bridge(&linked, &br.plan);
+                let manifest = crate::boundary_manifest::manifest_json_for_bridge(
+                    &linked,
+                    &plan,
+                    Some(&br.pool),
+                    &br.plan,
+                );
+                let vtable_roots =
+                    crate::boundary_manifest::vtable_method_roots_for_bridge(&linked, &br.plan);
+                (plan, manifest, vtable_roots)
+            } else {
+                let plan = crate::boundary_manifest::plan_exports_for_targets(
+                    &linked,
+                    self.export_packages.as_deref(),
+                    selected_roots.as_deref(),
+                );
+                let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
+                let manifest = crate::boundary_manifest::manifest_json_with_pool(
+                    &linked,
+                    &plan,
+                    pool.as_ref(),
+                );
+                (plan, manifest, Vec::new())
+            };
+            let mut root_funcs: Vec<baml_bcu::FuncId> =
+                plan.funcs.iter().map(|(f, _)| *f).collect();
+            for fid in vtable_roots {
+                if !root_funcs.contains(&fid) {
+                    root_funcs.push(fid);
+                }
+            }
             let roots = baml_cranelift::CompileRoots {
-                funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
+                funcs: root_funcs,
                 types: plan.types.clone(),
                 globals: Vec::new(),
             };

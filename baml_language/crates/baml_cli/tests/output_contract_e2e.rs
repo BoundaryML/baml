@@ -40,7 +40,7 @@ fn project(source: &str) -> tempfile::TempDir {
     dir
 }
 
-const SOURCE: &str = "function main() -> string {\n    \"hello\"\n}\n\n\
+const SOURCE: &str = "@baml.bridge.Export\nfunction main() -> string {\n    \"hello\"\n}\n\n\
 test \"logs\" {\n    log.info(\"noise\");\n    assert.equal(main(), \"hello\");\n}\n";
 
 fn json(dir: &Path, args: &[&str]) -> (Output, serde_json::Value) {

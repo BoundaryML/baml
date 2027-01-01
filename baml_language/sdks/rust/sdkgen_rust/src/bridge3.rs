@@ -1043,12 +1043,8 @@ pub(crate) fn emit_class_handle(
 
     let new_doc = format!("Allocates a new live `{class_name}` instance on `bex2_heap`.");
     let downgrade_doc = format!("Creates a non-rooting weak handle to this `{class_name}`.");
-
-    Ok(quote! {
-        #struct_def
-        #std_impls
-
-        impl #bounded_generics #ident #type_generics {
+    let ctor_fn = if class.constructible {
+        quote! {
             #[doc = #new_doc]
             #new_too_many
             pub fn #ctor_ident(#(#new_params),*) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
@@ -1059,6 +1055,17 @@ pub(crate) fn emit_class_handle(
                 #alloc_stmt
                 ::std::result::Result::Ok(#wrap_handle)
             }
+        }
+    } else {
+        TokenStream::new()
+    };
+
+    Ok(quote! {
+        #struct_def
+        #std_impls
+
+        impl #bounded_generics #ident #type_generics {
+            #ctor_fn
 
             #[doc = #downgrade_doc]
             pub fn #downgrade_ident(&self) -> ::std::result::Result<crate::baml_bridge::WeakRef<Self>, crate::baml_bridge::HandleError> {

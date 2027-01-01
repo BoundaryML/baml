@@ -21,7 +21,7 @@ pub use baml_base::dependency_root_segments;
 pub use baml_type::ClassCrossing;
 pub use generator_fields::*;
 pub use interface_methods::*;
-pub use naming::{Candidate, Case, allocate_distinct, allocate_one};
+pub use naming::{Candidate, Case, allocate_distinct, allocate_one, is_valid_bridge_identifier};
 pub use native::{
     FnKind, NClass, NEnum, NFn, NFunction, NThrows, NTy, NUnion, NativeCaps, NativePlan,
     describe_name,

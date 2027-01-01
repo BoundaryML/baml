@@ -219,7 +219,7 @@ fn generate_reports_identifier_renames_on_stderr() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(
         tmp.path(),
-        "enum Choice {\n  None\n}\n\nfunction pick() -> Choice { Choice.None }\n",
+        "@baml.bridge.Export\nenum Choice {\n  None\n}\n\n@baml.bridge.Export\nfunction pick() -> Choice { Choice.None }\n",
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
@@ -321,8 +321,8 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     std::fs::create_dir_all(&namespace).unwrap();
     std::fs::write(
         namespace.join("tokens.baml"),
-        "class Page {\n  nextCursor: string?,\n}\n\n\
-         function createToken(groupId: string) -> Page {\n  Page { nextCursor: groupId }\n}\n",
+        "@baml.bridge.Export\nclass Page {\n  nextCursor: string?,\n}\n\n\
+         @baml.bridge.Export\nfunction createToken(groupId: string) -> Page {\n  Page { nextCursor: groupId }\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -387,7 +387,7 @@ fn generate_go_writes_sdk_through_cli() {
     let tmp = tempfile::tempdir().unwrap();
     create_project_with_go_generator(
         tmp.path(),
-        "class FormerType {\n  value: string\n}\n\nfunction echo(value: string) -> string { value }\n",
+        "@baml.bridge.Export\nclass FormerType {\n  value: string\n}\n\n@baml.bridge.Export\nfunction echo(value: string) -> string { value }\n",
     );
     let sdk = tmp.path().join("baml_sdk");
     std::fs::create_dir(&sdk).unwrap();
@@ -427,7 +427,7 @@ fn generate_go_writes_sdk_through_cli() {
 
     std::fs::write(
         tmp.path().join("baml_src/main.baml"),
-        "function echo(value: string) -> string { value }\n",
+        "@baml.bridge.Export\nfunction echo(value: string) -> string { value }\n",
     )
     .unwrap();
     let second = run_baml_cli(
@@ -467,9 +467,9 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     let tmp = tempfile::tempdir().unwrap();
     create_project_with_go_generator(
         tmp.path(),
-        "function echo_times<T>(x: T, times: int = 1) -> T { x }\n\
-         function echo_with<T>(x: T, f: (T) -> T) -> T { f(x) }\n\
-         function optional_callback<T>(x: T, f: (a: T, b?: T) -> T) -> T { f(x) }\n",
+        "@baml.bridge.Export\nfunction echo_times<T>(x: T, times: int = 1) -> T { x }\n\
+         @baml.bridge.Export\nfunction echo_with<T>(x: T, f: (T) -> T) -> T { f(x) }\n\
+         @baml.bridge.Export\nfunction optional_callback<T>(x: T, f: (a: T, b?: T) -> T) -> T { f(x) }\n",
     );
 
     let output = run_baml_cli(
@@ -488,12 +488,6 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     assert_eq!(
         skipped_symbols(&stderr),
         ["user.optional_callback"],
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains(
-            "standard-library and dependency symbol(s) the Go bridge cannot represent yet (run with --show-all-skips to list them)"
-        ),
         "stderr: {stderr}"
     );
     let functions =
@@ -515,10 +509,6 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
         "stderr: {all_stderr}"
     );
     assert!(
-        all_skipped.iter().any(|fqn| !fqn.starts_with("user.")),
-        "--show-all-skips should list the standard library's skips: {all_stderr}"
-    );
-    assert!(
         !all_stderr.contains("--show-all-skips to list them"),
         "stderr: {all_stderr}"
     );
@@ -530,7 +520,7 @@ fn generate_rust_summarizes_standard_library_skips() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(
         tmp.path(),
-        "function greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
+        "@baml.bridge.Export\nfunction greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
@@ -553,12 +543,6 @@ fn generate_rust_summarizes_standard_library_skips() {
     assert_eq!(
         skipped_symbols(&stderr),
         [] as [&str; 0],
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains(
-            "standard-library and dependency symbol(s) the Rust bridge cannot represent yet (run with --show-all-skips to list them)"
-        ),
         "stderr: {stderr}"
     );
 }

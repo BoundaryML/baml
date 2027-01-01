@@ -19,6 +19,7 @@
 /// Every `to_*` accessor below is lossy except `to_nanoseconds`. Each truncates
 /// toward zero rather than flooring, so a negative `Duration` rounds up: -1500
 /// nanoseconds reads back as -1 microsecond, not -2.
+@root.bridge.Export(fields = true)
 class Duration {
     _nanoseconds: bigint,
 
@@ -116,20 +117,20 @@ class Duration {
 implement root.ops.Add<Duration> for Duration {
     type Output = Duration;
     /// The sum of two timespans. Exact, and cannot overflow.
-    function add(self, other: Duration) -> Duration throws never {
+    function add(self, rhs: Duration) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds + other._nanoseconds,
+            _nanoseconds: self._nanoseconds + rhs._nanoseconds,
         }
     }
 }
 
 implement root.ops.Subtract<Duration> for Duration {
     type Output = Duration;
-    /// The difference between two timespans. Negative when `other` is the
+    /// The difference between two timespans. Negative when `rhs` is the
     /// longer of the two.
-    function sub(self, other: Duration) -> Duration throws never {
+    function sub(self, rhs: Duration) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds - other._nanoseconds,
+            _nanoseconds: self._nanoseconds - rhs._nanoseconds,
         }
     }
 }
@@ -138,9 +139,9 @@ implement root.ops.Multiply<int> for Duration {
     type Output = Duration;
     /// Scales `self` by an integer factor. A negative factor also flips the
     /// sign of the timespan.
-    function mul(self, other: int) -> Duration throws never {
+    function mul(self, rhs: int) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds * other,
+            _nanoseconds: self._nanoseconds * rhs,
         }
     }
 }
@@ -149,61 +150,61 @@ implement root.ops.Multiply<bigint> for Duration {
     type Output = Duration;
     /// Scales `self` by an arbitrarily large integer factor. A negative factor
     /// also flips the sign of the timespan.
-    function mul(self, other: bigint) -> Duration throws never {
+    function mul(self, rhs: bigint) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds * other,
+            _nanoseconds: self._nanoseconds * rhs,
         }
     }
 }
 
 implement root.ops.Divide<int> for Duration {
     type Output = Duration;
-    /// Splits `self` into `other` equal parts, returning one of them.
+    /// Splits `self` into `rhs` equal parts, returning one of them.
     ///
     /// The nanosecond count truncates toward zero, so the parts may not sum
     /// back to `self`.
     ///
     /// # Panics
     ///
-    /// - `baml.panics.DivisionByZero` if `other` is zero.
-    function div(self, other: int) -> Duration throws never {
+    /// - `baml.panics.DivisionByZero` if `rhs` is zero.
+    function div(self, rhs: int) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds / other,
+            _nanoseconds: self._nanoseconds / rhs,
         }
     }
 }
 
 implement root.ops.Divide<bigint> for Duration {
     type Output = Duration;
-    /// Splits `self` into `other` equal parts, returning one of them.
+    /// Splits `self` into `rhs` equal parts, returning one of them.
     ///
     /// The nanosecond count truncates toward zero, so the parts may not sum
     /// back to `self`.
     ///
     /// # Panics
     ///
-    /// - `baml.panics.DivisionByZero` if `other` is zero.
-    function div(self, other: bigint) -> Duration throws never {
+    /// - `baml.panics.DivisionByZero` if `rhs` is zero.
+    function div(self, rhs: bigint) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds / other,
+            _nanoseconds: self._nanoseconds / rhs,
         }
     }
 }
 
 implement root.ops.Remainder<Duration> for Duration {
     type Output = Duration;
-    /// What is left of `self` after removing every whole multiple of `other`.
+    /// What is left of `self` after removing every whole multiple of `rhs`.
     /// The sub-minute part of a timespan is `d % Duration.from_minutes(1)`.
     ///
     /// Division truncates toward zero, so the result carries the sign of
-    /// `self`, not of `other`.
+    /// `self`, not of `rhs`.
     ///
     /// # Panics
     ///
-    /// - `baml.panics.DivisionByZero` if `other` is zero.
-    function rem(self, other: Duration) -> Duration throws never {
+    /// - `baml.panics.DivisionByZero` if `rhs` is zero.
+    function rem(self, rhs: Duration) -> Duration throws never {
         Duration {
-            _nanoseconds: self._nanoseconds % other._nanoseconds,
+            _nanoseconds: self._nanoseconds % rhs._nanoseconds,
         }
     }
 }

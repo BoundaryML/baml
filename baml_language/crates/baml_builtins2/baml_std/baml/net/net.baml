@@ -8,6 +8,7 @@ rust "std_net" class TcpStream {
     /// `timeout` bounds how long to wait for the connection to be established;
     /// `null` (the default) waits indefinitely (subject to the OS default). On
     /// expiry this throws `baml.errors.Timeout`.
+    @root.bridge.Export
     function connect(addr: string, timeout: root.time.Duration? = null) -> TcpStream
         throws root.errors.Io | root.errors.Timeout
     {
@@ -45,6 +46,7 @@ rust "std_net" class TcpStream {
 
     /// Closes the connection.
     //rust:async
+    @root.bridge.Export
     rust function close(self) -> null throws root.errors.Io
 }
 
@@ -134,6 +136,7 @@ rust "std_net" class UdpSocket {
 }
 
 /// A received UDP datagram: the payload bytes and the address of the sender.
+@root.bridge.Export(fields = true)
 class Datagram {
     data: uint8array,
     addr: string,

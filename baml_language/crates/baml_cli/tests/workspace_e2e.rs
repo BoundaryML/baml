@@ -34,7 +34,7 @@ fn create_workspace(dir: &Path) {
     write(
         dir,
         "packages/auth/baml_src/oauth/greet.baml",
-        "function greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
+        "@baml.bridge.Export\nfunction greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
          test \"same\" {\n    assert.is_true(true)\n}\n\n\
          test \"slow\" {\n    assert.is_true(true)\n}\n",
     );
@@ -46,7 +46,7 @@ fn create_workspace(dir: &Path) {
     write(
         dir,
         "packages/search/baml_src/index.baml",
-        "function find() -> int {\n    1\n}\n\ntest \"same\" {\n    assert.equal(find(), 1)\n}\n",
+        "@baml.bridge.Export\nfunction find() -> int {\n    1\n}\n\ntest \"same\" {\n    assert.equal(find(), 1)\n}\n",
     );
     write(dir, "docs/notes.md", "");
 }
@@ -1180,7 +1180,11 @@ fn generate_add_chooses_a_free_folder() {
              [bridge.custom]\n{python}destination = \"client2\"\n"
         ),
     );
-    write(dir, "baml_src/a.baml", "class A {\n    x: int\n}\n");
+    write(
+        dir,
+        "baml_src/a.baml",
+        "@baml.bridge.Export\nclass A {\n    x: int\n}\n",
+    );
     let (code, _, stderr) = run(dir, "", &["bridge", "add", "--language", "typescript/node"]);
     assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = run(dir, "", &["bridge", "build"]);

@@ -4,6 +4,7 @@
 
 type RecList = int | RecList[]
 
+@baml.bridge.Export
 class Win {
   code: int
 }
@@ -14,6 +15,7 @@ type MutualA = int | MutualB[]
 
 type MutualB = string | MutualA[]
 
+@baml.bridge.Export
 class RecHolder {
   rec: RecList
   many: RecList[]
@@ -21,10 +23,12 @@ class RecHolder {
   mutual: MutualA?
 }
 
+@baml.bridge.Export
 function echo_rec(xs: RecList) -> RecList {
   xs
 }
 
+@baml.bridge.Export
 function sum_list(l: RecList[]) -> int {
   let total = 0;
   for (let x in l) {
@@ -33,6 +37,7 @@ function sum_list(l: RecList[]) -> int {
   total
 }
 
+@baml.bridge.Export
 function sum_rec(xs: RecList) -> int {
   match (xs) {
     let i: int => i,
@@ -40,6 +45,7 @@ function sum_rec(xs: RecList) -> int {
   }
 }
 
+@baml.bridge.Export
 function nest_rec(n: int) -> RecList {
   let out: RecList = n;
   for (let i = 0; i < n; i += 1) {
@@ -48,14 +54,17 @@ function nest_rec(n: int) -> RecList {
   out
 }
 
+@baml.bridge.Export
 function echo_result(r: RecResult) -> RecResult {
   r
 }
 
+@baml.bridge.Export
 function echo_mutual(a: MutualA) -> MutualA {
   a
 }
 
+@baml.bridge.Export
 function echo_holder(h: RecHolder) -> RecHolder {
   h
 }

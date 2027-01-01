@@ -571,10 +571,12 @@ impl NativeRenderer<'_> {
         );
 
         // Constructor NewFoo(ctx, fields...)
+        let constructible =
+            matches!(self.pool.get(name), Some(Symbol::Class(c)) if c.constructible);
         let all_fields_b3 = fields
             .iter()
             .all(|(_, _, fty, _)| self.bridge3_ty_supported(fty));
-        if all_fields_b3 {
+        if constructible && all_fields_b3 {
             let ctor_name = self
                 .names
                 .project(
@@ -872,7 +874,7 @@ impl NativeRenderer<'_> {
             )
             .is_ok()
         });
-        if all_fields_supported {
+        if class.constructible && all_fields_supported {
             let ctor_name = self
                 .names
                 .project(

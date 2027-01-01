@@ -405,7 +405,10 @@ impl<'db> ModuleInterner<'db> {
             match *spec {
                 LocalTypeSpec::Class(class_loc, _) => {
                     let checked = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
-                    for (tag_idx, _) in checked.class_tags.iter().enumerate() {
+                    for (tag_idx, resolved) in checked.class_tags.iter().enumerate() {
+                        if baml_compiler2_hir_ty::tags::is_compile_time_only_tag(db, resolved) {
+                            continue;
+                        }
                         let index = u32::try_from(tag_idx).expect("tag index fits u32");
                         let id = FuncId::new(
                             u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
@@ -426,7 +429,10 @@ impl<'db> ModuleInterner<'db> {
                     }
                     for (field_idx, field_tags) in checked.field_tags.iter().enumerate() {
                         let member = Some(u32::try_from(field_idx).expect("field index fits u32"));
-                        for (tag_idx, _) in field_tags.iter().enumerate() {
+                        for (tag_idx, resolved) in field_tags.iter().enumerate() {
+                            if baml_compiler2_hir_ty::tags::is_compile_time_only_tag(db, resolved) {
+                                continue;
+                            }
                             let index = u32::try_from(tag_idx).expect("tag index fits u32");
                             let id = FuncId::new(
                                 u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
@@ -449,7 +455,10 @@ impl<'db> ModuleInterner<'db> {
                 }
                 LocalTypeSpec::Enum(enum_loc, _) => {
                     let checked = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
-                    for (tag_idx, _) in checked.enum_tags.iter().enumerate() {
+                    for (tag_idx, resolved) in checked.enum_tags.iter().enumerate() {
+                        if baml_compiler2_hir_ty::tags::is_compile_time_only_tag(db, resolved) {
+                            continue;
+                        }
                         let index = u32::try_from(tag_idx).expect("tag index fits u32");
                         let id = FuncId::new(
                             u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
@@ -470,7 +479,10 @@ impl<'db> ModuleInterner<'db> {
                     }
                     for (var_idx, var_tags) in checked.variant_tags.iter().enumerate() {
                         let member = Some(u32::try_from(var_idx).expect("variant index fits u32"));
-                        for (tag_idx, _) in var_tags.iter().enumerate() {
+                        for (tag_idx, resolved) in var_tags.iter().enumerate() {
+                            if baml_compiler2_hir_ty::tags::is_compile_time_only_tag(db, resolved) {
+                                continue;
+                            }
                             let index = u32::try_from(tag_idx).expect("tag index fits u32");
                             let id = FuncId::new(
                                 u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
@@ -509,7 +521,10 @@ impl<'db> ModuleInterner<'db> {
                     continue;
                 }
                 let checked = baml_compiler2_hir_ty::tags::checked_function_tags(db, function);
-                for tag_idx in 0..checked.tags.len() {
+                for (tag_idx, resolved) in checked.tags.iter().enumerate() {
+                    if baml_compiler2_hir_ty::tags::is_compile_time_only_tag(db, resolved) {
+                        continue;
+                    }
                     let index = u32::try_from(tag_idx).expect("tag index fits u32");
                     let id =
                         FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
@@ -1317,13 +1332,16 @@ impl<'db> ModuleInterner<'db> {
                 let tags = raw_field_tags
                     .iter()
                     .enumerate()
-                    .map(|(tag_idx, resolved)| LocalTagEntry {
-                        tag_class: self.intern_type_def(&resolved.tag_class),
-                        thunk: self.local_tag_thunk_ids[&(
+                    .filter_map(|(tag_idx, resolved)| {
+                        let thunk = *self.local_tag_thunk_ids.get(&(
                             owner,
                             member,
                             u32::try_from(tag_idx).expect("tag idx fits u32"),
-                        )],
+                        ))?;
+                        Some(LocalTagEntry {
+                            tag_class: self.intern_type_def(&resolved.tag_class),
+                            thunk,
+                        })
                     })
                     .collect();
                 LocalClassField {
@@ -1348,13 +1366,16 @@ impl<'db> ModuleInterner<'db> {
             .class_tags
             .iter()
             .enumerate()
-            .map(|(tag_idx, resolved)| LocalTagEntry {
-                tag_class: self.intern_type_def(&resolved.tag_class),
-                thunk: self.local_tag_thunk_ids[&(
+            .filter_map(|(tag_idx, resolved)| {
+                let thunk = *self.local_tag_thunk_ids.get(&(
                     owner,
                     None,
                     u32::try_from(tag_idx).expect("tag idx fits u32"),
-                )],
+                ))?;
+                Some(LocalTagEntry {
+                    tag_class: self.intern_type_def(&resolved.tag_class),
+                    thunk,
+                })
             })
             .collect();
 
@@ -1416,13 +1437,16 @@ impl<'db> ModuleInterner<'db> {
                 let tags = raw_var_tags
                     .iter()
                     .enumerate()
-                    .map(|(tag_idx, resolved)| LocalTagEntry {
-                        tag_class: self.intern_type_def(&resolved.tag_class),
-                        thunk: self.local_tag_thunk_ids[&(
+                    .filter_map(|(tag_idx, resolved)| {
+                        let thunk = *self.local_tag_thunk_ids.get(&(
                             owner,
                             member,
                             u32::try_from(tag_idx).expect("tag idx fits u32"),
-                        )],
+                        ))?;
+                        Some(LocalTagEntry {
+                            tag_class: self.intern_type_def(&resolved.tag_class),
+                            thunk,
+                        })
                     })
                     .collect();
                 LocalEnumVariant {
@@ -1439,13 +1463,16 @@ impl<'db> ModuleInterner<'db> {
             .enum_tags
             .iter()
             .enumerate()
-            .map(|(tag_idx, resolved)| LocalTagEntry {
-                tag_class: self.intern_type_def(&resolved.tag_class),
-                thunk: self.local_tag_thunk_ids[&(
+            .filter_map(|(tag_idx, resolved)| {
+                let thunk = *self.local_tag_thunk_ids.get(&(
                     owner,
                     None,
                     u32::try_from(tag_idx).expect("tag idx fits u32"),
-                )],
+                ))?;
+                Some(LocalTagEntry {
+                    tag_class: self.intern_type_def(&resolved.tag_class),
+                    thunk,
+                })
             })
             .collect();
         LocalEnumDecl {

@@ -9,6 +9,7 @@
 ///
 /// It carries no data — every `Done` is interchangeable — so it is written
 /// `Done {}` at a construction site.
+@root.bridge.Export(fields = true)
 class Done {}
 
 /// Implemented by types that can be iterated over.

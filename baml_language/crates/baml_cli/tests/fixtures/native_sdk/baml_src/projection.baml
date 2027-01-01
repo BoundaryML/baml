@@ -6,6 +6,7 @@ interface Source {
   function get(self) -> Self.Item throws never
 }
 
+@baml.bridge.Export
 class TextSource {
   text: string
 
@@ -18,6 +19,7 @@ class TextSource {
   }
 }
 
+@baml.bridge.Export
 class CountSource {
   n: int
 
@@ -30,6 +32,7 @@ class CountSource {
   }
 }
 
+@baml.bridge.Export
 function take_any<T extends Source>(source: T) -> T.Item {
   source.get()
 }

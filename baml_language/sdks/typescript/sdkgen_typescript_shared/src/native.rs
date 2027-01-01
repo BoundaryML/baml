@@ -1478,6 +1478,7 @@ mod tests {
 
     fn func(n: &str, args: Vec<FunctionArgument>, ret: Ty, span: u32) -> Symbol {
         Symbol::Function(Function {
+            explicit_name: None,
             name: BaseName::new(n),
             generic_params: vec![],
             docstring: None,
@@ -1495,6 +1496,7 @@ mod tests {
 
     fn pool() -> SymbolPool {
         let prop = |n: &str, ty: Ty| ClassProperty {
+            explicit_name: None,
             name: BaseName::new(n),
             docstring: None,
             ty,
@@ -1506,6 +1508,8 @@ mod tests {
         pool.insert(
             name("Person"),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 name: name("Person"),
                 generic_params: vec![],
                 docstring: None,
@@ -1717,6 +1721,7 @@ mod tests {
         let counter = || Ty::Class(name("Counter"), Box::new([]));
         let tok = || Ty::Class(name("Tok"), Box::new([]));
         let method = |n: &str, args: Vec<FunctionArgument>, ret: Ty| Function {
+            explicit_name: None,
             name: BaseName::new(n),
             generic_params: vec![],
             docstring: None,
@@ -1729,10 +1734,13 @@ mod tests {
         pool.insert(
             name("Counter"),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 name: name("Counter"),
                 generic_params: vec![],
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("n"),
                     docstring: None,
                     ty: Ty::Int,
@@ -1750,6 +1758,8 @@ mod tests {
         pool.insert(
             name("Tok"),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 name: name("Tok"),
                 generic_params: vec![],
                 docstring: None,
@@ -1898,10 +1908,13 @@ mod tests {
         pool.insert(
             box_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 name: box_name.clone(),
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: Ty::TypeVar(t_param.clone()),
@@ -1912,6 +1925,7 @@ mod tests {
                 crossing: ClassCrossing::Fields,
                 json_omit_nulls: false,
                 static_methods: vec![Function {
+                    explicit_name: None,
                     name: BaseName::new("static_echo"),
                     generic_params: vec![],
                     docstring: None,
@@ -1922,6 +1936,7 @@ mod tests {
                     origin: origin(20),
                 }],
                 instance_methods: vec![Function {
+                    explicit_name: None,
                     name: BaseName::new("inst_pair"),
                     generic_params: vec![BaseName::new("U")],
                     docstring: None,
@@ -2452,6 +2467,7 @@ console.log("GOLDEN_REALIZED_TY_OK");
             json_rename: None,
             json_flatten: false,
             json_fallback: false,
+            explicit_name: None,
         };
         let peek_fn = |ret: Ty| Function {
             name: BaseName::new("peek"),
@@ -2462,6 +2478,7 @@ console.log("GOLDEN_REALIZED_TY_OK");
             throws: None,
             watchers: vec![],
             origin: origin(15),
+            explicit_name: None,
         };
         let impl_peek = |ret: Ty| ImplementationMethod {
             function: peek_fn(ret),
@@ -2482,6 +2499,8 @@ console.log("GOLDEN_REALIZED_TY_OK");
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(1),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         pool.insert(
@@ -2496,6 +2515,8 @@ console.log("GOLDEN_REALIZED_TY_OK");
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(2),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         pool.insert(
@@ -2510,6 +2531,8 @@ console.log("GOLDEN_REALIZED_TY_OK");
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(3),
+                constructible: true,
+                explicit_name: None,
             }),
         );
 
@@ -2754,6 +2777,7 @@ console.log("GOLDEN_REALIZED_TY_OK");
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
+                    explicit_name: None,
                 }],
                 methods: vec![InterfaceMethod {
                     function: Function {
@@ -2769,6 +2793,7 @@ console.log("GOLDEN_REALIZED_TY_OK");
                         throws: None,
                         watchers: vec![],
                         origin: origin(10),
+                        explicit_name: None,
                     },
                     is_instance: true,
                     default: false,
@@ -3344,6 +3369,7 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                         throws: None,
                         watchers: vec![],
                         origin: origin(10),
+                        explicit_name: None,
                     },
                     is_instance: true,
                     default: false,
@@ -3402,6 +3428,7 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                         json_rename: None,
                         json_flatten: false,
                         json_fallback: false,
+                        explicit_name: None,
                     },
                     ClassProperty {
                         name: BaseName::new("second"),
@@ -3410,6 +3437,7 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                         json_rename: None,
                         json_flatten: false,
                         json_fallback: false,
+                        explicit_name: None,
                     },
                 ],
                 crossing: ClassCrossing::Fields,
@@ -3417,6 +3445,8 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(10),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         pool.insert(
@@ -3431,6 +3461,8 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(20),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         pool.insert(
@@ -3445,6 +3477,8 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(30),
+                constructible: true,
+                explicit_name: None,
             }),
         );
 
@@ -3540,12 +3574,15 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
+                    explicit_name: None,
                 }],
                 crossing: ClassCrossing::Fields,
                 json_omit_nulls: false,
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(5),
+                constructible: true,
+                explicit_name: None,
             }),
         );
 
@@ -3558,6 +3595,7 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
             throws: None,
             watchers: vec![],
             origin: origin(10),
+            explicit_name: None,
         };
 
         pool.insert(

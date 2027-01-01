@@ -535,6 +535,7 @@ mod tests {
                 is_panic: false,
                 crossing: ClassCrossing::Fields,
                 json_omit_nulls: false,
+                bridge_export: None,
             },
         );
 

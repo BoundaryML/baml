@@ -108,6 +108,7 @@ pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
 struct Entry {
     id: String,
     raw: String,
+    explicit: Option<String>,
     kind: String,
     fqn: String,
     case: Option<Case>,
@@ -355,6 +356,7 @@ impl PythonNames {
                         .collect::<Vec<_>>();
                     Entry {
                         id: raw.clone(),
+                        explicit: None,
                         kind: "module segment".to_string(),
                         fqn: path.join("."),
                         case: Some(Case::Snake),
@@ -407,17 +409,18 @@ impl PythonNames {
             let primaries = symbols
                 .iter()
                 .map(|(name, symbol)| {
-                    let (kind, case) = match symbol {
-                        Symbol::Class(_) => ("class", Case::UpperCamel),
-                        Symbol::Enum(_) => ("enum", Case::UpperCamel),
-                        Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel),
-                        Symbol::Function(_) => ("function", Case::Snake),
-                        Symbol::Interface(_) => ("interface", Case::UpperCamel),
+                    let (kind, case, explicit) = match symbol {
+                        Symbol::Class(c) => ("class", Case::UpperCamel, c.explicit_name.clone()),
+                        Symbol::Enum(e) => ("enum", Case::UpperCamel, e.explicit_name.clone()),
+                        Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel, None),
+                        Symbol::Function(f) => ("function", Case::Snake, f.explicit_name.clone()),
+                        Symbol::Interface(_) => ("interface", Case::UpperCamel, None),
                     };
                     let fqn = name.to_string();
                     Entry {
                         id: fqn.clone(),
                         raw: name.name().as_str().to_string(),
+                        explicit,
                         kind: kind.to_string(),
                         fqn,
                         case: Some(case),
@@ -519,6 +522,7 @@ impl PythonNames {
                             let raw = variant.name.as_str().to_string();
                             Entry {
                                 id: raw.clone(),
+                                explicit: variant.explicit_name.clone(),
                                 kind: "enum variant".to_string(),
                                 fqn: format!("{owner}.{raw}"),
                                 raw,
@@ -602,6 +606,7 @@ impl PythonNames {
             let raw = field.name.as_str().to_string();
             primaries.push(Entry {
                 id: format!("0:{raw}"),
+                explicit: field.explicit_name.clone(),
                 kind: "class field".to_string(),
                 fqn: format!("{owner}.{raw}"),
                 case: Some(Case::Snake),
@@ -618,6 +623,7 @@ impl PythonNames {
             let raw = method.name.as_str().to_string();
             primaries.push(Entry {
                 id: format!("1:{raw}"),
+                explicit: method.explicit_name.clone(),
                 kind: "method".to_string(),
                 fqn: format!("{owner}.{raw}"),
                 case: Some(Case::Snake),
@@ -689,6 +695,7 @@ impl PythonNames {
                     let raw = m.function.name.as_str().to_string();
                     Entry {
                         id: format!("{}:{raw}", u8::from(m.is_instance)),
+                        explicit: None,
                         kind: "view method".to_string(),
                         fqn: format!("{root}.{raw}"),
                         case: Some(Case::Snake),
@@ -761,6 +768,7 @@ impl PythonNames {
                 let raw = argument.name.as_str().to_string();
                 Entry {
                     id: raw.clone(),
+                    explicit: None,
                     kind: "parameter".to_string(),
                     fqn: format!("{fqn}.{raw}"),
                     case: Some(Case::Snake),
@@ -805,6 +813,7 @@ impl PythonNames {
             .map(|raw| Entry {
                 id: raw.to_string(),
                 raw: raw.to_string(),
+                explicit: None,
                 kind: kind.to_string(),
                 fqn: format!("{owner}.<{raw}>"),
                 case: None,
@@ -820,9 +829,10 @@ impl PythonNames {
     }
 
     fn record(&mut self, entry: Entry, generated: String, reason: Option<IdentifierRenameReason>) {
-        let conventional = match entry.case {
-            Some(case) => self.spell(&entry.raw, case),
-            None => Cow::Borrowed(entry.raw.as_str()),
+        let conventional = match (&entry.explicit, entry.case) {
+            (Some(explicit), _) => Cow::Borrowed(explicit.as_str()),
+            (None, Some(case)) => self.spell(&entry.raw, case),
+            (None, None) => Cow::Borrowed(entry.raw.as_str()),
         };
         if entry.report && generated != conventional {
             self.renames.push(IdentifierRename {
@@ -846,6 +856,7 @@ pub(crate) fn returned_param_names(names: impl Iterator<Item = String>) -> HashM
     let entries = names
         .map(|raw| Entry {
             id: raw.clone(),
+            explicit: None,
             kind: "parameter".into(),
             fqn: raw.clone(),
             case: None,
@@ -892,9 +903,10 @@ fn allocate(
     let projected: Vec<(String, Option<IdentifierRenameReason>, bool)> = entries
         .iter()
         .map(|entry| {
-            let spelled = match entry.case {
-                Some(case) => convention.spell(&entry.raw, case),
-                None => Cow::Borrowed(entry.raw.as_str()),
+            let spelled = match (&entry.explicit, entry.case) {
+                (Some(explicit), _) => Cow::Borrowed(explicit.as_str()),
+                (None, Some(case)) => convention.spell(&entry.raw, case),
+                (None, None) => Cow::Borrowed(entry.raw.as_str()),
             };
             let (mut candidate, mut reason) = if entry.kind == "class field" {
                 project_field_identifier(&spelled)
@@ -1047,6 +1059,7 @@ mod tests {
             Entry {
                 id: "a".into(),
                 raw: "foo-bar".into(),
+                explicit: None,
                 kind: "test".into(),
                 fqn: "foo-bar".into(),
                 case: None,
@@ -1056,6 +1069,7 @@ mod tests {
             Entry {
                 id: "z".into(),
                 raw: "foo_bar".into(),
+                explicit: None,
                 kind: "test".into(),
                 fqn: "foo_bar".into(),
                 case: None,
@@ -1092,6 +1106,7 @@ mod tests {
         .map(|raw| Entry {
             id: raw.into(),
             raw: raw.into(),
+            explicit: None,
             kind: "method".into(),
             fqn: raw.into(),
             case: Some(Case::Snake),
