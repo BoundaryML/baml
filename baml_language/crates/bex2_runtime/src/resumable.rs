@@ -1718,9 +1718,11 @@ impl EqDriver {
 pub(crate) enum MapOpKind {
     Has,
     GetOrNull,
+    GetOpt,
     Get,
     SetReturningPrev,
     Remove,
+    RemoveOpt,
     GetOrInsert,
 }
 
@@ -1851,7 +1853,15 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(res) => {
                         if w.has_exception() {
-                            return DriverStep::Done(Value::NULL);
+                            return DriverStep::Done(match self.kind {
+                                MapOpKind::Has => Value::boolean(false),
+                                MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
+                                MapOpKind::GetOrNull
+                                | MapOpKind::Remove
+                                | MapOpKind::Get
+                                | MapOpKind::SetReturningPrev
+                                | MapOpKind::GetOrInsert => Value::NULL,
+                            });
                         }
                         match res {
                             Ok(hash) => {
@@ -1861,6 +1871,7 @@ impl MapOpDriver {
                                 w.throw_panic(RtPanic::UserPanic(&err));
                                 return DriverStep::Done(match self.kind {
                                     MapOpKind::Has => Value::boolean(false),
+                                    MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
                                     MapOpKind::GetOrNull
                                     | MapOpKind::Remove
                                     | MapOpKind::Get
@@ -1874,7 +1885,10 @@ impl MapOpDriver {
                 MapOpPhase::Probe { hash, retries } => {
                     let (hash, retries) = (*hash, *retries);
                     match self.kind {
-                        MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::Get => {
+                        MapOpKind::Has
+                        | MapOpKind::GetOrNull
+                        | MapOpKind::GetOpt
+                        | MapOpKind::Get => {
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let v_key = pool.get(w, self.r_key);
@@ -1907,6 +1921,7 @@ impl MapOpDriver {
                         }
                         MapOpKind::SetReturningPrev
                         | MapOpKind::Remove
+                        | MapOpKind::RemoveOpt
                         | MapOpKind::GetOrInsert => {
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
@@ -1914,20 +1929,33 @@ impl MapOpDriver {
                             let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
                             let cap = unsafe { map_capacity_locked(obj) };
                             if cap == 0 {
-                                if matches!(self.kind, MapOpKind::Remove) {
+                                if matches!(self.kind, MapOpKind::Remove | MapOpKind::RemoveOpt) {
                                     unsafe { unlock_container(obj) };
                                     w.pop_roots_to(tmark);
-                                    return DriverStep::Done(Value::NULL);
+                                    return DriverStep::Done(
+                                        if matches!(self.kind, MapOpKind::RemoveOpt) {
+                                            Value::OMITTED
+                                        } else {
+                                            Value::NULL
+                                        },
+                                    );
                                 }
                                 unsafe { map_init_empty_locked(w, tr_map, obj) };
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            if matches!(self.kind, MapOpKind::Remove) && unsafe { (*obj).len } == 0
+                            if matches!(self.kind, MapOpKind::Remove | MapOpKind::RemoveOpt)
+                                && unsafe { (*obj).len } == 0
                             {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return DriverStep::Done(Value::NULL);
+                                return DriverStep::Done(
+                                    if matches!(self.kind, MapOpKind::RemoveOpt) {
+                                        Value::OMITTED
+                                    } else {
+                                        Value::NULL
+                                    },
+                                );
                             }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
@@ -2063,6 +2091,7 @@ impl MapOpDriver {
                                     ));
                                     return DriverStep::Done(match self.kind {
                                         MapOpKind::Has => Value::boolean(false),
+                                        MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
                                         MapOpKind::GetOrNull
                                         | MapOpKind::Remove
                                         | MapOpKind::Get
@@ -2211,8 +2240,11 @@ impl MapOpDriver {
         match (self.kind, found) {
             (MapOpKind::Has, Some(_)) => DriverStep::Done(Value::boolean(true)),
             (MapOpKind::Has, None) => DriverStep::Done(Value::boolean(false)),
-            (MapOpKind::GetOrNull | MapOpKind::Get, Some(v)) => DriverStep::Done(v),
+            (MapOpKind::GetOrNull | MapOpKind::GetOpt | MapOpKind::Get, Some(v)) => {
+                DriverStep::Done(v)
+            }
             (MapOpKind::GetOrNull, None) => DriverStep::Done(Value::NULL),
+            (MapOpKind::GetOpt, None) => DriverStep::Done(Value::OMITTED),
             (MapOpKind::Get, None) => {
                 match HookExceptionFormatter::start(w, pool, pool.get(w, self.r_key), "<key>") {
                     HookFormatStart::Ready(k_str) => {
@@ -2247,6 +2279,11 @@ impl MapOpDriver {
             }
             MapOpKind::Remove => {
                 return Some(unsafe { map_finish_remove_locked(w, obj, probe_res) });
+            }
+            MapOpKind::RemoveOpt => {
+                let found = probe_res.is_ok();
+                let old = unsafe { map_finish_remove_locked(w, obj, probe_res) };
+                return Some(if found { old } else { Value::OMITTED });
             }
             MapOpKind::GetOrInsert => {
                 let cur_def = pool.get(w, self.r_val);
@@ -3725,6 +3762,10 @@ fn start_map_op_driver(
             return step.write_done(match kind {
                 MapOpKind::Has => Value::boolean(false),
                 MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
+                MapOpKind::GetOpt | MapOpKind::RemoveOpt => {
+                    w.throw_panic(RtPanic::UserPanic(&err));
+                    Value::OMITTED
+                }
                 MapOpKind::Get | MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert => {
                     w.throw_panic(RtPanic::UserPanic(&err));
                     Value::NULL

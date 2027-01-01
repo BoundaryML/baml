@@ -1,4 +1,4 @@
-import { callback_probe } from "./baml_sdk/index.js";
+import { ListRef, callback_probe } from "./baml_sdk/index.js";
 import {
   call_callback_with_optional_args_all_set,
   call_int_callback,
@@ -32,7 +32,7 @@ callback_probe(async value => value.length ? value : 0);
 call_int_callback(async value => value + 1, 1);
 call_with_typed_throws(async value => String(value), 1);
 // @ts-expect-error a declared thrown value is not a successful callback result
-call_with_typed_throws(async () => new ValidationError({ code: 422, message: "invalid", fields: [] }), 1);
+call_with_typed_throws(async () => new ValidationError({ code: 422, message: "invalid", fields: new ListRef<string>("string", []) }), 1);
 
 // Optional callback arguments and instance methods use the same translation.
 call_callback_with_optional_args_all_set(async (value, options) => value + (options?.y ?? 0), 1);
@@ -45,11 +45,18 @@ greeter.wait(async () => 1);
 call_returned_callback(() => async value => String(value), 1);
 call_returned_callback(async () => value => String(value), 1);
 call_returned_callback(async () => async value => String(value), 1);
-call_returned_callback_in_list(async () => [async value => String(value)], 1);
+call_returned_callback_in_list(
+  async () =>
+    new ListRef<(arg0: number) => string | Promise<string>>(
+      { fn: { params: ["int"], returns: "string" } },
+      [async value => String(value)],
+    ),
+  1,
+);
 // @ts-expect-error a nested async callback must resolve to its declared result
 call_returned_callback(async () => async value => value, 1);
 // @ts-expect-error container nesting must not erase callback result types
-call_returned_callback_in_list(async () => [async value => value], 1);
+call_returned_callback_in_list(async () => new ListRef<(arg0: number) => number | Promise<number>>({ fn: { params: ["int"], returns: "int" } }, [async value => value]), 1);
 
 // A closure made by BAML remains async with a synchronous callSync sibling.
 hof(async callback => {

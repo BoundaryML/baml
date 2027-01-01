@@ -56,6 +56,7 @@ pub(crate) enum GoNameKind {
     FunctionOptionSetter,
     MethodOptionSetter,
     Class,
+    ClassConstructor,
     InterfaceToken,
     InterfaceView,
     InterfaceAsMethod,
@@ -217,6 +218,7 @@ impl NameRequest {
             | GoNameKind::MethodOptionType
             | GoNameKind::MethodOptionSetter
             | GoNameKind::Class
+            | GoNameKind::ClassConstructor
             | GoNameKind::InterfaceToken
             | GoNameKind::InterfaceView
             | GoNameKind::Enum
@@ -354,20 +356,13 @@ pub(crate) struct GoUnionArmNames {
     wrapper: GoName,
     constructor: GoName,
     kind_constant: GoName,
+    #[allow(dead_code)]
     as_method: GoName,
 }
 
 impl GoUnionNames {
     pub(crate) fn type_name(&self) -> &GoName {
         &self.type_name
-    }
-
-    pub(crate) fn variant_name(&self) -> &GoName {
-        &self.variant_name
-    }
-
-    pub(crate) fn kind_name(&self) -> &GoName {
-        &self.kind_name
     }
 
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
@@ -382,14 +377,6 @@ impl GoUnionArmNames {
 
     pub(crate) fn constructor(&self) -> &GoName {
         &self.constructor
-    }
-
-    pub(crate) fn kind_constant(&self) -> &GoName {
-        &self.kind_constant
-    }
-
-    pub(crate) fn as_method(&self) -> &GoName {
-        &self.as_method
     }
 }
 
@@ -414,6 +401,11 @@ impl GoNames {
                 Symbol::Interface(interface) => {
                     requests.push(NameRequest::new(
                         fqn.clone(),
+                        GoNameKind::InterfaceToken,
+                        GoVisibility::Exported,
+                    ));
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
                         GoNameKind::InterfaceView,
                         GoVisibility::Exported,
                     ));
@@ -426,13 +418,28 @@ impl GoNames {
                             )
                         },
                     ));
-                    requests.extend(interface.methods.iter().map(|method| {
+                    requests.extend(interface.fields.iter().map(|field| {
                         NameRequest::new(
-                            fqn.member(&method.function.name),
-                            GoNameKind::Method,
+                            fqn.member(&field.name),
+                            GoNameKind::Field,
                             GoVisibility::Exported,
                         )
                     }));
+                    for method in &interface.methods {
+                        let method_fqn = fqn.member(&method.function.name);
+                        requests.push(NameRequest::new(
+                            method_fqn.clone(),
+                            GoNameKind::Method,
+                            GoVisibility::Exported,
+                        ));
+                        requests.extend(method.function.arguments.iter().map(|argument| {
+                            NameRequest::new(
+                                method_fqn.member(&argument.name),
+                                GoNameKind::Parameter,
+                                GoVisibility::Exported,
+                            )
+                        }));
+                    }
                     continue;
                 }
             };
@@ -486,6 +493,13 @@ impl GoNames {
                 );
             }
             if let Symbol::Class(class) = symbol {
+                if class.crossing == ClassCrossing::Fields {
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
+                        GoNameKind::ClassConstructor,
+                        GoVisibility::Exported,
+                    ));
+                }
                 requests.extend(class.generic_params.iter().map(|parameter| {
                     NameRequest::new(
                         fqn.member(parameter),
@@ -591,11 +605,13 @@ impl GoNames {
             }
         }
         for name in interface_tokens {
-            requests.push(NameRequest::new(
-                BamlFqn::symbol(name),
-                GoNameKind::InterfaceToken,
-                GoVisibility::Exported,
-            ));
+            if !matches!(pool.get(name), Some(Symbol::Interface(_))) {
+                requests.push(NameRequest::new(
+                    BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                ));
+            }
         }
         for implementation in crate::projections::class_implementations(pool) {
             let Some(Symbol::Class(class)) = pool.get(implementation.class_name) else {
@@ -725,20 +741,6 @@ impl GoNames {
             .expect("typed union name was not registered during allocation")
     }
 
-    pub(crate) fn try_union(
-        &self,
-        package: &baml_base::Name,
-        key: &GoUnionKey,
-    ) -> Option<&GoUnionNames> {
-        self.unions.get(&(package.clone(), key.clone()))
-    }
-
-    pub(crate) fn tuple(&self, package: &baml_base::Name, key: &GoTupleKey) -> &GoName {
-        self.tuples
-            .get(&(package.clone(), key.clone()))
-            .expect("tuple name was not registered during allocation")
-    }
-
     pub(crate) fn callback_options(
         &self,
         package: &baml_base::Name,
@@ -747,6 +749,48 @@ impl GoNames {
         self.callback_options
             .get(&(package.clone(), key.clone()))
             .expect("callback option names were not registered during allocation")
+    }
+
+    /// Returns every package-level Go identifier allocated in `package`
+    /// (functions, classes, constructors, enums, enum variant constants,
+    /// type aliases, option types/setters, unions, alias constructors, tuples,
+    /// and callback option structs).
+    pub(crate) fn package_declarations(
+        &self,
+        package: &baml_base::Name,
+        go_package: &GoPackageName,
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (req, name) in &self.allocations {
+            if matches!(&req.scope(), NameScope::Package(pkg) if pkg == package) {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), union) in &self.unions {
+            if pkg == package {
+                out.insert(union.type_name.identifier(go_package).to_string());
+                for arm in union.arms.values() {
+                    out.insert(arm.wrapper.identifier(go_package).to_string());
+                    out.insert(arm.constructor.identifier(go_package).to_string());
+                }
+            }
+        }
+        for ((alias, _), name) in &self.alias_constructors {
+            if alias.package() == package {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), name) in &self.tuples {
+            if pkg == package {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), opts) in &self.callback_options {
+            if pkg == package {
+                out.insert(opts.type_name.identifier(go_package).to_string());
+            }
+        }
+        out
     }
 
     #[cfg(test)]
@@ -1342,6 +1386,21 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             }
             component
         }
+        GoTy::Interface(name, arguments) => {
+            let mut component = names
+                .project(
+                    &BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                )
+                .canonical
+                .name
+                .to_string();
+            for argument in arguments {
+                component.push_str(&union_type_component(argument, names));
+            }
+            component
+        }
         GoTy::Enum(name) => names
             .project(
                 &BamlFqn::symbol(name),
@@ -1378,6 +1437,7 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .join("Or"),
         GoTy::Tuple(key) => tuple_type_component(key, names),
         GoTy::Function(_) => "Function".into(),
+        GoTy::Future { value } => format!("Future{}", union_type_component(value, names)),
         GoTy::Unsupported => "Unsupported".into(),
     }
 }
@@ -1447,6 +1507,10 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
             hash.byte(24);
             hash_go_ty(hash, value);
         }
+        GoTy::Future { value } => {
+            hash.byte(25);
+            hash_go_ty(hash, value);
+        }
         GoTy::TypeVar(name) => {
             hash.byte(21);
             hash.component(name.as_str());
@@ -1460,6 +1524,13 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
         GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) => {
             hash.byte(8);
             hash.component(&nominal_type_hash(name, GoNameKind::Class));
+            for argument in arguments {
+                hash_go_ty(hash, argument);
+            }
+        }
+        GoTy::Interface(name, arguments) => {
+            hash.byte(26);
+            hash.component(&nominal_type_hash(name, GoNameKind::InterfaceToken));
             for argument in arguments {
                 hash_go_ty(hash, argument);
             }
@@ -1570,6 +1641,7 @@ fn nominal_type_hash(name: &Name, kind: GoNameKind) -> String {
     hash.byte(match kind {
         GoNameKind::Class => 1,
         GoNameKind::Enum => 2,
+        GoNameKind::InterfaceToken => 3,
         _ => unreachable!("only nominal union-arm kinds are hashed"),
     });
     format!("{:016x}", hash.finish())
@@ -1606,6 +1678,13 @@ fn project_base(package: GoPackageName, request: &NameRequest) -> GoIdent {
         | GoNameKind::InterfaceToken
         | GoNameKind::Enum
         | GoNameKind::TypeAlias => {
+            for segment in request.fqn.symbol.namespace() {
+                push_upper_component(&mut value, segment);
+            }
+            push_upper_component(&mut value, request.fqn.symbol.name());
+        }
+        GoNameKind::ClassConstructor => {
+            value.push_str("New");
             for segment in request.fqn.symbol.namespace() {
                 push_upper_component(&mut value, segment);
             }
@@ -1701,6 +1780,7 @@ fn wire_name(request: &NameRequest) -> BamlWireName {
         GoNameKind::Function
         | GoNameKind::FunctionOptionType
         | GoNameKind::Class
+        | GoNameKind::ClassConstructor
         | GoNameKind::InterfaceToken
         | GoNameKind::InterfaceView
         | GoNameKind::Enum
@@ -1764,6 +1844,7 @@ fn short_hash(request: &NameRequest) -> String {
         GoNameKind::Method => 9,
         GoNameKind::MethodHelper => 14,
         GoNameKind::Class => 1,
+        GoNameKind::ClassConstructor => 20,
         GoNameKind::InterfaceToken => 16,
         GoNameKind::InterfaceView => 18,
         GoNameKind::InterfaceAsMethod => 19,

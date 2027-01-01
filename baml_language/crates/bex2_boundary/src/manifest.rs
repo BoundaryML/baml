@@ -75,6 +75,45 @@ pub struct GenericClass {
     pub fields: Vec<Json>,
 }
 
+/// An interface's declared field (name + template JSON).
+#[derive(Clone, Debug, Default)]
+pub struct InterfaceFieldDef {
+    pub name: String,
+    pub ty: Json,
+}
+
+/// A parameter of a virtual interface method.
+#[derive(Clone, Debug, Default)]
+pub struct InterfaceParamDef {
+    pub name: String,
+    pub ty: Json,
+    pub has_default: bool,
+}
+
+/// A virtual instance method of an interface (in `InterfaceObject.methods` dispatch order).
+#[derive(Clone, Debug, Default)]
+pub struct InterfaceMethodDef {
+    pub idx: u32,
+    pub name: String,
+    pub may_wait: bool,
+    pub type_params: Vec<String>,
+    pub iface_arity: u32,
+    pub params: Vec<InterfaceParamDef>,
+    pub returns: Json,
+    pub throws: Json,
+}
+
+/// Interface metadata from the pack-time manifest.
+#[derive(Clone, Debug, Default)]
+pub struct InterfaceDef {
+    pub package: String,
+    pub namespace: String,
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub fields: Vec<InterfaceFieldDef>,
+    pub methods: Vec<InterfaceMethodDef>,
+}
+
 /// A recursive type alias: its body over itself (`{"k": "alias"}` at the
 /// self-references).
 #[derive(Clone, Debug, Default)]
@@ -97,6 +136,7 @@ pub struct Manifest {
     pub functions: Vec<FunctionFacts>,
     pub not_exported: Vec<NotExported>,
     pub generic_classes: Vec<GenericClass>,
+    pub interfaces: Vec<InterfaceDef>,
     pub aliases: Vec<AliasDef>,
     pub coverage: Option<Json>,
 }
@@ -219,8 +259,95 @@ impl Manifest {
                     .collect()
             })
             .unwrap_or_default();
+        let interfaces = j
+            .get("interfaces")
+            .and_then(Json::as_array)
+            .map(|is| {
+                is.iter()
+                    .map(|iface| InterfaceDef {
+                        package: str_of(iface, "p").unwrap_or_default(),
+                        namespace: str_of(iface, "ns").unwrap_or_default(),
+                        name: str_of(iface, "n").unwrap_or_default(),
+                        type_params: iface
+                            .get("type_params")
+                            .and_then(Json::as_array)
+                            .map(|ts| {
+                                ts.iter()
+                                    .map(|t| t.as_str().unwrap_or("").to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        fields: iface
+                            .get("fields")
+                            .and_then(Json::as_array)
+                            .map(|fs| {
+                                fs.iter()
+                                    .map(|f| InterfaceFieldDef {
+                                        name: str_of(f, "name").unwrap_or_default(),
+                                        ty: f.get("type").cloned().unwrap_or(Json::Null),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        methods: iface
+                            .get("methods")
+                            .and_then(Json::as_array)
+                            .map(|ms| {
+                                ms.iter()
+                                    .map(|m| InterfaceMethodDef {
+                                        idx: m.get("idx").and_then(Json::as_u64).unwrap_or(0)
+                                            as u32,
+                                        name: str_of(m, "name").unwrap_or_default(),
+                                        may_wait: m
+                                            .get("may_wait")
+                                            .and_then(Json::as_bool)
+                                            .unwrap_or(true),
+                                        type_params: m
+                                            .get("type_params")
+                                            .and_then(Json::as_array)
+                                            .map(|ts| {
+                                                ts.iter()
+                                                    .map(|t| t.as_str().unwrap_or("").to_string())
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default(),
+                                        iface_arity: m
+                                            .get("iface_arity")
+                                            .and_then(Json::as_u64)
+                                            .unwrap_or(0)
+                                            as u32,
+                                        params: m
+                                            .get("params")
+                                            .and_then(Json::as_array)
+                                            .map(|ps| {
+                                                ps.iter()
+                                                    .map(|p| InterfaceParamDef {
+                                                        name: str_of(p, "name").unwrap_or_default(),
+                                                        ty: p
+                                                            .get("type")
+                                                            .cloned()
+                                                            .unwrap_or(Json::Null),
+                                                        has_default: p
+                                                            .get("has_default")
+                                                            .and_then(Json::as_bool)
+                                                            .unwrap_or(false),
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default(),
+                                        returns: m.get("returns").cloned().unwrap_or(Json::Null),
+                                        throws: m.get("throws").cloned().unwrap_or(Json::Null),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             generic_classes,
+            interfaces,
             aliases,
             root_package: str_of(&j, "root_package"),
             functions,

@@ -31,14 +31,14 @@
  * dlclose after baml_lib_shutdown is not supported (a runtime thread for I/O
  * outlives shutdown).
  *
- * Versions: the byte format is 5 (README.md). There is no binary
+ * Versions: the byte format is 6 (README.md). There is no binary
  * compatibility between library versions yet: the records, constants and
  * function signatures below can change from one library version to the
  * next, and a library cannot tell that a host was built for another. So a
  * host is built with the baml_lib.h of the library it loads, and right after
  * baml_lib_init, before any call, it checks two things, as generated code
  * does, and refuses the library when either differs:
- *   - `"format"` in baml_lib_describe is the format it was built for (5), so
+ *   - `"format"` in baml_lib_describe is the format it was built for (6), so
  *     every tag, event kind, status and record it can receive is one it knows;
  *   - baml_lib_interface_digest is the digest it was generated against, so
  *     the function ids, type ids and layouts it encodes for are the library's.
@@ -80,6 +80,11 @@ extern "C" {
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
                                               thread could not start; message returned */
 #define BAML_LIB_ERR_INTERNAL (-4)         /* a bug in the library; it did not crash */
+#define BAML_LIB_ERR_TYPE_MISMATCH (-5)    /* handle kind, class id, or element type mismatch */
+#define BAML_LIB_ERR_INDEX_OUT_OF_BOUNDS (-6) /* list/tuple/bytes index out of bounds */
+#define BAML_LIB_ERR_KEY_NOT_FOUND (-7)    /* map key not found */
+#define BAML_LIB_ERR_INVALID_OPERATION (-9) /* invalid operation for handle kind or state */
+#define BAML_LIB_ERR_FIELD_NOT_FOUND (-10) /* field index or name not found */
 
 /* Call status (see the crate README, "Results"). */
 #define BAML_LIB_RETURNED 0
@@ -103,6 +108,15 @@ extern "C" {
 #define BAML_LIB_OPTION_CANCEL_TOKENS 1 /* bit 0: u32 count, then u64 handles of
                                          baml.spawn.CancelToken objects; any of them firing
                                          cancels the call (never the other way) */
+
+/* Handle kinds (`baml_lib_handle_kind`, `BAML_LIB_SLOT_REF_HANDLE`). */
+#define BAML_LIB_HANDLE_KIND_FUNCTION 0
+#define BAML_LIB_HANDLE_KIND_FUTURE 1
+#define BAML_LIB_HANDLE_KIND_OBJECT 2
+#define BAML_LIB_HANDLE_KIND_INSTANCE 3
+#define BAML_LIB_HANDLE_KIND_LIST 4
+#define BAML_LIB_HANDLE_KIND_MAP 5
+#define BAML_LIB_HANDLE_KIND_TUPLE 6
 
 /* Event kinds (also `baml_lib_result.kind`). */
 #define BAML_LIB_EVENT_FINISHED 1       /* a call finished: status and bytes as in README.md */
@@ -194,28 +208,23 @@ extern "C" {
                                            exit through. Any other value is a contract
                                            violation */
 
-/* Self-describing tag of a union member (both directions): then the u32 index into the
-   flat member list describe gives, then the value in that member's typed form. Only where
-   the declared type is a union of two or more flat members. From the library it names
-   the member that is the value's run-time type in:
-   the arguments of a host call (BAML_LIB_EVENT_HOST_CALL / BAML_LIB_HOST_CALL bytes), the
-   result and thrown value of a call with target kind 1, the thrown value of an exported
-   function (status THREW), and list and tuple items and map keys and values inside those:
-   only where the host can read the declared type in describe. Never inside an unlisted
-   instance (tag 13, a class describe does not list: its fields are plain at any depth).
-   A value no member takes is written plain; under `unknown` or a non-union type it never
-   appears. To the library: README.md. */
-#define BAML_LIB_TAG_MEMBER 16
-
-/* Self-describing tag of a host value: then a u64 token the host chose.
-   The same 9 bytes in the typed form, wherever the declared type is baml.host.Value. */
-#define BAML_LIB_TAG_HOST_VALUE 17
-
-/* Self-describing tag of a reflect.Type value (both directions, also under `unknown`):
-   then len and the type's description as UTF-8 JSON, in the form describe writes types
-   (a recursive alias as {"kind": "alias", "qualified_name"}). The same len + JSON, without
-   the tag, is the typed form wherever the declared type is {"kind": "type"}. */
-#define BAML_LIB_TAG_TYPE 18
+/* Flat Format v7 wire slot tags (strictly non-recursive). */
+#define BAML_LIB_SLOT_NULL 0
+#define BAML_LIB_SLOT_BOOL 1
+#define BAML_LIB_SLOT_INT 2
+#define BAML_LIB_SLOT_FLOAT 3
+#define BAML_LIB_SLOT_STRING 4
+#define BAML_LIB_SLOT_BYTES 5
+#define BAML_LIB_SLOT_BIGINT 6
+#define BAML_LIB_SLOT_ENUM 7
+#define BAML_LIB_SLOT_UNLISTED_ENUM 8
+#define BAML_LIB_SLOT_HANDLE 9
+#define BAML_LIB_SLOT_REF_HANDLE 10
+#define BAML_LIB_SLOT_HOST_FUNCTION 11
+#define BAML_LIB_SLOT_HOST_VALUE 12
+#define BAML_LIB_SLOT_TYPE 13
+#define BAML_LIB_SLOT_OMITTED 14
+#define BAML_LIB_SLOT_PANIC_RECORD 15
 
 typedef struct {
     uint32_t size;                /* sizeof(baml_lib_config); fields beyond it are not read */
@@ -276,7 +285,7 @@ void baml_lib_shutdown(void);
 
 /*
  * The program's functions and types as JSON:
- *   {"format": 5,
+ *   {"format": 7,
  *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
  *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
  *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
@@ -553,6 +562,86 @@ int32_t baml_lib_next_event(baml_lib_event *ev, uint8_t *out, size_t cap);
  */
 int32_t baml_lib_instantiate(uint64_t func, const uint8_t *type_args, size_t type_args_len,
                              uint64_t *derived, uint8_t *out, size_t out_cap, size_t *out_len);
+
+/*
+ * Bridge3 handle operations (Format v7).
+ *
+ * Every variable-size output operation accepts a caller fast-path buffer
+ * `(out, out_cap)` plus `out_len` and `out_take_id`:
+ * - When the output fits in `out_cap`, bytes are copied directly into `out`,
+ *   `*out_len` is set to the byte length, `*out_take_id` is 0, and BAML_LIB_OK
+ *   is returned.
+ * - When the output exceeds `out_cap`, the result is staged in the library's
+ *   kept table under `*out_take_id`, `*out_len` is set to the required length,
+ *   and BAML_LIB_TOO_SMALL is returned; retrieve it via `baml_lib_take(*out_take_id, ...)`.
+ *
+ * Structured error details from the last failed handle operation on the calling
+ * thread are available as UTF-8 JSON via `baml_lib_last_error`.
+ */
+size_t baml_lib_last_error(uint8_t *out, size_t cap);
+
+int32_t baml_lib_alloc(uint32_t type_id, const uint8_t *bytes, size_t len, uint64_t *out_handle);
+int32_t baml_lib_alloc_typed(const uint8_t *type_json, size_t type_json_len, const uint8_t *bytes,
+                             size_t len, uint64_t *out_handle);
+
+int32_t baml_lib_field_get(uint64_t handle, uint32_t expected_type_id, uint32_t field_idx,
+                           uint8_t *out, size_t out_cap, size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_field_set(uint64_t handle, uint32_t expected_type_id, uint32_t field_idx,
+                           const uint8_t *bytes, size_t len);
+
+int32_t baml_lib_list_len(uint64_t handle, uint64_t *out_len);
+int32_t baml_lib_list_get(uint64_t handle, uint64_t index, uint8_t *out, size_t out_cap,
+                          size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_list_set(uint64_t handle, uint64_t index, const uint8_t *bytes, size_t len);
+int32_t baml_lib_list_insert(uint64_t handle, uint64_t index, const uint8_t *bytes, size_t len);
+int32_t baml_lib_list_push(uint64_t handle, const uint8_t *bytes, size_t len);
+int32_t baml_lib_list_pop(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
+                          uint64_t *out_take_id);
+int32_t baml_lib_list_remove(uint64_t handle, uint64_t index, uint8_t *out, size_t out_cap,
+                             size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_list_slice(uint64_t handle, uint64_t start, uint64_t end, uint8_t *out,
+                            size_t out_cap, size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_list_clear(uint64_t handle);
+
+int32_t baml_lib_map_len(uint64_t handle, uint64_t *out_len);
+int32_t baml_lib_map_has(uint64_t handle, const uint8_t *key, size_t key_len,
+                         uint8_t *out_present);
+int32_t baml_lib_map_get(uint64_t handle, const uint8_t *key, size_t key_len, uint8_t *out_present,
+                         uint8_t *out, size_t out_cap, size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_map_set(uint64_t handle, const uint8_t *key, size_t key_len, const uint8_t *val,
+                         size_t val_len);
+int32_t baml_lib_map_delete(uint64_t handle, const uint8_t *key, size_t key_len,
+                            uint8_t *out_present, uint8_t *out, size_t out_cap, size_t *out_len,
+                            uint64_t *out_take_id);
+int32_t baml_lib_map_keys(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
+                          uint64_t *out_take_id);
+int32_t baml_lib_map_entries(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
+                             uint64_t *out_take_id);
+int32_t baml_lib_map_clear(uint64_t handle);
+
+int32_t baml_lib_tuple_len(uint64_t handle, uint64_t *out_len);
+int32_t baml_lib_tuple_get(uint64_t handle, uint64_t index, uint8_t *out, size_t out_cap,
+                           size_t *out_len, uint64_t *out_take_id);
+
+int32_t baml_lib_handle_retain(uint64_t handle);
+int32_t baml_lib_handle_kind(uint64_t handle, uint8_t *out_kind);
+int32_t baml_lib_handle_type_id(uint64_t handle, uint32_t *out_type_id);
+int32_t baml_lib_handle_type(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
+                             uint64_t *out_take_id);
+int32_t baml_lib_realized_type(uint32_t realized_type_id, uint8_t *out, size_t out_cap,
+                               size_t *out_len, uint64_t *out_take_id);
+int32_t baml_lib_handle_is_type(uint64_t handle, const uint8_t *type_json, size_t type_json_len,
+                                uint8_t *out_matches);
+int32_t baml_lib_handle_same(uint64_t a, uint64_t b, uint8_t *out_same);
+int32_t baml_lib_handle_downgrade(uint64_t handle, uint64_t *out_weak);
+int32_t baml_lib_handle_upgrade(uint64_t weak, uint64_t *out_handle);
+int32_t baml_lib_handle_weak_release(uint64_t weak);
+int32_t baml_lib_repr(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
+                      uint64_t *out_take_id);
+
+int32_t baml_lib_future_await(uint64_t handle, uint32_t flags, uint64_t timeout_ms,
+                              uint64_t *out_call);
+int32_t baml_lib_future_cancel(uint64_t handle, uint8_t *out_cancelled);
 
 #ifdef __cplusplus
 }

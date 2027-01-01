@@ -1,8 +1,7 @@
 package sdk_test
 
 // Generic functions and generic classes (../baml_src/generics.baml): the
-// type arguments are Go's, stated at the call or inferred from the values,
-// as with the default back end.
+// type arguments are Go's, stated at the call or inferred from the values.
 
 import (
 	"context"
@@ -14,6 +13,7 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	baml_go "baml.local/sdk/baml_sdk/baml_go"
+	"baml.local/sdk/baml_sdk/baml_go/bamllib"
 )
 
 func TestGenericFunctionsOfScalarsAndClasses(t *testing.T) {
@@ -24,8 +24,12 @@ func TestGenericFunctionsOfScalarsAndClasses(t *testing.T) {
 	if v, err := baml_sdk.GIdentity(ctx, "five"); err != nil || v != "five" {
 		t.Fatalf("GIdentity string = %q, %v", v, err)
 	}
-	person := baml_sdk.Person{Name: "Ada", Age: 36}
-	if v, err := baml_sdk.GIdentity(ctx, person); err != nil || v != person {
+	person, err := baml_sdk.NewPerson(ctx, "Ada", 36)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer person.Close()
+	if v, err := baml_sdk.GIdentity(ctx, person); err != nil || !v.Equal(person) {
 		t.Fatalf("GIdentity Person = %#v, %v", v, err)
 	}
 	if v, err := baml_sdk.GIdentity(ctx, baml_sdk.MoodSad); err != nil || v != baml_sdk.MoodSad {
@@ -38,19 +42,52 @@ func TestGenericFunctionsOfScalarsAndClasses(t *testing.T) {
 
 func TestGenericTypeParametersInContainers(t *testing.T) {
 	ctx := context.Background()
-	first, err := baml_sdk.GFirst(ctx, []string{"a", "b"})
+	strList, err := baml_sdk.NewListRef[string](ctx, "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strList.Close()
+	first, err := baml_sdk.GFirst(ctx, strList)
 	if err != nil || first == nil || *first != "a" {
 		t.Fatalf("GFirst = %v, %v", first, err)
 	}
-	none, err := baml_sdk.GFirst(ctx, []int64{})
+	emptyInts, err := baml_sdk.NewListRef[int64](ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptyInts.Close()
+	none, err := baml_sdk.GFirst(ctx, emptyInts)
 	if err != nil || none != nil {
 		t.Fatalf("GFirst empty = %v, %v", none, err)
 	}
-	people, err := baml_sdk.GFirst(ctx, []baml_sdk.Person{{Name: "Bo", Age: 7}})
-	if err != nil || people == nil || people.Name != "Bo" {
+	bo, err := baml_sdk.NewPerson(ctx, "Bo", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bo.Close()
+	peopleList, err := baml_sdk.NewListRef[*baml_sdk.Person](ctx, bo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peopleList.Close()
+	people, err := baml_sdk.GFirst(ctx, peopleList)
+	if err != nil || people == nil || *people == nil {
 		t.Fatalf("GFirst Person = %v, %v", people, err)
 	}
-	values, err := baml_sdk.GValues(ctx, map[string]int64{"k": 4})
+	if n, err := (*people).Name(ctx); err != nil || n != "Bo" {
+		t.Fatalf("GFirst Person.Name = %q, %v", n, err)
+	}
+	intMap, err := baml_sdk.NewMapRefFrom[string, int64](ctx, map[string]int64{"k": 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer intMap.Close()
+	valuesRef, err := baml_sdk.GValues(ctx, intMap)
+	if err != nil {
+		t.Fatalf("GValues = %v", err)
+	}
+	defer valuesRef.Close()
+	values, err := valuesRef.Slice(ctx, 0, 10)
 	if err != nil || !reflect.DeepEqual(values, []int64{4}) {
 		t.Fatalf("GValues = %v, %v", values, err)
 	}
@@ -61,9 +98,35 @@ func TestGenericTypeParametersInContainers(t *testing.T) {
 	if v, err := baml_sdk.GMaybe[int64](ctx, nil); err != nil || v != nil {
 		t.Fatalf("GMaybe nil = %v, %v", v, err)
 	}
-	nested, err := baml_sdk.GIdentity(ctx, map[string][]baml_sdk.Person{"p": {{Name: "Cy", Age: 3}}})
-	if err != nil || nested["p"][0].Name != "Cy" {
-		t.Fatalf("GIdentity map of lists = %v, %v", nested, err)
+	cy, err := baml_sdk.NewPerson(ctx, "Cy", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cy.Close()
+	cyList, err := baml_sdk.NewListRef[*baml_sdk.Person](ctx, cy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cyList.Close()
+	nestedIn, err := baml_sdk.NewMapRefFrom[string, *bamllib.ListRef[*baml_sdk.Person]](ctx, map[string]*bamllib.ListRef[*baml_sdk.Person]{"p": cyList})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nestedIn.Close()
+	nested, err := baml_sdk.GIdentity(ctx, nestedIn)
+	if err != nil {
+		t.Fatalf("GIdentity map of lists = %v", err)
+	}
+	gotList, ok, err := nested.Get(ctx, "p")
+	if err != nil || !ok {
+		t.Fatalf("nested.Get(p) = %v, %v, %v", gotList, ok, err)
+	}
+	gotCy, err := gotList.Get(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := gotCy.Name(ctx); err != nil || n != "Cy" {
+		t.Fatalf("nested[p][0].Name = %q, %v", n, err)
 	}
 }
 
@@ -75,14 +138,17 @@ func TestGenericTypeParameterInAUnion(t *testing.T) {
 	if v, err := baml_sdk.GTag[int64](ctx, "a"); err != nil || v != "string a" {
 		t.Fatalf("GTag a = %q, %v", v, err)
 	}
-	if v, err := baml_sdk.GTag[baml_sdk.Person](ctx, baml_sdk.Person{Name: "Di", Age: 1}); err != nil || v != "member" {
+	di, err := baml_sdk.NewPerson(ctx, "Di", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer di.Close()
+	if v, err := baml_sdk.GTag[*baml_sdk.Person](ctx, di); err != nil || v != "member" {
 		t.Fatalf("GTag Person = %q, %v", v, err)
 	}
 }
 
-// T | string with T = BoolOrInt: the arm brings the members int and bool;
-// the library reads each value as the member it is, and its member numbers
-// come back to the arm that has the member.
+// T | string with T = BoolOrInt: the arm brings the members int and bool.
 func TestGenericUnionArmInstantiatedAsAUnion(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -104,8 +170,7 @@ func TestGenericUnionArmInstantiatedAsAUnion(t *testing.T) {
 	}
 }
 
-// T = *BoolOrInt: the union is nullable (one presence byte), with the same
-// members.
+// T = *BoolOrInt: the union is nullable.
 func TestGenericUnionArmInstantiatedAsAnOptionalUnion(t *testing.T) {
 	ctx := context.Background()
 	four := baml_sdk.NewBoolOrIntFromInt(4)
@@ -144,47 +209,121 @@ func TestGenericUnionArmInstantiatedAsUnknown(t *testing.T) {
 
 func TestGenericClassesAsArgumentsAndResults(t *testing.T) {
 	ctx := context.Background()
-	box, err := baml_sdk.GWrap(ctx, baml_sdk.Person{Name: "Ed", Age: 2})
-	if err != nil || box.Value.Name != "Ed" {
-		t.Fatalf("GWrap = %#v, %v", box, err)
+	ed, err := baml_sdk.NewPerson(ctx, "Ed", 2)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if v, err := baml_sdk.GUnwrap(ctx, baml_sdk.GBox[string]{Value: "in a box"}); err != nil || v != "in a box" {
+	defer ed.Close()
+	box, err := baml_sdk.GWrap(ctx, ed)
+	if err != nil {
+		t.Fatalf("GWrap = %v", err)
+	}
+	defer box.Close()
+	boxVal, err := box.Value(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := boxVal.Name(ctx); err != nil || n != "Ed" {
+		t.Fatalf("GWrap.Value.Name = %q, %v", n, err)
+	}
+	strBox, err := baml_sdk.NewGBox[string](ctx, "in a box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strBox.Close()
+	if v, err := baml_sdk.GUnwrap(ctx, strBox); err != nil || v != "in a box" {
 		t.Fatalf("GUnwrap = %q, %v", v, err)
 	}
-	boxed, err := baml_sdk.GIdentity(ctx, baml_sdk.GBox[baml_sdk.GBox[int64]]{Value: baml_sdk.GBox[int64]{Value: 9}})
-	if err != nil || boxed.Value.Value != 9 {
+	innerBox, err := baml_sdk.NewGBox[int64](ctx, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer innerBox.Close()
+	outerBox, err := baml_sdk.NewGBox[*baml_sdk.GBox[int64]](ctx, innerBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outerBox.Close()
+	boxed, err := baml_sdk.GIdentity(ctx, outerBox)
+	if err != nil || !boxed.Equal(outerBox) {
 		t.Fatalf("GIdentity GBox[GBox[int64]] = %#v, %v", boxed, err)
 	}
+	if iv, err := boxed.Value(ctx); err != nil {
+		t.Fatal(err)
+	} else if v, err := iv.Value(ctx); err != nil || v != 9 {
+		t.Fatalf("GBox[GBox[int64]].Value.Value = %d, %v", v, err)
+	}
 	pair, err := baml_sdk.GMakePair(ctx, int64(1), "one")
-	if err != nil || pair.First != 1 || pair.Second != "one" {
-		t.Fatalf("GMakePair = %#v, %v", pair, err)
+	if err != nil {
+		t.Fatalf("GMakePair = %v", err)
+	}
+	defer pair.Close()
+	if f, _ := pair.First(ctx); f != 1 {
+		t.Fatalf("pair.First = %d", f)
+	}
+	if s, _ := pair.Second(ctx); s != "one" {
+		t.Fatalf("pair.Second = %q", s)
 	}
 	swapped, err := baml_sdk.GSwap(ctx, pair)
-	if err != nil || swapped.First != "one" || swapped.Second != 1 {
-		t.Fatalf("GSwap = %#v, %v", swapped, err)
+	if err != nil {
+		t.Fatalf("GSwap = %v", err)
+	}
+	defer swapped.Close()
+	if f, _ := swapped.First(ctx); f != "one" {
+		t.Fatalf("swapped.First = %q", f)
+	}
+	if s, _ := swapped.Second(ctx); s != 1 {
+		t.Fatalf("swapped.Second = %d", s)
 	}
 	ten := int64(10)
-	shapes := baml_sdk.GShapes[int64]{Item: 1, Items: []int64{1, 2}, ByKey: map[string]int64{"k": 3}, Maybe: &ten, Mixed: int64(4)}
-	items, err := baml_sdk.GShapesItems(ctx, shapes)
+	sItems, _ := baml_sdk.NewListRef[int64](ctx, 1, 2)
+	sMap, _ := baml_sdk.NewMapRefFrom[string, int64](ctx, map[string]int64{"k": 3})
+	defer sItems.Close()
+	defer sMap.Close()
+	shapes, err := baml_sdk.NewGShapes[int64](ctx, 1, sItems, sMap, &ten, int64(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shapes.Close()
+	itemsRef, err := baml_sdk.GShapesItems(ctx, shapes)
+	if err != nil {
+		t.Fatalf("GShapesItems = %v", err)
+	}
+	items, err := itemsRef.Slice(ctx, 0, 10)
 	if err != nil || !reflect.DeepEqual(items, []int64{1, 2}) {
 		t.Fatalf("GShapesItems = %v, %v", items, err)
 	}
 	same, err := baml_sdk.GIdentity(ctx, shapes)
-	if err != nil || !reflect.DeepEqual(same, shapes) {
+	if err != nil || !same.Equal(shapes) {
 		t.Fatalf("GIdentity GShapes = %#v, %v", same, err)
 	}
 	intBox, err := baml_sdk.GIntBox(ctx)
-	if err != nil || intBox.Value != 7 {
-		t.Fatalf("GIntBox = %#v, %v", intBox, err)
+	if err != nil {
+		t.Fatalf("GIntBox = %v", err)
 	}
-	if v, err := baml_sdk.GReadBox(ctx, baml_sdk.GBox[string]{Value: "read"}); err != nil || v != "read" {
+	defer intBox.Close()
+	if v, err := intBox.Value(ctx); err != nil || v != 7 {
+		t.Fatalf("GIntBox.Value = %d, %v", v, err)
+	}
+	readBox, err := baml_sdk.NewGBox[string](ctx, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readBox.Close()
+	if v, err := baml_sdk.GReadBox(ctx, readBox); err != nil || v != "read" {
 		t.Fatalf("GReadBox = %q, %v", v, err)
 	}
 }
 
 func TestMethodsOfGenericClasses(t *testing.T) {
 	ctx := context.Background()
-	stack := baml_sdk.GStack[int64]{Items: []int64{1, 2, 3}}
+	stackItems, _ := baml_sdk.NewListRef[int64](ctx, 1, 2, 3)
+	defer stackItems.Close()
+	stack, err := baml_sdk.NewGStack[int64](ctx, stackItems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stack.Close()
 	top, err := stack.Peek(ctx)
 	if err != nil || top == nil || *top != 3 {
 		t.Fatalf("Peek = %v, %v", top, err)
@@ -192,13 +331,28 @@ func TestMethodsOfGenericClasses(t *testing.T) {
 	if n, err := stack.Size(ctx); err != nil || n != 3 {
 		t.Fatalf("Size = %d, %v", n, err)
 	}
-	empty := baml_sdk.GStack[string]{Items: []string{}}
+	emptyItems, _ := baml_sdk.NewListRef[string](ctx)
+	defer emptyItems.Close()
+	empty, err := baml_sdk.NewGStack[string](ctx, emptyItems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.Close()
 	if top, err := empty.Peek(ctx); err != nil || top != nil {
 		t.Fatalf("Peek empty = %v, %v", top, err)
 	}
 	made, err := baml_sdk.GStackOf(ctx, "only")
-	if err != nil || !reflect.DeepEqual(made.Items, []string{"only"}) {
-		t.Fatalf("GStackOf = %#v, %v", made, err)
+	if err != nil {
+		t.Fatalf("GStackOf = %v", err)
+	}
+	defer made.Close()
+	madeItems, err := made.Items(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sl, err := madeItems.Slice(ctx, 0, 10)
+	if err != nil || !reflect.DeepEqual(sl, []string{"only"}) {
+		t.Fatalf("GStackOf.Items = %v, %v", sl, err)
 	}
 }
 
@@ -207,8 +361,8 @@ func TestGenericTypeParameterOnlyInTheResult(t *testing.T) {
 	if v, err := baml_sdk.GNone[int64](ctx); err != nil || v != nil {
 		t.Fatalf("GNone[int64] = %v, %v", v, err)
 	}
-	if v, err := baml_sdk.GNone[baml_sdk.GBox[string]](ctx); err != nil || v != nil {
-		t.Fatalf("GNone[GBox[string]] = %v, %v", v, err)
+	if v, err := baml_sdk.GNone[*baml_sdk.GBox[string]](ctx); err != nil || v != nil {
+		t.Fatalf("GNone[*GBox[string]] = %v, %v", v, err)
 	}
 }
 
@@ -226,20 +380,53 @@ func TestGenericFunctionsThatWait(t *testing.T) {
 
 func TestGenericFunctionsCallingBackIntoGo(t *testing.T) {
 	ctx := context.Background()
-	lengths, err := baml_sdk.GMap(ctx, []string{"a", "bcd"}, func(_ context.Context, s string) int64 { return int64(len(s)) })
+	inStrs, _ := baml_sdk.NewListRef[string](ctx, "a", "bcd")
+	defer inStrs.Close()
+	lengthsRef, err := baml_sdk.GMap(ctx, inStrs, func(_ context.Context, s string) int64 { return int64(len(s)) })
+	if err != nil {
+		t.Fatalf("GMap = %v", err)
+	}
+	defer lengthsRef.Close()
+	lengths, err := lengthsRef.Slice(ctx, 0, 10)
 	if err != nil || !reflect.DeepEqual(lengths, []int64{1, 3}) {
 		t.Fatalf("GMap = %v, %v", lengths, err)
 	}
-	people, err := baml_sdk.GMap(ctx, []int64{3, 4}, func(_ context.Context, n int64) baml_sdk.Person {
-		return baml_sdk.Person{Name: fmt.Sprint("p", n), Age: n}
+	inInts, _ := baml_sdk.NewListRef[int64](ctx, 3, 4)
+	defer inInts.Close()
+	peopleRef, err := baml_sdk.GMap(ctx, inInts, func(inner context.Context, n int64) *baml_sdk.Person {
+		p, err := baml_sdk.NewPerson(inner, fmt.Sprint("p", n), n)
+		if err != nil {
+			panic(err)
+		}
+		return p
 	})
-	if err != nil || len(people) != 2 || people[1].Name != "p4" || people[1].Age != 4 {
-		t.Fatalf("GMap to Person = %v, %v", people, err)
+	if err != nil {
+		t.Fatalf("GMap to Person = %v", err)
 	}
-	boxes, err := baml_sdk.GMap(ctx, []baml_sdk.GBox[int64]{{Value: 1}}, func(_ context.Context, b baml_sdk.GBox[int64]) *string {
-		s := fmt.Sprint(b.Value)
+	defer peopleRef.Close()
+	people, err := peopleRef.Slice(ctx, 0, 10)
+	if err != nil || len(people) != 2 {
+		t.Fatalf("GMap to Person slice = %v, %v", people, err)
+	}
+	p1Name, _ := people[1].Name(ctx)
+	p1Age, _ := people[1].Age(ctx)
+	if p1Name != "p4" || p1Age != 4 {
+		t.Fatalf("GMap to Person[1] = %q %d", p1Name, p1Age)
+	}
+	b1, _ := baml_sdk.NewGBox[int64](ctx, 1)
+	defer b1.Close()
+	boxList, _ := baml_sdk.NewListRef[*baml_sdk.GBox[int64]](ctx, b1)
+	defer boxList.Close()
+	boxesRef, err := baml_sdk.GMap(ctx, boxList, func(inner context.Context, b *baml_sdk.GBox[int64]) *string {
+		v, _ := b.Value(inner)
+		s := fmt.Sprint(v)
 		return &s
 	})
+	if err != nil {
+		t.Fatalf("GMap of boxes = %v", err)
+	}
+	defer boxesRef.Close()
+	boxes, err := boxesRef.Slice(ctx, 0, 10)
 	if err != nil || len(boxes) != 1 || boxes[0] == nil || *boxes[0] != "1" {
 		t.Fatalf("GMap of boxes = %v, %v", boxes, err)
 	}
@@ -265,13 +452,39 @@ func TestGenericCallsFromManyGoroutines(t *testing.T) {
 					return
 				}
 				s := fmt.Sprint(g, "-", i)
-				if v, err := baml_sdk.GIdentity(ctx, baml_sdk.GBox[string]{Value: s}); err != nil || v.Value != s {
-					errs <- fmt.Errorf("box %d: %v, %v", g, v, err)
+				box, err := baml_sdk.NewGBox[string](ctx, s)
+				if err != nil {
+					errs <- fmt.Errorf("NewGBox %d: %v", g, err)
+					return
+				}
+				v, err := baml_sdk.GIdentity(ctx, box)
+				if err != nil {
+					box.Close()
+					errs <- fmt.Errorf("box %d: %v", g, err)
+					return
+				}
+				val, err := v.Value(ctx)
+				box.Close()
+				if err != nil || val != s {
+					errs <- fmt.Errorf("box.Value %d: %q, %v", g, val, err)
 					return
 				}
 				if i%10 == 0 {
-					if v, err := baml_sdk.GSlow(ctx, baml_sdk.Person{Name: s, Age: int64(i)}, 1); err != nil || v.Name != s {
-						errs <- fmt.Errorf("slow %d: %v, %v", g, v, err)
+					p, err := baml_sdk.NewPerson(ctx, s, int64(i))
+					if err != nil {
+						errs <- fmt.Errorf("NewPerson %d: %v", g, err)
+						return
+					}
+					vp, err := baml_sdk.GSlow(ctx, p, 1)
+					if err != nil {
+						p.Close()
+						errs <- fmt.Errorf("slow %d: %v", g, err)
+						return
+					}
+					pn, err := vp.Name(ctx)
+					p.Close()
+					if err != nil || pn != s {
+						errs <- fmt.Errorf("slow.Name %d: %q, %v", g, pn, err)
 						return
 					}
 				}

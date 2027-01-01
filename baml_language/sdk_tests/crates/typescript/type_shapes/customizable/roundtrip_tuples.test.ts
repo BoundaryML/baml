@@ -1,4 +1,4 @@
-import { BamlError, BamlType  } from "./baml_sdk/index.js";
+import { BamlError, BamlType, ListRef, MapRef, TupleRef } from "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {
   TupleHolder,
@@ -30,127 +30,206 @@ import {
   call_unknown_tuple_callback,
 } from "./baml_sdk/tuples/index.js";
 
+function tupleToArray(t: TupleRef<readonly unknown[]>): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < t.length; i++) out.push(t.get(i));
+  return out;
+}
+
 describe("roundtrip tuples", async () => {
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_pair", async () => {
-    expect(await round_trip_pair([1, "a"])).toEqual([1, "a"]);
+    const t = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
+    const back = await round_trip_pair(t);
+    expect(back).toBe(t);
+    expect(tupleToArray(back)).toEqual([1, "a"]);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_pair_async", async () => {
-    expect(await round_trip_pair([2, "b"])).toEqual([2, "b"]);
+    const t = new TupleRef<[number, string]>(["int", "string"], [2, "b"]);
+    const back = await round_trip_pair(t);
+    expect(back).toBe(t);
+    expect(tupleToArray(back)).toEqual([2, "b"]);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_single_and_repeated", async () => {
-    expect(await round_trip_single(["only"])).toEqual(["only"]);
-    expect(await round_trip_repeated([1, 2, 3])).toEqual([1, 2, 3]);
+    const single = new TupleRef<[string]>(["string"], ["only"]);
+    const backSingle = await round_trip_single(single);
+    expect(backSingle).toBe(single);
+    expect(tupleToArray(backSingle)).toEqual(["only"]);
+
+    const rep = new TupleRef<[number, number, number]>(["int", "int", "int"], [1, 2, 3]);
+    const backRep = await round_trip_repeated(rep);
+    expect(backRep).toBe(rep);
+    expect(tupleToArray(backRep)).toEqual([1, 2, 3]);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_nested", async () => {
-    expect(await round_trip_nested([[1, "a"], true])).toEqual([[1, "a"], true]);
+    const inner = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
+    const nested = new TupleRef<[TupleRef<[number, string]>, boolean]>(
+      [{ tuple: ["int", "string"] }, "bool"],
+      [inner, true],
+    );
+    const back = await round_trip_nested(nested);
+    expect(back).toBe(nested);
+    expect(back.get(0)).toBe(inner);
+    expect(tupleToArray(back.get(0))).toEqual([1, "a"]);
+    expect(back.get(1)).toBe(true);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_optional_slot_and_optional_tuple", async () => {
-    expect(await round_trip_optional_slot([1, null])).toEqual([1, null]);
+    const optSlot = new TupleRef<[number, string | null]>(["int", { optional: "string" }], [1, null]);
+    const backSlot = await round_trip_optional_slot(optSlot);
+    expect(backSlot).toBe(optSlot);
+    expect(tupleToArray(backSlot)).toEqual([1, null]);
+
     expect(await round_trip_optional_tuple(null)).toBeNull();
-    expect(await round_trip_optional_tuple([1, "a"])).toEqual([1, "a"]);
+    const pair = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
+    const backPair = await round_trip_optional_tuple(pair);
+    expect(backPair).toBe(pair);
+    expect(tupleToArray(backPair!)).toEqual([1, "a"]);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_containers", async () => {
-    expect(await round_trip_tuple_list([["a", 1], ["b", 2]])).toEqual([["a", 1], ["b", 2]]);
-    expect(await round_trip_tuple_map({ k: [1, true] })).toEqual({ k: [1, true] });
+    const p1 = new TupleRef<[string, number]>(["string", "int"], ["a", 1]);
+    const p2 = new TupleRef<[string, number]>(["string", "int"], ["b", 2]);
+    const xs = new ListRef<TupleRef<[string, number]>>({ tuple: ["string", "int"] }, [p1, p2]);
+    const backXs = await round_trip_tuple_list(xs);
+    expect(backXs).toBe(xs);
+    expect([...backXs].map(tupleToArray)).toEqual([["a", 1], ["b", 2]]);
+
+    const mv = new TupleRef<[number, boolean]>(["int", "bool"], [1, true]);
+    const m = new MapRef<string, TupleRef<[number, boolean]>>("string", { tuple: ["int", "bool"] }, [["k", mv]]);
+    const backM = await round_trip_tuple_map(m);
+    expect(backM).toBe(m);
+    expect(tupleToArray(backM.get("k")!)).toEqual([1, true]);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_wide", async () => {
-    const wide: [number, string, number, string, number, string, number, string, number, string, number, string, number] =
+    const wideValues: [number, string, number, string, number, string, number, string, number, string, number, string, number] =
       [1, "a", 2, "b", 3, "c", 4, "d", 5, "e", 6, "f", 7];
-    expect(await round_trip_wide(wide)).toEqual([...wide]);
+    const wide = new TupleRef<typeof wideValues>(
+      ["int", "string", "int", "string", "int", "string", "int", "string", "int", "string", "int", "string", "int"],
+      wideValues,
+    );
+    const back = await round_trip_wide(wide);
+    expect(back).toBe(wide);
+    expect(tupleToArray(back)).toEqual([...wideValues]);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_union_arms", async () => {
-    expect(await round_trip_tuple_or_string([1, "a"])).toEqual([1, "a"]);
+    const t1 = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
+    const back1 = await round_trip_tuple_or_string(t1);
+    expect(back1).toBe(t1);
     expect(await round_trip_tuple_or_string("s")).toBe("s");
-    expect(await round_trip_tuple_arms([1, "a"])).toEqual([1, "a"]);
-    expect(await round_trip_tuple_arms(["a", 1])).toEqual(["a", 1]);
-    await expect(round_trip_tuple_arms([true, 1] as never)).rejects.toThrow();
+
+    const t2 = new TupleRef<[string, number]>(["string", "int"], ["a", 1]);
+    expect(await round_trip_tuple_arms(t1)).toBe(t1);
+    const back2 = await round_trip_tuple_arms(t2);
+    expect(back2.equals(t2)).toBe(true);
+    expect(tupleToArray(back2)).toEqual(["a", 1]);
+    const bad = new TupleRef<[boolean, number]>(["bool", "int"], [true, 1]);
+    await expect(round_trip_tuple_arms(bad as never)).rejects.toThrow();
   });
 
   // SDK_PARITY_LINT(skip): only a TypeScript array is both a list and a tuple
   it("tuples_array_fitting_tuple_and_list_is_tuple", async () => {
-    expect(await tuple_or_list_is_tuple([1, 2])).toBe(true);
-    expect(await tuple_or_list_is_tuple([1, 2, 3])).toBe(false);
+    expect(await tuple_or_list_is_tuple(new TupleRef<[number, number]>(["int", "int"], [1, 2]))).toBe(true);
+    expect(await tuple_or_list_is_tuple(new ListRef<number>("int", [1, 2, 3]))).toBe(false);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_class_fields", async () => {
     const holder = new TupleHolder({
-      pair: [1, "a"],
-      nested: [[2, "b"], false],
-      maybe: [3, null],
-      pairs: [["x", 4]],
+      pair: new TupleRef<[number, string]>(["int", "string"], [1, "a"]),
+      nested: new TupleRef<[TupleRef<[number, string]>, boolean]>(
+        [{ tuple: ["int", "string"] }, "bool"],
+        [new TupleRef<[number, string]>(["int", "string"], [2, "b"]), false],
+      ),
+      maybe: new TupleRef<[number, string | null]>(["int", { optional: "string" }], [3, null]),
+      pairs: new ListRef<TupleRef<[string, number]>>(
+        { tuple: ["string", "int"] },
+        [new TupleRef<[string, number]>(["string", "int"], ["x", 4])],
+      ),
     });
-    expect(await round_trip_holder(holder)).toEqual(holder);
+    expect(await round_trip_holder(holder)).toBe(holder);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_round_trip_generic_argument", async () => {
-    const box = new TupleBox<[number, string]>({ value: [1, "a"] });
+    const box = new TupleBox<TupleRef<[number, string]>>({
+      value: new TupleRef<[number, string]>(["int", "string"], [1, "a"]),
+      $types: { T: { tuple: ["int", "string"] } },
+    });
     const back = await round_trip_tuple_box(box);
-    expect(back).toEqual(box);
+    expect(back).toBe(box);
     expect((back as unknown as { $types?: unknown }).$types).toEqual({ T: { tuple: ["int", "string"] } });
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_make_swap_and_index", async () => {
-    expect(await make_pair(1, "a")).toEqual([1, "a"]);
-    expect(await swap_pair([1, "a"])).toEqual(["a", 1]);
-    expect(await pair_first([7, "a"])).toBe(7);
+    expect(tupleToArray(await make_pair(1, "a"))).toEqual([1, "a"]);
+    const pair = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
+    expect(tupleToArray(await swap_pair(pair))).toEqual(["a", 1]);
+    expect(await pair_first(new TupleRef<[number, string]>(["int", "string"], [7, "a"]))).toBe(7);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_wrong_arity_and_slots_rejected", async () => {
     await expect(round_trip_pair([1] as never)).rejects.toThrow();
-    await expect(round_trip_pair([1, "a", 2] as never)).rejects.toThrow();
-    await expect(round_trip_pair(["a", 1] as never)).rejects.toThrow();
-    await expect(round_trip_optional_slot([1] as never)).rejects.toThrow();
+    await expect(round_trip_pair(new TupleRef<[number]>(["int"], [1]) as never)).rejects.toThrow();
+    await expect(
+      round_trip_pair(new TupleRef<[number, string, number]>(["int", "string", "int"], [1, "a", 2]) as never),
+    ).rejects.toThrow();
+    await expect(round_trip_pair(new TupleRef<[string, number]>(["string", "int"], ["a", 1]) as never)).rejects.toThrow();
+    await expect(round_trip_optional_slot(new TupleRef<[number]>(["int"], [1]) as never)).rejects.toThrow();
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_host_callback_args_and_results", async () => {
     const seen: unknown[] = [];
+    const input = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
     const swapped = await call_tuple_callback((t) => {
-      seen.push(t);
-      return [t[1], t[0]];
-    }, [1, "a"]);
+      seen.push(tupleToArray(t));
+      return new TupleRef<[string, number]>(["string", "int"], [t.get(1), t.get(0)]);
+    }, input);
     expect(seen).toEqual([[1, "a"]]);
-    expect(swapped).toEqual(["a", 1]);
-    await expect(call_tuple_callback(() => ["a"] as never, [1, "a"])).rejects.toThrow();
+    expect(tupleToArray(swapped)).toEqual(["a", 1]);
+    await expect(
+      call_tuple_callback(() => new TupleRef<[string]>(["string"], ["a"]) as never, input),
+    ).rejects.toThrow();
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_thrown_value", async () => {
+    const pair = new TupleRef<[number, string]>(["int", "string"], [1, "a"]);
     try {
-      await throw_pair([1, "a"]);
+      await throw_pair(pair);
       expect.unreachable();
     } catch (error) {
       expect(error).toBeInstanceOf(BamlError);
-      expect((error as BamlError).value).toEqual([1, "a"]);
+      const thrown = (error as BamlError).value;
+      expect(thrown).toBeInstanceOf(TupleRef);
+      expect(tupleToArray(thrown as TupleRef)).toEqual([1, "a"]);
     }
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_dynamic_value_keeps_carried_type", async () => {
-    const held = await tuple_as_unknown([1, true]);
-    expect(held).toEqual([1, true]);
+    const tup = new TupleRef<[number | string, boolean]>([{ union: ["int", "string"] }, "bool"], [1, true]);
+    const held = await tuple_as_unknown(tup);
+    expect(held).toBeInstanceOf(TupleRef);
+    expect(tupleToArray(held as TupleRef)).toEqual([1, true]);
     expect(await unknown_has_carried_tuple_type(held)).toBe(true);
-    expect(await unknown_has_carried_tuple_type([1, true])).toBe(false);
-    expect(await call_unknown_tuple_callback((v) => v, [1, true])).toBe(true);
+    expect(await unknown_has_carried_tuple_type(new ListRef({ union: ["int", "bool"] }, [1, true]))).toBe(false);
+    expect(await call_unknown_tuple_callback((v) => v, tup)).toBe(true);
   });
 
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
@@ -166,13 +245,21 @@ describe("roundtrip tuples", async () => {
   // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
   it("tuples_method_round_trip", async () => {
     const box = new TuplePairBox({ a: 1, b: "a" });
-    expect(await box.as_pair()).toEqual([1, "a"]);
-    expect(await box.with_pair([2, "b"])).toMatchObject({ a: 2, b: "b" });
-    expect(await TuplePairBox.from_pair([3, "c"])).toBeInstanceOf(TuplePairBox);
-    expect(await TuplePairBox.from_pair([3, "c"])).toMatchObject({ a: 3, b: "c" });
-    expect(await box.as_pair()).toEqual([1, "a"]);
-    expect(await box.with_pair([4, "d"])).toMatchObject({ a: 4, b: "d" });
-    expect(await TuplePairBox.from_pair([5, "e"])).toMatchObject({ a: 5, b: "e" });
+    expect(tupleToArray(await box.as_pair())).toEqual([1, "a"]);
+    const updated = await box.with_pair(new TupleRef<[number, string]>(["int", "string"], [2, "b"]));
+    expect(updated.a).toBe(2);
+    expect(updated.b).toBe("b");
+    const from3 = await TuplePairBox.from_pair(new TupleRef<[number, string]>(["int", "string"], [3, "c"]));
+    expect(from3).toBeInstanceOf(TuplePairBox);
+    expect(from3.a).toBe(3);
+    expect(from3.b).toBe("c");
+    expect(tupleToArray(await box.as_pair())).toEqual([1, "a"]);
+    const updated4 = await box.with_pair(new TupleRef<[number, string]>(["int", "string"], [4, "d"]));
+    expect(updated4.a).toBe(4);
+    expect(updated4.b).toBe("d");
+    const from5 = await TuplePairBox.from_pair(new TupleRef<[number, string]>(["int", "string"], [5, "e"]));
+    expect(from5.a).toBe(5);
+    expect(from5.b).toBe("e");
     await expect(box.with_pair([1] as never)).rejects.toThrow();
   });
 
@@ -180,9 +267,9 @@ describe("roundtrip tuples", async () => {
   it("tuples_function_handle_round_trip", async () => {
     const swap = await make_tuple_swapper();
     expect(typeof swap).toBe("function");
-    expect(swap.callSync([1, "a"])).toEqual(["a", 1]);
-    expect(swap.callSync([2, "b"])).toEqual(["b", 2]);
-    expect(await swap([3, "c"])).toEqual(["c", 3]);
-    expect(() => swap.callSync(["a", 1] as never)).toThrow();
+    expect(tupleToArray(swap.callSync(new TupleRef<[number, string]>(["int", "string"], [1, "a"])))).toEqual(["a", 1]);
+    expect(tupleToArray(swap.callSync(new TupleRef<[number, string]>(["int", "string"], [2, "b"])))).toEqual(["b", 2]);
+    expect(tupleToArray(await swap(new TupleRef<[number, string]>(["int", "string"], [3, "c"])))).toEqual(["c", 3]);
+    expect(() => swap.callSync(new TupleRef<[string, number]>(["string", "int"], ["a", 1]) as never)).toThrow();
   });
 });

@@ -25,8 +25,13 @@ func TestOneObjectIsOneReference(t *testing.T) {
 		t.Fatalf("same token = %#v, %v", same, err)
 	}
 	twice, err := baml_sdk.TokenTwice(ctx, token)
-	if err != nil || len(twice) != 2 || !twice[0].Equal(token) || !twice[1].Equal(token) {
+	if err != nil {
 		t.Fatalf("token twice = %#v, %v", twice, err)
+	}
+	defer twice.Close()
+	twiceElems, err := twice.Slice(ctx, 0, 10)
+	if err != nil || len(twiceElems) != 2 || !twiceElems[0].Equal(token) || !twiceElems[1].Equal(token) {
+		t.Fatalf("token twice = %#v, %v", twiceElems, err)
 	}
 	other, err := baml_sdk.NewToken(ctx)
 	if err != nil || other.Equal(token) || other.ReferenceKey() == token.ReferenceKey() {
