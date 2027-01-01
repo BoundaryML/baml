@@ -28,7 +28,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 // HostFn is the adapter generated for a Go function passed to BAML: it
@@ -49,6 +51,7 @@ func (l *Library) hostFn(id uint64) *hostFn {
 	return l.hostFns[id]
 }
 
+// registerHostFn registers fn under a fresh id. Ids are never reused.
 func (l *Library) registerHostFn(p *Program, fn HostFn) uint64 {
 	id := l.nextFn.Add(1)
 	l.fnMu.Lock()
@@ -68,16 +71,22 @@ func (l *Library) unregisterHostFns(ids []uint64) {
 	l.fnMu.Unlock()
 }
 
+// HostFnCount is the number of host functions the library still holds (for
+// tests: drop notices bring it down).
 func (l *Library) HostFnCount() int {
 	l.fnMu.Lock()
 	defer l.fnMu.Unlock()
 	return len(l.hostFns)
 }
 
+// answerEvent runs the host function of a HOST_CALL event and answers it
+// with baml_lib_host_reply. A reply the library no longer waits for (the
+// call was cancelled, or its deadline passed) is dropped.
 func (l *Library) answerEvent(ctx context.Context, call, reply, fnID uint64, fn *hostFn, args []byte, read epochRead) {
 	rb := replyPool.Get().(*replyBuf)
 	rb.w.reset()
 	rb.w.lib = l
+	rb.w.ctx = ctx
 	if fn != nil {
 		rb.w.prog = fn.prog
 	}
@@ -139,23 +148,40 @@ func (l *Library) invoke(ctx context.Context, fnID uint64, fn *hostFn, args []by
 		finished = true
 		return
 	}
+	// As with the default back end, the callback gets a context of its own,
+	// cancelled (context.Canceled) when the call running the BAML code ends
+	// early: by a cancel or a deadline.
 	cbctx, cancel := context.WithCancel(context.Background())
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
 	defer cancel()
-	r := Reader{B: args, prog: fn.prog}
+	r := Reader{B: args, prog: fn.prog, ctx: cbctx}
+	w.ctx = cbctx
+	w.prog = fn.prog
 	status = fn.fn(cbctx, &r, w)
 	finished = true
 }
 
+// panicError is a panic of a Go host function, raised in BAML as
+// baml.errors.HostCallable. Unexported, so its class name is "Error", as
+// with the default back end.
 type panicError struct{ value any }
 
 func (e *panicError) Error() string { return fmt.Sprintf("Go host callable panicked: %v", e.value) }
 
+// ArgumentError is what a generated adapter reports when it cannot read a
+// host call's arguments (a count or a value that is not what the function
+// type says): a failure of the SDK's own, which the default back end
+// surfaces as baml.panics.SdkPanic.
 func (w *Writer) ArgumentError(p *Program, err error) uint32 {
 	return w.PanicReply(p, "baml.panics.SdkPanic", fmt.Sprintf("decode BAML host-call arguments: %v", err))
 }
 
+// ContractViolation answers a host call with a
+// baml.panics.HostContractViolation panic: the Go function broke its
+// declared contract (a result or thrown value that is not of the declared
+// type, a return from a function declared to return never), as the default
+// back end reports it.
 func (w *Writer) ContractViolation(p *Program, message string) uint32 {
 	return w.PanicReply(p, "baml.panics.HostContractViolation", message)
 }
@@ -170,58 +196,32 @@ func (w *Writer) ResultError(p *Program, err error) uint32 {
 	return w.ContractViolation(p, "the callable's result does not inhabit its declared type: "+err.Error())
 }
 
-// PanicReply answers with a panic of class className (a baml.panics class
-// the library lists, whose fields are a message and optional strings),
-// falling back to baml.panics.HostContractViolation, and to a host error
-// when neither is listed.
+// PanicReply answers with a Format v7 SlotPanicRecord carrying className and
+// message. The library constructs the listed baml.panics class (or falls back
+// to a panic string).
 func (w *Writer) PanicReply(p *Program, className, message string) uint32 {
 	w.discard()
 	message = strings.ToValidUTF8(message, "\uFFFD")
-	desc := &w.lib.desc
-	t, ok := desc.typeByName(className)
-	if !ok || !panicClassWritable(t) {
-		t, ok = desc.typeByName("baml.panics.HostContractViolation")
-	}
-	if !ok || !panicClassWritable(t) {
-		return w.lib.writeHostError(w, errors.New(message), "")
-	}
-	w.U8(TagInstance)
-	w.U32(t.ID)
-	for _, f := range t.Fields {
-		switch {
-		case f.Name == "message":
-			w.String(message)
-		case f.Type != nil && f.Type.Kind == "optional":
-			w.U8(0)
-		default:
-			w.String("")
-		}
-	}
+	w.U8(SlotPanicRecord)
+	w.String(className)
+	w.U32(1)
+	w.String("message")
+	w.WriteSlotString(message)
 	return ReplyPanic
 }
 
-func panicClassWritable(t *TypeDesc) bool {
-	if t.Kind != "class" {
-		return false
-	}
-	for _, f := range t.Fields {
-		if f.Type == nil {
-			return false
-		}
-		switch {
-		case f.Name == "message" && f.Type.Kind == "string":
-		case f.Type.Kind == "optional", f.Type.Kind == "string":
-		default:
-			return false
-		}
-	}
-	return true
-}
-
+// Failure is how a generated adapter answers with the error its Go function
+// returned (other than a value thrown with baml_go.Throw as the declared
+// type): a BAML error the function received is thrown on as it arrived, a
+// value thrown as another Go type is sent as thrown (the library refuses it
+// as a contract violation), and anything else is a host error.
 func (w *Writer) Failure(p *Program, err error) uint32 {
 	return w.FailureAt(p, err, -1)
 }
 
+// FailureAt is Failure for a callback whose declared throws type is at
+// union site throwsSite (the site of the function type's "x" step): a BAML
+// error thrown on names its union member as the callback declares it.
 func (w *Writer) FailureAt(p *Program, err error, throwsSite int) uint32 {
 	w.discard()
 	if status, ok := p.forward(w, err, throwsSite); ok {
@@ -231,6 +231,8 @@ func (w *Writer) FailureAt(p *Program, err error, throwsSite int) uint32 {
 	return w.lib.writeHostError(w, err, "")
 }
 
+// forward writes err when the manifest classifies it as a BAML error to
+// throw on, or a value thrown as another Go type.
 func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 	if p == nil || p.m.Classify == nil || err == nil {
 		return 0, false
@@ -238,16 +240,12 @@ func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 	f := p.m.Classify(err)
 	switch f.Kind {
 	case FailForward:
-		var nested, declared *TypeNode
 		var held []heldValue
 		var handles []*Handle
 		if info, ok := f.Held.(*forwardHeld); ok && info != nil {
-			nested, held, handles = info.throws, info.values, info.handles
+			held, handles = info.values, info.handles
 		}
-		if !f.Panic && throwsSite >= 0 && throwsSite < len(p.sites) && p.sites[throwsSite].err == nil {
-			declared = p.sites[throwsSite].node
-		}
-		out, rerr := p.retargetThrown(f.Payload, nested, declared)
+		out, rerr := forwardSlot(f.Payload)
 		if rerr != nil {
 			return w.ContractViolation(p, "the BAML error the callable returned cannot be thrown on: "+rerr.Error()), true
 		}
@@ -261,7 +259,6 @@ func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 			w.retainToken(h.token, h.value)
 		}
 		if f.Panic {
-			// A panic stays a panic, whatever the callback declares.
 			return ReplyPanic, true
 		}
 		return ReplyThrew, true
@@ -271,36 +268,48 @@ func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 	return 0, false
 }
 
+// Kinds of Failure.
 const (
+	// FailRaised is a Go error of the host's own: a host error.
 	FailRaised = iota
+	// FailForward is a BAML error the callback received and returns (or
+	// panics with): its bytes are thrown on.
 	FailForward
+	// FailThrown is a value thrown with baml_go.Throw as a Go type other
+	// than the declared one.
 	FailThrown
 )
 
+// Failure classifies a callback's error (Manifest.Classify).
 type Failure struct {
 	Kind    int
-	Payload []byte
-	Held    any
-	Panic   bool
-	GoType  string
+	Payload []byte // FailForward: the thrown value, self-describing
+	Held    any    // FailForward: the host values it carries
+	Panic   bool   // FailForward: the value is a panic
+	GoType  string // FailThrown: the Go type it was thrown as
 }
 
+// writeHostError writes a Format v7 host error (reply status 2): u32 count (5)
+// followed by 5 flat slots for baml.errors.HostCallable (message, class_name,
+// language, traceback, _handle).
 func (l *Library) writeHostError(w *Writer, err error, traceback string) uint32 {
 	w.discard()
 	w.lib = l
-	w.String(strings.ToValidUTF8(err.Error(), "�"))
-	w.String(hostErrorClassName(err))
-	w.String("go")
+	w.U32(5)
+	w.WriteSlotString(strings.ToValidUTF8(err.Error(), "\uFFFD"))
+	w.WriteSlotString(hostErrorClassName(err))
+	w.WriteSlotString("go")
 	if traceback == "" {
-		w.U8(0)
+		w.WriteSlotNull()
 	} else {
-		w.U8(1)
-		w.String(strings.ToValidUTF8(traceback, "�"))
+		w.WriteSlotString(strings.ToValidUTF8(traceback, "\uFFFD"))
 	}
-	w.HostValue(nil, err)
+	w.WriteSlotHostValue(nil, err)
 	return ReplyHostError
 }
 
+// hostErrorClassName is the name of err's Go type (behind pointers), or
+// "Error" for an unnamed or unexported one, as the default back end says.
 func hostErrorClassName(err error) string {
 	if err == nil {
 		return "Error"
@@ -316,6 +325,11 @@ func hostErrorClassName(err error) string {
 	return name
 }
 
+// UnhandledHandler is called with the error of a task a call spawned that
+// failed with nobody awaiting it (an UNHANDLED event, which the library
+// sends after a collection finds the task unreachable). The default panics
+// on a goroutine of its own, which ends the process, as the default back
+// end does. Set it before the first call.
 var UnhandledHandler = func(err error) { panic(err) }
 
 func (l *Library) unhandled(status uint32, data []byte, read epochRead) {
@@ -351,18 +365,73 @@ func (l *Library) unhandled(status uint32, data []byte, read epochRead) {
 // until the call ends (an async call reads its arguments after
 // baml_lib_call returns), so a Release meanwhile waits for the call.
 type Handle struct {
-	id       uint64
-	lib      *Library
-	pins     atomic.Int64
-	released atomic.Bool
-	freed    atomic.Bool
+	id         uint64
+	lib        *Library
+	pins       atomic.Int64
+	released   atomic.Bool // Release was called
+	freed      atomic.Bool // baml_lib_release ran
+	realizedTy atomic.Pointer[RealizedTy]
+	wrapMu     sync.Mutex
+	wrappers   map[reflect.Type]any // reflect.Type of *W -> weak.Pointer[W]
+}
+
+// SetRealizedType caches the canonical RealizedTy on h if not already set.
+func (h *Handle) SetRealizedType(rt *RealizedTy) {
+	if h != nil && rt != nil {
+		h.realizedTy.CompareAndSwap(nil, rt)
+	}
+}
+
+// CachedRealizedType returns the cached canonical RealizedTy on h, or nil.
+func (h *Handle) CachedRealizedType() *RealizedTy {
+	if h == nil {
+		return nil
+	}
+	return h.realizedTy.Load()
 }
 
 func (l *Library) newHandle(id uint64) *Handle {
+	l.internMu.Lock()
+	if wp, ok := l.intern[id]; ok {
+		if existing := wp.Value(); existing != nil && !existing.released.Load() {
+			l.internMu.Unlock()
+			// Deduplicate: release the duplicate C handle count outside the
+			// lock so repeated crossings never accumulate refcounts (H1).
+			l.api.release(id)
+			return existing
+		}
+	}
 	h := &Handle{id: id, lib: l}
+	l.intern[id] = weak.Make(h)
+	l.internMu.Unlock()
 	l.handles.Add(1)
 	runtime.SetFinalizer(h, func(h *Handle) { h.free() })
 	return h
+}
+
+// InternWrapper returns the canonical *W wrapper for h (creating one via
+// makeWrapper on first access) without creating a strong reference cycle
+// between h and *W.
+func InternWrapper[W any](h *Handle, makeWrapper func(*Handle) *W) *W {
+	if h == nil {
+		return nil
+	}
+	t := reflect.TypeFor[*W]()
+	h.wrapMu.Lock()
+	defer h.wrapMu.Unlock()
+	if h.wrappers == nil {
+		h.wrappers = make(map[reflect.Type]any, 2)
+	}
+	if raw, ok := h.wrappers[t]; ok {
+		if wp, ok := raw.(weak.Pointer[W]); ok {
+			if existing := wp.Value(); existing != nil {
+				return existing
+			}
+		}
+	}
+	w := makeWrapper(h)
+	h.wrappers[t] = weak.Make(w)
+	return w
 }
 
 // SameReference reports whether h and other (a *Handle) name the same BAML
@@ -379,6 +448,8 @@ type referenceKey struct {
 	id  uint64
 }
 
+// ReferenceKey is a comparable key of the object h names (its load and its
+// id): references hash by it.
 func (h *Handle) ReferenceKey() any {
 	if h == nil {
 		return nil
@@ -386,6 +457,7 @@ func (h *Handle) ReferenceKey() any {
 	return referenceKey{h.lib, h.id}
 }
 
+// ID is the library's handle id (0 once released).
 func (h *Handle) ID() uint64 {
 	if h == nil || h.freed.Load() {
 		return 0
@@ -393,10 +465,19 @@ func (h *Handle) ID() uint64 {
 	return h.id
 }
 
+// Release lets the handle go now instead of when the Go value is
+// collected; a call still using it keeps it until the call ends.
 func (h *Handle) Release() {
 	if h == nil || h.released.Swap(true) {
 		return
 	}
+	h.lib.internMu.Lock()
+	if wp, ok := h.lib.intern[h.id]; ok {
+		if cur := wp.Value(); cur == nil || cur == h {
+			delete(h.lib.intern, h.id)
+		}
+	}
+	h.lib.internMu.Unlock()
 	if h.pins.Load() == 0 {
 		h.free()
 	}
@@ -421,8 +502,17 @@ func (h *Handle) free() {
 	if h.freed.Swap(true) {
 		return
 	}
+	runtime.SetFinalizer(h, nil)
+	h.lib.internMu.Lock()
+	if wp, ok := h.lib.intern[h.id]; ok {
+		if cur := wp.Value(); cur == nil || cur == h {
+			delete(h.lib.intern, h.id)
+		}
+	}
+	h.lib.internMu.Unlock()
 	h.lib.api.release(h.id)
 	h.lib.handles.Add(-1)
 }
 
+// HandleCount is the number of handles Go still holds (for tests).
 func (l *Library) HandleCount() int64 { return l.handles.Load() }

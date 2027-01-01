@@ -16,6 +16,7 @@
 //! | type parameter | `{"kind": "erased"}` | `type_param: i` |
 //! | instantiated generic class | `{"kind": "class", "id", "name"}` | `args` |
 //! | enum variant type | `{"kind": "enum", "id", "name"}` | `variant` |
+//! | recursive alias | unrolled body (self-refs `{"kind": "unknown"}`) | `alias` (qualified name, on expanded body and self-ref) |
 //! | function | | `type_param_names` (generic only) |
 //! | top level | | `not_exported: [{name, reason}]` |
 //!
@@ -27,7 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::program::{Function, Lit, Program, Ty, TypeKind};
 
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 7;
 
 pub fn describe(program: &Program) -> Json {
     let functions: Vec<Json> = program
@@ -60,7 +61,18 @@ pub fn describe(program: &Program) -> Json {
                     j["variants"] = json!(variants);
                 }
                 TypeKind::Opaque => j["kind"] = json!("opaque"),
-                TypeKind::Interface => j["kind"] = json!("interface"),
+                TypeKind::Interface { fields } => {
+                    j["kind"] = json!("interface");
+                    if t.type_params > 0 {
+                        j["type_params"] = json!(t.type_params);
+                    }
+                    if !fields.is_empty() {
+                        j["fields"] = fields
+                            .iter()
+                            .map(|f| json!({"name": f.name, "type": ty_json(program, &f.ty)}))
+                            .collect();
+                    }
+                }
                 TypeKind::HostValue => j["kind"] = json!("host_value"),
             }
             j
@@ -127,6 +139,15 @@ pub fn function_json(program: &Program, id: usize, f: &Function) -> Json {
             j["default"] = Json::Bool(true);
         }
     }
+    if let Some(vm) = &f.virtual_method {
+        j["virtual_interface"] = json!({
+            "kind": "interface",
+            "id": vm.iface_id,
+            "name": program.type_def(vm.iface_id).name,
+        });
+        j["method"] = json!(vm.method);
+        j["method_idx"] = json!(vm.method_idx);
+    }
     j
 }
 
@@ -147,6 +168,10 @@ fn mentions_type_param(t: &Ty) -> bool {
         Ty::List(i) | Ty::Optional(i) | Ty::Alias(_, i) => mentions_type_param(i),
         Ty::Map(k, v) | Ty::Future(k, v) => mentions_type_param(k) || mentions_type_param(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().any(mentions_type_param),
+        Ty::Interface(_, args, assoc) => {
+            args.iter().any(mentions_type_param)
+                || assoc.iter().any(|(_, t)| mentions_type_param(t))
+        }
         Ty::Function(f) => {
             f.params.iter().any(mentions_type_param)
                 || mentions_type_param(&f.ret)
@@ -218,7 +243,22 @@ fn ty_json_inner(program: &Program, ty: &Ty, keep_alias: bool) -> Json {
             j["variant"] = json!(v);
             j
         }
-        Ty::Interface(id) => named("interface", *id),
+        Ty::Interface(id, args, assoc) => {
+            let mut j = named("interface", *id);
+            if !args.is_empty() {
+                j["args"] = args
+                    .iter()
+                    .map(|t| ty_json_inner(program, t, keep_alias))
+                    .collect();
+            }
+            if !assoc.is_empty() {
+                j["associated_types"] = assoc
+                    .iter()
+                    .map(|(n, t)| json!([n, ty_json_inner(program, t, keep_alias)]))
+                    .collect();
+            }
+            j
+        }
         Ty::List(t) => json!({"kind": "list", "of": ty_json_inner(program, t, keep_alias)}),
         Ty::Map(k, v) => {
             json!({"kind": "map", "key": ty_json_inner(program, k, keep_alias), "value": ty_json_inner(program, v, keep_alias)})
@@ -264,8 +304,14 @@ fn ty_json_inner(program: &Program, ty: &Ty, keep_alias: bool) -> Json {
         Ty::Alias(i, _) | Ty::AliasRef(i) if keep_alias => {
             json!({"kind": "alias", "qualified_name": program.alias_name(*i)})
         }
-        Ty::Alias(_, body) => ty_json_inner(program, body, keep_alias),
-        Ty::AliasRef(_) => json!({"kind": "unknown"}),
+        Ty::Alias(i, body) => {
+            let mut j = ty_json_inner(program, body, false);
+            if let Some(obj) = j.as_object_mut() {
+                obj.insert("alias".to_string(), json!(program.alias_name(*i)));
+            }
+            j
+        }
+        Ty::AliasRef(i) => json!({"kind": "unknown", "alias": program.alias_name(*i)}),
     }
 }
 

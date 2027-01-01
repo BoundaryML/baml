@@ -13,8 +13,8 @@ use baml_type::{
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
-    ArenaOption, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader,
-    ObjectLayout, ThinPtr, TypeAliasObject, TypeHead,
+    ArenaList, ArenaOption, ClassObject, EnumObject, ImplRuleObject, InterfaceBound,
+    InterfaceObject, Object, ObjectHeader, ObjectLayout, ThinPtr, TypeAliasObject, TypeHead,
 };
 
 use crate::static_materialize::MaterializedProgram;
@@ -338,19 +338,42 @@ impl<'a> RuntimeTypeContext<'a> {
     }
 
     /// Resolves the first [`ImplRuleObject`] in `iface_ptr` matching `concrete_ty`
-    /// regardless of the interface's type arguments (used by virtual field access
-    /// on generic interfaces where field slot links depend only on the receiver).
+    /// and satisfying its `generic_param_bounds`, regardless of the interface's
+    /// type arguments (used by virtual field access on generic interfaces where
+    /// field slot links depend only on the receiver).
     pub(crate) fn resolve_rule_for_field(
         self,
         concrete_ty: &RealizedTy<TypeHead>,
         iface_ptr: ThinPtr<InterfaceObject>,
     ) -> Option<&'a ImplRuleObject> {
+        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+            return None;
+        }
         let iface_ref = unsafe { iface_ptr.as_ref() };
         let base = concrete_base(concrete_ty);
-        let matches_rule = |rule: &ImplRuleObject| -> bool {
-            let arity = max_slot_in_template(&rule.for_ty_pattern);
+        let mut stack = Vec::new();
+        let mut matches_rule = |rule: &ImplRuleObject| -> bool {
+            let param_bounds = unsafe { rule.generic_param_bounds.as_slice_unchecked() };
+            let arity = param_bounds
+                .len()
+                .max(max_slot_in_template(&rule.for_ty_pattern));
             let mut bindings = TemplateBindings::new(arity);
-            self.match_template(&rule.for_ty_pattern, &base, &mut bindings)
+            if !self.match_template(&rule.for_ty_pattern, &base, &mut bindings) {
+                return false;
+            }
+            let has_bounds = param_bounds
+                .iter()
+                .any(|b| !unsafe { b.as_slice_unchecked() }.is_empty());
+            if !has_bounds {
+                return true;
+            }
+            let present: Vec<bool> = bindings.slots.iter().map(Option::is_some).collect();
+            let env: Vec<RealizedTy<TypeHead>> = bindings
+                .slots
+                .into_iter()
+                .map(|slot| slot.unwrap_or(RealizedTy::Unknown))
+                .collect();
+            self.check_param_bounds(param_bounds, &env, Some(&present), &mut stack)
         };
         let static_rules = unsafe { iface_ref.static_rules().as_slice_unchecked() };
         for rule in static_rules {
@@ -423,9 +446,43 @@ impl<'a> RuntimeTypeContext<'a> {
         let realized: Vec<RealizedTy<TypeHead>> =
             bindings.slots.into_iter().collect::<Option<_>>()?;
 
+        if !self.check_param_bounds(param_bounds, &realized, None, stack) {
+            return None;
+        }
+
+        Some(realized)
+    }
+
+    fn check_param_bounds(
+        self,
+        param_bounds: &[ArenaList<InterfaceBound>],
+        env: &[RealizedTy<TypeHead>],
+        present: Option<&[bool]>,
+        stack: &mut Vec<Obligation>,
+    ) -> bool {
+        let is_present = |idx: usize| -> bool {
+            present.map_or(idx < env.len(), |p| p.get(idx).copied().unwrap_or(false))
+        };
+        let subst = |tmpl: &TyTemplate<TypeHead>| -> Option<RealizedTy<TypeHead>> {
+            if let Some(p) = present
+                && !template_slots_available(tmpl, p)
+            {
+                return None;
+            }
+            tmpl.substitute(env, &self).ok()
+        };
+
         for (slot_idx, bounds_list) in param_bounds.iter().enumerate() {
-            let arg_ty = realized.get(slot_idx)?;
             let bounds = unsafe { bounds_list.as_slice_unchecked() };
+            if bounds.is_empty() {
+                continue;
+            }
+            if !is_present(slot_idx) {
+                return false;
+            }
+            let Some(arg_ty) = env.get(slot_idx) else {
+                return false;
+            };
             for bound in bounds {
                 let bound_iface_ref = unsafe { bound.interface.as_ref() };
                 let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
@@ -447,21 +504,28 @@ impl<'a> RuntimeTypeContext<'a> {
                 };
                 let mut b_args = Vec::with_capacity(b_args_tmpls.len());
                 for t in b_args_tmpls {
-                    b_args.push(t.substitute(&realized, &self).ok()?);
+                    let Some(val) = subst(t) else {
+                        return false;
+                    };
+                    b_args.push(val);
                 }
                 let mut b_assoc = Vec::with_capacity(b_assoc_tmpls.len());
                 for binding in b_assoc_tmpls {
-                    let name = self.assoc_name(bound.interface, binding.member.raw())?;
-                    let val_ty = binding.ty.substitute(&realized, &self).ok()?;
+                    let Some(name) = self.assoc_name(bound.interface, binding.member.raw()) else {
+                        return false;
+                    };
+                    let Some(val_ty) = subst(&binding.ty) else {
+                        return false;
+                    };
                     b_assoc.push((name.clone(), val_ty));
                 }
                 if !self.prove(arg_ty, bound_head, &b_args, &b_assoc, stack) {
-                    return None;
+                    return false;
                 }
             }
         }
 
-        Some(realized)
+        true
     }
 
     fn interface_request_matches(

@@ -498,7 +498,9 @@ impl PackArgs {
         for target in &requested {
             plan.require(target.func_id, &target.display_name)?;
         }
-        let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
+        let pool = crate::sdk_pool::symbol_pool(db, root).ok();
+        let manifest =
+            crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
         let program = Program::new(db, root, linked, plan.roots(), None, CLI_OPT_LEVEL);
         let path = self
             .output

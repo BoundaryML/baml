@@ -1240,7 +1240,21 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
             j["v"] = json!(v.as_str());
             j
         }
-        TyTemplate::Interface(id, _, _) => named("iface", *id),
+        TyTemplate::Interface(id, args, assoc) => {
+            let mut j = named("iface", *id);
+            if !args.is_empty() {
+                j["args"] = json!(all(args));
+            }
+            if !assoc.is_empty() {
+                j["assoc"] = json!(
+                    assoc
+                        .iter()
+                        .map(|(n, t)| json!([n.as_str(), template_json(linked, t)]))
+                        .collect::<Vec<_>>()
+                );
+            }
+            j
+        }
         TyTemplate::List(i) => json!({"k": "list", "of": template_json(linked, i)}),
         TyTemplate::Map { key, value } => json!({
             "k": "map",
@@ -1378,12 +1392,246 @@ fn alias_json(linked: &LinkedMirProgram, body: &RealizedTy) -> Json {
     template_json(linked, &body)
 }
 
+fn runtime_ty_json(linked: &LinkedMirProgram, t: &RuntimeTy) -> Json {
+    let all = |ts: &[RuntimeTy]| {
+        ts.iter()
+            .map(|t| runtime_ty_json(linked, t))
+            .collect::<Vec<_>>()
+    };
+    let named = |k: &str, id: TypeDefId| {
+        let (pkg, td) = linked.type_def(id);
+        json!({
+            "k": k,
+            "p": linked.package(*pkg).display_name.as_str(),
+            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
+            "n": td.name.as_str(),
+        })
+    };
+    match t {
+        RuntimeTy::Null => json!({"k": "null"}),
+        RuntimeTy::Bool => json!({"k": "bool"}),
+        RuntimeTy::Int => json!({"k": "int"}),
+        RuntimeTy::Float => json!({"k": "float"}),
+        RuntimeTy::String => json!({"k": "string"}),
+        RuntimeTy::Uint8Array => json!({"k": "bytes"}),
+        RuntimeTy::Bigint => json!({"k": "bigint"}),
+        RuntimeTy::Unknown => json!({"k": "unknown"}),
+        RuntimeTy::Never => json!({"k": "never"}),
+        RuntimeTy::Type => json!({"k": "type"}),
+        RuntimeTy::Literal(lit, _) => match lit {
+            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
+            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
+            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
+            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
+            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        },
+        RuntimeTy::Class(id, args) => {
+            let mut j = named("class", *id);
+            j["args"] = json!(all(args));
+            j
+        }
+        RuntimeTy::Enum(id) => named("enum", *id),
+        RuntimeTy::EnumVariant(id, v) => {
+            let mut j = named("variant", *id);
+            j["v"] = json!(v.as_str());
+            j
+        }
+        RuntimeTy::Interface(id, args, assoc) => {
+            let mut j = named("iface", *id);
+            if !args.is_empty() {
+                j["args"] = json!(all(args));
+            }
+            if !assoc.is_empty() {
+                j["assoc"] = json!(
+                    assoc
+                        .iter()
+                        .map(|(n, t)| json!([n.as_str(), runtime_ty_json(linked, t)]))
+                        .collect::<Vec<_>>()
+                );
+            }
+            j
+        }
+        RuntimeTy::List(i) => json!({"k": "list", "of": runtime_ty_json(linked, i)}),
+        RuntimeTy::Map { key, value } => json!({
+            "k": "map",
+            "key": runtime_ty_json(linked, key),
+            "value": runtime_ty_json(linked, value),
+        }),
+        RuntimeTy::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
+        RuntimeTy::Union(ts) => json!({"k": "union", "members": all(ts)}),
+        RuntimeTy::TypeAlias(id) => named("alias", *id),
+        _ => json!({"k": "erased"}),
+    }
+}
+
+fn sdk_ty_mentions_self(ty: &baml_sdkgen_types::Ty, self_param: &str) -> bool {
+    use baml_sdkgen_types::Ty as STy;
+    match ty {
+        STy::TypeVar(p) => p.name() == self_param,
+        STy::Class(_, args) => args.iter().any(|a| sdk_ty_mentions_self(a, self_param)),
+        STy::Interface(_, args, assoc) => {
+            args.iter().any(|a| sdk_ty_mentions_self(a, self_param))
+                || assoc
+                    .iter()
+                    .any(|(_, a)| sdk_ty_mentions_self(a, self_param))
+        }
+        STy::List(i) => sdk_ty_mentions_self(i, self_param),
+        STy::Map { key, value } => {
+            sdk_ty_mentions_self(key, self_param) || sdk_ty_mentions_self(value, self_param)
+        }
+        STy::Tuple(ts) | STy::Union(ts) => ts.iter().any(|t| sdk_ty_mentions_self(t, self_param)),
+        STy::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            params
+                .iter()
+                .any(|p| sdk_ty_mentions_self(&p.ty, self_param))
+                || sdk_ty_mentions_self(ret, self_param)
+                || sdk_ty_mentions_self(throws, self_param)
+        }
+        STy::Future(v, e) => {
+            sdk_ty_mentions_self(v, self_param) || sdk_ty_mentions_self(e, self_param)
+        }
+        STy::AssociatedTypeProjection { base, .. } => sdk_ty_mentions_self(base, self_param),
+        _ => false,
+    }
+}
+
+fn sdk_ty_to_template_json(
+    pool: &baml_sdkgen_types::SymbolPool,
+    ty: &baml_sdkgen_types::Ty,
+    tp_names: &[String],
+    self_param: &str,
+    self_iface_json: &Json,
+) -> Json {
+    use baml_sdkgen_types::Ty as STy;
+    let named = |k: &str, n: &baml_sdkgen_types::Name| {
+        json!({
+            "k": k,
+            "p": n.package().as_str(),
+            "ns": n.namespace().iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
+            "n": n.name().as_str(),
+        })
+    };
+    let rec = |t: &STy| sdk_ty_to_template_json(pool, t, tp_names, self_param, self_iface_json);
+    match ty {
+        STy::Null => json!({"k": "null"}),
+        STy::Bool => json!({"k": "bool"}),
+        STy::Int => json!({"k": "int"}),
+        STy::Float => json!({"k": "float"}),
+        STy::String => json!({"k": "string"}),
+        STy::Uint8Array => json!({"k": "bytes"}),
+        STy::Bigint => json!({"k": "bigint"}),
+        STy::Unknown => json!({"k": "unknown"}),
+        STy::Never => json!({"k": "never"}),
+        STy::Type => json!({"k": "type"}),
+        STy::Literal(lit, _) => match lit {
+            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
+            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
+            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
+            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
+            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        },
+        STy::TypeVar(p) => {
+            if p.name() == self_param {
+                self_iface_json.clone()
+            } else if let Some(idx) = tp_names.iter().position(|n| n == p.name()) {
+                json!({"k": "tp", "i": idx})
+            } else {
+                json!({"k": "unknown"})
+            }
+        }
+        STy::Class(n, args) => {
+            let mut j = named("class", n);
+            if !args.is_empty() {
+                j["args"] = json!(args.iter().map(rec).collect::<Vec<_>>());
+            }
+            j
+        }
+        STy::Enum(n) => named("enum", n),
+        STy::EnumVariant(n, v) => {
+            let mut j = named("variant", n);
+            j["v"] = json!(v.as_str());
+            j
+        }
+        STy::Interface(n, args, assoc) => {
+            let mut j = named("iface", n);
+            if !args.is_empty() {
+                j["args"] = json!(args.iter().map(rec).collect::<Vec<_>>());
+            }
+            if !assoc.is_empty() {
+                j["assoc"] = json!(
+                    assoc
+                        .iter()
+                        .map(|(k, v)| json!([k.as_str(), rec(v)]))
+                        .collect::<Vec<_>>()
+                );
+            }
+            j
+        }
+        STy::List(i) => json!({"k": "list", "of": rec(i)}),
+        STy::Map { key, value } => json!({"k": "map", "key": rec(key), "value": rec(value)}),
+        STy::Tuple(ts) => json!({"k": "tuple", "items": ts.iter().map(rec).collect::<Vec<_>>()}),
+        STy::Union(ts) => json!({"k": "union", "members": ts.iter().map(rec).collect::<Vec<_>>()}),
+        STy::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("k".to_string(), json!("fn"));
+            obj.insert(
+                "params".to_string(),
+                json!(params.iter().map(|p| rec(&p.ty)).collect::<Vec<_>>()),
+            );
+            if params
+                .iter()
+                .any(|p| p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional)
+            {
+                obj.insert(
+                    "param_layout".to_string(),
+                    json!(
+                        params
+                            .iter()
+                            .map(|p| {
+                                if p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
+                                    json!(p.name.as_deref().unwrap_or(""))
+                                } else {
+                                    serde_json::Value::Null
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            obj.insert("ret".to_string(), rec(ret));
+            obj.insert("throws".to_string(), rec(throws));
+            serde_json::Value::Object(obj)
+        }
+        STy::Future(v, e) => json!({"k": "future", "of": rec(v), "throws": rec(e)}),
+        STy::TypeAlias(n) => {
+            if let Some(baml_sdkgen_types::Symbol::TypeAlias(a)) = pool.get(n) {
+                if a.recursive {
+                    named("alias", n)
+                } else {
+                    rec(&a.resolves_to)
+                }
+            } else {
+                named("alias", n)
+            }
+        }
+        STy::AssociatedTypeProjection { .. } => json!({"k": "unknown"}),
+        _ => json!({"k": "erased"}),
+    }
+}
+
 /// Whether a signature or field type names a recursive alias or a type
-/// parameter. The bindings of an interface and a projection do not count.
+/// parameter. A projection does not count.
 fn mentions_alias_or_type_arg(t: &TyTemplate) -> bool {
     match t {
         TyTemplate::TypeAlias(_) | TyTemplate::TypeArgRef(_) => true,
-        TyTemplate::Interface(_, args, _) => args.iter().any(mentions_alias_or_type_arg),
         TyTemplate::AssociatedTypeProjection { .. } => false,
         _ => any_child(t, mentions_alias_or_type_arg),
     }
@@ -1485,6 +1733,14 @@ fn bounds_json(
 }
 
 pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> String {
+    manifest_json_with_pool(linked, plan, None)
+}
+
+pub(crate) fn manifest_json_with_pool(
+    linked: &LinkedMirProgram,
+    plan: &ExportPlan,
+    pool: Option<&baml_sdkgen_types::SymbolPool>,
+) -> String {
     let total = linked.funcs.len();
     let roots: Vec<FuncId> = plan.funcs.iter().map(|(f, _)| *f).collect();
     let waits = may_wait(linked, total, &roots);
@@ -1581,11 +1837,247 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
             }))
         })
         .collect();
+    // Interface metadata: declared fields and virtual instance methods (the
+    // run-time `InterfaceObject` only stores `field_count` and method names).
+    let pool_ifaces: HashMap<(String, String, String), &baml_sdkgen_types::Interface> = pool
+        .map(|p| {
+            p.iter()
+                .filter_map(|(name, sym)| {
+                    let baml_sdkgen_types::Symbol::Interface(iface) = sym else {
+                        return None;
+                    };
+                    let key = (
+                        name.package().to_string(),
+                        name.namespace()
+                            .iter()
+                            .map(baml_db::Name::as_str)
+                            .collect::<Vec<_>>()
+                            .join("."),
+                        name.name().to_string(),
+                    );
+                    Some((key, iface))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let interfaces: Vec<Json> = linked
+        .type_defs
+        .iter()
+        .enumerate()
+        .filter_map(|(tid_idx, (pkg, td))| {
+            let LocalTypeDecl::Interface(iface) = &td.decl else {
+                return None;
+            };
+            let tid = TypeDefId::new(tid_idx as u32);
+            let p_name = linked.package(*pkg).display_name.as_str();
+            let ns_name = td
+                .namespace
+                .iter()
+                .map(baml_db::Name::as_str)
+                .collect::<Vec<_>>()
+                .join(".");
+            let n_name = td.name.as_str();
+            let iface_tp_names: Vec<String> =
+                iface.args.iter().map(|(n, _)| n.to_string()).collect();
+            let mut self_iface_json = json!({
+                "k": "iface",
+                "p": p_name,
+                "ns": ns_name,
+                "n": n_name,
+            });
+            if !iface_tp_names.is_empty() {
+                self_iface_json["args"] = json!(
+                    (0..iface_tp_names.len())
+                        .map(|i| json!({"k": "tp", "i": i}))
+                        .collect::<Vec<_>>()
+                );
+            }
+            let pool_iface = pool_ifaces
+                .get(&(p_name.to_string(), ns_name.clone(), n_name.to_string()))
+                .copied();
+            let fields: Vec<Json> = if let (Some(p), Some(pi)) = (pool, pool_iface) {
+                pi.fields
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "name": f.name.as_str(),
+                            "type": sdk_ty_to_template_json(
+                                p,
+                                &f.ty,
+                                &iface_tp_names,
+                                pi.self_param.as_str(),
+                                &self_iface_json,
+                            ),
+                        })
+                    })
+                    .collect()
+            } else {
+                iface
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "name": f.name.as_str(),
+                            "type": runtime_ty_json(linked, &f.ty),
+                        })
+                    })
+                    .collect()
+            };
+            let mut methods: Vec<Json> = Vec::new();
+            if let (Some(p), Some(pi)) = (pool, pool_iface) {
+                for (method_idx, local_m) in iface.methods.iter().enumerate() {
+                    let Some(pm) = pi.methods.iter().find(|m| m.function.name == local_m.name)
+                    else {
+                        continue;
+                    };
+                    if !pm.is_instance {
+                        continue;
+                    }
+                    // Skip methods whose non-receiver parameters mention `Self`
+                    // (not object-safe for dynamic virtual dispatch).
+                    if pm
+                        .function
+                        .arguments
+                        .iter()
+                        .any(|a| sdk_ty_mentions_self(&a.ty, pi.self_param.as_str()))
+                    {
+                        continue;
+                    }
+                    let mut all_tps = iface_tp_names.clone();
+                    for mp in &pm.function.generic_params {
+                        all_tps.push(mp.to_string());
+                    }
+                    let method_may_wait = match interface_targets(linked, tid, &local_m.name) {
+                        Some(targets) => targets
+                            .into_iter()
+                            .any(|f| waits.get(f.as_usize()).copied().unwrap_or(true)),
+                        None => true,
+                    };
+                    let mut params_json = vec![json!({
+                        "name": "self",
+                        "type": self_iface_json,
+                        "has_default": false,
+                    })];
+                    for arg in &pm.function.arguments {
+                        params_json.push(json!({
+                            "name": arg.name.as_str(),
+                            "type": sdk_ty_to_template_json(
+                                p,
+                                &arg.ty,
+                                &all_tps,
+                                pi.self_param.as_str(),
+                                &self_iface_json,
+                            ),
+                            "has_default": arg.default.is_some(),
+                        }));
+                    }
+                    let ret_json = sdk_ty_to_template_json(
+                        p,
+                        &pm.function.return_type,
+                        &all_tps,
+                        pi.self_param.as_str(),
+                        &self_iface_json,
+                    );
+                    let throws_json = match &pm.function.throws {
+                        Some(t) => sdk_ty_to_template_json(
+                            p,
+                            t,
+                            &all_tps,
+                            pi.self_param.as_str(),
+                            &self_iface_json,
+                        ),
+                        None => json!({"k": "unknown"}),
+                    };
+                    methods.push(json!({
+                        "idx": method_idx,
+                        "name": local_m.name.as_str(),
+                        "may_wait": method_may_wait,
+                        "type_params": all_tps,
+                        "iface_arity": iface_tp_names.len(),
+                        "params": params_json,
+                        "returns": ret_json,
+                        "throws": throws_json,
+                    }));
+                }
+            } else {
+                // Fallback when no SymbolPool is supplied (e.g. direct MIR tests):
+                // derive method signatures from default bodies or concrete impl rules.
+                for (method_idx, local_m) in iface.methods.iter().enumerate() {
+                    let sig_fid = local_m.default.or_else(|| {
+                        linked.impl_rules.iter().find_map(|(_, rule)| {
+                            if rule.interface == tid
+                                && rule.generic_arity == 0
+                                && rule.interface_args.is_empty()
+                            {
+                                rule.methods
+                                    .iter()
+                                    .find(|(n, _)| n == &local_m.name)
+                                    .map(|(_, f)| *f)
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                    let Some(fid) = sig_fid else { continue };
+                    let Some(sig) = &linked.func(fid).1.body.signature else {
+                        continue;
+                    };
+                    if !iface_tp_names.is_empty() || !sig.type_param_names.is_empty() {
+                        continue;
+                    }
+                    let method_may_wait = match interface_targets(linked, tid, &local_m.name) {
+                        Some(targets) => targets
+                            .into_iter()
+                            .any(|f| waits.get(f.as_usize()).copied().unwrap_or(true)),
+                        None => true,
+                    };
+                    let mut params_json = vec![json!({
+                        "name": "self",
+                        "type": self_iface_json,
+                        "has_default": false,
+                    })];
+                    for (pi, pt) in sig.param_types.iter().enumerate().skip(1) {
+                        let pname = sig
+                            .param_names
+                            .get(pi)
+                            .map_or_else(|| format!("a{}", pi - 1), ToString::to_string);
+                        params_json.push(json!({
+                            "name": pname,
+                            "type": template_json(linked, pt),
+                            "has_default": false,
+                        }));
+                    }
+                    methods.push(json!({
+                        "idx": method_idx,
+                        "name": local_m.name.as_str(),
+                        "may_wait": method_may_wait,
+                        "type_params": Vec::<String>::new(),
+                        "iface_arity": 0usize,
+                        "params": params_json,
+                        "returns": template_json(linked, &sig.return_type),
+                        "throws": template_json(linked, &sig.throws_type),
+                    }));
+                }
+            }
+            if fields.is_empty() && methods.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "p": p_name,
+                "ns": ns_name,
+                "n": n_name,
+                "type_params": iface_tp_names,
+                "fields": fields,
+                "methods": methods,
+            }))
+        })
+        .collect();
     json!({
         "version": 2,
         "root_package": plan.root_package,
         "functions": functions,
         "generic_classes": generic_classes,
+        "interfaces": interfaces,
         "aliases": aliases,
         "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
     })

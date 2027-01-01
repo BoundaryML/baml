@@ -61,13 +61,7 @@ async fn test_literals_round_trip_literal_false() {
 
 #[tokio::test]
 async fn test_literals_round_trip_literals() {
-    let lit = Literals {
-        literal_42: 42,
-        literal_draft: "draft".to_string(),
-        literal_escaped: "has \"quotes\"".to_string(),
-        literal_true: true,
-        literal_false: false,
-    };
+    let lit = Literals::new(42, "draft", "has \"quotes\"", true, false).unwrap();
     assert_eq!(round_trip_literals(lit.clone()).await.unwrap(), lit);
 }
 

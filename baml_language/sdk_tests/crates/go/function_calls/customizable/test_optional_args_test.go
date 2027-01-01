@@ -8,17 +8,21 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
-// Direct synchronous port of Python test_optional_args.py. Python's async
-// siblings are N/A because Go uses the same context-aware call in a goroutine.
-// The OptBox method matrix is ported in test_methods_on_classes_test.go.
+// Direct synchronous port of Python test_optional_args.py.
 func Test_optional_args_runtime_matrix(t *testing.T) {
-	assertValues := func(label string, got []*int64, err error, want []*int64) {
+	ctx := context.Background()
+	assertValues := func(label string, got *baml_sdk.ListRef[*int64], err error, want []*int64) {
 		t.Helper()
 		if err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s = %#v, want %#v", label, got, want)
+		defer got.Close()
+		sl, err := got.Slice(ctx, 0, len(want))
+		if err != nil {
+			t.Fatalf("%s slice: %v", label, err)
+		}
+		if !reflect.DeepEqual(sl, want) {
+			t.Fatalf("%s = %#v, want %#v", label, sl, want)
 		}
 	}
 	pointer := func(value int64) *int64 { return &value }
@@ -38,24 +42,33 @@ func Test_optional_args_runtime_matrix(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := baml_sdk.OptionalArgsProbe(context.Background(), 1, test.options...)
+			got, err := baml_sdk.OptionalArgsProbe(ctx, 1, test.options...)
 			assertValues(test.name, got, err, test.want)
 		})
 	}
 }
 
 func Test_unset_and_none_differ_in_one_call(t *testing.T) {
+	ctx := context.Background()
 	pointer := func(value int64) *int64 { return &value }
-	got, err := baml_sdk.OptionalArgsProbe(context.Background(), 1, nil, baml_sdk.WithOptionalArgsProbeOpt2(nil))
-	want := []*int64{pointer(1), pointer(5), nil}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("unset/null = %#v, %v", got, err)
+	got, err := baml_sdk.OptionalArgsProbe(ctx, 1, nil, baml_sdk.WithOptionalArgsProbeOpt2(nil))
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, err = baml_sdk.OptionalArgsProbe(context.Background(), 1, baml_sdk.WithOptionalArgsProbeOpt1(nil), nil)
+	defer got.Close()
+	sl, err := got.Slice(ctx, 0, 3)
+	want := []*int64{pointer(1), pointer(5), nil}
+	if err != nil || !reflect.DeepEqual(sl, want) {
+		t.Fatalf("unset/null = %#v, %v", sl, err)
+	}
+	got2, err := baml_sdk.OptionalArgsProbe(ctx, 1, baml_sdk.WithOptionalArgsProbeOpt1(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got2.Close()
+	sl2, err := got2.Slice(ctx, 0, 3)
 	want = []*int64{pointer(1), nil, pointer(99)}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("null/unset = %#v, %v", got, err)
+	if err != nil || !reflect.DeepEqual(sl2, want) {
+		t.Fatalf("null/unset = %#v, %v", sl2, err)
 	}
 }
-
-// Python's async-only duplicates are N/A for Go's context-aware synchronous API.

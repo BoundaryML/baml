@@ -102,9 +102,10 @@ function generic_choose<T>(a: T, b: T) -> T { a }
 // A recursive alias: unrolled once, `unknown` at its inner reference.
 type Rec = int | Rec[]
 function recursive(x: Rec) -> Rec { x }
-// Left out natively: a generic class's instance would cross a union
-// self-described, without its type arguments.
+// Union with an instance of a generic class: crosses by RealizedTy handle in Bridge3.
 function gbox_or_int(x: GBox<int> | int) -> int { 1 }
+// Left out natively: `json` flattens into a union with other members.
+function json_or_secret(x: json | Secret) -> int { 1 }
 function with_duration(d: baml.time.Duration) -> int { 1 }
 function with_secret(s: Secret) -> string { s.name }
 function make_secret(n: string) -> Secret { Secret { name: n, _token: "t" } }

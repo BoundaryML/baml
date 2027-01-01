@@ -22,7 +22,11 @@ import (
 
 func TestASleepTakesADurationBuiltInGo(t *testing.T) {
 	ctx := context.Background()
-	d := baml.TimeDuration{Nanoseconds: big.NewInt(20 * int64(time.Millisecond))}
+	d, err := baml.NewTimeDuration(ctx, big.NewInt(20*int64(time.Millisecond)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
 	start := time.Now()
 	ms, err := baml_sdk.SleepFor(ctx, d)
 	if err != nil || ms.Int64() != 20 {
@@ -36,8 +40,13 @@ func TestASleepTakesADurationBuiltInGo(t *testing.T) {
 func TestASleepTakesADurationFromTheStandardLibrary(t *testing.T) {
 	ctx := context.Background()
 	d, err := baml_sdk.DurationFromMs(ctx, 30)
-	if err != nil || d.Nanoseconds.Int64() != 30*int64(time.Millisecond) {
+	if err != nil {
 		t.Fatalf("DurationFromMs 30 = %v, %v", d, err)
+	}
+	defer d.Close()
+	ns, err := d.Nanoseconds(ctx)
+	if err != nil || ns.Int64() != 30*int64(time.Millisecond) {
+		t.Fatalf("DurationFromMs 30 ns = %v, %v", ns, err)
 	}
 	start := time.Now()
 	if ms, err := baml_sdk.SleepFor(ctx, d); err != nil || ms.Int64() != 30 {
@@ -47,8 +56,12 @@ func TestASleepTakesADurationFromTheStandardLibrary(t *testing.T) {
 		t.Fatalf("SleepFor 30ms returned after %v", took)
 	}
 	back, err := baml_sdk.DurationEcho(ctx, d)
-	if err != nil || back.Nanoseconds.Cmp(d.Nanoseconds) != 0 {
+	if err != nil {
 		t.Fatalf("DurationEcho = %v, %v", back, err)
+	}
+	backNs, err := back.Nanoseconds(ctx)
+	if err != nil || backNs.Cmp(ns) != 0 {
+		t.Fatalf("DurationEcho ns = %v, %v", backNs, err)
 	}
 }
 
@@ -56,14 +69,27 @@ func TestATimeValueRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	const ms = 1_700_000_000_123
 	at, err := baml_sdk.InstantFromMs(ctx, ms)
-	if err != nil || at.Nanoseconds.Cmp(new(big.Int).Mul(big.NewInt(ms), big.NewInt(1_000_000))) != 0 {
+	if err != nil {
 		t.Fatalf("InstantFromMs = %v, %v", at, err)
 	}
+	defer at.Close()
+	atNs, err := at.Nanoseconds(ctx)
+	if err != nil || atNs.Cmp(new(big.Int).Mul(big.NewInt(ms), big.NewInt(1_000_000))) != 0 {
+		t.Fatalf("InstantFromMs ns = %v, %v", atNs, err)
+	}
 	back, err := baml_sdk.InstantEcho(ctx, at)
-	if err != nil || back.Nanoseconds.Cmp(at.Nanoseconds) != 0 {
+	if err != nil {
 		t.Fatalf("InstantEcho = %v, %v", back, err)
 	}
-	built := baml.TimeInstant{Nanoseconds: big.NewInt(5_000_000)}
+	backNs, err := back.Nanoseconds(ctx)
+	if err != nil || backNs.Cmp(atNs) != 0 {
+		t.Fatalf("InstantEcho ns = %v, %v", backNs, err)
+	}
+	built, err := baml.NewTimeInstant(ctx, big.NewInt(5_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer built.Close()
 	if got, err := baml_sdk.InstantMs(ctx, built); err != nil || got.Int64() != 5 {
 		t.Fatalf("InstantMs of an Instant built in Go = %v, %v", got, err)
 	}
@@ -81,17 +107,34 @@ func TestAnHttpResponseHasPlainFieldsAndABodyHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusAccepted || !strings.HasSuffix(response.Url, "/rule") {
-		t.Fatalf("response fields = %d %q", response.StatusCode, response.Url)
+	defer response.Close()
+	statusCode, err := response.StatusCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respURL, err := response.Url(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statusCode != http.StatusAccepted || !strings.HasSuffix(respURL, "/rule") {
+		t.Fatalf("response fields = %d %q", statusCode, respURL)
+	}
+	hdrs, err := response.Headers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := hdrs.Entries(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
 	found := false
-	for name, value := range response.Headers {
-		if strings.EqualFold(name, "X-Handles-Rule") && value == "fields" {
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Key, "X-Handles-Rule") && entry.Value == "fields" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("headers = %v", response.Headers)
+		t.Fatalf("headers = %v", entries)
 	}
 	if text, err := baml_sdk.ResponseText(ctx, response); err != nil || text != "hello from Go" {
 		t.Fatalf("response.text() = %q, %v", text, err)
@@ -100,14 +143,25 @@ func TestAnHttpResponseHasPlainFieldsAndABodyHandle(t *testing.T) {
 
 func TestAClassWithAnUnderscoreFieldCrossesByItsFields(t *testing.T) {
 	ctx := context.Background()
-	secret := baml_sdk.Secret{Name: "door", Token: "s3cr3t"}
+	secret, err := baml_sdk.NewSecret(ctx, "door", "s3cr3t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Close()
 	if token, err := baml_sdk.SecretToken(ctx, secret); err != nil || token != "s3cr3t" {
 		t.Fatalf("SecretToken = %q, %v", token, err)
 	}
-	if back, err := baml_sdk.SecretEcho(ctx, secret); err != nil || back != secret {
+	if back, err := baml_sdk.SecretEcho(ctx, secret); err != nil || !back.Equal(secret) {
 		t.Fatalf("SecretEcho = %#v, %v", back, err)
 	}
-	if made, err := baml_sdk.SecretMake(ctx, "gate", "t0k"); err != nil || made != (baml_sdk.Secret{Name: "gate", Token: "t0k"}) {
+	made, err := baml_sdk.SecretMake(ctx, "gate", "t0k")
+	if err != nil {
 		t.Fatalf("SecretMake = %#v, %v", made, err)
+	}
+	defer made.Close()
+	name, err := made.Name(ctx)
+	token, err2 := made.Token(ctx)
+	if err != nil || err2 != nil || name != "gate" || token != "t0k" {
+		t.Fatalf("SecretMake fields = %q %q, %v %v", name, token, err, err2)
 	}
 }

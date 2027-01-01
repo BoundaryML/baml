@@ -44,21 +44,22 @@ async fn test_references_containers_hold_the_instance() {
     let hasher = make_hasher().await.unwrap();
     assert!(maybe_hasher(true).await.unwrap().is_some());
     assert!(maybe_hasher(false).await.unwrap().is_none());
+    let twice = hasher_twice(&hasher).await.unwrap();
     assert_eq!(
-        hasher_twice(&hasher).await.unwrap(),
+        twice.slice(0, 2).unwrap(),
         vec![hasher.clone(), hasher.clone()]
     );
     let under = hasher_under("key".to_string(), &hasher).await.unwrap();
-    assert_eq!(under.len(), 1);
-    assert_eq!(under.get("key"), Some(&hasher));
+    assert_eq!(under.len().unwrap(), 1);
+    assert_eq!(under.get("key").unwrap(), Some(hasher));
 }
 
 #[tokio::test]
 async fn test_references_a_field_holds_the_instance() {
     let hasher = make_hasher().await.unwrap();
     let holder = hold_hasher("label".to_string(), &hasher).await.unwrap();
-    assert_eq!(holder.label, "label");
-    assert_eq!(holder.hasher, hasher);
+    assert_eq!(holder.label().unwrap(), "label");
+    assert_eq!(holder.hasher().unwrap(), hasher);
 }
 
 #[tokio::test]
@@ -67,13 +68,13 @@ async fn test_references_a_union_selects_the_instance_arm() {
         hasher_or_marker(true).await.unwrap(),
         DefaultHasherOrHasherMarker::DefaultHasher(_)
     ));
-    let marker = HasherMarker {
-        tag: "marker".to_string(),
-    };
-    assert_eq!(
-        hasher_or_marker(false).await.unwrap(),
-        DefaultHasherOrHasherMarker::HasherMarker(marker.clone())
-    );
+    let marker = HasherMarker::new("marker").unwrap();
+    match hasher_or_marker(false).await.unwrap() {
+        DefaultHasherOrHasherMarker::HasherMarker(m) => {
+            assert_eq!(m.tag().unwrap(), "marker");
+        }
+        other => panic!("expected HasherMarker, got {other:?}"),
+    }
     assert_eq!(
         describe_hasher_or_marker(DefaultHasherOrHasherMarker::DefaultHasher(
             make_hasher().await.unwrap()

@@ -96,11 +96,11 @@ func Test_baml_closure_is_a_native_callable_with_host_language_arguments(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := addTen.Call(ctx, 5); got != 15 {
-		t.Fatalf("addTen(5) = %d, want 15", got)
+	if got, err := addTen(ctx, 5); err != nil || got != 15 {
+		t.Fatalf("addTen(5) = %d, %v, want 15", got, err)
 	}
-	if got := addTen.Call(ctx, 7); got != 17 {
-		t.Fatalf("addTen(7) = %d, want 17", got)
+	if got, err := addTen(ctx, 7); err != nil || got != 17 {
+		t.Fatalf("addTen(7) = %d, %v, want 17", got, err)
 	}
 }
 
@@ -110,11 +110,27 @@ func Test_baml_closure_decodes_multiple_args_and_structured_return_values(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := build.Call(ctx, 12, "Ada"); got != (baml_sdk.HostCallableTestsPerson{Name: "Ada", Age: 42}) {
-		t.Fatalf("build(12, Ada) = %#v", got)
+	ada, err := build(ctx, 12, "Ada")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := build.Call(ctx, 5, "Grace"); got != (baml_sdk.HostCallableTestsPerson{Name: "Grace", Age: 35}) {
-		t.Fatalf("build(5, Grace) = %#v", got)
+	defer ada.Close()
+	if n, _ := ada.Name(ctx); n != "Ada" {
+		t.Fatalf("build(12, Ada).Name = %q", n)
+	}
+	if a, _ := ada.Age(ctx); a != 42 {
+		t.Fatalf("build(12, Ada).Age = %d", a)
+	}
+	grace, err := build(ctx, 5, "Grace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grace.Close()
+	if n, _ := grace.Name(ctx); n != "Grace" {
+		t.Fatalf("build(5, Grace).Name = %q", n)
+	}
+	if a, _ := grace.Age(ctx); a != 35 {
+		t.Fatalf("build(5, Grace).Age = %d", a)
 	}
 }
 
@@ -124,11 +140,11 @@ func Test_baml_closure_is_reusable_and_retains_mutable_captures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := nextValue.Call(ctx); got != 41 {
-		t.Fatalf("first counter value = %d, want 41", got)
+	if got, err := nextValue(ctx); err != nil || got != 41 {
+		t.Fatalf("first counter value = %d, %v, want 41", got, err)
 	}
-	if got := nextValue.Call(ctx); got != 42 {
-		t.Fatalf("second counter value = %d, want 42", got)
+	if got, err := nextValue(ctx); err != nil || got != 42 {
+		t.Fatalf("second counter value = %d, %v, want 42", got, err)
 	}
 }
 
@@ -142,23 +158,36 @@ func optionalArgsCallback(_ context.Context,
 func Test_host_callable_optional_arguments(t *testing.T) {
 	ctx := context.Background()
 
-	unset, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalArgsAllUnset(ctx, optionalArgsCallback, 5)
-	if err != nil || !reflect.DeepEqual(unset, []int64{589}) {
+	unsetRef, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalArgsAllUnset(ctx, optionalArgsCallback, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsetRef.Close()
+	if unset, err := unsetRef.Slice(ctx, 0, 1); err != nil || !reflect.DeepEqual(unset, []int64{589}) {
 		t.Fatalf("all-unset optional callback = %#v, %v; want [589]", unset, err)
 	}
 
-	partial, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalArgsPartiallySet(ctx, optionalArgsCallback, 5)
-	if err != nil || !reflect.DeepEqual(partial, []int64{529, 583}) {
+	partialRef, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalArgsPartiallySet(ctx, optionalArgsCallback, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer partialRef.Close()
+	if partial, err := partialRef.Slice(ctx, 0, 2); err != nil || !reflect.DeepEqual(partial, []int64{529, 583}) {
 		t.Fatalf("partially-set optional callback = %#v, %v; want [529 583]", partial, err)
 	}
 
-	all, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalArgsAllSet(ctx, optionalArgsCallback, 5)
-	if err != nil || !reflect.DeepEqual(all, []int64{523}) {
+	allRef, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalArgsAllSet(ctx, optionalArgsCallback, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer allRef.Close()
+	if all, err := allRef.Slice(ctx, 0, 1); err != nil || !reflect.DeepEqual(all, []int64{523}) {
 		t.Fatalf("all-set optional callback = %#v, %v; want [523]", all, err)
 	}
 }
 
 func Test_host_callable_nullable_optional_distinguishes_all_three_states(t *testing.T) {
+	ctx := context.Background()
 	callback := func(_ context.Context, x int64, options baml_sdk.CallbackIntWithValueOptionalIntOptions) int64 {
 		value, supplied := options.Value.Get()
 		if !supplied {
@@ -169,12 +198,12 @@ func Test_host_callable_nullable_optional_distinguishes_all_three_states(t *test
 		}
 		return x*100 + *value
 	}
-	got, err := baml_sdk.HostCallableTestsCallCallbackWithNullableOptionalStates(
-		context.Background(),
-		callback,
-		5,
-	)
-	if err != nil || !reflect.DeepEqual(got, []int64{500, 501, 507}) {
+	gotRef, err := baml_sdk.HostCallableTestsCallCallbackWithNullableOptionalStates(ctx, callback, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gotRef.Close()
+	if got, err := gotRef.Slice(ctx, 0, 3); err != nil || !reflect.DeepEqual(got, []int64{500, 501, 507}) {
 		t.Fatalf("nullable optional states = %#v, %v; want [500 501 507]", got, err)
 	}
 }
@@ -195,8 +224,6 @@ func Test_host_callable_optional_names_avoid_generated_and_projection_collisions
 }
 
 func Test_host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run(t *testing.T) {
-	// Two callback parameters whose names differ by a `_returns` suffix each
-	// keep their own function: `f(1) + f_returns(2)`.
 	got, err := baml_sdk.HostCallableTestsTwoCbs(
 		context.Background(),
 		func(_ context.Context, x int64) int64 { return x * 10 },
@@ -208,11 +235,18 @@ func Test_host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run(t *test
 }
 
 func Test_host_callable_class_argument(t *testing.T) {
-	person := baml_sdk.HostCallableTestsPerson{Name: "Ada", Age: 37}
+	ctx := context.Background()
+	person, err := baml_sdk.NewHostCallableTestsPerson(ctx, "Ada", 37)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer person.Close()
 	got, err := baml_sdk.HostCallableTestsCallWithClassCallback(
-		context.Background(),
-		func(_ context.Context, value baml_sdk.HostCallableTestsPerson) string {
-			return fmt.Sprintf("%s:%d", value.Name, value.Age)
+		ctx,
+		func(cbCtx context.Context, value *baml_sdk.HostCallableTestsPerson) string {
+			name, _ := value.Name(cbCtx)
+			age, _ := value.Age(cbCtx)
+			return fmt.Sprintf("%s:%d", name, age)
 		},
 		person,
 	)
@@ -223,13 +257,21 @@ func Test_host_callable_class_argument(t *testing.T) {
 
 func Test_host_callable_structured_round_trips(t *testing.T) {
 	ctx := context.Background()
-	person := baml_sdk.HostCallableTestsPerson{Name: "Grace", Age: 45}
-	gotPerson, err := baml_sdk.HostCallableTestsCallClassRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.HostCallableTestsPerson) baml_sdk.HostCallableTestsPerson {
-		value.Age++
+	person, err := baml_sdk.NewHostCallableTestsPerson(ctx, "Grace", 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer person.Close()
+	gotPerson, err := baml_sdk.HostCallableTestsCallClassRoundtripCallback(ctx, func(cbCtx context.Context, value *baml_sdk.HostCallableTestsPerson) *baml_sdk.HostCallableTestsPerson {
+		age, _ := value.Age(cbCtx)
+		_ = value.SetAge(cbCtx, age+1)
 		return value
 	}, person)
-	if err != nil || gotPerson.Name != "Grace" || gotPerson.Age != 46 {
+	if err != nil || gotPerson != person {
 		t.Fatalf("class round trip = %#v, %v", gotPerson, err)
+	}
+	if age, err := gotPerson.Age(ctx); err != nil || age != 46 {
+		t.Fatalf("Age = %d, %v", age, err)
 	}
 
 	gotMood, err := baml_sdk.HostCallableTestsCallEnumRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.HostCallableTestsCallbackMood) baml_sdk.HostCallableTestsCallbackMood {
@@ -242,19 +284,36 @@ func Test_host_callable_structured_round_trips(t *testing.T) {
 		t.Fatalf("enum round trip = %q, %v", gotMood, err)
 	}
 
-	gotList, err := baml_sdk.HostCallableTestsCallListRoundtripCallback(ctx, func(_ context.Context, values []int64) []int64 {
-		return append(values, 3)
-	}, []int64{1, 2})
-	if err != nil || !reflect.DeepEqual(gotList, []int64{1, 2, 3}) {
+	inList, err := baml_sdk.NewListRef[int64](ctx, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inList.Close()
+	gotList, err := baml_sdk.HostCallableTestsCallListRoundtripCallback(ctx, func(cbCtx context.Context, values *baml_sdk.ListRef[int64]) *baml_sdk.ListRef[int64] {
+		_ = values.Push(cbCtx, 3)
+		return values
+	}, inList)
+	if err != nil || gotList != inList {
 		t.Fatalf("list round trip = %#v, %v", gotList, err)
 	}
+	if sl, err := gotList.Slice(ctx, 0, 3); err != nil || !reflect.DeepEqual(sl, []int64{1, 2, 3}) {
+		t.Fatalf("list slice = %#v, %v", sl, err)
+	}
 
-	gotMap, err := baml_sdk.HostCallableTestsCallMapRoundtripCallback(ctx, func(_ context.Context, values map[string]int64) map[string]int64 {
-		values["two"] = 2
+	inMap, err := baml_sdk.NewMapRefFrom[string, int64](ctx, map[string]int64{"one": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inMap.Close()
+	gotMap, err := baml_sdk.HostCallableTestsCallMapRoundtripCallback(ctx, func(cbCtx context.Context, values *baml_sdk.MapRef[string, int64]) *baml_sdk.MapRef[string, int64] {
+		_ = values.Set(cbCtx, "two", 2)
 		return values
-	}, map[string]int64{"one": 1})
-	if err != nil || !reflect.DeepEqual(gotMap, map[string]int64{"one": 1, "two": 2}) {
+	}, inMap)
+	if err != nil || gotMap != inMap {
 		t.Fatalf("map round trip = %#v, %v", gotMap, err)
+	}
+	if v, ok, err := gotMap.Get(ctx, "two"); err != nil || !ok || v != 2 {
+		t.Fatalf("map[two] = %d, %v, %v", v, ok, err)
 	}
 }
 
@@ -262,7 +321,7 @@ func Test_host_callable_closed_union_round_trips(t *testing.T) {
 	ctx := context.Background()
 	input := baml_sdk.NewIntOrStringFromInt(7)
 	got, err := baml_sdk.HostCallableTestsCallUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.IntOrString) baml_sdk.IntOrString {
-		if integer, ok := value.AsInt(); !ok || integer != 7 {
+		if arm, ok := value.(baml_sdk.IntOrStringInt); !ok || arm.Value != 7 {
 			t.Fatalf("union callback input = %#v", value)
 		}
 		return baml_sdk.NewIntOrStringFromString("seven")
@@ -270,24 +329,23 @@ func Test_host_callable_closed_union_round_trips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, ok := got.AsString(); !ok || text != "seven" {
+	if arm, ok := got.(baml_sdk.IntOrStringString); !ok || arm.Value != "seven" {
 		t.Fatalf("union callback output = %#v", got)
 	}
 
-	nullable, err := baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(_ context.Context, value *baml_sdk.IntOrString) *baml_sdk.IntOrString {
+	nullable, err := baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.IntOrString) baml_sdk.IntOrString {
 		if value != nil {
 			t.Fatalf("nullable union input = %#v; want nil", value)
 		}
-		result := baml_sdk.NewIntOrStringFromInt(11)
-		return &result
+		return baml_sdk.NewIntOrStringFromInt(11)
 	}, nil)
 	if err != nil || nullable == nil {
 		t.Fatalf("nullable union output = %#v, %v", nullable, err)
 	}
-	if integer, ok := nullable.AsInt(); !ok || integer != 11 {
+	if arm, ok := nullable.(baml_sdk.IntOrStringInt); !ok || arm.Value != 11 {
 		t.Fatalf("nullable union arm = %#v", nullable)
 	}
-	nullable, err = baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(context.Context, *baml_sdk.IntOrString) *baml_sdk.IntOrString {
+	nullable, err = baml_sdk.HostCallableTestsCallNullableUnionRoundtripCallback(ctx, func(context.Context, baml_sdk.IntOrString) baml_sdk.IntOrString {
 		return nil
 	}, nullable)
 	if err != nil || nullable != nil {
@@ -297,46 +355,72 @@ func Test_host_callable_closed_union_round_trips(t *testing.T) {
 
 func Test_host_callable_closed_union_containers_and_nominal_arms(t *testing.T) {
 	ctx := context.Background()
-	listInput := []baml_sdk.IntOrString{
+	listInput, err := baml_sdk.NewListRef[baml_sdk.IntOrString](
+		ctx,
 		baml_sdk.NewIntOrStringFromString("one"),
 		baml_sdk.NewIntOrStringFromInt(2),
-	}
-	list, err := baml_sdk.HostCallableTestsCallUnionListRoundtripCallback(ctx, func(_ context.Context, values []baml_sdk.IntOrString) []baml_sdk.IntOrString {
-		return append(values, baml_sdk.NewIntOrStringFromString("three"))
-	}, listInput)
-	if err != nil || len(list) != 3 {
-		t.Fatalf("nested union list = %#v, %v", list, err)
-	}
-	if text, ok := list[2].AsString(); !ok || text != "three" {
-		t.Fatalf("nested union list arm = %#v", list[2])
-	}
-
-	unionMap, err := baml_sdk.HostCallableTestsCallUnionMapRoundtripCallback(ctx, func(_ context.Context, values map[string]baml_sdk.IntOrString) map[string]baml_sdk.IntOrString {
-		values["answer"] = baml_sdk.NewIntOrStringFromInt(42)
-		return values
-	}, map[string]baml_sdk.IntOrString{"label": baml_sdk.NewIntOrStringFromString("ok")})
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if integer, ok := unionMap["answer"].AsInt(); !ok || integer != 42 {
-		t.Fatalf("nested union map arm = %#v", unionMap["answer"])
+	defer listInput.Close()
+	list, err := baml_sdk.HostCallableTestsCallUnionListRoundtripCallback(ctx, func(cbCtx context.Context, values *baml_sdk.ListRef[baml_sdk.IntOrString]) *baml_sdk.ListRef[baml_sdk.IntOrString] {
+		_ = values.Push(cbCtx, baml_sdk.NewIntOrStringFromString("three"))
+		return values
+	}, listInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := list.Len(ctx); err != nil || n != 3 {
+		t.Fatalf("nested union list len = %d, %v", n, err)
+	}
+	last, err := list.Get(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arm, ok := last.(baml_sdk.IntOrStringString); !ok || arm.Value != "three" {
+		t.Fatalf("nested union list arm = %#v", last)
 	}
 
-	person := baml_sdk.NewCallbackMoodOrPersonOrStringFromPerson(
-		baml_sdk.HostCallableTestsPerson{Name: "Ada", Age: 37},
-	)
-	nominal, err := baml_sdk.HostCallableTestsCallNominalUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.CallbackMoodOrPersonOrString) baml_sdk.CallbackMoodOrPersonOrString {
-		if gotPerson, ok := value.AsPerson(); !ok || gotPerson.Name != "Ada" {
+	mapInput, err := baml_sdk.NewMapRefFrom[string, baml_sdk.IntOrString](ctx, map[string]baml_sdk.IntOrString{
+		"label": baml_sdk.NewIntOrStringFromString("ok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mapInput.Close()
+	unionMap, err := baml_sdk.HostCallableTestsCallUnionMapRoundtripCallback(ctx, func(cbCtx context.Context, values *baml_sdk.MapRef[string, baml_sdk.IntOrString]) *baml_sdk.MapRef[string, baml_sdk.IntOrString] {
+		_ = values.Set(cbCtx, "answer", baml_sdk.NewIntOrStringFromInt(42))
+		return values
+	}, mapInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans, ok, err := unionMap.Get(ctx, "answer")
+	if err != nil || !ok {
+		t.Fatalf("nested union map[answer]: ok=%v err=%v", ok, err)
+	}
+	if arm, ok := ans.(baml_sdk.IntOrStringInt); !ok || arm.Value != 42 {
+		t.Fatalf("nested union map arm = %#v", ans)
+	}
+
+	ada, err := baml_sdk.NewHostCallableTestsPerson(ctx, "Ada", 37)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ada.Close()
+	person := baml_sdk.NewCallbackMoodOrPersonOrStringFromPerson(ada)
+	nominal, err := baml_sdk.HostCallableTestsCallNominalUnionRoundtripCallback(ctx, func(cbCtx context.Context, value baml_sdk.CallbackMoodOrPersonOrString) baml_sdk.CallbackMoodOrPersonOrString {
+		gotPerson, ok := value.(*baml_sdk.HostCallableTestsPerson)
+		if !ok || gotPerson != ada {
 			t.Fatalf("nominal union input = %#v", value)
 		}
-		return baml_sdk.NewCallbackMoodOrPersonOrStringFromCallbackMood(
-			baml_sdk.HostCallableTestsCallbackMoodHAPPY,
-		)
+		return baml_sdk.NewCallbackMoodOrPersonOrStringFromCallbackMood(baml_sdk.HostCallableTestsCallbackMoodHAPPY)
 	}, person)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mood, ok := nominal.AsCallbackMood(); !ok || mood != baml_sdk.HostCallableTestsCallbackMoodHAPPY {
+	if arm, ok := nominal.(baml_sdk.CallbackMoodOrPersonOrStringCallbackMood); !ok || arm.Value != baml_sdk.HostCallableTestsCallbackMoodHAPPY {
 		t.Fatalf("nominal union output = %#v", nominal)
 	}
 }
@@ -345,7 +429,7 @@ func Test_host_callable_closed_union_literal_optional_and_selected_empty_contain
 	ctx := context.Background()
 	literalInput := baml_sdk.NewFirstOrIntOrSecondFromFirst()
 	literal, err := baml_sdk.HostCallableTestsCallLiteralUnionRoundtripCallback(ctx, func(_ context.Context, value baml_sdk.FirstOrIntOrSecond) baml_sdk.FirstOrIntOrSecond {
-		if text, ok := value.AsFirst(); !ok || text != "first" {
+		if arm, ok := value.(baml_sdk.FirstOrIntOrSecondFirst); !ok || arm.Value != "first" {
 			t.Fatalf("literal union input = %#v", value)
 		}
 		return baml_sdk.NewFirstOrIntOrSecondFromInt(9)
@@ -353,11 +437,11 @@ func Test_host_callable_closed_union_literal_optional_and_selected_empty_contain
 	if err != nil {
 		t.Fatal(err)
 	}
-	if integer, ok := literal.AsInt(); !ok || integer != 9 {
+	if arm, ok := literal.(baml_sdk.FirstOrIntOrSecondInt); !ok || arm.Value != 9 {
 		t.Fatalf("literal union output = %#v", literal)
 	}
 
-	states, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalUnionStates(ctx, func(_ context.Context, options baml_sdk.CallbackWithValueOptionalStringOrIntOptions) int64 {
+	statesRef, err := baml_sdk.HostCallableTestsCallCallbackWithOptionalUnionStates(ctx, func(_ context.Context, options baml_sdk.CallbackWithValueOptionalStringOrIntOptions) int64 {
 		value, supplied := options.Value.Get()
 		if !supplied {
 			return 0
@@ -365,29 +449,47 @@ func Test_host_callable_closed_union_literal_optional_and_selected_empty_contain
 		if value == nil {
 			return 1
 		}
-		if _, ok := value.AsString(); ok {
+		if _, ok := value.(baml_sdk.IntOrStringString); ok {
 			return 2
 		}
-		if _, ok := value.AsInt(); ok {
+		if _, ok := value.(baml_sdk.IntOrStringInt); ok {
 			return 3
 		}
 		return -1
 	})
-	if err != nil || !reflect.DeepEqual(states, []int64{0, 1, 2, 3}) {
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statesRef.Close()
+	if states, err := statesRef.Slice(ctx, 0, 4); err != nil || !reflect.DeepEqual(states, []int64{0, 1, 2, 3}) {
 		t.Fatalf("optional union states = %#v, %v", states, err)
 	}
 
-	emptyInts := baml_sdk.NewIntListOrStringListFromIntList([]int64{})
-	emptyStrings, err := baml_sdk.HostCallableTestsCallOverlappingContainerUnionCallback(ctx, func(_ context.Context, value baml_sdk.IntListOrStringList) baml_sdk.IntListOrStringList {
-		if integers, ok := value.AsIntList(); !ok || len(integers) != 0 {
-			t.Fatalf("selected empty int-list arm = %#v", value)
+	emptyIntRef, err := baml_sdk.NewListRef[int64](ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptyIntRef.Close()
+	emptyStrRef, err := baml_sdk.NewListRef[string](ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptyStrRef.Close()
+	emptyInts := baml_sdk.NewIntListOrStringListFromIntList(emptyIntRef)
+	emptyStrings, err := baml_sdk.HostCallableTestsCallOverlappingContainerUnionCallback(ctx, func(cbCtx context.Context, value baml_sdk.IntListOrStringList) baml_sdk.IntListOrStringList {
+		arm, ok := value.(baml_sdk.IntListOrStringListIntList)
+		if !ok {
+			t.Fatalf("selected empty int-list arm = %#v (%T)", value, value)
 		}
-		return baml_sdk.NewIntListOrStringListFromStringList([]string{})
+		if n, err := arm.Value.Len(cbCtx); err != nil || n != 0 {
+			t.Fatalf("selected empty int-list len = %d, %v", n, err)
+		}
+		return baml_sdk.NewIntListOrStringListFromStringList(emptyStrRef)
 	}, emptyInts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings, ok := emptyStrings.AsStringList(); !ok || len(strings) != 0 {
+	if arm, ok := emptyStrings.(baml_sdk.IntListOrStringListStringList); !ok || arm.Value != emptyStrRef {
 		t.Fatalf("selected empty string-list arm = %#v", emptyStrings)
 	}
 }
@@ -417,8 +519,12 @@ func Test_host_callable_repeated_and_concurrent_reuse(t *testing.T) {
 		calls.Add(1)
 		return fmt.Sprintf("item-%d", value)
 	}
-	got, err := baml_sdk.HostCallableTestsCallRepeatedly(ctx, callback, 5)
-	if err != nil || !reflect.DeepEqual(got, []string{"item-0", "item-1", "item-2", "item-3", "item-4"}) {
+	gotRef, err := baml_sdk.HostCallableTestsCallRepeatedly(ctx, callback, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gotRef.Close()
+	if got, err := gotRef.Slice(ctx, 0, 5); err != nil || !reflect.DeepEqual(got, []string{"item-0", "item-1", "item-2", "item-3", "item-4"}) {
 		t.Fatalf("repeated callback result = %#v, %v", got, err)
 	}
 
@@ -468,10 +574,6 @@ func Test_host_callable_panic_does_not_cross_cgo_boundary(t *testing.T) {
 	}
 }
 
-// A callback slot without `throws` leaves its effect open, so a Go failure
-// (panic, runtime.Goexit) is raised: the engine builds a
-// baml.errors.HostCallable around it, BAML catches it, and when rethrown it
-// reaches Go as a BAML error rather than a host-contract violation.
 func Test_host_callable_failure_under_open_throws_is_catchable(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct {
@@ -567,7 +669,9 @@ func Test_host_callable_void_signatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nothing.Call(ctx)
+	if err := nothing(ctx); err != nil {
+		t.Fatalf("nothing() = %v", err)
+	}
 
 	forward, err := baml_sdk.HostCallableTestsMakeVoidForwarder(ctx, func(_ context.Context, value int64, label string) error {
 		if value < 0 {
@@ -579,13 +683,13 @@ func Test_host_callable_void_signatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := forward.Call(ctx, 5, "five"); err != nil {
+	if err := forward(ctx, 5, "five"); err != nil {
 		t.Fatalf("forward(5, five) = %v", err)
 	}
-	if err := forward.Call(ctx, -1, "negative"); err == nil {
+	if err := forward(ctx, -1, "negative"); err == nil {
 		t.Fatal("forward(-1, negative) unexpectedly succeeded")
 	}
-	if err := forward.Call(ctx, 6, "six"); err != nil {
+	if err := forward(ctx, 6, "six"); err != nil {
 		t.Fatalf("forward(6, six) = %v", err)
 	}
 
@@ -671,13 +775,17 @@ func Test_host_callable_late_and_uncaught_failures_release_native_identity(t *te
 }
 
 func Test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_class_is_caught_in_baml(t *testing.T) {
-	// A callback whose declared throws names a BAML class throws a value of
-	// it with baml_go.Throw; it crosses as that class, so BAML's typed catch
-	// arm matches and reads its fields.
-	got, err := baml_sdk.HostCallableTestsCallWithTypedThrows(context.Background(), func(context.Context, int64) (string, error) {
-		return "", baml_go.Throw(baml_sdk.HostCallableTestsValidationError{
-			Code: 4, Message: "bad shape", Fields: []string{"name", "age", "email", "phone"},
-		})
+	ctx := context.Background()
+	got, err := baml_sdk.HostCallableTestsCallWithTypedThrows(ctx, func(cbCtx context.Context, _ int64) (string, error) {
+		fields, err := baml_sdk.NewListRef[string](cbCtx, "name", "age", "email", "phone")
+		if err != nil {
+			return "", err
+		}
+		valErr, err := baml_sdk.NewHostCallableTestsValidationError(cbCtx, 4, "bad shape", fields)
+		if err != nil {
+			return "", err
+		}
+		return "", baml_go.Throw(valErr)
 	}, 1)
 	if err != nil || got != "caught: bad shape" {
 		t.Fatalf("typed callback throw = %q, %v; want \"caught: bad shape\"", got, err)
@@ -685,18 +793,34 @@ func Test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_class_i
 }
 
 func Test_host_callables_throwing_callable_bamlerror_propagates_back_with_typed_fields(t *testing.T) {
-	_, err := baml_sdk.HostCallableTestsCallWithTypedThrowsPropagating(context.Background(), func(context.Context, int64) (string, error) {
-		return "", baml_go.Throw(baml_sdk.HostCallableTestsValidationError{
-			Code: 7, Message: "propagated through", Fields: []string{"x", "y"},
-		})
+	ctx := context.Background()
+	_, err := baml_sdk.HostCallableTestsCallWithTypedThrowsPropagating(ctx, func(cbCtx context.Context, _ int64) (string, error) {
+		fields, err := baml_sdk.NewListRef[string](cbCtx, "x", "y")
+		if err != nil {
+			return "", err
+		}
+		valErr, err := baml_sdk.NewHostCallableTestsValidationError(cbCtx, 7, "propagated through", fields)
+		if err != nil {
+			return "", err
+		}
+		return "", baml_go.Throw(valErr)
 	}, 1)
-	var failure *baml_go.BamlError
-	if !errors.As(err, &failure) || failure.Kind != "error" || failure.ClassName != "user.host_callable_tests.ValidationError" {
-		t.Fatalf("propagated typed throw = %#v; want a thrown ValidationError", err)
+	var thrown *baml_sdk.ThrownError[*baml_sdk.HostCallableTestsValidationError]
+	if !errors.As(err, &thrown) {
+		t.Fatalf("propagated typed throw = %#v (%T); want *ThrownError[*HostCallableTestsValidationError]", err, err)
 	}
-	want := map[string]any{"code": int64(7), "message": "propagated through", "fields": []any{"x", "y"}}
-	if !reflect.DeepEqual(failure.Value, want) {
-		t.Fatalf("propagated typed throw fields = %#v; want %#v", failure.Value, want)
+	if code, err := thrown.Value.Code(ctx); err != nil || code != 7 {
+		t.Fatalf("Code = %d, %v", code, err)
+	}
+	if msg, err := thrown.Value.Message(ctx); err != nil || msg != "propagated through" {
+		t.Fatalf("Message = %q, %v", msg, err)
+	}
+	fields, err := thrown.Value.Fields(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sl, err := fields.Slice(ctx, 0, 2); err != nil || !reflect.DeepEqual(sl, []string{"x", "y"}) {
+		t.Fatalf("Fields = %#v, %v", sl, err)
 	}
 }
 
@@ -726,27 +850,25 @@ func Test_host_callables_non_finite_json_result_is_a_contract_violation(t *testi
 // SDK_PARITY_LINT(skip): Go's completion classification of a BAML error a callback forwards by panicking with it
 func Test_host_callables_baml_error_panicked_with_is_thrown_on(t *testing.T) {
 	ctx := context.Background()
-	// The callback's Go surface returns no error, so it forwards the BAML
-	// error it received by panicking with it: the error is thrown on as the
-	// value it is, caught and rethrown by BAML, and reaches Go as itself.
 	_, err := baml_sdk.HostCallableTestsCallbackErrorRethrown(ctx, func(ctx context.Context) int64 {
 		_, err := baml_sdk.ThrowsTestThrowMyError(ctx)
 		panic(err)
 	})
-	var failure *baml_go.BamlError
-	if !errors.As(err, &failure) || failure.Kind != "error" || failure.ClassName != "user.throws_test.MyError" {
-		t.Fatalf("forwarded BAML error = %#v; want the thrown user.throws_test.MyError", err)
+	var thrown *baml_sdk.ThrownError[*baml_sdk.ThrowsTestMyError]
+	if !errors.As(err, &thrown) {
+		t.Fatalf("forwarded BAML error = %#v (%T); want *ThrownError[*ThrowsTestMyError]", err, err)
 	}
-	if want := map[string]any{"code": int64(42), "detail": "boom"}; !reflect.DeepEqual(failure.Value, want) {
-		t.Fatalf("forwarded BAML error value = %#v; want %#v", failure.Value, want)
+	if code, err := thrown.Value.Code(ctx); err != nil || code != 42 {
+		t.Fatalf("Code = %d, %v", code, err)
+	}
+	if detail, err := thrown.Value.Detail(ctx); err != nil || detail != "boom" {
+		t.Fatalf("Detail = %q, %v", detail, err)
 	}
 }
 
 // SDK_PARITY_LINT(skip): Go's completion classification of a forwarded BAML error held to the declared throws type
 func Test_host_callables_forwarded_baml_error_is_held_to_the_declared_throws(t *testing.T) {
 	ctx := context.Background()
-	// Thrown on, a BAML error the callback's declared throws does not admit
-	// is the callback's breach of contract, not a raised Go error.
 	_, err := baml_sdk.HostCallableTestsPropagateThrowingCallback(ctx, func(ctx context.Context, _ int64) (string, error) {
 		_, err := baml_sdk.ThrowsTestThrowMyError(ctx)
 		return "", err
@@ -760,8 +882,6 @@ func Test_host_callables_forwarded_baml_error_is_held_to_the_declared_throws(t *
 // SDK_PARITY_LINT(skip): pins a typed SDK's completion of a forwarded panic under a single-class throws
 func Test_host_callables_forwarded_panic_stays_a_panic_under_a_declared_throws_class(t *testing.T) {
 	ctx := context.Background()
-	// A panic is a panic whatever the callback declares: BAML's catch-all
-	// does not catch it, and it reaches Go as the panic it was.
 	got, err := baml_sdk.HostCallableTestsCallWithThrowing(ctx, func(ctx context.Context, _ int64) (string, error) {
 		return "", baml_sdk.ThrowsTestDoPanic(ctx, "forwarded")
 	}, 1)

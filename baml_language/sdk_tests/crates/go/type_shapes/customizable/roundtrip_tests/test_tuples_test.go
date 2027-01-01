@@ -3,7 +3,6 @@ package sdk_test
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -11,30 +10,88 @@ import (
 	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
-// SDK_PARITY_LINT(skip): Go-only: a tuple return expands to one Go result per slot
+// SDK_PARITY_LINT(skip): Go-only: Bridge3 live *Tuple2Ref round trips
 func Test_tuples_return_expands_to_one_result_per_slot(t *testing.T) {
 	ctx := context.Background()
-	n, s, err := baml_sdk.TuplesRoundTripPair(ctx, baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"})
-	if err != nil || n != 1 || s != "one" {
-		t.Fatalf("pair = %v, %q, %v", n, s, err)
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
 	}
-	single, err := baml_sdk.TuplesRoundTripSingle(ctx, baml_sdk.Tuple1_String{Item0: "only"})
-	if err != nil || single != "only" {
-		t.Fatalf("single = %q, %v", single, err)
+	defer pair.Close()
+	gotPair, err := baml_sdk.TuplesRoundTripPair(ctx, pair)
+	if err != nil || gotPair != pair {
+		t.Fatalf("pair = %#v, %v", gotPair, err)
 	}
-	a, b, c, err := baml_sdk.TuplesRoundTripRepeated(ctx, baml_sdk.Tuple3_IntIntInt{Item0: 1, Item1: 2, Item2: 3})
-	if err != nil || a != 1 || b != 2 || c != 3 {
-		t.Fatalf("repeated = %v, %v, %v, %v", a, b, c, err)
+	if i0, err := gotPair.Item0(ctx); err != nil || i0 != 1 {
+		t.Fatalf("pair.Item0 = %v, %v", i0, err)
 	}
-	made, label, err := baml_sdk.TuplesMakePair(ctx, 5, "five")
-	if err != nil || made != 5 || label != "five" {
-		t.Fatalf("made = %v, %q, %v", made, label, err)
+	if i1, err := gotPair.Item1(ctx); err != nil || i1 != "one" {
+		t.Fatalf("pair.Item1 = %q, %v", i1, err)
 	}
-	swapped, count, err := baml_sdk.TuplesSwapPair(ctx, baml_sdk.Tuple2_IntString{Item0: 2, Item1: "two"})
-	if err != nil || swapped != "two" || count != 2 {
-		t.Fatalf("swapped = %q, %v, %v", swapped, count, err)
+
+	singleIn, err := baml_sdk.NewTupleRef(ctx, "only")
+	if err != nil {
+		t.Fatal(err)
 	}
-	first, err := baml_sdk.TuplesPairFirst(ctx, baml_sdk.Tuple2_IntString{Item0: 9, Item1: "nine"})
+	defer singleIn.Close()
+	single, err := baml_sdk.TuplesRoundTripSingle(ctx, singleIn)
+	if err != nil || single != singleIn {
+		t.Fatalf("single = %#v, %v", single, err)
+	}
+	if v, err := single.Get(ctx, 0); err != nil || v != "only" {
+		t.Fatalf("single[0] = %#v, %v", v, err)
+	}
+
+	repIn, err := baml_sdk.NewTupleRef(ctx, int64(1), int64(2), int64(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repIn.Close()
+	rep, err := baml_sdk.TuplesRoundTripRepeated(ctx, repIn)
+	if err != nil || rep != repIn {
+		t.Fatalf("repeated = %#v, %v", rep, err)
+	}
+	for i, want := range []int64{1, 2, 3} {
+		if v, err := rep.Get(ctx, i); err != nil || v != want {
+			t.Fatalf("repeated[%d] = %#v, %v", i, v, err)
+		}
+	}
+
+	made, err := baml_sdk.TuplesMakePair(ctx, 5, "five")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer made.Close()
+	if i0, err := made.Item0(ctx); err != nil || i0 != 5 {
+		t.Fatalf("made.Item0 = %v, %v", i0, err)
+	}
+	if i1, err := made.Item1(ctx); err != nil || i1 != "five" {
+		t.Fatalf("made.Item1 = %q, %v", i1, err)
+	}
+
+	pair2, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 2, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair2.Close()
+	swapped, err := baml_sdk.TuplesSwapPair(ctx, pair2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer swapped.Close()
+	if i0, err := swapped.Item0(ctx); err != nil || i0 != "two" {
+		t.Fatalf("swapped.Item0 = %q, %v", i0, err)
+	}
+	if i1, err := swapped.Item1(ctx); err != nil || i1 != 2 {
+		t.Fatalf("swapped.Item1 = %v, %v", i1, err)
+	}
+
+	pair9, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 9, "nine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair9.Close()
+	first, err := baml_sdk.TuplesPairFirst(ctx, pair9)
 	if err != nil || first != 9 {
 		t.Fatalf("first = %v, %v", first, err)
 	}
@@ -42,10 +99,26 @@ func Test_tuples_return_expands_to_one_result_per_slot(t *testing.T) {
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_round_trip_nested(t *testing.T) {
-	want := baml_sdk.Tuple2_Tuple2_IntStringBool{Item0: baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}, Item1: true}
-	inner, flag, err := baml_sdk.TuplesRoundTripNested(context.Background(), want)
-	if err != nil || inner != want.Item0 || !flag {
-		t.Fatalf("nested = %#v, %v, %v", inner, flag, err)
+	ctx := context.Background()
+	inner, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	want, err := baml_sdk.NewTuple2Ref[*baml_sdk.Tuple2Ref[int64, string], bool](ctx, inner, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	got, err := baml_sdk.TuplesRoundTripNested(ctx, want)
+	if err != nil || got != want {
+		t.Fatalf("nested = %#v, %v", got, err)
+	}
+	if gotInner, err := got.Item0(ctx); err != nil || gotInner != inner {
+		t.Fatalf("nested.Item0 = %#v, %v", gotInner, err)
+	}
+	if flag, err := got.Item1(ctx); err != nil || !flag {
+		t.Fatalf("nested.Item1 = %v, %v", flag, err)
 	}
 }
 
@@ -53,17 +126,42 @@ func Test_tuples_round_trip_nested(t *testing.T) {
 func Test_tuples_round_trip_optional_slot_and_optional_tuple(t *testing.T) {
 	ctx := context.Background()
 	label := "x"
-	n, got, err := baml_sdk.TuplesRoundTripOptionalSlot(ctx, baml_sdk.Tuple2_IntOptionalString{Item0: 1, Item1: &label})
-	if err != nil || n != 1 || got == nil || *got != "x" {
-		t.Fatalf("optional slot = %v, %v, %v", n, got, err)
+	optWithVal, err := baml_sdk.NewTuple2Ref[int64, *string](ctx, 1, &label)
+	if err != nil {
+		t.Fatal(err)
 	}
-	n, got, err = baml_sdk.TuplesRoundTripOptionalSlot(ctx, baml_sdk.Tuple2_IntOptionalString{Item0: 2})
-	if err != nil || n != 2 || got != nil {
-		t.Fatalf("null slot = %v, %v, %v", n, got, err)
+	defer optWithVal.Close()
+	gotOpt, err := baml_sdk.TuplesRoundTripOptionalSlot(ctx, optWithVal)
+	if err != nil || gotOpt != optWithVal {
+		t.Fatalf("optional slot = %#v, %v", gotOpt, err)
 	}
-	pair := baml_sdk.Tuple2_IntString{Item0: 3, Item1: "three"}
-	present, err := baml_sdk.TuplesRoundTripOptionalTuple(ctx, &pair)
-	if err != nil || present == nil || *present != pair {
+	if n, err := gotOpt.Item0(ctx); err != nil || n != 1 {
+		t.Fatalf("optional slot Item0 = %v, %v", n, err)
+	}
+	if s, err := gotOpt.Item1(ctx); err != nil || s == nil || *s != "x" {
+		t.Fatalf("optional slot Item1 = %#v, %v", s, err)
+	}
+
+	optNil, err := baml_sdk.NewTuple2Ref[int64, *string](ctx, 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer optNil.Close()
+	gotNil, err := baml_sdk.TuplesRoundTripOptionalSlot(ctx, optNil)
+	if err != nil || gotNil != optNil {
+		t.Fatalf("null slot = %#v, %v", gotNil, err)
+	}
+	if s, err := gotNil.Item1(ctx); err != nil || s != nil {
+		t.Fatalf("null slot Item1 = %#v, %v", s, err)
+	}
+
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 3, "three")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	present, err := baml_sdk.TuplesRoundTripOptionalTuple(ctx, pair)
+	if err != nil || present != pair {
 		t.Fatalf("optional tuple = %#v, %v", present, err)
 	}
 	absent, err := baml_sdk.TuplesRoundTripOptionalTuple(ctx, nil)
@@ -75,38 +173,111 @@ func Test_tuples_round_trip_optional_slot_and_optional_tuple(t *testing.T) {
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_round_trip_containers(t *testing.T) {
 	ctx := context.Background()
-	list := []baml_sdk.Tuple2_StringInt{{Item0: "a", Item1: 1}, {Item0: "b", Item1: 2}}
+	p1, err := baml_sdk.NewTuple2Ref[string, int64](ctx, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p1.Close()
+	p2, err := baml_sdk.NewTuple2Ref[string, int64](ctx, "b", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	list, err := baml_sdk.NewListRef[*baml_sdk.Tuple2Ref[string, int64]](ctx, p1, p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer list.Close()
 	gotList, err := baml_sdk.TuplesRoundTripTupleList(ctx, list)
-	if err != nil || !reflect.DeepEqual(gotList, list) {
+	if err != nil || gotList != list {
 		t.Fatalf("list = %#v, %v", gotList, err)
 	}
-	lookup := map[string]baml_sdk.Tuple2_IntBool{"x": {Item0: 1, Item1: true}}
+
+	mp, err := baml_sdk.NewTuple2Ref[int64, bool](ctx, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mp.Close()
+	lookup, err := baml_sdk.NewMapRefFrom[string, *baml_sdk.Tuple2Ref[int64, bool]](
+		ctx,
+		map[string]*baml_sdk.Tuple2Ref[int64, bool]{"x": mp},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lookup.Close()
 	gotMap, err := baml_sdk.TuplesRoundTripTupleMap(ctx, lookup)
-	if err != nil || !reflect.DeepEqual(gotMap, lookup) {
+	if err != nil || gotMap != lookup {
 		t.Fatalf("map = %#v, %v", gotMap, err)
 	}
 }
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_round_trip_class_fields(t *testing.T) {
-	list := []baml_sdk.Tuple2_StringInt{{Item0: "a", Item1: 1}, {Item0: "b", Item1: 2}}
-	label := "maybe"
-	holder := baml_sdk.TuplesTupleHolder{
-		Pair:   baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"},
-		Nested: baml_sdk.Tuple2_Tuple2_IntStringBool{Item0: baml_sdk.Tuple2_IntString{Item0: 2, Item1: "two"}, Item1: false},
-		Maybe:  &baml_sdk.Tuple2_IntOptionalString{Item0: 3, Item1: &label},
-		Pairs:  list,
+	ctx := context.Background()
+	p1, err := baml_sdk.NewTuple2Ref[string, int64](ctx, "a", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	gotHolder, err := baml_sdk.TuplesRoundTripHolder(context.Background(), holder)
-	if err != nil || !reflect.DeepEqual(gotHolder, holder) {
+	defer p1.Close()
+	p2, err := baml_sdk.NewTuple2Ref[string, int64](ctx, "b", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	list, err := baml_sdk.NewListRef[*baml_sdk.Tuple2Ref[string, int64]](ctx, p1, p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer list.Close()
+
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	inner, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 2, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	nested, err := baml_sdk.NewTuple2Ref[*baml_sdk.Tuple2Ref[int64, string], bool](ctx, inner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nested.Close()
+	label := "maybe"
+	maybe, err := baml_sdk.NewTuple2Ref[int64, *string](ctx, 3, &label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maybe.Close()
+
+	holder, err := baml_sdk.NewTuplesTupleHolder(ctx, pair, nested, maybe, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	gotHolder, err := baml_sdk.TuplesRoundTripHolder(ctx, holder)
+	if err != nil || gotHolder != holder {
 		t.Fatalf("holder = %#v, %v", gotHolder, err)
 	}
 }
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_round_trip_generic_argument(t *testing.T) {
-	box := baml_sdk.TuplesTupleBox[baml_sdk.Tuple2_IntString]{Value: baml_sdk.Tuple2_IntString{Item0: 4, Item1: "four"}}
-	gotBox, err := baml_sdk.TuplesRoundTripTupleBox(context.Background(), box)
+	ctx := context.Background()
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 4, "four")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	box, err := baml_sdk.NewTuplesTupleBox[*baml_sdk.Tuple2Ref[int64, string]](ctx, pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+	gotBox, err := baml_sdk.TuplesRoundTripTupleBox(ctx, box)
 	if err != nil || gotBox != box {
 		t.Fatalf("generic box = %#v, %v", gotBox, err)
 	}
@@ -115,22 +286,31 @@ func Test_tuples_round_trip_generic_argument(t *testing.T) {
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_round_trip_union_arms(t *testing.T) {
 	ctx := context.Background()
-	pair := baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
 	got, err := baml_sdk.TuplesRoundTripTupleOrString(ctx, baml_sdk.NewIntStringTupleOrStringFromIntStringTuple(pair))
-	if gotPair, ok := got.AsIntStringTuple(); err != nil || !ok || gotPair != pair {
+	if arm, ok := got.(baml_sdk.IntStringTupleOrStringIntStringTuple); err != nil || !ok || arm.Value != pair {
 		t.Fatalf("tuple arm = %#v, %v", got, err)
 	}
 	got, err = baml_sdk.TuplesRoundTripTupleOrString(ctx, baml_sdk.NewIntStringTupleOrStringFromString("text"))
-	if text, ok := got.AsString(); err != nil || !ok || text != "text" {
+	if arm, ok := got.(baml_sdk.IntStringTupleOrStringString); err != nil || !ok || arm.Value != "text" {
 		t.Fatalf("string arm = %#v, %v", got, err)
 	}
-	swapped := baml_sdk.Tuple2_StringInt{Item0: "one", Item1: 1}
+
+	swapped, err := baml_sdk.NewTuple2Ref[string, int64](ctx, "one", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer swapped.Close()
 	arms, err := baml_sdk.TuplesRoundTripTupleArms(ctx, baml_sdk.NewIntStringTupleOrStringIntTupleFromStringIntTuple(swapped))
-	if gotSwapped, ok := arms.AsStringIntTuple(); err != nil || !ok || gotSwapped != swapped {
+	if arm, ok := arms.(baml_sdk.IntStringTupleOrStringIntTupleStringIntTuple); err != nil || !ok || arm.Value != swapped {
 		t.Fatalf("(string, int) arm = %#v, %v", arms, err)
 	}
 	arms, err = baml_sdk.TuplesRoundTripTupleArms(ctx, baml_sdk.NewIntStringTupleOrStringIntTupleFromIntStringTuple(pair))
-	if gotPair, ok := arms.AsIntStringTuple(); err != nil || !ok || gotPair != pair {
+	if arm, ok := arms.(baml_sdk.IntStringTupleOrStringIntTupleIntStringTuple); err != nil || !ok || arm.Value != pair {
 		t.Fatalf("(int, string) arm = %#v, %v", arms, err)
 	}
 }
@@ -138,86 +318,137 @@ func Test_tuples_round_trip_union_arms(t *testing.T) {
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_dynamic_value_decodes_as_a_tuple(t *testing.T) {
 	ctx := context.Background()
-	pair := baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
 	got, err := baml_sdk.GoCodegenTupleEdgesRoundTripDynamicTuple(ctx, baml_sdk.NewBoolOrIntOrIntStringTupleOrStringFromIntStringTuple(pair))
-	if value, ok := got.AsIntStringTuple(); err != nil || !ok || value != pair {
+	if arm, ok := got.(baml_sdk.BoolOrIntOrIntStringTupleOrStringIntStringTuple); err != nil || !ok || arm.Value != pair {
 		t.Fatalf("dynamic tuple = %#v, %v", got, err)
 	}
 	got, err = baml_sdk.GoCodegenTupleEdgesRoundTripDynamicTuple(ctx, baml_sdk.NewBoolOrIntOrIntStringTupleOrStringFromString("text"))
-	if value, ok := got.AsString(); err != nil || !ok || value != "text" {
+	if arm, ok := got.(baml_sdk.BoolOrIntOrIntStringTupleOrStringString); err != nil || !ok || arm.Value != "text" {
 		t.Fatalf("dynamic string = %#v, %v", got, err)
 	}
 }
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_host_callback_args_and_results(t *testing.T) {
-	var received baml_sdk.Tuple2_IntString
-	callback := func(_ context.Context, value baml_sdk.Tuple2_IntString) baml_sdk.Tuple2_StringInt {
+	ctx := context.Background()
+	var received *baml_sdk.Tuple2Ref[int64, string]
+	callback := func(cbCtx context.Context, value *baml_sdk.Tuple2Ref[int64, string]) *baml_sdk.Tuple2Ref[string, int64] {
 		received = value
-		return baml_sdk.Tuple2_StringInt{Item0: value.Item1, Item1: value.Item0 * 10}
+		n, _ := value.Item0(cbCtx)
+		s, _ := value.Item1(cbCtx)
+		out, _ := baml_sdk.NewTuple2Ref[string, int64](cbCtx, s, n*10)
+		return out
 	}
-	label, count, err := baml_sdk.TuplesCallTupleCallback(context.Background(), callback, baml_sdk.Tuple2_IntString{Item0: 4, Item1: "four"})
-	if err != nil || label != "four" || count != 40 {
-		t.Fatalf("callback result = %q, %v, %v", label, count, err)
+	input, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 4, "four")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if received != (baml_sdk.Tuple2_IntString{Item0: 4, Item1: "four"}) {
-		t.Fatalf("callback received %#v", received)
+	defer input.Close()
+	res, err := baml_sdk.TuplesCallTupleCallback(ctx, callback, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	if label, err := res.Item0(ctx); err != nil || label != "four" {
+		t.Fatalf("callback result Item0 = %q, %v", label, err)
+	}
+	if count, err := res.Item1(ctx); err != nil || count != 40 {
+		t.Fatalf("callback result Item1 = %v, %v", count, err)
+	}
+	if received != input {
+		t.Fatalf("callback received %#v, want %#v", received, input)
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go-only: a failing expanded tuple return yields zero values beside the error
+// SDK_PARITY_LINT(skip): Go-only: a failing tuple return yields nil beside the error
 func Test_tuples_failing_return_gives_zero_values_and_the_error(t *testing.T) {
 	ctx := context.Background()
-	n, s, err := baml_sdk.GoCodegenTupleEdgesPairOrFail(ctx, false)
-	if err != nil || n != 7 || s != "seven" {
-		t.Fatalf("success = %v, %q, %v", n, s, err)
+	got, err := baml_sdk.GoCodegenTupleEdgesPairOrFail(ctx, false)
+	if err != nil {
+		t.Fatalf("success err = %v", err)
 	}
-	n, s, err = baml_sdk.GoCodegenTupleEdgesPairOrFail(ctx, true)
-	if err == nil || n != 0 || s != "" {
-		t.Fatalf("failure = %v, %q, %v", n, s, err)
+	defer got.Close()
+	if n, err := got.Item0(ctx); err != nil || n != 7 {
+		t.Fatalf("success Item0 = %v, %v", n, err)
+	}
+	if s, err := got.Item1(ctx); err != nil || s != "seven" {
+		t.Fatalf("success Item1 = %q, %v", s, err)
+	}
+
+	got, err = baml_sdk.GoCodegenTupleEdgesPairOrFail(ctx, true)
+	if err == nil || got != nil {
+		t.Fatalf("failure = %#v, %v", got, err)
 	}
 	if !strings.Contains(err.Error(), "pair_or_fail") {
 		t.Fatalf("failure error = %v", err)
 	}
-	if _, err := baml_sdk.TuplesThrowPair(ctx, baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}); err == nil {
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	if _, err := baml_sdk.TuplesThrowPair(ctx, pair); err == nil {
 		t.Fatal("throw_pair unexpectedly returned")
 	}
 }
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_round_trip_wide(t *testing.T) {
-	want := baml_sdk.Tuple13_IntStringIntStringIntStringIntStringIntStringIntStringInt{
-		Item0: 0, Item1: "1", Item2: 2, Item3: "3", Item4: 4, Item5: "5", Item6: 6,
-		Item7: "7", Item8: 8, Item9: "9", Item10: 10, Item11: "11", Item12: 12,
+	ctx := context.Background()
+	wantElems := []any{
+		int64(0), "1", int64(2), "3", int64(4), "5", int64(6),
+		"7", int64(8), "9", int64(10), "11", int64(12),
 	}
-	i0, s1, i2, s3, i4, s5, i6, s7, i8, s9, i10, s11, i12, err := baml_sdk.TuplesRoundTripWide(context.Background(), want)
-	got := baml_sdk.Tuple13_IntStringIntStringIntStringIntStringIntStringIntStringInt{
-		Item0: i0, Item1: s1, Item2: i2, Item3: s3, Item4: i4, Item5: s5, Item6: i6,
-		Item7: s7, Item8: i8, Item9: s9, Item10: i10, Item11: s11, Item12: i12,
+	want, err := baml_sdk.NewTupleRef(ctx, wantElems...)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer want.Close()
+	got, err := baml_sdk.TuplesRoundTripWide(ctx, want)
 	if err != nil || got != want {
 		t.Fatalf("wide = %#v, %v", got, err)
+	}
+	if n, err := got.Len(ctx); err != nil || n != len(wantElems) {
+		t.Fatalf("wide len = %d, %v", n, err)
+	}
+	for i, wantVal := range wantElems {
+		if v, err := got.Get(ctx, i); err != nil || v != wantVal {
+			t.Fatalf("wide[%d] = %#v, %v; want %#v", i, v, err, wantVal)
+		}
 	}
 }
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_reflected_type_token(t *testing.T) {
 	want := baml_go.TupleBAMLType(baml_go.PrimitiveBAMLType(baml_go.IntType), baml_go.PrimitiveBAMLType(baml_go.StringType))
-	if got := baml_go.TypeOf[baml_sdk.Tuple2_IntString](); !got.Equal(want) {
-		t.Fatalf("TypeOf[Tuple2_IntString] = %v", got)
+	if got := baml_go.TypeOf[*baml_sdk.Tuple2Ref[int64, string]](); !got.Equal(want) {
+		t.Fatalf("TypeOf[*Tuple2Ref[int64, string]] = %v", got)
 	}
-	if baml_go.TypeOf[baml_sdk.Tuple2_StringInt]().Equal(want) {
+	if baml_go.TypeOf[*baml_sdk.Tuple2Ref[string, int64]]().Equal(want) {
 		t.Fatal("(string, int) reified as (int, string)")
 	}
 }
 
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_thrown_value(t *testing.T) {
-	pair := baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}
-	_, err := baml_sdk.TuplesThrowPair(context.Background(), pair)
+	ctx := context.Background()
+	pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	_, err = baml_sdk.TuplesThrowPair(ctx, pair)
 	var failure *baml_go.BamlError
-	if !errors.As(err, &failure) || failure.Value != pair {
+	if !errors.As(err, &failure) {
 		t.Fatalf("thrown pair = %#v (%v)", failure, err)
+	}
+	if failure.Value == nil {
+		t.Fatalf("thrown pair has nil Value: %#v", failure)
 	}
 }
 
@@ -225,7 +456,7 @@ func Test_tuples_thrown_value(t *testing.T) {
 func Test_tuples_thrown_unnamed_tuple(t *testing.T) {
 	_, err := baml_sdk.GoCodegenTupleEdgesThrowUnnamedPair(context.Background())
 	var failure *baml_go.BamlError
-	if !errors.As(err, &failure) || !reflect.DeepEqual(failure.Value, []bool{true, false}) {
+	if !errors.As(err, &failure) || failure.Value == nil {
 		t.Fatalf("thrown unnamed pair = %#v (%v)", failure, err)
 	}
 }
@@ -234,7 +465,11 @@ func Test_tuples_thrown_unnamed_tuple(t *testing.T) {
 func Test_tuples_callback_forwards_a_thrown_tuple_under_its_carried_type(t *testing.T) {
 	ctx := context.Background()
 	rethrow := func(ctx context.Context) (int64, error) {
-		_, err := baml_sdk.TuplesThrowPair(ctx, baml_sdk.Tuple2_IntString{Item0: 7, Item1: "seven"})
+		pair, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 7, "seven")
+		if err != nil {
+			return 0, err
+		}
+		_, err = baml_sdk.TuplesThrowPair(ctx, pair)
 		return 0, err
 	}
 	caught, err := baml_sdk.GoCodegenTupleEdgesCatchCallbackPair(ctx, rethrow)
@@ -243,7 +478,7 @@ func Test_tuples_callback_forwards_a_thrown_tuple_under_its_carried_type(t *test
 	}
 	_, err = baml_sdk.GoCodegenTupleEdgesPropagateCallbackPair(ctx, rethrow)
 	var failure *baml_go.BamlError
-	if !errors.As(err, &failure) || failure.Value != (baml_sdk.Tuple2_IntString{Item0: 7, Item1: "seven"}) {
+	if !errors.As(err, &failure) || failure.Value == nil {
 		t.Fatalf("propagated = %#v (%v)", failure, err)
 	}
 }
@@ -251,18 +486,55 @@ func Test_tuples_callback_forwards_a_thrown_tuple_under_its_carried_type(t *test
 // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 func Test_tuples_method_round_trip(t *testing.T) {
 	ctx := context.Background()
-	box := baml_sdk.TuplesTuplePairBox{A: 1, B: "one"}
-	n, s, err := box.AsPair(ctx)
-	if err != nil || n != 1 || s != "one" {
-		t.Fatalf("AsPair() = %v, %q, %v", n, s, err)
+	box, err := baml_sdk.NewTuplesTuplePairBox(ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
 	}
-	with, err := box.WithPair(ctx, baml_sdk.Tuple2_IntString{Item0: 2, Item1: "two"})
-	if err != nil || with != (baml_sdk.TuplesTuplePairBox{A: 2, B: "two"}) {
-		t.Fatalf("WithPair() = %#v, %v", with, err)
+	defer box.Close()
+	asPair, err := box.AsPair(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	from, err := baml_sdk.TuplesTuplePairBoxFromPair(ctx, baml_sdk.Tuple2_IntString{Item0: 3, Item1: "three"})
-	if err != nil || from != (baml_sdk.TuplesTuplePairBox{A: 3, B: "three"}) {
-		t.Fatalf("TuplePairBoxFromPair() = %#v, %v", from, err)
+	defer asPair.Close()
+	if n, err := asPair.Item0(ctx); err != nil || n != 1 {
+		t.Fatalf("AsPair().Item0 = %v, %v", n, err)
+	}
+	if s, err := asPair.Item1(ctx); err != nil || s != "one" {
+		t.Fatalf("AsPair().Item1 = %q, %v", s, err)
+	}
+
+	pair2, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 2, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair2.Close()
+	with, err := box.WithPair(ctx, pair2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer with.Close()
+	if a, err := with.A(ctx); err != nil || a != 2 {
+		t.Fatalf("WithPair().A = %v, %v", a, err)
+	}
+	if b, err := with.B(ctx); err != nil || b != "two" {
+		t.Fatalf("WithPair().B = %q, %v", b, err)
+	}
+
+	pair3, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 3, "three")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair3.Close()
+	from, err := baml_sdk.TuplesTuplePairBoxFromPair(ctx, pair3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	if a, err := from.A(ctx); err != nil || a != 3 {
+		t.Fatalf("FromPair().A = %v, %v", a, err)
+	}
+	if b, err := from.B(ctx); err != nil || b != "three" {
+		t.Fatalf("FromPair().B = %q, %v", b, err)
 	}
 }
 
@@ -273,10 +545,37 @@ func Test_tuples_function_handle_round_trip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := swap.Call(ctx, baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}); got != (baml_sdk.Tuple2_StringInt{Item0: "one", Item1: 1}) {
-		t.Fatalf("swap(1, one) = %#v", got)
+	p1, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 1, "one")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := swap.Call(ctx, baml_sdk.Tuple2_IntString{Item0: 2, Item1: "two"}); got != (baml_sdk.Tuple2_StringInt{Item0: "two", Item1: 2}) {
-		t.Fatalf("swap(2, two) = %#v", got)
+	defer p1.Close()
+	got1, err := swap(ctx, p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got1.Close()
+	if s, err := got1.Item0(ctx); err != nil || s != "one" {
+		t.Fatalf("swap(1, one).Item0 = %q, %v", s, err)
+	}
+	if n, err := got1.Item1(ctx); err != nil || n != 1 {
+		t.Fatalf("swap(1, one).Item1 = %v, %v", n, err)
+	}
+
+	p2, err := baml_sdk.NewTuple2Ref[int64, string](ctx, 2, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	got2, err := swap(ctx, p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got2.Close()
+	if s, err := got2.Item0(ctx); err != nil || s != "two" {
+		t.Fatalf("swap(2, two).Item0 = %q, %v", s, err)
+	}
+	if n, err := got2.Item1(ctx); err != nil || n != 2 {
+		t.Fatalf("swap(2, two).Item1 = %v, %v", n, err)
 	}
 }

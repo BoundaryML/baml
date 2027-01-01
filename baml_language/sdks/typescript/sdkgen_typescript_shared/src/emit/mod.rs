@@ -12,7 +12,7 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{TsView, TypeScriptClass, TypeScriptClassProperty},
+        class::{TsView, TsViewField, TypeScriptClass, TypeScriptClassProperty},
         enum_::{TypeScriptEnum, TypeScriptEnumVariant},
         function::{SyncAsync, TsProjection, TsProjectionBranch, TypeScriptFunction},
         method::{MethodKind, OptionalArg, RequiredArg, TypeScriptMethodBinding},
@@ -111,7 +111,7 @@ pub(crate) fn build_emitted(
                         properties,
                         static_methods,
                         instance_methods,
-                        views: expand_views(key, exported, client_mode),
+                        views: expand_views(key, projected.unwrap_or(pool), exported, client_mode),
                     }),
                     sort_key,
                 ));
@@ -363,8 +363,115 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
 /// implementation, in the order of their export keys. Static methods of an
 /// implementation are left out of the view (an instance's view has no use
 /// for them).
+fn collect_ts_view_fields(
+    iface_name: &Name,
+    interface_args: &[Ty],
+    projected: &SymbolPool,
+) -> Vec<TsViewField> {
+    let mut visited = HashSet::new();
+    let mut seen_fields = HashSet::new();
+    let mut out = Vec::new();
+    let mut queue: std::collections::VecDeque<(Name, HashMap<String, Ty>)> =
+        std::collections::VecDeque::new();
+    let mut initial_subst = HashMap::new();
+    if let Some(Symbol::Interface(root_iface)) = projected.get(iface_name) {
+        for (param, arg) in root_iface.generic_params.iter().zip(interface_args.iter()) {
+            initial_subst.insert(param.as_str().to_string(), arg.clone());
+        }
+    }
+    queue.push_back((iface_name.clone(), initial_subst));
+    while let Some((cur, cur_subst)) = queue.pop_front() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        let Some(Symbol::Interface(iface)) = projected.get(&cur) else {
+            continue;
+        };
+        let iface_qn = baml_sdkgen_types::describe_name(&cur);
+        for f in &iface.fields {
+            let name = f.name.as_str().to_string();
+            if seen_fields.insert(name.clone()) {
+                out.push(TsViewField {
+                    name,
+                    iface_qn: iface_qn.clone(),
+                    ty: crate::substitute_ty(&f.ty, &cur_subst).projections_unknown(),
+                });
+            }
+        }
+        for req in &iface.requires {
+            let mut next_subst = HashMap::new();
+            if let Some(Symbol::Interface(req_iface)) = projected.get(&req.name) {
+                for (param, arg) in req_iface.generic_params.iter().zip(req.args.iter()) {
+                    next_subst.insert(
+                        param.as_str().to_string(),
+                        crate::substitute_ty(arg, &cur_subst),
+                    );
+                }
+            }
+            queue.push_back((req.name.clone(), next_subst));
+        }
+    }
+    out
+}
+
+fn remap_impl_args_to_class_params(
+    class_name: &Name,
+    iface_name: &Name,
+    interface_args: &[Ty],
+    projected: &SymbolPool,
+) -> Vec<Ty> {
+    let Some(Symbol::Class(class_sym)) = projected.get(class_name) else {
+        return interface_args.to_vec();
+    };
+    if class_sym.generic_params.is_empty() {
+        return interface_args.to_vec();
+    }
+    let Some(Symbol::Interface(iface_sym)) = projected.get(iface_name) else {
+        return interface_args.to_vec();
+    };
+    let mut param_map = HashMap::new();
+    for imp in &iface_sym.implementations {
+        if imp.interface_args != interface_args {
+            continue;
+        }
+        let Ty::Class(for_cls, for_args) = &imp.for_ty else {
+            continue;
+        };
+        if for_cls != class_name || for_args.len() != class_sym.generic_params.len() {
+            continue;
+        }
+        for (i, (for_arg, cls_param)) in for_args
+            .iter()
+            .zip(class_sym.generic_params.iter())
+            .enumerate()
+        {
+            if let Ty::TypeVar(v) = for_arg
+                && v.name() != cls_param
+            {
+                param_map.insert(
+                    v.name().as_str().to_string(),
+                    Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+                        u32::try_from(i).expect("class generic index fits in u32"),
+                        cls_param.clone(),
+                    )),
+                );
+            }
+        }
+        break;
+    }
+    if param_map.is_empty() {
+        interface_args.to_vec()
+    } else {
+        interface_args
+            .iter()
+            .map(|a| crate::substitute_ty(a, &param_map))
+            .collect()
+    }
+}
+
 fn expand_views(
     key: &Name,
+    projected: &SymbolPool,
     exported: &[baml_sdkgen_types::ExportedMethod],
     client_mode: ClientMode,
 ) -> Vec<TsView> {
@@ -384,10 +491,17 @@ fn expand_views(
                 .iter()
                 .map(|m| m.function.projections_unknown())
                 .collect();
+            let view_iface_args = remap_impl_args_to_class_params(
+                key,
+                &first.interface,
+                &first.interface_args,
+                projected,
+            );
             TsView {
                 interface: first.interface.clone(),
                 interface_key: first.interface.render_dotted(false),
                 args: first.interface_arg_texts(),
+                fields: collect_ts_view_fields(&first.interface, &view_iface_args, projected),
                 instance_methods: expand_methods(
                     &functions,
                     &format!("{key}.<as {text}>"),

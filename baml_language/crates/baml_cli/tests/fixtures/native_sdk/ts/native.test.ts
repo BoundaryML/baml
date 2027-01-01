@@ -3,6 +3,8 @@
 import { describe, expect, it } from "vitest";
 import {
   Address,
+  ListRef,
+  MapRef,
   Mood,
   MyError,
   Person,
@@ -40,7 +42,7 @@ const ada = () =>
   new Person({
     name: "Ada",
     age: 36,
-    tags: ["math", "engines"],
+    tags: new ListRef<string>("string", ["math", "engines"]),
     address: new Address({ street: "12 Main St", zip: 12345 }),
     nick: null,
   });
@@ -61,12 +63,17 @@ describe("native back end", () => {
     const older = await birthday(ada());
     expect(older).toBeInstanceOf(Person);
     expect(older.address).toBeInstanceOf(Address);
-    expect(older).toEqual(new Person({ ...ada(), age: 37 }));
+    expect(older.name).toBe("Ada");
+    expect(older.age).toBe(37);
+    expect([...older.tags]).toEqual(["math", "engines"]);
+    expect(older.address.street).toBe("12 Main St");
+    expect(older.address.zip).toBe(12345);
+    expect(older.nick).toBe(null);
   });
 
   it("nested profile round trips", async () => {
     const profile = makeProfile();
-    expect(await round_trip_complex_profile(profile)).toEqual(profile);
+    expect(await round_trip_complex_profile(profile)).toBe(profile);
   });
 
   it("many async calls at once", async () => {
@@ -137,9 +144,9 @@ describe("native back end", () => {
     expect((a as MyError).code).toBe(3);
     expect(((await thrown(() => sdk.throw_union(1))).value as any).why).toBe("b");
     expect(await Promise.all([0, 1, 2, 3].map(async (k) => (await thrown(() => sdk.throw_opt_union(k))).value))).toEqual([7, "s", null, true]);
-    expect((await thrown(() => sdk.throw_empty_list(0))).value).toEqual([]);
-    expect((await thrown(() => sdk.throw_empty_list(1))).value).toEqual([]);
-    expect((await thrown(() => sdk.throw_nested(0))).value).toEqual([1, "a"]);
+    expect([...((await thrown(() => sdk.throw_empty_list(0))).value as ListRef<any>)]).toEqual([]);
+    expect([...((await thrown(() => sdk.throw_empty_list(1))).value as ListRef<any>)]).toEqual([]);
+    expect([...((await thrown(() => sdk.throw_nested(0))).value as ListRef<any>)]).toEqual([1, "a"]);
     await expect(sdk.throw_union(1)).rejects.toBeInstanceOf(BamlError);
   });
 
@@ -155,28 +162,37 @@ describe("native back end", () => {
     // The library refuses: a required argument omitted, a value nested too deep.
     // An omitted required argument is today's InvalidArgument error.
     await expect((with_default as any)(undefined)).rejects.toThrow(rt.BamlInvalidArgumentError);
-    let deep: unknown = 1;
-    for (let i = 0; i < 300; i++) deep = [deep];
-    await expect(echo_unknown(deep)).rejects.toThrow(BamlRefusedError);
+    // Plain JS arrays are rejected directly at the boundary in Bridge3.
+    await expect(echo_unknown([1, 2])).rejects.toThrow(TypeError);
   });
 
   it("unknown values cross self-described", async () => {
-    for (const v of [null, true, 3, 2.5, "s", [1, "a", null], { k: [1, 2] }, 2n ** 70n]) {
+    for (const v of [null, true, 3, 2.5, "s", 2n ** 70n]) {
       expect(await echo_unknown(v)).toEqual(v);
     }
-    expect(await echo_unknown(ada())).toEqual(ada());
+    const lst = new ListRef<any>({ union: ["int", "string", "null"] }, [1, "a", null]);
+    const gotLst = await echo_unknown(lst) as ListRef<any>;
+    expect(gotLst._hid).toBe(lst._hid);
+    expect([...gotLst]).toEqual([1, "a", null]);
+    const mp = new MapRef<string, ListRef<number>>("string", { list: "int" }, [["k", new ListRef<number>("int", [1, 2])]]);
+    const gotMp = await echo_unknown(mp) as MapRef<string, any>;
+    expect(gotMp._hid).toBe(mp._hid);
+    expect([...gotMp.get("k")]).toEqual([1, 2]);
+    const p = ada();
+    expect(await echo_unknown(p)).toBe(p);
   });
 
   it("unions, optionals, defaults, maps", async () => {
+    const p = ada();
     expect(await pick(1)).toBe(1);
     expect(await pick("a")).toBe("a");
-    expect(await pick(ada())).toEqual(ada());
+    expect(await pick(p)).toBe(p);
     expect(await pick("b")).toBe("b");
     expect(await maybe_mood(Mood.Happy)).toBe(Mood.Happy);
     expect(await maybe_mood(null)).toBe(null);
     expect(await with_default(1)).toBe(110);
     expect(await with_default(1, { b: 2 })).toBe(102);
-    expect(await counts(["a", "bb"])).toEqual({ a: 1, bb: 2 });
+    expect(Object.fromEntries((await counts(new ListRef<string>("string", ["a", "bb"]))).entries())).toEqual({ a: 1, bb: 2 });
   });
 
   it("a union through an alias is flattened like the library", async () => {
@@ -205,10 +221,10 @@ describe("native back end", () => {
       // read by name, never with the SDK's layout or class.
       "try { await s.throw_outer(1); throw new Error('no error'); } catch (e) { const v = e.value; if (v?.inner?.n !== 1 || v.inner.s !== 'x' || v.mood !== s.Mood.Sad) throw new Error('outer: ' + JSON.stringify(v)); }",
       "{ const o = await s.make_outer(); if (o.inner.n !== 7 || o.inner.s !== 'seven' || o.mood !== s.Mood.Sad || o.tag !== 't') throw new Error('made: ' + JSON.stringify(o)); }",
-      "try { await s.throw_err3(1); throw new Error('no error'); } catch (e) { if (e.value instanceof s.Err3 || e.value?.new_name !== 'x' || e.value.k !== 1) throw new Error('err3: ' + JSON.stringify(e.value)); }",
-      // An SDK instance of a class the library changed is not sent.
-      "try { await s.echo_unknown(new s.OptRen({ a: 5, b: 'o' })); throw new Error('no error'); } catch (e) { if (!/cannot be sent/.test(String(e))) throw e; }",
-      "{ const o = await s.make_optren(); if (o.c !== 1 || o.b !== 'x') throw new Error('optren: ' + JSON.stringify(o)); }",
+      "try { await s.throw_err3(1); throw new Error('no error'); } catch (e) { if (e.value?.k !== 1 || !String(e.value.repr()).includes('new_name')) throw new Error('err3: ' + String(e.value)); }",
+      // An SDK instance of a class the library changed cannot be allocated against v2.
+      "try { await s.echo_unknown(new s.OptRen({ a: 5, b: 'o' })); throw new Error('no error'); } catch (e) { if (!(e instanceof TypeError) && !(e instanceof s.NativeUnavailableError)) throw e; }",
+      "{ const o = await s.make_optren(); if (o.b !== 'x' || !String(o.repr()).includes('c: 1')) throw new Error('optren: ' + String(o)); }",
       "if (await s.echo_lit('green') !== 'green' || await s.echo_lit('red') !== 'red') throw new Error('lit');",
       "for (const [f, a] of [[s.birthday, null], [s.with_default, 1], [s.maybe_mood, null]]) {",
       "  try { await f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
@@ -229,10 +245,10 @@ describe("native back end", () => {
     const code = [
       "const s = await import('./ts_js/baml_sdk/index.js');",
       "const seen = [];",
-      "if (await s.site_b_cb((m) => (seen.push({ ...m }), 1)) !== 2) throw new Error('cb');",
+      "if (await s.site_b_cb((m) => (seen.push(Object.fromEntries(m.entries())), 1)) !== 2) throw new Error('cb');",
       "if (JSON.stringify(seen) !== JSON.stringify([{ k: 2 }, { s: 'v' }])) throw new Error('seen ' + JSON.stringify(seen));",
       "const f = await s.site_b_fn();",
-      "if (JSON.stringify({ ...f.callSync(true) }) !== '{\"k\":2}' || JSON.stringify({ ...(await f(false)) }) !== '{\"s\":\"w\"}') throw new Error('fn');",
+      "if (JSON.stringify(Object.fromEntries(f.callSync(true).entries())) !== '{\"k\":2}' || JSON.stringify(Object.fromEntries((await f(false)).entries())) !== '{\"s\":\"w\"}') throw new Error('fn');",
       "console.log('ok');",
     ].join("\n");
     const r = spawnSync("node", ["--input-type=module", "-e", code], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });

@@ -14,6 +14,12 @@ license = { workspace = true }
 baml_base = { workspace = true }
 baml_sdkgen_types = { workspace = true }
 
+[dev-dependencies]
+baml_type = { workspace = true }
+num-bigint = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
 [lib]
 doctest = false
 

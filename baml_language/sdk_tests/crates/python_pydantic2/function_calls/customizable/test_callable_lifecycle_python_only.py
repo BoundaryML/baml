@@ -73,9 +73,10 @@ def test_closure_call_async_can_be_reused_after_creation_loop_closes_python_only
 @pytest.mark.asyncio
 async def test_closure_call_async_preserves_binding_and_exception_identity_python_only():
     build = await baml.make_pair_builder(10)
-    assert await build(delta=2, label="Ada") == baml.Person(
-        name="Ada", age=12
-    )
+    built = await build(delta=2, label="Ada")
+    assert isinstance(built, baml.Person)
+    assert built.name == "Ada"
+    assert built.age == 12
     with pytest.raises(TypeError, match="multiple values"):
         await build(2, delta=3, label="Ada")
     with pytest.raises(TypeError, match="unexpected keyword"):

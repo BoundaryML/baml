@@ -954,7 +954,8 @@ fn build_and_install_native_shared_libraries(
         .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
         .map_err(|e| anyhow!("compilation failed: {e}"))?;
     let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
-    let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
+    let pool = crate::sdk_pool::symbol_pool(db, package).ok();
+    let manifest = crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
     let program = crate::native_build::Program::new(
         db,
         package,
