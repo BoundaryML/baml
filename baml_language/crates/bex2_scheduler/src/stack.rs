@@ -264,9 +264,12 @@ impl BexStackArena {
 
 /// Gives the memory of `stacks` back to the system, with one call for each run of
 /// neighbours. They keep their addresses and read as zero or as before.
+///
+/// On Windows each stack takes its own call: one call cannot span two arenas there, and
+/// arenas can be neighbours.
 fn release_pages(stacks: &mut [BexTaskStack]) {
     stacks.sort_unstable_by_key(|s| s.base.addr());
-    for run in stacks.chunk_by(|a, b| a.stack_hi() == b.base) {
+    for run in stacks.chunk_by(|a, b| cfg!(unix) && a.stack_hi() == b.base) {
         let len = run.iter().map(BexTaskStack::usable_size).sum();
         #[cfg(unix)]
         {

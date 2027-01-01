@@ -61,13 +61,15 @@ pub(crate) unsafe fn forbid_access(base: *mut u8, len: usize) -> io::Result<()> 
     Ok(())
 }
 
-/// Tells the system that it need not keep the contents of the pages.
+/// Tells the system that it need not keep the contents of the pages, which must all come
+/// from one call of [`map`].
 ///
 /// # Safety
 /// As for [`forbid_access`].
 pub(crate) unsafe fn discard(base: *mut u8, len: usize) {
     // SAFETY: forwarded from the caller. The protection is ignored but has to be valid.
-    unsafe { VirtualAlloc(base.cast(), len, MEM_RESET, PAGE_READWRITE) };
+    let done = unsafe { VirtualAlloc(base.cast(), len, MEM_RESET, PAGE_READWRITE) };
+    debug_assert!(!done.is_null(), "{}", io::Error::last_os_error());
 }
 
 /// The bounds of a stack, as the TEB of the thread that runs on it holds them.
