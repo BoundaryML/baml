@@ -3,7 +3,9 @@ name: BAML Release - Verify native toolchain
 # Pre-publish gate: installs the candidate wrapper and toolchain archives into
 # an empty BAML_HOME with the official installer, then checks, tests, runs and
 # packs the Rust extension examples (`pkg_regex`, `pkg_io` and `app` in `examples/rust_ext`)
-# with `--native` and runs the packed binaries. The checkout is sparse (no
+# with `--native` and runs the packed binaries. It also builds the pure BAML
+# programs in scripts/cross_link_fixtures with no compiler on PATH, which only
+# the bundled `baml-lld` and sysroot can link, and runs them. The checkout is sparse (no
 # `baml_language/`), so the toolchain cannot borrow a development checkout's
 # Rust SDK or prebuilt runtime archives.
 #
@@ -12,6 +14,12 @@ name: BAML Release - Verify native toolchain
 # baml_language/docs/native-toolchain.md). Not covered: Linux musl hosts and
 # Windows arm64 (no native runner); their archives still pass the layout
 # check in build2-toolchain.
+#
+# The cross-link matrix (best-effort) proves the stronger claim: from macOS,
+# Linux and Windows hosts with no compiler, linker or SDK, `baml build --target`
+# produces a binary that runs, for each of the six macOS, Linux GNU and Windows
+# targets. See scripts/baml_cross_link.py. Dispatch this workflow with the id of
+# any release run to repeat only that matrix on the archives it built.
 
 on:
   workflow_call:
@@ -28,6 +36,28 @@ on:
         description: "Wrapper version packed for this release"
         type: string
         required: true
+      artifacts_run_id:
+        description: "Test the archives of this earlier run, and only the cross-link matrix"
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "Commit whose verification scripts to use"
+        type: string
+        required: true
+      version:
+        description: "Canonical toolchain version that run built"
+        type: string
+        required: true
+      wrapper_version:
+        description: "Version in baml_language/wrapper/baml.toml at source_sha"
+        type: string
+        required: true
+      artifacts_run_id:
+        description: "Release run whose toolchain-* artifacts to test"
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -39,6 +69,7 @@ defaults:
 jobs:
   verify:
     name: Verify --native (${{ matrix.target }})
+    if: ${{ !inputs.artifacts_run_id }}
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 60
@@ -79,7 +110,7 @@ jobs:
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-      - name: Install, then check, test, run and pack the Rust extension examples
+      - name: Install, then verify the Rust extension examples and pure BAML programs
         env:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ inputs.version }}
@@ -110,6 +141,7 @@ jobs:
   # releases.
   cross-pack-linux-musl:
     name: Cross-pack --native (aarch64-apple-darwin -> linux-musl x86_64 & aarch64)
+    if: ${{ !inputs.artifacts_run_id }}
     runs-on: blacksmith-6vcpu-macos-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -227,6 +259,7 @@ jobs:
 
   cross-pack-linux-x64:
     name: Cross-pack --native (x86_64-linux-gnu -> linux-musl x86_64 & aarch64)
+    if: ${{ !inputs.artifacts_run_id }}
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -319,3 +352,203 @@ jobs:
             --target aarch64-unknown-linux-musl \
             --version "$VERSION" \
             --run-packed cross-packed
+
+  # A release passes its own packed wrapper. An on-demand run builds one per
+  # host from source, so the matrix does not depend on the release's wrapper step.
+  cross-link-wrapper:
+    name: Build the wrapper from source (${{ matrix.host }})
+    if: ${{ inputs.artifacts_run_id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: aarch64-apple-darwin, runner: macos-15, python: python3 }
+          - { host: x86_64-unknown-linux-gnu, runner: ubuntu-latest, python: python3 }
+          - { host: x86_64-pc-windows-msvc, runner: windows-latest, python: python }
+    env:
+      BOUNDARY_API_KEY: local
+      DO_NOT_TRACK: "1"
+      HOST: ${{ matrix.host }}
+      WRAPPER_VERSION: ${{ inputs.wrapper_version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            baml_language/wrapper
+            scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-${{ matrix.host }}
+          path: candidates
+          run-id: ${{ inputs.artifacts_run_id }}
+          github-token: ${{ github.token }}
+      - name: Build and pack
+        run: |
+          set -euo pipefail
+          grep -Fx "version = \"$WRAPPER_VERSION\"" baml_language/wrapper/baml.toml
+          mkdir -p toolchain wrapper/bin wrapper-dist
+          case "$HOST" in
+            *windows*) exe=.exe; 7z x -y -otoolchain candidates/*.zip > /dev/null ;;
+            *) exe=""; tar -xzf candidates/*.tar.gz -C toolchain ;;
+          esac
+          "${{ matrix.python }}" baml_language/wrapper/build --cli "toolchain/bin/baml-cli$exe" --output "wrapper/bin/baml$exe"
+          cp LICENSE wrapper/
+          name="baml-wrapper-$WRAPPER_VERSION-$HOST"
+          case "$HOST" in
+            *windows*) (cd wrapper && 7z a "../wrapper-dist/$name.zip" bin LICENSE > /dev/null) ;;
+            *) tar -czf "wrapper-dist/$name.tar.gz" -C wrapper bin LICENSE ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wrapper-from-source-${{ matrix.host }}
+          path: wrapper-dist
+          if-no-files-found: error
+
+  cross-link-build:
+    name: Cross-link on a bare host (${{ matrix.system }})
+    needs: [cross-link-wrapper]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    continue-on-error: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos, host: aarch64-apple-darwin, runner: macos-15, python: python3 }
+          # The image has no compiler; the runner itself does.
+          - { system: linux, host: x86_64-unknown-linux-gnu, runner: ubuntu-latest, container: "ubuntu:26.04", python: python3 }
+          - { system: windows, host: x86_64-pc-windows-msvc, runner: windows-latest, python: python }
+    steps:
+      - name: Install what the verifier needs, and no compiler
+        if: matrix.container
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git python3 strace
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Confirm no compiler checkout is present
+        run: test ! -e baml_language
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: toolchain-*-{apple-darwin,linux-gnu,windows-msvc}
+          path: candidates
+          run-id: ${{ inputs.artifacts_run_id || github.run_id }}
+          github-token: ${{ inputs.artifacts_run_id && github.token || '' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifacts_run_id && format('wrapper-from-source-{0}', matrix.host) || 'wrapper-baml' }}
+          path: candidates
+      - name: Install, then build for every target
+        env:
+          WRAPPER_ORIGIN: ${{ inputs.artifacts_run_id && 'built from source' || 'packed for this release' }}
+          HOST: ${{ matrix.host }}
+          VERSION: ${{ inputs.version }}
+          WRAPPER_VERSION: ${{ inputs.wrapper_version }}
+        run: |
+          set -euo pipefail
+          "${{ matrix.python }}" scripts/baml-verify-native-release \
+            --target "$HOST" \
+            --version "$VERSION" \
+            --wrapper-version "$WRAPPER_VERSION" \
+            --artifacts candidates \
+            --work "$RUNNER_TEMP/cross-link" \
+            --wrapper-origin "$WRAPPER_ORIGIN" \
+            --hide-host-compilers \
+            --cross-link-build cross-linked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-cross-packed-matrix-${{ matrix.system }}
+          path: cross-linked
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-verify-matrix-build-${{ matrix.system }}
+          path: cross-linked/cross-link-build.json
+          if-no-files-found: error
+
+  cross-link-run:
+    name: Run cross-linked binaries (${{ matrix.target }})
+    needs: [cross-link-build]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15, python: python3 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel, python: python3 }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-latest, python: python3 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, python: python3 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, python: python }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm, python: python }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-cross-packed-matrix-*
+          path: cross-linked
+      - name: Run what each host built, and check the output
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          "${{ matrix.python }}" scripts/baml-verify-native-release \
+            --target "$TARGET" \
+            --version "$VERSION" \
+            --cross-link-run cross-linked \
+            --log "cross-link-run-$TARGET.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-verify-matrix-run-${{ matrix.target }}
+          path: cross-link-run-${{ matrix.target }}.json
+          if-no-files-found: error
+      - name: Check that this macOS has every symbol the link stubs promise
+        if: contains(matrix.target, 'apple-darwin')
+        run: python3 scripts/link_stubs/macos.py verify
+
+  cross-link-summary:
+    name: Cross-link matrix
+    needs: [cross-link-build, cross-link-run]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-verify-matrix-*
+          path: reports
+      - name: Join the reports into one result per pair
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/baml-verify-native-release --cross-link-summary reports || status=$?
+          cat reports/cross-link-results.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-verify-matrix-results
+          path: |
+            reports/cross-link-results.json
+            reports/cross-link-results.md
+          if-no-files-found: ignore

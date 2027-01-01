@@ -82,7 +82,8 @@ Pure BAML programs need nothing else, from any host to any target. For projects 
 1. serves the candidate wrapper and toolchain archives from a local loopback manifest server,
 2. installs them into an empty `BAML_HOME` using `scripts/install.sh` (`scripts/install.ps1` on Windows),
 3. copies `examples/rust_ext` outside the checkout (the CI job uses a sparse checkout with no `baml_language/`) and scrubs development overrides (`BAML_RUST_SDK_DIR`, `BAML_RUNTIME_LIB`, `BAML_NATIVE_STD_LIB_DIR`, `BAML_TOOLCHAIN_DIR`, `BAML_SYSROOT`, `BAML_LLD`, `BAML_CC`, etc.),
-4. for `packages/pkg_regex`, `packages/pkg_io`, and `apps/app`, runs `check`, `test`, `run main`, and `build -o <bin>`, then executes the built binary and checks its output.
+4. for `packages/pkg_regex`, `packages/pkg_io`, and `apps/app`, runs `check`, `test`, `run main`, and `build -o <bin>`, then executes the built binary and checks its output,
+5. builds the pure BAML programs in `scripts/cross_link_fixtures` with no compiler on `PATH`, which only the bundled `baml-lld` and `sysroot/` can link, then runs them and checks their output.
 
 Passing `--verify-wasm` (or supplying a `baml-language-<version>-wasm32-unknown-unknown.tar.gz` archive) also verifies lazy `wasm32-unknown-unknown` target-libs installation and `--target wasm32-unknown-unknown`, `--wasm`, `--recipe cloudflare-workers`, and `--recipe node-wasm` builds, runs, and tests (including dynamic `reflect.Package.compile` via `baml_wasm_compiler.wasm`).
 

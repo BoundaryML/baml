@@ -12,7 +12,9 @@ examples to a directory outside any BAML checkout, then for each example runs
     baml build --native -o <bin>
     <bin>
 
-and checks the program output. Every BAML development override is removed
+and checks the program output. It then builds the pure BAML programs in
+scripts/cross_link_fixtures with no compiler on PATH, so with the toolchain's
+own linker, and runs them. Every BAML development override is removed
 from the environment, so the installed toolchain must carry everything
 native builds need (runtime and stdlib archives, the Rust SDK).
 
@@ -27,6 +29,13 @@ local archives (post-publish verification).
 
 Requires Rust (rustup recommended) and the platform C toolchain; see
 baml_language/docs/native-toolchain.md.
+
+The cross-link matrix (scripts/baml_cross_link.py) needs neither, and proves it:
+
+    --cross-link-build OUT     install, then build for all six targets on a host
+                               whose compilers are absent or hidden
+    --cross-link-run DIR       run what the hosts built on this target machine
+    --cross-link-summary DIR   one result per host and target pair, and a table
 """
 
 import argparse
@@ -42,6 +51,10 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import baml_cross_link
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples" / "rust_ext"
@@ -203,20 +216,22 @@ def stage_server(args, server_root: Path) -> tuple[str, bool]:
     return base, bool(target_libs)
 
 
+def baml_settings(home: Path, base_url: str) -> dict:
+    return {
+        "BAML_HOME": str(home),
+        "BAML_MANIFEST_BASE_URL": base_url,
+        "BAML_WRAPPER_BCS_TELEMETRY": "off",
+        "DO_NOT_TRACK": "1",
+        "BOUNDARY_API_KEY": "local",
+        # Behave the same locally and in CI (and whether or not this runs
+        # under a coding agent, which would otherwise require the BAML skill).
+        "CI": "true",
+    }
+
+
 def clean_env(home: Path, base_url: str) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
-    env.update(
-        {
-            "BAML_HOME": str(home),
-            "BAML_MANIFEST_BASE_URL": base_url,
-            "BAML_WRAPPER_BCS_TELEMETRY": "off",
-            "DO_NOT_TRACK": "1",
-            "BOUNDARY_API_KEY": "local",
-            # Behave the same locally and in CI (and whether or not this runs
-            # under a coding agent, which would otherwise require the BAML skill).
-            "CI": "true",
-        }
-    )
+    env.update(baml_settings(home, base_url))
     env["PATH"] = os.pathsep.join([str(home / "bin"), env.get("PATH", "")])
     return env
 
@@ -281,6 +296,24 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         run([baml, "build", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
+
+
+def verify_pure_baml(baml: Path, work: Path, env: dict, log: list, target: str) -> None:
+    """Pure BAML programs link with the toolchain's own linker and sysroot, not
+    the host's, so they build with no other program on PATH."""
+    path = [str(baml.parent)]
+    if windows():
+        path.append(str(Path(os.environ["SystemRoot"]) / "System32"))
+    build_env = {**env, "PATH": os.pathsep.join(path)}
+    for program in baml_cross_link.PROGRAMS:
+        project = work / "pure_baml" / program
+        shutil.copytree(baml_cross_link.FIXTURES / program, project)
+        binary = project / baml_cross_link.binary_name(program, target)
+        run([baml, "build", "-o", binary], project, build_env, log)
+        # The programs' HTTPS check has to work without the internet here.
+        url = f"{env['BAML_MANIFEST_BASE_URL']}/wrapper.json"
+        out = run([binary, *baml_cross_link.program_args(program, str(project), url)], project, env, log)
+        check_output(program, "binary", out, baml_cross_link.expected_output(program, target))
 
 
 PURE_BAML_MAIN = """function main(name: string = "cross") -> string {
@@ -479,8 +512,8 @@ def check_output(package: str, what: str, output: str, expected) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", required=True, help="host release target triple")
-    parser.add_argument("--version", required=True, help="toolchain version to install")
+    parser.add_argument("--target", help="host release target triple")
+    parser.add_argument("--version", help="toolchain version to install")
     parser.add_argument("--artifacts", type=Path, help="directory holding the candidate archives")
     parser.add_argument("--wrapper-version", help="wrapper version of the candidate wrapper archive")
     parser.add_argument("--channel", default="canary")
@@ -500,8 +533,53 @@ def main() -> None:
         action="store_true",
         help="also verify wasm32 lazy target-libs download and --wasm / cloudflare-workers builds",
     )
+    parser.add_argument(
+        "--cross-link-build",
+        type=Path,
+        metavar="OUT",
+        help="only build the cross-link matrix programs for all six targets, into OUT",
+    )
+    parser.add_argument(
+        "--wrapper-origin",
+        default="unstated",
+        help="where the candidate wrapper came from, recorded in the --cross-link-build report",
+    )
+    parser.add_argument(
+        "--hide-host-compilers",
+        action="store_true",
+        help="rename Xcode, Visual Studio, LLVM and Rust away first; never undone, for throwaway CI machines only",
+    )
+    parser.add_argument(
+        "--cross-link-run",
+        type=Path,
+        metavar="DIR",
+        help="only run the --cross-link-build outputs under DIR that are for --target, and write --log",
+    )
+    parser.add_argument(
+        "--cross-link-summary",
+        type=Path,
+        metavar="DIR",
+        help="only join the reports under DIR: writes cross-link-results.json and .md there, fails unless all pass",
+    )
     args = parser.parse_args()
 
+    if args.cross_link_summary:
+        summary = baml_cross_link.summarize(args.cross_link_summary)
+        table = baml_cross_link.markdown(summary)
+        baml_cross_link.write_json(args.cross_link_summary / "cross-link-results.json", summary)
+        (args.cross_link_summary / "cross-link-results.md").write_text(table, encoding="utf-8")
+        print(table)
+        if summary["passed"] != summary["total"]:
+            raise SystemExit(f"{summary['total'] - summary['passed']} of {summary['total']} pairs do not pass")
+        return
+    if not args.target or not args.version:
+        parser.error("--target and --version are required")
+    if args.cross_link_run:
+        if not args.log:
+            parser.error("--cross-link-run needs --log")
+        work = (args.work or Path(tempfile.mkdtemp(prefix="baml-cross-link-run-"))).resolve()
+        baml_cross_link.run(args.cross_link_run.resolve(), args.target, work, args.log)
+        return
     if args.run_packed:
         log = []
         try:
@@ -521,6 +599,8 @@ def main() -> None:
         raise SystemExit("the work directory must be outside the BAML checkout")
     work.mkdir(parents=True, exist_ok=True)
     home = work / "baml-home"
+    if args.cross_link_build:
+        args.cross_target = baml_cross_link.TARGETS
 
     has_wasm_target_libs = False
     if args.manifest_base_url:
@@ -534,10 +614,33 @@ def main() -> None:
 
     log: list = []
     try:
+        if args.cross_link_build:
+            hidden = baml_cross_link.hide_toolchains() if args.hide_host_compilers else []
+            env = baml_cross_link.clean_host_env(work, home, baml_settings(home, base_url))
+            installed = {"ok": True, "output": ""}
+            try:
+                baml = install(env, work, args, log)
+            except SystemExit as error:
+                # The pairs from this host cannot pass now, but what its
+                # toolchain can link is still worth knowing.
+                print(f"{error}\nunpacking the toolchain archive instead", flush=True)
+                installed = {"ok": False, "output": f"{log[-1]['output']}\n{error}"}
+                archive = work / "server" / archive_name("baml-language", args.version, args.target)
+                baml = baml_cross_link.unpack_toolchain(archive, home, args.version, env)
+            out = args.cross_link_build.resolve()
+            about = {
+                "host": args.target,
+                "version": args.version,
+                "wrapper": args.wrapper_origin,
+                "install": installed,
+            }
+            baml_cross_link.build(baml, home, work, env, out, about, hidden)
+            return
         env = clean_env(home, base_url)
         baml = install(env, work, args, log)
         examples = copy_examples(work / "examples")
         verify_examples(baml, examples, env, log)
+        verify_pure_baml(baml, work, env, log, args.target)
         if args.cross_target:
             cross_pack(baml, examples, env, log, args, args.cross_out.resolve())
         if args.verify_wasm or has_wasm_target_libs:
