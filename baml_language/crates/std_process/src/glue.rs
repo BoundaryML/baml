@@ -218,9 +218,13 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sys_17__uSubprocessState_4_kill(
         __glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::sys::_SubprocessState> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::sys::_SubprocessState as crate::bindings::sys::_SubprocessState::Rust>::kill(
                                 &*this_arc,
+                                val_0,
                             )
                             .await
             })

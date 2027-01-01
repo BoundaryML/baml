@@ -11,8 +11,8 @@ source: crates/baml_tests/src/generated_tests.rs
  4 │ ╰─▶ }
    ╰────
   ╰─▶   ☞ conflicting implementation is here
-           ╭─[sys.baml:146:16]
-       146 │     implements root.Cleanup {
+           ╭─[sys.baml:149:16]
+       149 │     implements root.Cleanup {
            ·                ────────────
            ╰────
 
