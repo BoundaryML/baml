@@ -1590,6 +1590,10 @@ fn kill_process_group(child: &Child, detached: bool) -> Result<(), OwnedThrow<Io
     if r == -1
         && let e = io::Error::last_os_error()
         && e.raw_os_error() != Some(libc::ESRCH)
+        // macOS says EPERM instead when everything left in the group has exited.
+        && !(cfg!(target_os = "macos")
+            && e.raw_os_error() == Some(libc::EPERM)
+            && unsafe { libc::getpgid(pid) } == -1)
     {
         return Err(io_owned(format!("Failed to terminate process: {e}")));
     }
