@@ -39,6 +39,37 @@ use crate::{
     routing::{LeafPath, route},
 };
 
+fn enqueue_ty_interfaces(
+    ty: &baml_sdkgen_types::Ty,
+    interface_tokens: &mut BTreeSet<Name>,
+    queue: &mut std::collections::VecDeque<Name>,
+) {
+    baml_sdkgen_types::visit_type(ty, &mut |t| {
+        if let baml_sdkgen_types::Ty::Interface(name, ..) = t
+            && interface_tokens.insert(name.clone())
+        {
+            queue.push_back(name.clone());
+        }
+    });
+}
+
+/// Substitute `Ty::TypeVar` occurrences by name across a `Ty`.
+pub(crate) fn substitute_ty(
+    ty: &baml_sdkgen_types::Ty,
+    subst: &HashMap<String, baml_sdkgen_types::Ty>,
+) -> baml_sdkgen_types::Ty {
+    if subst.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        baml_sdkgen_types::Ty::TypeVar(p) => subst
+            .get(p.name().as_str())
+            .cloned()
+            .unwrap_or_else(|| ty.clone()),
+        _ => ty.map_children(&mut |child| substitute_ty(child, subst)),
+    }
+}
+
 fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
     let mut out = String::new();
     for name in tokens {
@@ -134,20 +165,67 @@ pub fn generate(
     );
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let mut interface_tokens = public_interface_tokens(pool);
-    interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
+    let mut queue: std::collections::VecDeque<Name> = interface_tokens.iter().cloned().collect();
+    for m in &exported {
+        if interface_tokens.insert(m.interface.clone()) {
+            queue.push_back(m.interface.clone());
+        }
+        for arg in &m.interface_args {
+            enqueue_ty_interfaces(arg, &mut interface_tokens, &mut queue);
+        }
+    }
     if config.backend == Backend::Native {
         for (name, sym) in projected {
-            if name.is_local() && matches!(sym, baml_sdkgen_types::Symbol::Interface(_)) {
-                interface_tokens.insert(name.clone());
+            if name.is_local()
+                && matches!(sym, baml_sdkgen_types::Symbol::Interface(_))
+                && interface_tokens.insert(name.clone())
+            {
+                queue.push_back(name.clone());
             }
         }
-        let mut queue: std::collections::VecDeque<Name> =
-            interface_tokens.iter().cloned().collect();
         while let Some(cur) = queue.pop_front() {
             if let Some(baml_sdkgen_types::Symbol::Interface(iface)) = projected.get(&cur) {
                 for req in &iface.requires {
                     if interface_tokens.insert(req.name.clone()) {
                         queue.push_back(req.name.clone());
+                    }
+                    for arg in &req.args {
+                        enqueue_ty_interfaces(arg, &mut interface_tokens, &mut queue);
+                    }
+                }
+                for field in &iface.fields {
+                    enqueue_ty_interfaces(&field.ty, &mut interface_tokens, &mut queue);
+                }
+                for method in &iface.methods {
+                    for arg in &method.function.arguments {
+                        enqueue_ty_interfaces(&arg.ty, &mut interface_tokens, &mut queue);
+                    }
+                    enqueue_ty_interfaces(
+                        &method.function.return_type,
+                        &mut interface_tokens,
+                        &mut queue,
+                    );
+                    if let Some(throws) = &method.function.throws {
+                        enqueue_ty_interfaces(throws, &mut interface_tokens, &mut queue);
+                    }
+                    for (_, watcher) in &method.function.watchers {
+                        enqueue_ty_interfaces(watcher, &mut interface_tokens, &mut queue);
+                    }
+                }
+                for assoc in &iface.associated_types {
+                    if let Some(bound) = &assoc.bound {
+                        if interface_tokens.insert(bound.name.clone()) {
+                            queue.push_back(bound.name.clone());
+                        }
+                        for g in &bound.generics {
+                            enqueue_ty_interfaces(g, &mut interface_tokens, &mut queue);
+                        }
+                        for (_, a) in &bound.associated_types {
+                            enqueue_ty_interfaces(a, &mut interface_tokens, &mut queue);
+                        }
+                    }
+                    if let Some(default) = &assoc.default {
+                        enqueue_ty_interfaces(default, &mut interface_tokens, &mut queue);
                     }
                 }
             }
@@ -290,7 +368,7 @@ pub fn generate(
         );
         out.insert(
             PathBuf::from("_baml_codecs.ts"),
-            native::render_codecs(ctx, &bodies, &interface_tokens),
+            native::render_codecs(ctx, projected, &bodies, &interface_tokens),
         );
     }
 

@@ -2875,3 +2875,224 @@ fn bridge3_generics_and_interfaces() {
     assert_eq!(release(&s, str_box_h), OK);
     assert_eq!(stats_handles(&s), 0);
 }
+
+#[test]
+fn bridge3_bounded_interface_field_access() {
+    let s = init_session();
+    let lib = common::lib();
+    let alloc: Symbol<unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32> =
+        unsafe { lib.get(b"baml_lib_alloc").unwrap() };
+    let alloc_typed: Symbol<
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32,
+    > = unsafe { lib.get(b"baml_lib_alloc_typed").unwrap() };
+    let field_get: Symbol<
+        unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { lib.get(b"baml_lib_field_get").unwrap() };
+    let field_set: Symbol<unsafe extern "C" fn(u64, u32, u32, *const u8, usize) -> i32> =
+        unsafe { lib.get(b"baml_lib_field_set").unwrap() };
+    let handle_is_type: Symbol<unsafe extern "C" fn(u64, *const u8, usize, *mut u8) -> i32> =
+        unsafe { lib.get(b"baml_lib_handle_is_type").unwrap() };
+
+    let named_tid = type_id(&s.describe, "Named");
+    let with_marker_tid = type_id(&s.describe, "WithMarker");
+    let non_marker_tid = type_id(&s.describe, "NonMarker");
+    let marked_box_tid = type_id(&s.describe, "MarkedBox");
+
+    // Allocate WithMarker and NonMarker instances.
+    let mut empty_fields = Vec::new();
+    put_u32(&mut empty_fields, 0);
+    let mut with_marker_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                with_marker_tid,
+                empty_fields.as_ptr(),
+                empty_fields.len(),
+                &raw mut with_marker_h,
+            )
+        },
+        OK
+    );
+    let mut non_marker_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                non_marker_tid,
+                empty_fields.as_ptr(),
+                empty_fields.len(),
+                &raw mut non_marker_h,
+            )
+        },
+        OK
+    );
+
+    // Allocate MarkedBox<WithMarker> (satisfies `T extends Marker`).
+    let ok_ty = serde_json::json!({
+        "kind": "class",
+        "id": marked_box_tid,
+        "args": [{"kind": "class", "id": with_marker_tid}]
+    })
+    .to_string()
+    .into_bytes();
+    let mut ok_fields = Vec::new();
+    put_u32(&mut ok_fields, 2);
+    put_slot_str(&mut ok_fields, "alpha");
+    put_slot_handle(&mut ok_fields, with_marker_h);
+    let mut ok_box_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                ok_ty.as_ptr(),
+                ok_ty.len(),
+                ok_fields.as_ptr(),
+                ok_fields.len(),
+                &raw mut ok_box_h,
+            )
+        },
+        OK
+    );
+
+    // Allocate MarkedBox<NonMarker> (violates `T extends Marker`).
+    let bad_ty = serde_json::json!({
+        "kind": "class",
+        "id": marked_box_tid,
+        "args": [{"kind": "class", "id": non_marker_tid}]
+    })
+    .to_string()
+    .into_bytes();
+    let mut bad_fields = Vec::new();
+    put_u32(&mut bad_fields, 2);
+    put_slot_str(&mut bad_fields, "secret");
+    put_slot_handle(&mut bad_fields, non_marker_h);
+    let mut bad_box_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                bad_ty.as_ptr(),
+                bad_ty.len(),
+                bad_fields.as_ptr(),
+                bad_fields.len(),
+                &raw mut bad_box_h,
+            )
+        },
+        OK
+    );
+
+    // `handle_is_type` confirms conformance matches the generic bound.
+    let named_json = serde_json::json!({"kind": "interface", "id": named_tid})
+        .to_string()
+        .into_bytes();
+    let mut is_named = 0u8;
+    assert_eq!(
+        unsafe {
+            handle_is_type(
+                ok_box_h,
+                named_json.as_ptr(),
+                named_json.len(),
+                &raw mut is_named,
+            )
+        },
+        OK
+    );
+    assert_eq!(is_named, 1);
+    assert_eq!(
+        unsafe {
+            handle_is_type(
+                bad_box_h,
+                named_json.as_ptr(),
+                named_json.len(),
+                &raw mut is_named,
+            )
+        },
+        OK
+    );
+    assert_eq!(is_named, 0);
+
+    // Conforming MarkedBox<WithMarker>: field_get & field_set through Named succeed.
+    let mut buf = vec![0u8; 4096];
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    assert_eq!(
+        unsafe {
+            field_get(
+                ok_box_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(read_slot_str(&buf[..out_len]), "alpha");
+
+    let mut updated = Vec::new();
+    put_slot_str(&mut updated, "beta");
+    assert_eq!(
+        unsafe { field_set(ok_box_h, named_tid, 0, updated.as_ptr(), updated.len()) },
+        OK
+    );
+    assert_eq!(
+        unsafe {
+            field_get(
+                ok_box_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(read_slot_str(&buf[..out_len]), "beta");
+
+    // Non-conforming MarkedBox<NonMarker>: field_get & field_set through Named
+    // MUST be rejected with ERR_TYPE_MISMATCH (generic bound `T extends Marker` fails).
+    assert_eq!(
+        unsafe {
+            field_get(
+                bad_box_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_TYPE_MISMATCH
+    );
+    let mut hacked = Vec::new();
+    put_slot_str(&mut hacked, "mutated");
+    assert_eq!(
+        unsafe { field_set(bad_box_h, named_tid, 0, hacked.as_ptr(), hacked.len()) },
+        ERR_TYPE_MISMATCH
+    );
+
+    // Concrete field on MarkedBox<NonMarker> remains untouched.
+    assert_eq!(
+        unsafe {
+            field_get(
+                bad_box_h,
+                marked_box_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(read_slot_str(&buf[..out_len]), "secret");
+
+    assert_eq!(release(&s, ok_box_h), OK);
+    assert_eq!(release(&s, bad_box_h), OK);
+    assert_eq!(release(&s, with_marker_h), OK);
+    assert_eq!(release(&s, non_marker_h), OK);
+    assert_eq!(stats_handles(&s), 0);
+}

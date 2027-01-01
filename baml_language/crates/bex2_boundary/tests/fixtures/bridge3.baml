@@ -296,3 +296,22 @@ function show_it(s: Showable) -> string {
 function identity<T>(x: T) -> T {
   x
 }
+
+interface Marker {}
+
+class WithMarker {
+  implements Marker {}
+}
+
+class NonMarker {}
+
+class MarkedBox<T extends Marker> {
+  name: string
+  item: T
+
+  implements Named {
+    function label(self) -> string throws never {
+      "marked:" + self.name
+    }
+  }
+}

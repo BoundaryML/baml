@@ -170,6 +170,7 @@ impl LeafBody {
         self.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Class(c) => {
                 c.properties().iter().any(|p| ty_uses_handle(&p.ty))
+                    || c.view_field_tys().any(ty_uses_handle)
                     || c.static_methods.iter().any(|m| {
                         m.required_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
@@ -293,6 +294,12 @@ impl LeafBody {
                         let base = format!("_{}__{}", c.py_name, prop.name);
                         found.collect(&prop.ty, Host, &base);
                     }
+                    for v in &c.views {
+                        for f in &v.fields {
+                            let base = format!("_{}__{}", v.py_name, f.name);
+                            found.collect(&f.ty, Host, &base);
+                        }
+                    }
                     for m in c
                         .static_methods
                         .iter()
@@ -370,6 +377,9 @@ impl LeafBody {
                     }
                     for ty in c.view_interface_tys() {
                         collect_root_imports(&ty, current, &mut acc, self.names.as_deref(), native);
+                    }
+                    for ty in c.view_field_tys() {
+                        collect_root_imports(ty, current, &mut acc, self.names.as_deref(), native);
                     }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
@@ -520,6 +530,9 @@ impl LeafBody {
                     }
                     for ty in c.view_interface_tys() {
                         collect_root_imports(&ty, current, &mut acc, self.names.as_deref(), native);
+                    }
+                    for ty in c.view_field_tys() {
+                        collect_root_imports(ty, current, &mut acc, self.names.as_deref(), native);
                     }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
@@ -932,6 +945,7 @@ fn collect_root_imports(
             }
             collect_root_imports(ret, current, out, names, native);
         }
+        Ty::Future(ok, _) => collect_root_imports(ok, current, out, names, native),
         // `Ty::Media(_)` renders as `baml.media.Image` etc. — the
         // routed leaf is `baml/media`, so codegen imports the top-level
         // segment `baml` from the SDK root via
@@ -974,8 +988,7 @@ fn collect_root_imports(
         | Ty::PromptAst
         | Ty::Unknown
         | Ty::AssociatedTypeProjection { .. }
-        | Ty::Never
-        | Ty::Future(..) => {}
+        | Ty::Never => {}
     }
 }
 

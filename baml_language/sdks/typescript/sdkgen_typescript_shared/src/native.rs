@@ -502,6 +502,7 @@ fn native_body(
 /// with zero generated composite wire codecs).
 pub(crate) fn render_codecs(
     ctx: &NativeCtx,
+    projected: &SymbolPool,
     bodies: &BTreeMap<LeafPath, LeafBody>,
     interface_tokens: &std::collections::BTreeSet<Name>,
 ) -> String {
@@ -876,7 +877,7 @@ pub(crate) fn render_codecs(
         .unwrap();
     }
 
-    let shapes = ts_shapes_json(plan, |fqn| {
+    let shapes = ts_shapes_json(plan, projected, |fqn| {
         ctx.function_index
             .get(fqn)
             .map(|&i| ctx.functions[i].1.clone())
@@ -916,6 +917,175 @@ fn json_string(s: &str) -> String {
 fn json_str_array<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
     let parts: Vec<String> = items.into_iter().map(json_string).collect();
     format!("[{}]", parts.join(","))
+}
+
+/// Serialize a `Ty` as a compact JSON descriptor template (matching `describe`
+/// JSON, with `TypeVar` occurrences matching `params[i]` encoded as
+/// `{"kind":"erased","type_param":i}`).
+pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str]) -> String {
+    use baml_base::{Literal, MediaKind};
+    use baml_sdkgen_types::Ty;
+
+    match ty {
+        Ty::Int => "{\"kind\":\"int\"}".to_string(),
+        Ty::Bigint => "{\"kind\":\"bigint\"}".to_string(),
+        Ty::Float => "{\"kind\":\"float\"}".to_string(),
+        Ty::String => "{\"kind\":\"string\"}".to_string(),
+        Ty::Bool => "{\"kind\":\"bool\"}".to_string(),
+        Ty::Null => "{\"kind\":\"null\"}".to_string(),
+        Ty::Uint8Array => "{\"kind\":\"bytes\"}".to_string(),
+        Ty::Never => "{\"kind\":\"never\"}".to_string(),
+        Ty::Type => "{\"kind\":\"type\"}".to_string(),
+        Ty::Unknown | Ty::Resource | Ty::PromptAst | Ty::AssociatedTypeProjection { .. } => {
+            "{\"kind\":\"unknown\"}".to_string()
+        }
+        Ty::Media(kind) => match kind {
+            MediaKind::Image => {
+                "{\"kind\":\"class\",\"qualified_name\":\"baml.media.Image\"}".to_string()
+            }
+            MediaKind::Audio => {
+                "{\"kind\":\"class\",\"qualified_name\":\"baml.media.Audio\"}".to_string()
+            }
+            MediaKind::Video => {
+                "{\"kind\":\"class\",\"qualified_name\":\"baml.media.Video\"}".to_string()
+            }
+            MediaKind::Pdf => {
+                "{\"kind\":\"class\",\"qualified_name\":\"baml.media.Pdf\"}".to_string()
+            }
+            MediaKind::Generic => format!(
+                "{{\"kind\":\"interface\",\"qualified_name\":{}}}",
+                json_string(MediaKind::INTERFACE_NAME)
+            ),
+        },
+        Ty::Literal(lit, _) => match lit {
+            Literal::Int(v) => format!("{{\"kind\":\"literal\",\"value\":{v}}}"),
+            Literal::Bigint(v) => format!(
+                "{{\"kind\":\"literal\",\"value\":{},\"bigint\":true}}",
+                json_string(&v.to_string())
+            ),
+            Literal::Float(v) => {
+                let n = v.parse::<f64>().unwrap_or(0.0);
+                if n.is_finite() {
+                    format!("{{\"kind\":\"literal\",\"value\":{n}}}")
+                } else {
+                    "{\"kind\":\"literal\",\"value\":0}".to_string()
+                }
+            }
+            Literal::String(v) => {
+                format!("{{\"kind\":\"literal\",\"value\":{}}}", json_string(v))
+            }
+            Literal::Bool(v) => format!("{{\"kind\":\"literal\",\"value\":{v}}}"),
+        },
+        Ty::Class(n, args) => {
+            let qn = json_string(&describe_name(n));
+            if args.is_empty() {
+                format!("{{\"kind\":\"class\",\"qualified_name\":{qn}}}")
+            } else {
+                let rendered: Vec<String> = args
+                    .iter()
+                    .map(|a| ty_desc_template_json(a, params))
+                    .collect();
+                format!(
+                    "{{\"kind\":\"class\",\"qualified_name\":{qn},\"args\":[{}]}}",
+                    rendered.join(",")
+                )
+            }
+        }
+        Ty::Enum(n) => format!(
+            "{{\"kind\":\"enum\",\"qualified_name\":{}}}",
+            json_string(&describe_name(n))
+        ),
+        Ty::EnumVariant(n, variant) => format!(
+            "{{\"kind\":\"enum\",\"qualified_name\":{},\"variant\":{}}}",
+            json_string(&describe_name(n)),
+            json_string(variant.as_str())
+        ),
+        Ty::Interface(n, args, assoc) => {
+            let mut out = format!(
+                "{{\"kind\":\"interface\",\"qualified_name\":{}",
+                json_string(&describe_name(n))
+            );
+            if !args.is_empty() {
+                let rendered: Vec<String> = args
+                    .iter()
+                    .map(|a| ty_desc_template_json(a, params))
+                    .collect();
+                let _ = write!(out, ",\"args\":[{}]", rendered.join(","));
+            }
+            if !assoc.is_empty() {
+                let mut sorted: Vec<(&str, &Ty)> =
+                    assoc.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                sorted.sort_by_key(|(k, _)| *k);
+                let rendered: Vec<String> = sorted
+                    .into_iter()
+                    .map(|(k, v)| {
+                        format!("[{},{}]", json_string(k), ty_desc_template_json(v, params))
+                    })
+                    .collect();
+                let _ = write!(out, ",\"associated_types\":[{}]", rendered.join(","));
+            }
+            out.push('}');
+            out
+        }
+        Ty::List(inner) => format!(
+            "{{\"kind\":\"list\",\"of\":{}}}",
+            ty_desc_template_json(inner, params)
+        ),
+        Ty::Map { key, value } => format!(
+            "{{\"kind\":\"map\",\"key\":{},\"value\":{}}}",
+            ty_desc_template_json(key, params),
+            ty_desc_template_json(value, params)
+        ),
+        Ty::Tuple(items) => {
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|x| ty_desc_template_json(x, params))
+                .collect();
+            format!("{{\"kind\":\"tuple\",\"items\":[{}]}}", rendered.join(","))
+        }
+        Ty::Union(items) => {
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|x| ty_desc_template_json(x, params))
+                .collect();
+            format!(
+                "{{\"kind\":\"union\",\"members\":[{}]}}",
+                rendered.join(",")
+            )
+        }
+        Ty::Future(ok, err) => format!(
+            "{{\"kind\":\"future\",\"of\":{},\"throws\":{}}}",
+            ty_desc_template_json(ok, params),
+            ty_desc_template_json(err, params)
+        ),
+        Ty::Function {
+            params: fparams,
+            ret,
+            throws,
+        } => {
+            let rendered: Vec<String> = fparams
+                .iter()
+                .map(|p| ty_desc_template_json(&p.ty, params))
+                .collect();
+            format!(
+                "{{\"kind\":\"function\",\"params\":[{}],\"returns\":{},\"throws\":{}}}",
+                rendered.join(","),
+                ty_desc_template_json(ret, params),
+                ty_desc_template_json(throws, params)
+            )
+        }
+        Ty::TypeAlias(n) => format!(
+            "{{\"kind\":\"alias\",\"qualified_name\":{}}}",
+            json_string(&describe_name(n))
+        ),
+        Ty::TypeVar(p) => {
+            if let Some(idx) = params.iter().position(|&name| name == p.name().as_str()) {
+                format!("{{\"kind\":\"erased\",\"type_param\":{idx}}}")
+            } else {
+                "{\"kind\":\"unknown\"}".to_string()
+            }
+        }
+    }
 }
 
 /// Structural key matching `State.ckey()` in `native_runtime.ts`.
@@ -1052,6 +1222,7 @@ fn ts_reach_from(
 /// JSON shape table checked against `describe` when the library loads.
 fn ts_shapes_json(
     plan: &NativePlan,
+    projected: &SymbolPool,
     function_describe_name: impl Fn(&str) -> Option<String>,
 ) -> String {
     let classes: Vec<String> = plan
@@ -1099,8 +1270,103 @@ fn ts_shapes_json(
             ))
         })
         .collect();
+    let mut sorted_ifaces: Vec<(&Name, &baml_sdkgen_types::Interface)> = projected
+        .iter()
+        .filter_map(|(n, sym)| match sym {
+            Symbol::Interface(iface) => Some((n, iface)),
+            _ => None,
+        })
+        .collect();
+    sorted_ifaces.sort_by_key(|(n, _)| *n);
+
+    let mut impls: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut iface_requires: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (iface_name, iface) in sorted_ifaces {
+        let iface_qn = describe_name(iface_name);
+        if !iface.requires.is_empty() {
+            let iface_params: Vec<&str> = iface
+                .generic_params
+                .iter()
+                .map(baml_base::Name::as_str)
+                .collect();
+            let req_entries = iface_requires.entry(iface_qn.clone()).or_default();
+            for req in &iface.requires {
+                let req_args: Vec<String> = req
+                    .args
+                    .iter()
+                    .map(|a| ty_desc_template_json(a, &iface_params))
+                    .collect();
+                let entry = format!(
+                    "[{},[{}]]",
+                    json_string(&describe_name(&req.name)),
+                    req_args.join(",")
+                );
+                if !req_entries.contains(&entry) {
+                    req_entries.push(entry);
+                }
+            }
+        }
+        for implementation in &iface.implementations {
+            use baml_sdkgen_types::Ty;
+            let Some((head_qn, head_args)) = (match &implementation.for_ty {
+                Ty::Class(cls, args) => Some((describe_name(cls), args.as_ref().to_vec())),
+                Ty::List(elem) => Some(("$list".to_string(), vec![elem.as_ref().clone()])),
+                Ty::Map { key, value } => Some((
+                    "$map".to_string(),
+                    vec![key.as_ref().clone(), value.as_ref().clone()],
+                )),
+                Ty::Tuple(items) => Some(("$tuple".to_string(), items.as_ref().to_vec())),
+                Ty::Future(ok, err) => Some((
+                    "$future".to_string(),
+                    vec![ok.as_ref().clone(), err.as_ref().clone()],
+                )),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let impl_params: Vec<&str> = implementation
+                .generic_params
+                .iter()
+                .map(baml_base::Name::as_str)
+                .collect();
+            let class_patterns: Vec<String> = head_args
+                .iter()
+                .map(|a| ty_desc_template_json(a, &impl_params))
+                .collect();
+            let iface_args: Vec<String> = implementation
+                .interface_args
+                .iter()
+                .map(|a| ty_desc_template_json(a, &impl_params))
+                .collect();
+            let entry = format!(
+                "[{},[{}],[{}]]",
+                json_string(&iface_qn),
+                class_patterns.join(","),
+                iface_args.join(",")
+            );
+            let list = impls.entry(head_qn).or_default();
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        }
+    }
+    let mut extra = String::new();
+    if !impls.is_empty() {
+        let entries: Vec<String> = impls
+            .into_iter()
+            .map(|(head, list)| format!("{}:[{}]", json_string(&head), list.join(",")))
+            .collect();
+        let _ = write!(extra, ",\"impls\":{{{}}}", entries.join(","));
+    }
+    if !iface_requires.is_empty() {
+        let entries: Vec<String> = iface_requires
+            .into_iter()
+            .map(|(qn, list)| format!("{}:[{}]", json_string(&qn), list.join(",")))
+            .collect();
+        let _ = write!(extra, ",\"ifaceRequires\":{{{}}}", entries.join(","));
+    }
     format!(
-        "{{\"classes\":[{}],\"functions\":[{}]}}",
+        "{{\"classes\":[{}],\"functions\":[{}]{extra}}}",
         classes.join(","),
         functions.join(","),
     )
@@ -2121,6 +2387,772 @@ console.log("GOLDEN_REALIZED_TY_OK");
         );
         assert!(
             String::from_utf8_lossy(&out.stdout).contains("GOLDEN_REALIZED_TY_OK"),
+            "missing success marker: {}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    #[test]
+    fn interface_requires_substitutes_type_args_in_ts_and_runtime_bindings() {
+        use baml_sdkgen_types::{
+            Implementation, ImplementationMethod, Interface, InterfaceMethod, InterfaceRequirement,
+            MethodAccess, ParamTy,
+        };
+
+        let mut pool = SymbolPool::new();
+        let parent_name = name("Parent");
+        let child_same_name = name("ChildSame");
+        let child_const_name = name("ChildConst");
+        let child_nongeneric_name = name("ChildNonGeneric");
+        let pair_name = name("Pair");
+        let int_box_name = name("IntBox");
+        let foo_name = name("Foo");
+
+        let u_var = || Ty::TypeVar(ParamTy::new(0, BaseName::new("U")));
+        let t_var = || Ty::TypeVar(ParamTy::new(0, BaseName::new("T")));
+        let a_var = || Ty::TypeVar(ParamTy::new(0, BaseName::new("A")));
+        let b_var = || Ty::TypeVar(ParamTy::new(1, BaseName::new("B")));
+
+        let prop = |n: &str, ty: Ty| ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+        let peek_fn = |ret: Ty| Function {
+            name: BaseName::new("peek"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![],
+            return_type: ret,
+            throws: None,
+            watchers: vec![],
+            origin: origin(15),
+        };
+        let impl_peek = |ret: Ty| ImplementationMethod {
+            function: peek_fn(ret),
+            is_instance: true,
+            default: false,
+            access: MethodAccess::ViewOwnMethod,
+        };
+
+        pool.insert(
+            pair_name.clone(),
+            Symbol::Class(Class {
+                name: pair_name.clone(),
+                generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                docstring: None,
+                properties: vec![prop("first", a_var()), prop("item", b_var())],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(1),
+            }),
+        );
+        pool.insert(
+            int_box_name.clone(),
+            Symbol::Class(Class {
+                name: int_box_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![prop("item", Ty::Int)],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(2),
+            }),
+        );
+        pool.insert(
+            foo_name.clone(),
+            Symbol::Class(Class {
+                name: foo_name.clone(),
+                generic_params: vec![BaseName::new("T")],
+                docstring: None,
+                properties: vec![prop("tag", t_var()), prop("item", Ty::String)],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(3),
+            }),
+        );
+
+        pool.insert(
+            parent_name.clone(),
+            Symbol::Interface(Interface {
+                name: parent_name.clone(),
+                generic_params: vec![BaseName::new("U")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![prop("item", u_var())],
+                methods: vec![InterfaceMethod {
+                    function: peek_fn(u_var()),
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![
+                    Implementation {
+                        for_ty: Ty::Class(pair_name, Box::new([a_var(), b_var()])),
+                        generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                        interface_args: vec![b_var()],
+                        associated_types: vec![],
+                        methods: vec![impl_peek(b_var())],
+                    },
+                    Implementation {
+                        for_ty: Ty::Class(int_box_name, Box::new([])),
+                        generic_params: vec![],
+                        interface_args: vec![Ty::Int],
+                        associated_types: vec![],
+                        methods: vec![impl_peek(Ty::Int)],
+                    },
+                ],
+                origin: origin(10),
+            }),
+        );
+        pool.insert(
+            child_same_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_same_name,
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name.clone(),
+                    args: vec![t_var()],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(20),
+            }),
+        );
+        pool.insert(
+            child_const_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_const_name,
+                generic_params: vec![BaseName::new("T")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name.clone(),
+                    args: vec![Ty::String],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![Implementation {
+                    for_ty: Ty::Class(foo_name, Box::new([t_var()])),
+                    generic_params: vec![BaseName::new("T")],
+                    interface_args: vec![t_var()],
+                    associated_types: vec![],
+                    methods: vec![impl_peek(Ty::String)],
+                }],
+                origin: origin(30),
+            }),
+        );
+        pool.insert(
+            child_nongeneric_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_nongeneric_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name,
+                    args: vec![Ty::Int],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(40),
+            }),
+        );
+
+        let sdk = generate(&pool);
+        let root = file(&sdk, "index.ts");
+        let codecs = file(&sdk, "_baml_codecs.ts");
+
+        // Finding #14: ChildSame<T> requires Parent<T> -> TS signature substitutes U -> T,
+        // and runtime defineInterface passes `{"kind":"erased","type_param":0}`.
+        assert!(
+            root.contains(
+                "readonly peek: (self: ChildSame<T>, $opts?: { $baml?: BamlOptions | undefined } | undefined) => Promise<T>;"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "readonly peek: <T>(self: ChildSame<T>, $opts?: { $baml?: BamlOptions | undefined; $types?: { T?: BamlType | BamlTypeToken } | undefined } | undefined) => Promise<T>;"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "$rt.defineInterface(\"user.ChildSame\", \"ChildSame\", [\"T\"], [[\"peek\", \"<dyn Parent>.peek\", \"async\", [\"self\"], [], [\"U\"], [], [{\"kind\":\"erased\",\"type_param\":0}]]])"
+            ),
+            "{root}"
+        );
+
+        // Finding #14: ChildConst<T> requires Parent<string> -> TS signature substitutes U -> string,
+        // and runtime defineInterface passes `{"kind":"string"}` (NOT T!).
+        assert!(
+            root.contains(
+                "readonly peek: (self: ChildConst<T>, $opts?: { $baml?: BamlOptions | undefined } | undefined) => Promise<string>;"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "$rt.defineInterface(\"user.ChildConst\", \"ChildConst\", [\"T\"], [[\"peek\", \"<dyn Parent>.peek\", \"async\", [\"self\"], [], [\"U\"], [], [{\"kind\":\"string\"}]]])"
+            ),
+            "{root}"
+        );
+
+        // Non-generic ChildNonGeneric requires Parent<int> -> TS signature substitutes U -> number,
+        // and runtime defineInterface passes `{"kind":"int"}`.
+        assert!(
+            root.contains(
+                "readonly peek: (self: ChildNonGeneric, $opts?: { $baml?: BamlOptions | undefined } | undefined) => Promise<number>;"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "$rt.defineInterface(\"user.ChildNonGeneric\", \"ChildNonGeneric\", [], [[\"peek\", \"<dyn Parent>.peek\", \"async\", [\"self\"], [], [\"U\"], [], [{\"kind\":\"int\"}]]])"
+            ),
+            "{root}"
+        );
+
+        // Parity with Python Finding #3: class `upcast` view fields substitute implemented interface args!
+        assert!(
+            root.contains("upcast(iface: typeof Parent, arg0: \"B\"): { readonly peek: ($opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<B>; item: B;"),
+            "{root}"
+        );
+        assert!(
+            root.contains("upcast(iface: typeof Parent, arg0: \"int\"): { readonly peek: ($opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<number>; item: number;"),
+            "{root}"
+        );
+        assert!(
+            root.contains("upcast(iface: typeof ChildConst, arg0: \"T\"): { readonly peek: ($opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<string>; item: string;"),
+            "{root}"
+        );
+
+        // Findings #10 & #13: SHAPES carries compact `impls` and `ifaceRequires` metadata.
+        assert!(codecs.contains("\\\"impls\\\":{"), "{codecs}");
+        assert!(
+            codecs.contains(
+                "\\\"Pair\\\":[ [\\\"Parent\\\",[{\\\"kind\\\":\\\"erased\\\",\\\"type_param\\\":0},{\\\"kind\\\":\\\"erased\\\",\\\"type_param\\\":1}],[{\\\"kind\\\":\\\"erased\\\",\\\"type_param\\\":1}]] ]"
+            ) || codecs.contains(
+                "\\\"Pair\\\":[[\\\"Parent\\\",[{\\\"kind\\\":\\\"erased\\\",\\\"type_param\\\":0},{\\\"kind\\\":\\\"erased\\\",\\\"type_param\\\":1}],[{\\\"kind\\\":\\\"erased\\\",\\\"type_param\\\":1}]]]"
+            ),
+            "{codecs}"
+        );
+        assert!(
+            codecs.contains("\\\"IntBox\\\":[[\\\"Parent\\\",[],[{\\\"kind\\\":\\\"int\\\"}]]]"),
+            "{codecs}"
+        );
+        assert!(codecs.contains("\\\"ifaceRequires\\\":{"), "{codecs}");
+        assert!(
+            codecs
+                .contains("\\\"ChildConst\\\":[[\\\"Parent\\\",[{\\\"kind\\\":\\\"string\\\"}]]]"),
+            "{codecs}"
+        );
+    }
+
+    #[test]
+    fn interface_tokens_closure_includes_interfaces_in_member_types() {
+        use baml_sdkgen_types::{Interface, InterfaceMethod, InterfaceRequirement};
+
+        let mut pool = SymbolPool::new();
+        let pkg_name = |n: &str| Name::new(BaseName::new("dep"), vec![], BaseName::new(n));
+        let field_iface = pkg_name("FieldIface");
+        let arg_iface = pkg_name("ArgIface");
+        let ret_iface = pkg_name("RetIface");
+        let req_parent = pkg_name("ReqParent");
+        let req_arg_iface = pkg_name("ReqArgIface");
+        let local_iface = name("LocalIface");
+
+        let empty_iface = |n: Name, generic_params: Vec<BaseName>, span: u32| {
+            Symbol::Interface(Interface {
+                name: n,
+                generic_params,
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(span),
+            })
+        };
+
+        pool.insert(
+            field_iface.clone(),
+            empty_iface(field_iface.clone(), vec![], 1),
+        );
+        pool.insert(arg_iface.clone(), empty_iface(arg_iface.clone(), vec![], 2));
+        pool.insert(ret_iface.clone(), empty_iface(ret_iface.clone(), vec![], 3));
+        pool.insert(
+            req_parent.clone(),
+            empty_iface(req_parent.clone(), vec![BaseName::new("T")], 4),
+        );
+        pool.insert(
+            req_arg_iface.clone(),
+            empty_iface(req_arg_iface.clone(), vec![], 5),
+        );
+        pool.insert(
+            local_iface.clone(),
+            Symbol::Interface(Interface {
+                name: local_iface,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: req_parent,
+                    args: vec![Ty::Interface(req_arg_iface, Box::new([]), Box::new([]))],
+                }],
+                fields: vec![ClassProperty {
+                    name: BaseName::new("f"),
+                    docstring: None,
+                    ty: Ty::Interface(field_iface, Box::new([]), Box::new([])),
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                }],
+                methods: vec![InterfaceMethod {
+                    function: Function {
+                        name: BaseName::new("transform"),
+                        generic_params: vec![],
+                        docstring: None,
+                        arguments: vec![arg(
+                            "x",
+                            Ty::Interface(arg_iface, Box::new([]), Box::new([])),
+                            None,
+                        )],
+                        return_type: Ty::Interface(ret_iface, Box::new([]), Box::new([])),
+                        throws: None,
+                        watchers: vec![],
+                        origin: origin(10),
+                    },
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![],
+                origin: origin(10),
+            }),
+        );
+
+        let sdk = generate(&pool);
+        let dep_mod = file(&sdk, "vendor/dep/index.ts");
+        for expected in [
+            "export interface FieldIface extends _BamlRef",
+            "export interface ArgIface extends _BamlRef",
+            "export interface RetIface extends _BamlRef",
+            "export interface ReqParent<T> extends _BamlRef",
+            "export interface ReqArgIface extends _BamlRef",
+        ] {
+            assert!(
+                dep_mod.contains(expected),
+                "missing `{expected}` in:\n{dep_mod}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_runtime_findings_behavior_in_node() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path();
+        std::fs::write(dir.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        std::fs::write(dir.join("_baml_rt.ts"), include_str!("native_rt.ts")).unwrap();
+        let runtime_ts = include_str!("native_runtime.ts")
+            .replace("./_baml_ffi.js", "./_baml_ffi.ts")
+            .replace("./_baml_rt.js", "./_baml_rt.ts");
+        std::fs::write(dir.join("_baml_native.ts"), runtime_ts).unwrap();
+
+        // Minimal mock FFI module that drives the real State, GenericFn, BamlRef, and defineInterface.
+        std::fs::write(
+            dir.join("_baml_ffi.ts"),
+            r#"
+export class OpenFailed extends Error {}
+export type NativeLib = any;
+
+export const mockLog: {
+  instantiations: Array<{ fid: number; args: any[] }>;
+  calls: Array<{ fid: number; args: any[] }>;
+  fieldGets: Array<{ hid: bigint; tid: number; idx: number }>;
+  fieldSets: Array<{ hid: bigint; tid: number; idx: number; bytes: number[] }>;
+} = {
+  instantiations: [],
+  calls: [],
+  fieldGets: [],
+  fieldSets: [],
+};
+
+const DESCRIBE = {
+  format: 7,
+  types: [
+    { id: 0, kind: "class", name: "Box", qualified_name: "Box", type_params: 1, fields: [{ name: "v", type: { kind: "erased", type_param: 0 } }] },
+    { id: 1, kind: "class", name: "Pair", qualified_name: "Pair", type_params: 2, fields: [{ name: "a", type: { kind: "erased", type_param: 0 } }, { name: "b", type: { kind: "erased", type_param: 1 } }] },
+    { id: 2, kind: "class", name: "Mapped", qualified_name: "Mapped", type_params: 1, fields: [{ name: "t", type: { kind: "erased", type_param: 0 } }] },
+    { id: 3, kind: "class", name: "IntBox", qualified_name: "IntBox", type_params: 0, fields: [{ name: "v", type: { kind: "int" } }] },
+    { id: 4, kind: "class", name: "DynamicBox", qualified_name: "DynamicBox", type_params: 0, fields: [{ name: "v", type: { kind: "int" } }] },
+    { id: 5, kind: "interface", name: "Named", qualified_name: "Named" },
+    { id: 6, kind: "interface", name: "Container", qualified_name: "Container", type_params: 1, fields: [{ name: "value", type: { kind: "erased", type_param: 0 } }] },
+    { id: 7, kind: "interface", name: "Parent", qualified_name: "Parent", type_params: 1, fields: [{ name: "item", type: { kind: "erased", type_param: 0 } }] },
+    { id: 8, kind: "interface", name: "ChildSame", qualified_name: "ChildSame", type_params: 1 },
+    { id: 9, kind: "interface", name: "ChildConst", qualified_name: "ChildConst", type_params: 1 },
+    { id: 10, kind: "interface", name: "ChildList", qualified_name: "ChildList", type_params: 1 },
+    { id: 11, kind: "interface", name: "Iter", qualified_name: "Iter" },
+  ],
+  functions: [
+    {
+      id: 100,
+      name: "<dyn Container>.get",
+      qualified_name: "<dyn Container>.get",
+      params: [{ name: "self", type: { kind: "interface", id: 6, name: "Container", args: [{ kind: "erased", type_param: 0 }] }, has_default: false }],
+      returns: { kind: "erased", type_param: 0 },
+      throws: { kind: "never" },
+      type_params: 1,
+      type_param_names: ["T"],
+      virtual_interface: { kind: "interface", id: 6, name: "Container" },
+      method: "get",
+      method_idx: 0,
+    },
+    {
+      id: 101,
+      name: "<dyn Parent>.peek",
+      qualified_name: "<dyn Parent>.peek",
+      params: [{ name: "self", type: { kind: "interface", id: 7, name: "Parent", args: [{ kind: "erased", type_param: 0 }] }, has_default: false }],
+      returns: { kind: "erased", type_param: 0 },
+      throws: { kind: "never" },
+      type_params: 1,
+      type_param_names: ["U"],
+      virtual_interface: { kind: "interface", id: 7, name: "Parent" },
+      method: "peek",
+      method_idx: 0,
+    },
+    // Unlisted DynamicBox implements Container<int> ONLY in describe.functions!
+    {
+      id: 102,
+      name: "<DynamicBox as Container<int>>.get",
+      qualified_name: "<DynamicBox as Container<int>>.get",
+      params: [{ name: "self", type: { kind: "class", id: 4, name: "DynamicBox" }, has_default: false }],
+      returns: { kind: "int" },
+      throws: { kind: "never" },
+      type_params: 0,
+      method_of: 4,
+      class: 4,
+      method: "get",
+      interface: { kind: "interface", id: 6, name: "Container", args: [{ kind: "int" }] },
+    },
+  ],
+};
+
+const DESCRIBE_BYTES = Buffer.from(JSON.stringify(DESCRIBE), "utf8");
+const INT_SLOT_42 = Buffer.from([2, 42, 0, 0, 0, 0, 0, 0, 0]);
+const STR_SLOT_OK = Buffer.from([4, 2, 0, 0, 0, 111, 107]); // SLOT_STRING, len 2, "ok"
+
+let nextDerived = 1000n;
+const derivedInfo = new Map<bigint, { fid: number; args: any[]; retTy: any }>();
+
+export function loadLibrary() {
+  return {
+    init: () => 0,
+    describe: (buf: Buffer | null, _cap: number) => {
+      if (buf !== null) DESCRIBE_BYTES.copy(buf);
+      return DESCRIBE_BYTES.length;
+    },
+    interfaceDigest: () => "mock-digest",
+    lastError: () => "",
+    eventFd: () => -1,
+    handleRelease: () => 0,
+    instantiate: (fid: number, argsBuf: Buffer, derivedOut: Buffer, outBuf: Buffer, _cap: number, lenOut: Buffer) => {
+      const parsed = JSON.parse(argsBuf.toString("utf8"));
+      mockLog.instantiations.push({ fid, args: parsed });
+      const did = nextDerived++;
+      derivedOut.writeBigUInt64LE(did, 0);
+      const retTy = parsed[0] ?? { kind: "int" };
+      derivedInfo.set(did, { fid, args: parsed, retTy });
+      const spec = Buffer.from(
+        JSON.stringify({
+          params: [{ name: "self", type: { kind: "unknown" }, has_default: false }],
+          returns: retTy,
+          throws: { kind: "never" },
+        }),
+        "utf8",
+      );
+      spec.copy(outBuf);
+      lenOut.writeBigUInt64LE(BigInt(spec.length), 0);
+      return 0;
+    },
+    callSync: (_kind: number, fid: number | bigint, _inBuf: Buffer, _inLen: number, _timeoutMs: number, outBuf: Buffer, _cap: number, resBuf: Buffer) => {
+      const info = derivedInfo.get(BigInt(fid));
+      if (info) mockLog.calls.push({ fid: info.fid, args: info.args });
+      const payload = info?.retTy?.kind === "string" ? STR_SLOT_OK : INT_SLOT_42;
+      payload.copy(outBuf);
+      resBuf.fill(0);
+      resBuf.writeUInt32LE(payload.length, 16);
+      return 0;
+    },
+    fieldGet: (hid: bigint, tid: number, idx: number, outBuf: Buffer, _cap: number, lenOut: Buffer, _takeOut: Buffer) => {
+      mockLog.fieldGets.push({ hid, tid, idx });
+      INT_SLOT_42.copy(outBuf);
+      lenOut.writeBigUInt64LE(BigInt(INT_SLOT_42.length), 0);
+      return 0;
+    },
+    fieldSet: (hid: bigint, tid: number, idx: number, bytes: Buffer, len: number) => {
+      mockLog.fieldSets.push({ hid, tid, idx, bytes: Array.from(bytes.subarray(0, len)) });
+      return 0;
+    },
+  };
+}
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            dir.join("verify.ts"),
+            r#"
+import assert from "node:assert/strict";
+import { registry } from "./_baml_rt.ts";
+import { mockLog } from "./_baml_ffi.ts";
+import {
+  BamlRef,
+  REF_HANDLE_TOKEN,
+  State,
+  defineInterface,
+  initNative,
+  registerCodecs,
+} from "./_baml_native.ts";
+
+(State.prototype as any).watch = () => {};
+
+class Box extends BamlRef {
+  static readonly $generic = ["T"];
+}
+class Pair extends BamlRef {
+  static readonly $generic = ["A", "B"];
+}
+class Mapped extends BamlRef {
+  static readonly $generic = ["T"];
+}
+class IntBox extends BamlRef {}
+class DynamicBox extends BamlRef {}
+
+const Named = defineInterface("user.Named", "Named", [], []);
+const Container = defineInterface(
+  "user.Container",
+  "Container",
+  ["T"],
+  [["get", "<dyn Container>.get", "sync", ["self"], [], ["T"], [], [{ kind: "erased", type_param: 0 }]]],
+);
+const Parent = defineInterface(
+  "user.Parent",
+  "Parent",
+  ["U"],
+  [["peek", "<dyn Parent>.peek", "sync", ["self"], [], ["U"], [], [{ kind: "erased", type_param: 0 }]]],
+);
+const ChildSame = defineInterface(
+  "user.ChildSame",
+  "ChildSame",
+  ["T"],
+  [["peek", "<dyn Parent>.peek", "sync", ["self"], [], ["U"], [], [{ kind: "erased", type_param: 0 }]]],
+);
+const ChildConst = defineInterface(
+  "user.ChildConst",
+  "ChildConst",
+  ["T"],
+  [["peek", "<dyn Parent>.peek", "sync", ["self"], [], ["U"], [], [{ kind: "string" }]]],
+);
+const ChildNonGeneric = defineInterface(
+  "user.ChildNonGeneric",
+  "ChildNonGeneric",
+  [],
+  [["peek", "<dyn Parent>.peek", "sync", ["self"], [], ["U"], [], [{ kind: "int" }]]],
+);
+
+registry.names = {
+  Box: [() => Box, "user.Box"],
+  Pair: [() => Pair, "user.Pair"],
+  Mapped: [() => Mapped, "user.Mapped"],
+  IntBox: [() => IntBox, "user.IntBox"],
+  DynamicBox: [() => DynamicBox, "user.DynamicBox"],
+  Named: [() => Named, "user.Named"],
+  Container: [() => Container, "user.Container"],
+  Parent: [() => Parent, "user.Parent"],
+  ChildSame: [() => ChildSame, "user.ChildSame"],
+  ChildConst: [() => ChildConst, "user.ChildConst"],
+};
+
+const SHAPES = JSON.stringify({
+  classes: [],
+  functions: [],
+  impls: {
+    Pair: [["Container", [{ kind: "erased", type_param: 0 }, { kind: "erased", type_param: 1 }], [{ kind: "erased", type_param: 1 }]]],
+    Mapped: [["Container", [{ kind: "erased", type_param: 0 }], [{ kind: "int" }]]],
+    IntBox: [
+      ["Container", [], [{ kind: "int" }]],
+      ["ChildList", [], [{ kind: "string" }]],
+    ],
+    Box: [
+      ["Container", [{ kind: "erased", type_param: 0 }], [{ kind: "erased", type_param: 0 }]],
+      ["Container", [{ kind: "int" }], [{ kind: "string" }]],
+    ],
+  },
+  ifaceRequires: {
+    ChildList: [["Parent", [{ kind: "list", of: { kind: "erased", type_param: 0 } }]]],
+  },
+});
+
+let st!: State;
+registerCodecs({
+  FUNCS: [],
+  FUNC_ARITY: [],
+  WHY: {},
+  GENERIC: {},
+  SHAPES,
+  OK: [],
+  REF_CLASSES: {
+    Box: () => Box,
+    Pair: () => Pair,
+    Mapped: () => Mapped,
+    IntBox: () => IntBox,
+    DynamicBox: () => DynamicBox,
+  },
+  bindClasses: (state) => {
+    st = state;
+  },
+});
+
+initNative({ path: "mock" });
+assert.ok(st, "State captured via bindClasses");
+
+function mkHandle<T extends BamlRef>(cls: any, hid: bigint, tid: number, args?: any[]): T {
+  const descTy: any = { kind: "class", id: tid };
+  if (args) descTy.args = args;
+  return new cls(REF_HANDLE_TOKEN, st, hid, null, descTy, undefined, tid, null) as T;
+}
+
+// --- Finding #11: locale-independent lexical sort of associated_types in ckey ---
+const iterKey = st.ckey({
+  kind: "interface",
+  id: 11,
+  associated_types: [
+    ["a", { kind: "int" }],
+    ["B", { kind: "string" }],
+    ["_z", { kind: "bool" }],
+  ],
+});
+assert.equal(iterKey, "interface:Iter<B=string,_z=bool,a=int>");
+
+// --- Finding #12: invariant descEqExact & asConcrete narrowing ---
+const boxOfInt = mkHandle<Box>(Box, 1n, 0, [{ kind: "int" }]);
+const boxOfNamed = mkHandle<Box>(Box, 2n, 0, [{ kind: "interface", id: 5, qualified_name: "Named" }]);
+const boxOfContainerInt = mkHandle<Box>(Box, 3n, 0, [
+  { kind: "interface", id: 6, qualified_name: "Container", args: [{ kind: "int" }] },
+]);
+const boxOfIntBox = mkHandle<Box>(Box, 4n, 0, [{ kind: "class", id: 3, qualified_name: "IntBox" }]);
+
+assert.equal(boxOfInt.asConcrete(Box, Named), null, "Box<int>.asConcrete(Box, Named) MUST be null");
+assert.equal(boxOfIntBox.asConcrete(Box, Named), null, "Box<IntBox>.asConcrete(Box, Named) MUST be null");
+assert.equal(boxOfInt.asConcrete(Box, "unknown"), null, "Box<int>.asConcrete(Box, 'unknown') MUST be null");
+assert.equal(boxOfInt.asConcrete(Box, "json"), null, "Box<int>.asConcrete(Box, 'json') MUST be null");
+assert.equal(boxOfInt.asConcrete(Box, "int"), boxOfInt);
+assert.equal(boxOfNamed.asConcrete(Box, Named), boxOfNamed);
+assert.equal(boxOfContainerInt.asConcrete(Box, Container.of("string")), null);
+assert.equal(boxOfContainerInt.asConcrete(Box, Container.of("int")), boxOfContainerInt);
+assert.equal(
+  st.descEqExact(
+    { kind: "interface", id: 11, associated_types: [["Item", { kind: "int" }]] },
+    { kind: "interface", id: 11, associated_types: [["Item", { kind: "string" }]] },
+  ),
+  false,
+);
+assert.equal(
+  st.descEqExact(
+    { kind: "interface", id: 11, associated_types: [["Item", { kind: "int" }]] },
+    { kind: "interface", id: 11, associated_types: [["Item", { kind: "int" }]] },
+  ),
+  true,
+);
+
+// --- Findings #10 & #13: resolveIfaceArgs, GenericFn dynamic dispatch, and _ifaceFieldGet/_ifaceFieldSet ---
+const pairStrInt = mkHandle<Pair>(Pair, 10n, 1, [{ kind: "string" }, { kind: "int" }]);
+const mappedStr = mkHandle<Mapped>(Mapped, 11n, 2, [{ kind: "string" }]);
+const intBox = mkHandle<IntBox>(IntBox, 12n, 3);
+const boxOfBool = mkHandle<Box>(Box, 13n, 0, [{ kind: "bool" }]);
+const dynamicBox = mkHandle<DynamicBox>(DynamicBox, 14n, 4);
+
+assert.deepEqual(st.resolveIfaceArgs(pairStrInt, "Container"), [{ kind: "int" }]);
+assert.deepEqual(st.resolveIfaceArgs(mappedStr, "Container"), [{ kind: "int" }]);
+assert.deepEqual(st.resolveIfaceArgs(intBox, "Container"), [{ kind: "int" }]);
+// Specificity: Box<int> -> Container<string> beats generic Box<T> -> Container<T>!
+assert.deepEqual(st.resolveIfaceArgs(boxOfInt, "Container"), [{ kind: "string" }]);
+assert.deepEqual(st.resolveIfaceArgs(boxOfBool, "Container"), [{ kind: "bool" }]);
+// Transitive requires: IntBox implements ChildList<string>, ChildList<T> requires Parent<T[]>
+assert.deepEqual(st.resolveIfaceArgs(intBox, "Parent"), [{ kind: "list", of: { kind: "string" } }]);
+// Fallback to describe.functions implements entry for unlisted DynamicBox
+assert.deepEqual(st.resolveIfaceArgs(dynamicBox, "Container"), [{ kind: "int" }]);
+
+// Finding #10: dynamic virtual method instantiation resolves defining interface's args via resolveIfaceArgs
+mockLog.instantiations.length = 0;
+assert.equal(Container.get(pairStrInt), 42);
+assert.deepEqual(mockLog.instantiations.at(-1), { fid: 100, args: [{ kind: "int" }] });
+assert.equal(Container.get(mappedStr), 42);
+assert.equal(Container.get(intBox), 42);
+assert.equal(Container.get(dynamicBox), 42);
+assert.equal(Container.get(boxOfInt), "ok");
+assert.deepEqual(mockLog.instantiations.at(-1), { fid: 100, args: [{ kind: "string" }] });
+
+// Finding #13: _ifaceFieldGet / _ifaceFieldSet substitute Container's resolved arg `int` (not Pair's `string` or IntBox's empty args!)
+assert.equal(pairStrInt._ifaceFieldGet("Container", "value"), 42);
+assert.equal(intBox._ifaceFieldGet("Container", "value"), 42);
+mockLog.fieldSets.length = 0;
+pairStrInt._ifaceFieldSet("Container", "value", 7);
+// SLOT_INT = 2 followed by little-endian i64 7
+assert.deepEqual(mockLog.fieldSets.at(-1)?.bytes, [2, 7, 0, 0, 0, 0, 0, 0, 0]);
+intBox._ifaceFieldSet("Container", "value", 9);
+assert.deepEqual(mockLog.fieldSets.at(-1)?.bytes, [2, 9, 0, 0, 0, 0, 0, 0, 0]);
+// Passing a string to Pair<string, int>'s Container<int>.value setter MUST reject (proving it substituted B=int, not A=string!)
+assert.throws(() => pairStrInt._ifaceFieldSet("Container", "value", "not-an-int"), TypeError);
+
+// --- Finding #14: inherited interface method type-arg mapping in defineInterface ---
+mockLog.calls.length = 0;
+// Example 1: ChildSame<T> requires Parent<T> -> ChildSame.of("int").peek(recv) maps T -> U = int
+assert.equal(ChildSame.of("int").peek(intBox), 42);
+assert.deepEqual(mockLog.calls.at(-1), { fid: 101, args: [{ kind: "int" }] });
+// Unspecialized ChildSame.peek(recv, { $types: { T: "string" } }) also maps T -> U = string
+assert.equal(ChildSame.peek(intBox, { $types: { T: "string" } }), "ok");
+assert.deepEqual(mockLog.calls.at(-1), { fid: 101, args: [{ kind: "string" }] });
+// Example 2: ChildConst<T> requires Parent<string> -> ChildConst.of("int").peek(recv) binds U = string (NOT int!)
+assert.equal(ChildConst.of("int").peek(intBox), "ok");
+assert.deepEqual(mockLog.calls.at(-1), { fid: 101, args: [{ kind: "string" }] });
+// Non-generic ChildNonGeneric requires Parent<int> -> ChildNonGeneric.peek(recv) binds U = int
+assert.equal(ChildNonGeneric.peek(intBox), 42);
+assert.deepEqual(mockLog.calls.at(-1), { fid: 101, args: [{ kind: "int" }] });
+
+console.log("NATIVE_RUNTIME_FINDINGS_OK");
+"#,
+        )
+        .unwrap();
+
+        let out = std::process::Command::new("node")
+            .current_dir(dir)
+            .args(["--experimental-transform-types", "verify.ts"])
+            .output()
+            .expect("spawn node");
+        assert!(
+            out.status.success(),
+            "TS runtime findings test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("NATIVE_RUNTIME_FINDINGS_OK"),
             "missing success marker: {}",
             String::from_utf8_lossy(&out.stdout),
         );

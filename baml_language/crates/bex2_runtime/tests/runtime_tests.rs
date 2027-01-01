@@ -18,12 +18,12 @@ use bex2_abi::{
     ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
     StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
-    StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
-    StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
-    TAG_OBJ_STRING, TrampolineFn, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
-    closure_captures_ptr, enum_variant_to_value, instance_slots_ptr, rust_instance_to_value,
-    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
-    value_to_parts,
+    StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
+    StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown,
+    TAG_OBJ_GENERIC, TAG_OBJ_STRING, TAG_OBJ_TYPE, TrampolineFn, VirtualFrameArgs, WellKnownClass,
+    array_storage_data_ptr, closure_captures_ptr, enum_variant_to_value, instance_slots_ptr,
+    rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
+    value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
@@ -56,8 +56,8 @@ use bex2_runtime::{
         baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
         format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
         map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
-        resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice, value_eq,
-        virtual_field_get, virtual_field_set,
+        resolve_virtual_field_slot_index, resolve_virtual_trampoline, string_concat, string_eq,
+        string_len, string_slice, value_eq, virtual_field_get, virtual_field_set,
     },
     resumable::{
         baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_from_start,
@@ -133,6 +133,11 @@ struct TestMeta {
     color_enum: ThinPtr<EnumObject>,
     color_red: *const EnumVariantObject,
     scorable_iface: ThinPtr<InterfaceObject>,
+    bound_box_class: ThinPtr<ClassObject>,
+    bounded_named_iface: ThinPtr<InterfaceObject>,
+    bounded_container_iface: ThinPtr<InterfaceObject>,
+    ty_with_marker: *const TypeObject,
+    ty_non_marker: *const TypeObject,
     ty_null: *const TypeObject,
     ty_bool: *const TypeObject,
     ty_int: *const TypeObject,
@@ -186,6 +191,10 @@ fn meta() -> &'static TestMeta {
         const TY_REST_MAP: u32 = 20;
         const TY_SHARED_KEYS: u32 = 21;
         const TY_SHARED_KEYS_HOOKED: u32 = 22;
+        const TY_WITH_MARKER: u32 = 23;
+        const TY_NON_MARKER: u32 = 24;
+        const TY_PARAM_0: u32 = 25;
+        const TY_BOUND_BOX_T: u32 = 26;
 
         const CLS_NODE: u32 = 0;
         const CLS_CLEANUP: u32 = 1;
@@ -198,6 +207,13 @@ fn meta() -> &'static TestMeta {
         const CLS_TIMING: u32 = 8;
         const CLS_SHARED_KEYS: u32 = 9;
         const CLS_SHARED_KEYS_HOOKED: u32 = 10;
+        const CLS_WITH_MARKER: u32 = 11;
+        const CLS_NON_MARKER: u32 = 12;
+        const CLS_BOUND_BOX: u32 = 13;
+
+        const IFACE_MARKER: u32 = 1;
+        const IFACE_BOUNDED_NAMED: u32 = 2;
+        const IFACE_BOUNDED_CONTAINER: u32 = 3;
 
         const FN_CLEANUP: u32 = 0;
         const FN_CUSTOM_FROM_JSON: u32 = 1;
@@ -414,6 +430,38 @@ fn meta() -> &'static TestMeta {
                 // 9, 10: fields that share the JSON key `id`, without and with a from_json hook
                 shared_keys_class("SharedKeys", 109, TY_UNKNOWN),
                 shared_keys_class("SharedKeysHooked", 110, TY_CUSTOM),
+                // 11, 12, 13: generic bounded interface field resolution classes
+                StaticClassDesc {
+                    pkg_idx: 0,
+                    name: "WithMarker".to_owned(),
+                    type_tag: 111,
+                    ..Default::default()
+                },
+                StaticClassDesc {
+                    pkg_idx: 0,
+                    name: "NonMarker".to_owned(),
+                    type_tag: 112,
+                    ..Default::default()
+                },
+                StaticClassDesc {
+                    pkg_idx: 0,
+                    name: "BoundBox".to_owned(),
+                    type_tag: 113,
+                    type_args: 1,
+                    fields: vec![
+                        StaticFieldDesc {
+                            name: "name".to_owned(),
+                            ty_idx: TY_STRING,
+                            ..Default::default()
+                        },
+                        StaticFieldDesc {
+                            name: "value".to_owned(),
+                            ty_idx: TY_INT,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
             ],
             enums: vec![StaticEnumDesc {
                 pkg_idx: 0,
@@ -427,46 +475,101 @@ fn meta() -> &'static TestMeta {
                 }],
                 ..Default::default()
             }],
-            interfaces: vec![StaticInterfaceDesc {
-                pkg_idx: 0,
-                name: "Scorable".to_owned(),
-                type_tag: 300,
-                method_names: vec!["describe".to_owned()],
-                default_fn_indices: vec![None],
-                impl_rules: vec![StaticImplRuleDesc {
-                    owner_pkg_idx: 0,
-                    for_ty_idx: TY_NODE,
-                    method_fn_indices: vec![Some(FN_NODE_DESCRIBE)],
-                    field_links: vec![0],
+            interfaces: vec![
+                StaticInterfaceDesc {
+                    pkg_idx: 0,
+                    name: "Scorable".to_owned(),
+                    type_tag: 300,
+                    method_names: vec!["describe".to_owned()],
+                    default_fn_indices: vec![None],
+                    impl_rules: vec![StaticImplRuleDesc {
+                        owner_pkg_idx: 0,
+                        for_ty_idx: TY_NODE,
+                        method_fn_indices: vec![Some(FN_NODE_DESCRIBE)],
+                        field_links: vec![0],
+                        ..Default::default()
+                    }],
                     ..Default::default()
-                }],
-                ..Default::default()
-            }],
+                },
+                StaticInterfaceDesc {
+                    pkg_idx: 0,
+                    name: "Marker".to_owned(),
+                    type_tag: 301,
+                    impl_rules: vec![StaticImplRuleDesc {
+                        owner_pkg_idx: 0,
+                        for_ty_idx: TY_WITH_MARKER,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                StaticInterfaceDesc {
+                    pkg_idx: 0,
+                    name: "BoundedNamed".to_owned(),
+                    type_tag: 302,
+                    field_count: 1,
+                    impl_rules: vec![StaticImplRuleDesc {
+                        owner_pkg_idx: 0,
+                        for_ty_idx: TY_BOUND_BOX_T,
+                        generic_param_bounds: vec![vec![StaticInterfaceBoundDesc {
+                            iface_idx: IFACE_MARKER,
+                            args_ty_indices: vec![],
+                            assoc_bindings: vec![],
+                        }]],
+                        field_links: vec![1],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                StaticInterfaceDesc {
+                    pkg_idx: 0,
+                    name: "BoundedContainer".to_owned(),
+                    type_tag: 303,
+                    type_args: 1,
+                    field_count: 1,
+                    impl_rules: vec![StaticImplRuleDesc {
+                        owner_pkg_idx: 0,
+                        for_ty_idx: TY_BOUND_BOX_T,
+                        generic_param_bounds: vec![vec![StaticInterfaceBoundDesc {
+                            iface_idx: IFACE_MARKER,
+                            args_ty_indices: vec![],
+                            assoc_bindings: vec![],
+                        }]],
+                        interface_args_ty_indices: vec![TY_PARAM_0],
+                        field_links: vec![2],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,                                  // 0
-                StaticTypeDesc::Bool,                                  // 1
-                StaticTypeDesc::Int,                                   // 2
-                StaticTypeDesc::Float,                                 // 3
-                StaticTypeDesc::String,                                // 4
-                StaticTypeDesc::Unknown,                               // 5
-                StaticTypeDesc::Array(TY_INT),                         // 6
-                StaticTypeDesc::Optional(TY_STRING),                   // 7
-                StaticTypeDesc::Optional(TY_BOOL),                     // 8
-                StaticTypeDesc::Class(CLS_NODE, vec![]),               // 9
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),             // 10
-                StaticTypeDesc::Array(TY_CUSTOM),                      // 11
-                StaticTypeDesc::Enum(0),                               // 12
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),                  // 13
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),       // 14
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),  // 15
-                StaticTypeDesc::Interface(0, vec![], vec![]),          // 16
-                StaticTypeDesc::LiteralString("fast".to_owned()),      // 17
-                StaticTypeDesc::BigInt,                                // 18
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),             // 19
-                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),            // 20
-                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),        // 21
-                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]), // 22
+                StaticTypeDesc::Null,                                   // 0
+                StaticTypeDesc::Bool,                                   // 1
+                StaticTypeDesc::Int,                                    // 2
+                StaticTypeDesc::Float,                                  // 3
+                StaticTypeDesc::String,                                 // 4
+                StaticTypeDesc::Unknown,                                // 5
+                StaticTypeDesc::Array(TY_INT),                          // 6
+                StaticTypeDesc::Optional(TY_STRING),                    // 7
+                StaticTypeDesc::Optional(TY_BOOL),                      // 8
+                StaticTypeDesc::Class(CLS_NODE, vec![]),                // 9
+                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),              // 10
+                StaticTypeDesc::Array(TY_CUSTOM),                       // 11
+                StaticTypeDesc::Enum(0),                                // 12
+                StaticTypeDesc::Map(TY_ENUM, TY_INT),                   // 13
+                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),        // 14
+                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),   // 15
+                StaticTypeDesc::Interface(0, vec![], vec![]),           // 16
+                StaticTypeDesc::LiteralString("fast".to_owned()),       // 17
+                StaticTypeDesc::BigInt,                                 // 18
+                StaticTypeDesc::Class(CLS_TIMING, vec![]),              // 19
+                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),             // 20
+                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),         // 21
+                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]),  // 22
+                StaticTypeDesc::Class(CLS_WITH_MARKER, vec![]),         // 23
+                StaticTypeDesc::Class(CLS_NON_MARKER, vec![]),          // 24
+                StaticTypeDesc::TypeArgRef(0),                          // 25
+                StaticTypeDesc::Class(CLS_BOUND_BOX, vec![TY_PARAM_0]), // 26
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -598,6 +701,13 @@ fn meta() -> &'static TestMeta {
             color_enum: enum_slots[0].expect("Color enum"),
             color_red: variant_slots[0],
             scorable_iface: iface_slots[0].expect("Scorable interface"),
+            bound_box_class: class_slots[CLS_BOUND_BOX as usize].expect("BoundBox class"),
+            bounded_named_iface: iface_slots[IFACE_BOUNDED_NAMED as usize]
+                .expect("BoundedNamed interface"),
+            bounded_container_iface: iface_slots[IFACE_BOUNDED_CONTAINER as usize]
+                .expect("BoundedContainer interface"),
+            ty_with_marker: type_slots[TY_WITH_MARKER as usize],
+            ty_non_marker: type_slots[TY_NON_MARKER as usize],
             ty_null: type_slots[TY_NULL as usize],
             ty_bool: type_slots[TY_BOOL as usize],
             ty_int: type_slots[TY_INT as usize],
@@ -5926,4 +6036,150 @@ fn map_get_opt_and_try_remove_handle_structural_nested_map_keys() {
     let still_there = unsafe { bex2_runtime::ops::map_get_opt(&mut worker, om, k2_val) }
         .expect("lookup after clearing exception must succeed");
     assert_eq!(still_there.and_then(Value::as_int), Some(42));
+}
+
+#[test]
+fn resolve_virtual_field_slot_enforces_generic_param_bounds() {
+    let m = meta();
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+
+    let with_marker_ty = unsafe { Value::object(TAG_OBJ_TYPE, thin_type(m.ty_with_marker).cast()) };
+    let non_marker_ty = unsafe { Value::object(TAG_OBJ_TYPE, thin_type(m.ty_non_marker).cast()) };
+
+    let ok_name = w.alloc_string_val("alpha");
+    let r_ok_name = w.push_root(ok_name);
+    let ok_box = unsafe {
+        let name = w.get_root(r_ok_name);
+        let inst = w.alloc_instance(m.bound_box_class, &[with_marker_ty], &[name, Value::int(7)]);
+        bex2_heap::instance_to_value(inst)
+    };
+    let r_ok_box = w.push_root(ok_box);
+
+    let bad_name = w.alloc_string_val("secret");
+    let r_bad_name = w.push_root(bad_name);
+    let bad_box = unsafe {
+        let name = w.get_root(r_bad_name);
+        let inst = w.alloc_instance(m.bound_box_class, &[non_marker_ty], &[name, Value::int(99)]);
+        bex2_heap::instance_to_value(inst)
+    };
+    let r_bad_box = w.push_root(bad_box);
+
+    // Conforming BoundBox<WithMarker>: resolves both non-generic `BoundedNamed`
+    // (slot 1) and generic `BoundedContainer<T>` (slot 2).
+    let cur_ok = w.get_root(r_ok_box);
+    assert_eq!(
+        unsafe { resolve_virtual_field_slot_index(&w, cur_ok, m.bounded_named_iface, 0) },
+        Ok(1)
+    );
+    assert_eq!(
+        unsafe { resolve_virtual_field_slot_index(&w, cur_ok, m.bounded_container_iface, 0) },
+        Ok(2)
+    );
+    assert_eq!(
+        unsafe {
+            read_str(virtual_field_get(
+                &mut w,
+                cur_ok,
+                Some(m.bounded_named_iface),
+                ptr::null(),
+                0,
+                0,
+            ))
+        },
+        Some("alpha")
+    );
+    let cur_ok = w.get_root(r_ok_box);
+    assert_eq!(
+        unsafe {
+            virtual_field_get(
+                &mut w,
+                cur_ok,
+                Some(m.bounded_container_iface),
+                ptr::null(),
+                0,
+                0,
+            )
+            .as_int()
+        },
+        Some(7)
+    );
+    let updated = w.alloc_string_val("beta");
+    let cur_ok = w.get_root(r_ok_box);
+    unsafe {
+        virtual_field_set(
+            &mut w,
+            cur_ok,
+            Some(m.bounded_named_iface),
+            ptr::null(),
+            0,
+            0,
+            updated,
+        );
+    }
+    assert!(w.take_exception().is_none());
+    let cur_ok = w.get_root(r_ok_box);
+    assert_eq!(
+        unsafe {
+            read_str(virtual_field_get(
+                &mut w,
+                cur_ok,
+                Some(m.bounded_named_iface),
+                ptr::null(),
+                0,
+                0,
+            ))
+        },
+        Some("beta")
+    );
+
+    // Non-conforming BoundBox<NonMarker>: rejected on both non-generic and generic
+    // bounded interfaces.
+    let cur_bad = w.get_root(r_bad_box);
+    assert_eq!(
+        unsafe { resolve_virtual_field_slot_index(&w, cur_bad, m.bounded_named_iface, 0) },
+        Err("not_implementing")
+    );
+    assert_eq!(
+        unsafe { resolve_virtual_field_slot_index(&w, cur_bad, m.bounded_container_iface, 0) },
+        Err("not_implementing")
+    );
+
+    // BAML virtual_field_get / virtual_field_set also reject non-conforming receivers.
+    let _ = unsafe {
+        virtual_field_get(
+            &mut w,
+            cur_bad,
+            Some(m.bounded_named_iface),
+            ptr::null(),
+            0,
+            0,
+        )
+    };
+    assert!(
+        w.take_exception().is_some(),
+        "virtual_field_get must reject non-conforming receiver"
+    );
+
+    let hacked = w.alloc_string_val("mutated");
+    let cur_bad = w.get_root(r_bad_box);
+    unsafe {
+        virtual_field_set(
+            &mut w,
+            cur_bad,
+            Some(m.bounded_named_iface),
+            ptr::null(),
+            0,
+            0,
+            hacked,
+        );
+    }
+    assert!(
+        w.take_exception().is_some(),
+        "virtual_field_set must reject non-conforming receiver"
+    );
+
+    // Verify slot 1 on BoundBox<NonMarker> was not mutated.
+    let cur_bad = w.get_root(r_bad_box);
+    let slot1 = unsafe { (*instance_slots_ptr(value_as_raw_ptr(cur_bad)).add(1)).get_relaxed() };
+    assert_eq!(unsafe { read_str(slot1) }, Some("secret"));
 }
