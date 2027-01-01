@@ -135,13 +135,13 @@ def main():
             if r.cut: why.append('cut')
             if ok == 1 and kinds: why.append(f'BAD {r.bads}')
             if want.get('bad') and not kinds & set(want['bad'].split()): why.append(f'wanted {want["bad"]}, saw {kinds}')
-            if 'out' in want and ok and len(r.outcomes) != want['out']: why.append(f'{len(r.outcomes)} outcomes')
+            if 'out' in want and len(r.outcomes) != want['out']: why.append(f'{len(r.outcomes)} outcomes')
             for key, task in ('logs', 'm'), ('task', 'm.1'):               # what the main task and the first one it started wrote
                 if key in want and {'|'.join(dict(o[1]).get(task, ())) for o in r.outcomes} != {want[key]}: why.append(f'{key} {[o[1] for o in r.outcomes]}')
             ended = {dict(o[0])['failed'] for o in r.outcomes}
             if ended != {want['ends']} if 'ends' in want else ok == 1 and not opt.get('kill') and ended - {''}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
             if (ok or 'dead' in want) and bool(r.deadlocks) != bool(want.get('dead')): why.append(f'deadlocks {list(r.deadlocks)}')
-        if any(set(r.outcomes) != set(rs[0].outcomes) or set(r.deadlocks) != set(rs[0].deadlocks) for r in rs[1:]) and not rs[0].bads: why.append('modes disagree')
+        if any(set(r.outcomes) != set(rs[0].outcomes) or set(r.deadlocks) != set(rs[0].deadlocks) for r in rs[1:]) and not rs[0].bads or len({bool(r.bads) for r in rs}) > 1: why.append('modes disagree')
         fail += bool(why); print('FAIL' if why else 'ok  ', name.ljust(24), f'{rs[0].states:5} states {rs[0].paths:9} schedules | fast {rs[1].states:4}', *why[:2])
     print(f'{len(T)} programs, {fail} wrong'); return fail
 if __name__ == '__main__': sys.exit(bool(main()))

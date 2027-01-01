@@ -19,6 +19,7 @@ import operator
 from syntax import N, parse, at, free, scoped, subst
 
 OPS = {'+': operator.add, '-': operator.sub, '*': operator.mul, '<': operator.lt, '>': operator.gt, '<=': operator.le, '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
+BODIES = {'blockstmt', 'if', 'while', 'for', 'walk', 'match', 'try', 'scope', 'spawn', 'defer', 'lambda'}          # their blocks run for what they do
 
 
 class Bad(Exception):
@@ -783,20 +784,22 @@ class Interp:
             """`x` lands where something new owns it"""
             if not isinstance(x, N): return
             if x.k == 'var': mark(x.x, bd)
+            if x.k == 'block' and x.ss and x.ss[-1].k == 'expr' and x.ss[-1].tail: gives(x.ss[-1].e, scoped(x, bd)[-1][1])
             for m, y in x.es if x.k == 'array' else [f[1:] for f in x.fs] if x.k == 'lit' else (): m == '...' or gives(y, bd)
-        def go(x, bd):
+        def go(x, bd, body=False):
+            """`body`: x is a block that runs for what it does, so its last expression isn't given to anyone"""
             if isinstance(x, (list, tuple)):
                 if len(x) == 2 and x[0] == 'own': gives(x[1], bd)
-                for y in x: go(y, bd)
+                for y in x: go(y, bd, body)
             elif isinstance(x, N):
+                if x.k == 'block' and not body: gives(x, bd)
                 if x.k == 'drop': mark(x.x, bd)
                 for m, n, _ in getattr(x, 'caps', ()): m == 'own' and mark(n, bd)
                 if (x.k in ('own', 'ownpat', 'return', 'throw') or x.k == 'for' and x.mode == 'own'
                         or x.k == 'match' and any(pt[0] == 'own' for pt, _ in x.arms)): gives(x.e, bd)
                 if x.k == 'assign': gives(x.r, bd)
-                for y, b in scoped(x, bd) or [(y, bd) for a, y in x.__dict__.items() if a not in ('k', 'line')]: go(y, b)
+                for y, b in scoped(x, bd) or [(y, bd) for a, y in x.__dict__.items() if a not in ('k', 'line')]: go(y, b, x.k in BODIES and y is not getattr(x, 'e', None))
         go(v.body, set())
-        if (ss := v.body.ss) and ss[-1].k == 'expr' and ss[-1].tail: gives(ss[-1].e, scoped(v.body, set())[-1][1])      # its result
         if hit: return 'once'
         return 'mut' if any(b.mut and not b.own for b in v.env.values()) else 'look'
 
