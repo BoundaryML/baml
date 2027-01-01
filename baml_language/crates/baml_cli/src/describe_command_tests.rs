@@ -34,6 +34,34 @@ fn package(db: &ProjectDatabase) -> baml_db::SourceRoot {
         .unwrap_or_else(|| unreachable!("`make_db` adds the workspace root"))
 }
 
+/// Redact exact line numbers on `<builtin>/...` paths so harmless stdlib
+/// comment or whitespace edits do not churn unrelated CLI snapshots. User
+/// fixture line numbers remain exact.
+fn redact_builtin_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("<builtin>/") {
+        out.push_str(&rest[..pos]);
+        rest = &rest[pos..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ')' || c == ']')
+            .unwrap_or(rest.len());
+        let token = &rest[..end];
+        if let Some((path, lines)) = token.rsplit_once(':')
+            && !lines.is_empty()
+            && lines.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        {
+            out.push_str(path);
+            out.push_str(":<LINE>");
+        } else {
+            out.push_str(token);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn capture_description(
     db: &ProjectDatabase,
     desc: &baml_ide::SymbolDescription,
@@ -41,7 +69,7 @@ fn capture_description(
 ) -> String {
     let mut buf = Vec::new();
     write_description(&mut buf, &plain(), db, desc, budget, Path::new("/test")).unwrap();
-    String::from_utf8(buf).unwrap()
+    redact_builtin_lines(&String::from_utf8(buf).unwrap())
 }
 
 fn truncation_budgets(output: &str) -> Vec<usize> {
@@ -104,7 +132,7 @@ fn capture_keyword(name: &str) -> String {
 fn capture_listing(entries: &[baml_ide::ListingEntry]) -> String {
     let mut buf = Vec::new();
     write_listing(&mut buf, &plain(), entries, Path::new("/test")).unwrap();
-    String::from_utf8(buf).unwrap()
+    redact_builtin_lines(&String::from_utf8(buf).unwrap())
 }
 
 fn simple_project() -> ProjectDatabase {
