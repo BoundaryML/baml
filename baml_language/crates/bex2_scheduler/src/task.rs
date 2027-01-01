@@ -962,7 +962,7 @@ impl BexTask {
         {
             frame.x19 = ptr::from_mut(self) as usize;
         }
-        #[cfg(all(target_arch = "x86_64", not(windows)))]
+        #[cfg(target_arch = "x86_64")]
         {
             frame.rbx = ptr::from_mut(self) as usize;
             // Default SSE MXCSR (0x1F80: all exceptions masked) | x87 FCW (0x037F).

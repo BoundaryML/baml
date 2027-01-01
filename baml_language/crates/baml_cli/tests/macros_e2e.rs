@@ -89,10 +89,6 @@ fn macros_of_two_packages() {
     copy(&source, folder.path());
     common::install_matching_skill(folder.path());
     for args in [&["check"][..], &["test"], &["fmt", "--check"]] {
-        // Compiled BAML cannot switch between tasks on Windows yet.
-        if cfg!(windows) && args == ["test"] {
-            continue;
-        }
         let output = run(folder.path(), args);
         assert!(output.status.success(), "{args:?}\n{}", text(&output));
     }

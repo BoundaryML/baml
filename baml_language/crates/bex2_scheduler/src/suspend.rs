@@ -1,9 +1,14 @@
 //! Suspending a task from Rust code that runs on the task's own stack.
 
+#[cfg(all(target_arch = "x86_64", windows))]
+mod win64;
+
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{OSWorker, value_to_parts};
 use bex2_heap_types::Value;
+#[cfg(all(target_arch = "x86_64", windows))]
+pub use win64::bridge_suspend;
 
 use crate::switch::baml_rt_await_slow;
 
@@ -105,7 +110,7 @@ pub unsafe extern "C" fn bridge_suspend(
 }
 
 #[doc(hidden)]
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub unsafe fn bridge_suspend(
     worker: *mut OSWorker,
     _a: u64,

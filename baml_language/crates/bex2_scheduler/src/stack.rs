@@ -91,9 +91,10 @@ pub(crate) fn stack_guard_pages_enabled() -> bool {
     })
 }
 
-/// Zeroed, page-aligned memory. On Unix a page takes memory once it is touched.
+/// Zeroed, page-aligned memory. A page takes memory once it is touched.
 struct Mapping {
     base: NonNull<u8>,
+    #[cfg(unix)]
     len: usize,
 }
 
@@ -119,18 +120,10 @@ impl Mapping {
         Ok(Self { base, len })
     }
 
-    #[cfg(not(unix))]
-    fn layout(len: usize) -> io::Result<std::alloc::Layout> {
-        std::alloc::Layout::from_size_align(len, os_page_size())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-    }
-
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn new(len: usize) -> io::Result<Self> {
-        // SAFETY: callers ask for at least a page.
-        let base = unsafe { std::alloc::alloc_zeroed(Self::layout(len)?) };
-        let base = NonNull::new(base).ok_or(io::ErrorKind::OutOfMemory)?;
-        Ok(Self { base, len })
+        let base = crate::windows::map(len)?;
+        Ok(Self { base })
     }
 }
 
@@ -141,10 +134,10 @@ impl Drop for Mapping {
         unsafe {
             libc::munmap(self.base.as_ptr().cast(), self.len);
         }
-        #[cfg(not(unix))]
-        if let Ok(layout) = Self::layout(self.len) {
-            // SAFETY: `new` allocated this with the same layout.
-            unsafe { std::alloc::dealloc(self.base.as_ptr(), layout) };
+        #[cfg(windows)]
+        // SAFETY: `new` mapped it, and nothing uses it any more.
+        unsafe {
+            crate::windows::unmap(self.base);
         }
     }
 }
@@ -179,6 +172,11 @@ impl BexTaskStack {
         // SAFETY: the first page of the new mapping.
         if unsafe { libc::mprotect(base.cast(), guard_size, libc::PROT_NONE) } != 0 {
             return Err(io::Error::last_os_error());
+        }
+        #[cfg(windows)]
+        // SAFETY: the first page of the new mapping.
+        unsafe {
+            crate::windows::forbid_access(base, guard_size)?;
         }
         Ok(Self {
             base,
@@ -266,21 +264,27 @@ impl BexStackArena {
 
 /// Gives the memory of `stacks` back to the system, with one call for each run of
 /// neighbours. They keep their addresses and read as zero or as before.
+///
+/// On Windows each stack takes its own call: one call cannot span two arenas there, and
+/// arenas can be neighbours.
 fn release_pages(stacks: &mut [BexTaskStack]) {
     stacks.sort_unstable_by_key(|s| s.base.addr());
-    for run in stacks.chunk_by(|a, b| a.stack_hi() == b.base) {
+    for run in stacks.chunk_by(|a, b| cfg!(unix) && a.stack_hi() == b.base) {
+        let len = run.iter().map(BexTaskStack::usable_size).sum();
         #[cfg(unix)]
         {
             #[cfg(target_os = "linux")]
             let advice = libc::MADV_DONTNEED;
             #[cfg(not(target_os = "linux"))]
             let advice = libc::MADV_FREE;
-            let len = run.iter().map(BexTaskStack::usable_size).sum();
             // SAFETY: the caller owns these arena slices, and no task runs on them.
             unsafe { libc::madvise(run[0].base.cast(), len, advice) };
         }
-        #[cfg(not(unix))]
-        let _ = run;
+        #[cfg(windows)]
+        // SAFETY: as above.
+        unsafe {
+            crate::windows::discard(run[0].base, len);
+        }
     }
 }
 

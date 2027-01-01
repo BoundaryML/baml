@@ -5,7 +5,7 @@
 //! across a suspension. These helpers do, so they push a sentinel [`bex2_abi::AnchorSegment`] that keeps the garbage
 //! collector from walking those frames, and hand back the worker the task resumed on.
 //!
-//! Targets without stack switching (`x86_64` Windows) run root tasks inline, and the
+//! Targets without stack switching run root tasks inline, and the
 //! `task_*` suspension helpers do nothing there.
 
 #![cfg(not(any(baml_stackless, target_family = "wasm")))]
@@ -19,7 +19,9 @@
 
 use std::{ffi::c_void, ptr, ptr::NonNull, sync::Arc};
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(all(target_arch = "x86_64", windows))]
+mod win64;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
@@ -32,6 +34,10 @@ use bex2_scheduler::{
     BexScheduler, BexTask, baml_rt_async_await, baml_rt_collect_garbage, baml_rt_sleep,
     baml_rt_spawn_closure_typed, baml_rt_yield, bridge_suspend,
 };
+#[cfg(all(target_arch = "x86_64", windows))]
+use win64::root_init_and_run_entry;
+#[cfg(all(target_arch = "x86_64", windows))]
+pub use win64::rust_closure_trampoline;
 
 /// Body of a Rust task: runs on the task stack and returns the worker it finished on.
 pub type RustTaskTrampolineFn = unsafe extern "C" fn(
@@ -199,7 +205,7 @@ unsafe extern "C" fn root_init_and_run_entry(
 }
 
 /// Runs the entry inline on targets without stack switching.
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 unsafe extern "C" fn root_init_and_run_entry(
     worker: *mut c_void,
     args: *const Value,
@@ -524,7 +530,7 @@ pub unsafe extern "C" fn rust_closure_trampoline(
     );
 }
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub unsafe extern "C" fn rust_closure_trampoline(
     worker: *mut c_void,
     args: *const Value,

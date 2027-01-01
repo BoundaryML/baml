@@ -1,7 +1,7 @@
 //! 5. `IoPollerOps` + naked `baml_rt_async_await` + `baml_rt_arm_native_timer_cancellable`
 //!    end-to-end integration.
 #![cfg(not(stackless))]
-#![cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #![allow(
     unsafe_code,
     clippy::cast_ptr_alignment,

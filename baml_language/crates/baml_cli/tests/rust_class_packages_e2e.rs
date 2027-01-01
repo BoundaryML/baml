@@ -19,10 +19,6 @@ fn rust_classes_of_two_packages() {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rust_class_packages");
     copy_sources(&workspace, &copy);
     for command in [["check", "--rust"].as_slice(), ["test"].as_slice()] {
-        // Compiled BAML cannot switch between tasks on Windows yet.
-        if cfg!(windows) && command[0] == "test" {
-            continue;
-        }
         let output = run(&copy, command);
         assert!(output.status.success(), "{command:?}\n{}", text(&output));
     }

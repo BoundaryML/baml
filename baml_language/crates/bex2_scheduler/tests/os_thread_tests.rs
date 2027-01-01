@@ -360,7 +360,7 @@ fn self_reposting_callback_does_not_block_shutdown() {
 /// While a pinned BAML task runs, a nested `drain_pending` must run queued callbacks but leave
 /// other pinned tasks queued, because their step would register a second mutator on this thread
 /// and deadlock stop-the-world GC. Tasks left behind must not ask for another wake either.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn nested_drain_defers_pinned_tasks_but_runs_callbacks() {
     use bex2_abi::{OSWorker, Runtime};

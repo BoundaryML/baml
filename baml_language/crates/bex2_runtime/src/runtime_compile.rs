@@ -1691,7 +1691,7 @@ mod identity_reclaim_tests {
 #[cfg(all(
     test,
     not(stackless),
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
+    any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod init_cleanup_tests {
     use std::{

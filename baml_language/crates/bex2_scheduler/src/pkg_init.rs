@@ -163,7 +163,7 @@ unsafe extern "C" fn program_init_trampoline(
 
 /// Calls the `ProgramInitFn` that is passed in place of the arguments, with no Rust
 /// frame on the task's stack.
-#[cfg(all(not(stackless), target_arch = "x86_64", not(windows)))]
+#[cfg(all(not(stackless), target_arch = "x86_64"))]
 #[unsafe(naked)]
 unsafe extern "C" fn program_init_trampoline(
     _worker: *mut c_void,
@@ -173,15 +173,15 @@ unsafe extern "C" fn program_init_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
+    #[cfg(not(windows))]
     core::arch::naked_asm!("jmp rsi");
+    #[cfg(windows)]
+    core::arch::naked_asm!("jmp rdx");
 }
 
 /// Calls the `ProgramInitFn` that is passed in place of the arguments. Does nothing
 /// after it returns, so it does not matter whether init suspended.
-#[cfg(any(
-    stackless,
-    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))
-))]
+#[cfg(any(stackless, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 unsafe extern "C" fn program_init_trampoline(
     worker: *mut c_void,
     init_fn_as_args: *const Value,

@@ -290,8 +290,8 @@ impl Row {
         self
     }
 
-    /// Skips this row on native x64 Windows, where tasks run on the OS thread's
-    /// stack without a limit, so deep recursion ends the process.
+    /// Skips this row on native Windows, where the frames of calls are larger and spawned
+    /// tasks have smaller stacks, so that they overflow earlier.
     pub(crate) const fn deep(mut self) -> Self {
         self.deep = true;
         self
@@ -426,9 +426,6 @@ fn check_codec(build: Build, command: &[PathBuf]) {
         refuses("invalid value for parameter `v`")
     );
     let ran = run(command, &row);
-    if unsupported(build, &ran) {
-        return;
-    }
     let full = ran.stderr.contains("DecodeError");
     assert!(
         ran.is(row.expected) && full == (build != Build::WasmSmall),
@@ -574,23 +571,10 @@ fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
     ))
 }
 
-/// Whether a native program stopped at a part of the scheduler that is a stub on
-/// this target: on Windows, nothing can wait yet (`bex2_scheduler::switch`), so
-/// calls that read files or the environment cannot run there.
+/// Whether a native program needed a socket, which Windows does not have yet.
 fn unsupported(build: Build, ran: &Ran) -> bool {
-    NO_TASK_STACKS
-        && build == Build::Native
-        && [
-            "not yet implemented on this target",
-            "not supported on Windows x86-64",
-        ]
-        .iter()
-        .any(|text| ran.stderr.contains(text))
+    cfg!(windows) && build == Build::Native && ran.stderr.contains("Windows backend not yet wired")
 }
-
-/// Whether native tasks have no stacks of their own on this target, so that they
-/// cannot wait or notice that their stack is full.
-const NO_TASK_STACKS: bool = cfg!(all(windows, target_arch = "x86_64"));
 
 fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
     if !wasm_ready(name) {
@@ -631,7 +615,7 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
         .filter(|row| cfg!(unix) || !row.unix_only)
         .filter(|row| only.as_deref().is_none_or(|only| only == row.function))
         .flat_map(|row| builds.iter().zip(&commands).map(move |(b, c)| (row, *b, c)))
-        .filter(|(row, build, _)| !(row.deep && NO_TASK_STACKS && *build == Build::Native))
+        .filter(|(row, build, _)| !(cfg!(windows) && row.deep && *build == Build::Native))
         .collect();
     let next = AtomicUsize::new(0);
     let problems = Mutex::new(Vec::new());

@@ -1,6 +1,6 @@
 #![cfg(all(unix, not(target_env = "musl")))]
 #![cfg_attr(
-    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
     allow(dead_code)
 )]
 #![allow(
@@ -1846,7 +1846,7 @@ fn generic_instances_are_built_with_their_type_arguments() {
     assert_eq!(h.release(bh2), OK);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn one_host_call(
     h: &H,
     name: &str,
@@ -1867,7 +1867,7 @@ fn one_host_call(
     (ev.status, bytes)
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_reply_statuses() {
     let (_g, h) = host();
@@ -1934,7 +1934,7 @@ fn host_reply_statuses() {
     assert!(msg.contains("host function 77: "), "{v}");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_reply_threw_is_caught() {
     let (_g, h) = host();
@@ -1942,7 +1942,7 @@ fn host_reply_threw_is_caught() {
     assert_eq!(r, (RETURNED, slot_str("caught")));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn contract_violations_are_instances() {
     let (_g, h) = host();
@@ -1961,7 +1961,7 @@ fn contract_violations_are_instances() {
     assert_eq!(v["fields"]["class_name"], Json::Null, "{v}");
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn concurrent_host_calls_survive_collections() {
     const CALLS: u64 = 4;
@@ -2008,7 +2008,7 @@ fn runtime_rust_objects_cross_as_handles() {
     let v = h.returned("token_unknown", r);
     assert_eq!(v["class"], "baml.spawn.CancelToken", "{v}");
     assert_eq!(h.release(handle_of(&v)), OK);
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         let id = h.s.start_call("cb_token", &args_of(&[slot_host_fn(90)]));
         let (ev, bytes) = h.next_event();
@@ -2082,7 +2082,7 @@ fn deep_values_round_trip_on_every_path() {
     assert_eq!(handle_stats(&h), base);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn host_replies_return_deep_handles() {
     let (_g, h) = host();
@@ -2252,7 +2252,7 @@ fn json_values_are_checked_in_function_values_and_replies() {
     }
     assert_eq!(h.release(f), OK);
 
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         for depth in [0usize, 1, 3] {
             for (what, slot, hs) in json_ok_values(&h) {
@@ -2941,7 +2941,7 @@ fn a_crossing_racing_a_release_keeps_its_id() {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn one_handle_through_a_host_call() {
     let (_g, h) = host();

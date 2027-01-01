@@ -654,14 +654,14 @@ pub unsafe extern "C" fn baml_rt_channel_throw_recv_err(
     w.raise_exception(exc);
 }
 
-/// Cold helper raised on targets without green-thread stack switching (Windows x86-64)
+/// Cold helper raised on targets without green-thread stack switching
 /// when a channel `send`/`recv`/`send_timeout`/`recv_timeout` would need to suspend.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_channel_wait_unsupported(worker: *mut OSWorker) {
     let w = unsafe { &mut *worker };
     w.throw_panic(bex2_abi::RtPanic::HostUnavailable {
         resource: "baml.sync.Channel",
-        message: "suspending channel waits are not supported on Windows x86-64",
+        message: "suspending channel waits are not supported on this target",
     });
 }
 

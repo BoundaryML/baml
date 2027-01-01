@@ -39,11 +39,8 @@ use bex2_embed::{
 
 use crate::deadline::DeadlineKey;
 
-/// Whether the runtime switches tasks on this target: aarch64 and x86-64 System V.
-pub(crate) const TASK_SWITCHING: bool = cfg!(any(
-    target_arch = "aarch64",
-    all(target_arch = "x86_64", not(windows))
-));
+/// Whether the runtime switches tasks on this target: aarch64 and x86-64.
+pub(crate) const TASK_SWITCHING: bool = cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
 
 /// The program's linker symbols the engine starts from.
 #[derive(Clone, Copy)]

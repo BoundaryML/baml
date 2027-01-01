@@ -13,15 +13,15 @@ use std::{
     },
 };
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::value_layout;
 use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::{StackMaps, read_string_str};
 use bex2_heap_types::Value;
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr};
 use bex2_scheduler::Scheduler;
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_scheduler_test_support::{
     alloc_rust_task_closure, task_await_future, task_sleep_ns, task_spawn_simple, task_yield,
 };
@@ -30,7 +30,7 @@ fn read_baml_string(val: Value) -> Option<String> {
     unsafe { read_string_str(val) }.map(str::to_owned)
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn make_rust_task_closure(
     worker: &mut OSWorker,
     target: bex2_scheduler_test_support::RustTaskTrampolineFn,
@@ -39,7 +39,7 @@ fn make_rust_task_closure(
     alloc_rust_task_closure(worker, target, captures)
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     let clo_val = unsafe { *args };
     let clo = unsafe { clo_val.as_object().cast::<ClosureObject>().as_ref() };
@@ -47,7 +47,7 @@ unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     unsafe { cell.as_ref() }.value.get_relaxed()
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &str) -> Value {
     let mut full = "X".repeat(prefix_len);
     let offset = full.len();
@@ -103,7 +103,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
 
     // A root task with init MUST hit the zero-lock fast path and NOT re-run `counting_init`.
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         let res = unsafe {
             scheduler_a.run_root_task_with_init(
@@ -118,7 +118,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         assert_eq!(res.as_int(), Some(100));
         assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
     }
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
         let _ = read_global;
     }
@@ -145,7 +145,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     scheduler_b.detach();
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     static CHILD_RAN: AtomicUsize = AtomicUsize::new(0);
@@ -242,7 +242,7 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
 
 /// Runs static init on `threads` OS threads that all arrive while `STARTED`-signalling
 /// `init` is still running on `worker`, and passes each thread's worker to `check`.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn race_static_init(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
@@ -276,7 +276,7 @@ fn race_static_init(
     });
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     static SLOW_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -388,7 +388,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
 }
 
 // 4. Re-entry While `$init` Runs Inline (Targets Without Stack Switching)
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
 fn static_program_init_reentry_is_a_cycle_error() {
     use std::sync::OnceLock;
@@ -437,7 +437,7 @@ fn static_program_init_reentry_is_a_cycle_error() {
 
 /// The thread that ran static init must have left the scheduler before one that waited for
 /// it may use it.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_thread_that_waited_for_static_init_can_run_a_call_at_once() {
     use std::sync::atomic::AtomicBool;
