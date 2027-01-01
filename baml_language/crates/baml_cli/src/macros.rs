@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::Context as _;
+use baml_build::native_build::{NativeBuildConfig, NativeBuildProfile};
 use baml_db::{
     CheckedWorld, ProjectDatabase, SourceRoot, SourceRootKind,
     baml_compiler2_hir::package::visible_packages,
@@ -18,12 +19,7 @@ use baml_macros::{Answers, Entry, Host};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use crate::{
-    native_build::{NativeBuildConfig, NativeBuildProfile},
-    project_session::CLI_OPT_LEVEL,
-    reporter::Reporter,
-    rust,
-};
+use crate::{project_session::CLI_OPT_LEVEL, reporter::Reporter, rust};
 
 mod process;
 
@@ -281,31 +277,38 @@ fn build(
         write_manifest(db, root)?;
         start_rust(db, root)?;
     }
-    crate::native_build::optimize_for_roots(&mut linked, &roots, CLI_OPT_LEVEL);
+    baml_build::native_build::optimize_for_roots(&mut linked, &roots, CLI_OPT_LEVEL);
     let mode = baml_cranelift::PackMode::Single {
         func: main.func_id,
         display_name: main.display_name,
     };
-    let target_triple = crate::native_link::host_target_triple();
+    let target_triple = baml_build::native_link::host_target_triple();
     let Options { rust, is_cross } = OPTIONS.get().copied().unwrap_or_default();
-    crate::native_build::build_native_artifact(
+    let quiet = Reporter::quiet();
+    let rust_builder = crate::rust::RustBuildConfig {
+        target_triple: &target_triple,
+        profile: NativeBuildProfile::Dev,
+        rust,
+        for_macros: true,
+        reporter: &quiet,
+    };
+    baml_build::native_build::build_native_artifact(
         db,
         root,
         &linked,
         &roots,
         Some(&mode),
         output,
-        crate::native_link::NativeOutputKind::Executable,
+        baml_build::native_link::NativeOutputKind::Executable,
         &NativeBuildConfig {
             target_triple: &target_triple,
             profile: NativeBuildProfile::Dev,
             opt_level: CLI_OPT_LEVEL,
             runtime_lib: None,
             std_lib_dir: None,
-            rust,
-            for_macros: true,
             ignore_env: is_cross,
-            reporter: &Reporter::quiet(),
+            reporter: &quiet,
+            rust_builder: &rust_builder,
         },
     )?;
     Ok(has_rust)

@@ -846,7 +846,7 @@ impl BridgeBuildArgs {
         }
 
         if !self.sdk_only {
-            let target_triple = crate::native_link::host_target_triple();
+            let target_triple = baml_build::native_link::host_target_triple();
             let mut native_lib_targets: Vec<PathBuf> = Vec::new();
             for (generator, output_dir) in generators.iter().zip(&destinations) {
                 if let Some(filename) = native_shared_lib_filename(
@@ -915,7 +915,7 @@ fn native_shared_lib_filename(
 ) -> Option<String> {
     let ext = if target_triple.contains("apple-darwin") {
         "dylib"
-    } else if crate::native_link::is_windows_msvc(target_triple) {
+    } else if baml_build::native_link::is_windows_msvc(target_triple) {
         "dll"
     } else {
         "so"
@@ -931,7 +931,7 @@ fn native_shared_lib_filename(
         }
         OutputType::Rust => {
             let stem = package_name.unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-            if crate::native_link::is_windows_msvc(target_triple) {
+            if baml_build::native_link::is_windows_msvc(target_triple) {
                 Some(format!("{stem}.dll"))
             } else {
                 Some(format!("lib{stem}.{ext}"))
@@ -953,33 +953,40 @@ fn build_and_install_native_shared_libraries(
     let mut linked = world
         .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
         .map_err(|e| anyhow!("compilation failed: {e}"))?;
-    let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
+    let plan = baml_build::boundary_manifest::plan_exports_with(&linked, None);
     let pool = crate::sdk_pool::symbol_pool(db, package).ok();
-    let manifest = crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
+    let manifest =
+        baml_build::boundary_manifest::build_manifest_with_pool(&linked, &plan, pool.as_ref());
     let roots = baml_cranelift::CompileRoots {
         funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
         types: plan.types.clone(),
         globals: Vec::new(),
     };
-    crate::native_build::optimize_for_roots(
+    baml_build::native_build::optimize_for_roots(
         &mut linked,
         &roots,
         crate::project_session::CLI_OPT_LEVEL,
     );
-    let config = crate::native_build::NativeBuildConfig {
+    let rust_builder = crate::rust::RustBuildConfig {
         target_triple,
-        profile: crate::native_build::NativeBuildProfile::Release,
+        profile: baml_build::native_build::NativeBuildProfile::Release,
+        rust: crate::rust::RustOptions::default(),
+        for_macros: false,
+        reporter,
+    };
+    let config = baml_build::native_build::NativeBuildConfig {
+        target_triple,
+        profile: baml_build::native_build::NativeBuildProfile::Release,
         opt_level: crate::project_session::CLI_OPT_LEVEL,
         runtime_lib: None,
         std_lib_dir: None,
-        rust: crate::rust::RustOptions::default(),
-        for_macros: false,
         ignore_env: false,
         reporter,
+        rust_builder: &rust_builder,
     };
     let primary = &targets[0];
     reporter.spin("Building", format!("native shared library for {pkg_name}"));
-    crate::native_build::build_native_boundary_shared_library(
+    baml_build::native_build::build_native_boundary_shared_library(
         db, package, &linked, &roots, &manifest, None, primary, &config,
     )?;
     reporter.status(

@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use baml_build::native_link::{self, ToolchainEnv};
 
 use super::real_path;
-use crate::native_link::{self, ToolchainEnv};
 
 const RUST_SDK_DIR_ENV: &str = "BAML_RUST_SDK_DIR";
 

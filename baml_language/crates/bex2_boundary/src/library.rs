@@ -58,7 +58,7 @@ use crate::{
     handles::{CapturedHandles, HandleTable},
     hostfn::{HostRegistry, HostSink, ReplySlot, Violation},
     hostvalue::{CallHostValues, DropSink, HostValueHold, install_drop_sink},
-    manifest::Manifest,
+    manifest,
     program::{FuncId, Program, Ty},
     realized_types::RealizedTypeInterner,
     scan,
@@ -731,7 +731,7 @@ impl Library {
         config: Config,
     ) -> Result<Arc<Self>, String> {
         // Everything that can fail comes first.
-        let manifest = Manifest::parse(manifest_bytes)?;
+        let manifest = manifest::parse(manifest_bytes)?;
         let wake = WakePipe::new()?;
         let events = Arc::new(EventSink::new(wake));
         let sysop_bridge = BoundarySysopHost::new(&events);

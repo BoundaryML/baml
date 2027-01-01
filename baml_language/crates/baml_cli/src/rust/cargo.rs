@@ -6,9 +6,9 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use baml_build::native_link;
 
 use super::{RUST_VERSION, RustOptions, read_toml};
-use crate::native_link;
 
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
 

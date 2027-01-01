@@ -47,6 +47,7 @@ bex_str = { path = "crates/bex_str" }
 baml_base = { path = "crates/baml_base", default-features = false }
 baml_artifact = { path = "crates/baml_artifact" }
 baml_bcu = { path = "crates/baml_bcu" }
+baml_build = { path = "crates/baml_build" }
 baml_rust_workspace = { path = "crates/baml_rust_workspace" }
 baml_native_plan = { path = "crates/baml_native_plan" }
 baml_native_rt = { path = "crates/baml_native_rt" }
@@ -133,7 +134,6 @@ btel_recorder = { path = "crates/btel_recorder" }
 btel_file = { path = "crates/btel_file" }
 bex_chunkedringbuffer = { path = "crates/bex_chunkedringbuffer" }
 quanta = { path = "vendor/quanta", version = "=0.12.6", default-features = false }
-baml_cli = { path = "crates/baml_cli" }
 baml_query_btel = { path = "crates/baml_query_btel" }
 
 anyhow = { version = "1" }

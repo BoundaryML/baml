@@ -9,21 +9,20 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::mir::TyTemplate;
-use baml_cranelift::CompileRoots;
-use baml_db::{ProjectDatabase, SourceRoot};
-use baml_mir_linker::LinkedMirProgram;
-use clap::ValueEnum;
-
-use crate::{
+use baml_build::{
     native_build::NativeBuildProfile,
     native_link::WASM_TARGET_TRIPLE,
-    pack_command::NativeBuildFlags,
-    reporter::Reporter,
     wasm_build::{
         LOADER_MJS, create_umask_temp_file, generate_dts, publish_staged_file_if_absent,
         publish_staged_files, stage_temp_file, validate_wasm_export_signatures,
     },
 };
+use baml_cranelift::CompileRoots;
+use baml_db::{ProjectDatabase, SourceRoot};
+use baml_mir_linker::LinkedMirProgram;
+use clap::ValueEnum;
+
+use crate::{pack_command::NativeBuildFlags, reporter::Reporter};
 
 /// Named deployment/runtime recipes supported by `baml build`, `baml run`, and `baml test`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -200,14 +199,14 @@ pub(crate) fn build_cloudflare_workers_recipe(
     if let Some(opt_level) = opt_level {
         config.opt_level = opt_level;
     }
-    crate::native_build::build_wasm_linked_module(
+    baml_build::native_build::build_wasm_linked_module(
         db,
         package,
         linked,
         roots,
         None,
         &staged_wasm_path,
-        &config,
+        &config.as_native_config(),
         run_wasm_opt,
     )?;
 

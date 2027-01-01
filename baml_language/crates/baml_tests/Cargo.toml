@@ -35,8 +35,8 @@ walkdir = { workspace = true }
 
 [dev-dependencies]
 baml_bcu = { workspace = true }
+baml_build = { workspace = true }
 baml_builtins2 = { workspace = true }
-baml_cli = { workspace = true }
 baml_cranelift = { workspace = true }
 baml_db = { workspace = true }
 baml_env = { workspace = true }

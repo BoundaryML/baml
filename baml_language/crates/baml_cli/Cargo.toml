@@ -19,6 +19,7 @@ workspace = true
 [dependencies]
 baml_artifact = { workspace = true }
 baml_bcu = { workspace = true }
+baml_build = { workspace = true }
 baml_builtins2 = { workspace = true }
 baml_cranelift = { workspace = true }
 baml_db = { workspace = true }
@@ -45,11 +46,9 @@ sdkgen_python_pydantic2 = { workspace = true }
 sdkgen_rust = { workspace = true }
 sdkgen_typescript_shared = { workspace = true }
 anyhow = { workspace = true }
-base64 = { workspace = true }
 clap = { workspace = true, features = [ "color", "env", "wrap_help" ] }
 console = { workspace = true }
 dunce = { workspace = true }
-flate2 = { workspace = true }
 glob = { workspace = true }
 hex = { workspace = true }
 indicatif = { workspace = true }
@@ -89,6 +88,7 @@ btel_bcs = { workspace = true }
 btel_file = { workspace = true }
 btel_recorder = { workspace = true }
 btel-core = { workspace = true }
+flate2 = { workspace = true }
 insta = { workspace = true }
 prost = { workspace = true }
 pulldown-cmark = { workspace = true }
@@ -101,7 +101,6 @@ wiremock = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-find-msvc-tools = { workspace = true }
 junction = { workspace = true }
 
 [[bin]]

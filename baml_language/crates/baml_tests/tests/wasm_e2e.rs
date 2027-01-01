@@ -25,7 +25,7 @@ use std::{
 };
 
 use baml_bcu::mir::OptLevel;
-use baml_cli::native_link;
+use baml_build::native_link;
 use baml_cranelift::CompileRoots;
 use baml_db::ProjectDatabase;
 use baml_mir_linker::LinkedMirProgram;

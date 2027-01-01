@@ -1,0 +1,39 @@
+[package]
+name = "baml_build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Native and WebAssembly build, link, and boundary-manifest pipeline for BAML programs"
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_bcu = { workspace = true }
+baml_cranelift = { workspace = true }
+baml_db = { workspace = true }
+baml_env = { workspace = true }
+baml_mir_linker = { workspace = true }
+baml_native_plan = { workspace = true }
+baml_release = { workspace = true }
+baml_sdkgen_types = { workspace = true }
+baml_version = { workspace = true }
+baml_wasm = { workspace = true }
+bex2_abi = { workspace = true }
+base64 = { workspace = true }
+flate2 = { workspace = true }
+serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+find-msvc-tools = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

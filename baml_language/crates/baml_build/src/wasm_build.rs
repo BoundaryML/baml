@@ -8,7 +8,6 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, anyhow};
 use baml_bcu::mir::{RealizedTy, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
 use baml_db::{ProjectDatabase, SourceRoot};
@@ -17,15 +16,15 @@ use base64::Engine as _;
 use flate2::{Compression, write::GzEncoder};
 
 use crate::{
-    native_build::NativeBuildProfile, native_link::WASM_TARGET_TRIPLE,
-    pack_command::NativeBuildFlags, reporter::Reporter,
+    error::{Result, ResultExt as _, bail, build_err as anyhow},
+    native_build::NativeBuildConfig,
 };
 
-pub(crate) const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
+pub const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
 
-pub(crate) const RUN_NODE_MJS: &str = include_str!("../../bex2_wasm/js/run-node.mjs");
+pub const RUN_NODE_MJS: &str = include_str!("../../bex2_wasm/js/run-node.mjs");
 
-pub(crate) fn convert_pack_mode(
+pub fn convert_pack_mode(
     roots: &CompileRoots,
     mode: &NativePackMode,
 ) -> Result<baml_wasm::PackMode> {
@@ -60,7 +59,7 @@ pub(crate) fn convert_pack_mode(
 /// `open(O_CREAT | O_EXCL, mode)` umask filtering (`0o777` for executables,
 /// `0o666` for regular files) so restrictive process umasks (e.g. `077`) are
 /// always honored without ever broadening permissions via `chmod`.
-pub(crate) fn create_umask_temp_file(
+pub fn create_umask_temp_file(
     parent: &Path,
     prefix: &str,
     suffix: &str,
@@ -101,13 +100,13 @@ pub(crate) fn create_umask_temp_file(
             }
         }
     }
-    anyhow::bail!(
+    bail!(
         "failed to allocate unique staging filename in {}",
         parent.display()
     )
 }
 
-pub(crate) fn stage_temp_file(
+pub fn stage_temp_file(
     parent: &Path,
     contents: &[u8],
     executable: bool,
@@ -135,7 +134,7 @@ fn lock_pack_output_dir(parent: &Path) -> Result<fs::File> {
     Ok(lock_file)
 }
 
-pub(crate) fn publish_staged_files(
+pub fn publish_staged_files(
     parent: &Path,
     items: Vec<(PathBuf, tempfile::TempPath)>,
 ) -> Result<()> {
@@ -143,7 +142,7 @@ pub(crate) fn publish_staged_files(
 
     for (dst, _) in &items {
         if dst.is_dir() {
-            anyhow::bail!(
+            bail!(
                 "cannot overwrite directory at output path {}",
                 dst.display()
             );
@@ -262,7 +261,7 @@ pub(crate) fn publish_staged_files(
     Ok(())
 }
 
-pub(crate) fn publish_staged_file_if_absent(
+pub fn publish_staged_file_if_absent(
     parent: &Path,
     dst: &Path,
     staged: tempfile::TempPath,
@@ -279,21 +278,21 @@ pub(crate) fn publish_staged_file_if_absent(
     }
 }
 
-pub(crate) struct WasmPackOutcome {
-    pub(crate) entrypoint_mjs: PathBuf,
-    pub(crate) wasm_path: Option<PathBuf>,
-    pub(crate) compiler_wasm_path: Option<PathBuf>,
-    pub(crate) dts_path: PathBuf,
-    pub(crate) size_bytes: u64,
+pub struct WasmPackOutcome {
+    pub entrypoint_mjs: PathBuf,
+    pub wasm_path: Option<PathBuf>,
+    pub compiler_wasm_path: Option<PathBuf>,
+    pub dts_path: PathBuf,
+    pub size_bytes: u64,
 }
 
-pub(crate) struct RawWasmPackOutcome {
-    pub(crate) wasm_path: PathBuf,
-    pub(crate) size_bytes: u64,
+pub struct RawWasmPackOutcome {
+    pub wasm_path: PathBuf,
+    pub size_bytes: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn pack_raw_wasm(
+pub fn pack_raw_wasm(
     db: &ProjectDatabase,
     root: SourceRoot,
     linked: &LinkedMirProgram,
@@ -301,8 +300,7 @@ pub(crate) fn pack_raw_wasm(
     pack_mode: Option<&NativePackMode>,
     output_path: &Path,
     run_wasm_opt: bool,
-    native_flags: &NativeBuildFlags,
-    reporter: &Reporter,
+    config: &NativeBuildConfig<'_>,
 ) -> Result<RawWasmPackOutcome> {
     validate_wasm_export_signatures(linked, roots)?;
     let wasm_pack_mode = pack_mode
@@ -320,8 +318,6 @@ pub(crate) fn pack_raw_wasm(
         create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
     drop(staged_wasm_file);
 
-    let config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
     crate::native_build::build_wasm_linked_module(
         db,
         root,
@@ -329,7 +325,7 @@ pub(crate) fn pack_raw_wasm(
         roots,
         wasm_pack_mode.as_ref(),
         &staged_wasm_path,
-        &config,
+        config,
         run_wasm_opt,
     )?;
 
@@ -345,7 +341,7 @@ pub(crate) fn pack_raw_wasm(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn pack_wasm_artifacts(
+pub fn pack_wasm_artifacts(
     db: &ProjectDatabase,
     root: SourceRoot,
     linked: &LinkedMirProgram,
@@ -355,8 +351,7 @@ pub(crate) fn pack_wasm_artifacts(
     prog_name: &str,
     embed: bool,
     run_wasm_opt: bool,
-    native_flags: &NativeBuildFlags,
-    reporter: &Reporter,
+    config: &NativeBuildConfig<'_>,
 ) -> Result<WasmPackOutcome> {
     validate_wasm_export_signatures(linked, roots)?;
     let wasm_pack_mode = pack_mode
@@ -376,8 +371,6 @@ pub(crate) fn pack_wasm_artifacts(
         create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
     drop(staged_wasm_file);
 
-    let config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
     let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
         db,
         root,
@@ -385,7 +378,7 @@ pub(crate) fn pack_wasm_artifacts(
         roots,
         wasm_pack_mode.as_ref(),
         &staged_wasm_path,
-        &config,
+        config,
         run_wasm_opt,
     )?;
 
@@ -920,7 +913,7 @@ fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: &TyTemplate) -> Ui
 /// reachable serialized class field without a custom `ToJson` codec) contains
 /// `uint8array`, because the JSON result codec requires explicit encoding
 /// (`to_base64()` / `to_hex()`) rather than serializing raw bytes implicitly.
-pub(crate) fn validate_wasm_export_signatures(
+pub fn validate_wasm_export_signatures(
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Result<()> {
@@ -931,7 +924,7 @@ pub(crate) fn validate_wasm_export_signatures(
                 Uint8ArrayScan::Clean => {}
                 Uint8ArrayScan::FoundBytes => {
                     let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
-                    anyhow::bail!(
+                    bail!(
                         "exported function `{name}` returns `uint8array` (directly or in a \
                          serialized class field), which cannot be serialized directly to JSON by \
                          `baml build --wasm`; return an explicitly encoded `string` (for example \
@@ -940,7 +933,7 @@ pub(crate) fn validate_wasm_export_signatures(
                 }
                 Uint8ArrayScan::GraphTooComplex => {
                     let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
-                    anyhow::bail!(
+                    bail!(
                         "exported function `{name}` has a return type graph too large to validate \
                          for unencoded `uint8array` fields in `baml build --wasm`"
                     );
@@ -1011,7 +1004,7 @@ fn ts_output_type_of(ty: &TyTemplate) -> String {
     }
 }
 
-pub(crate) fn generate_dts(linked: &LinkedMirProgram, roots: &CompileRoots) -> String {
+pub fn generate_dts(linked: &LinkedMirProgram, roots: &CompileRoots) -> String {
     let mut out = String::from(
         r#"// Generated by `baml build --wasm`.
 
@@ -1274,20 +1267,20 @@ export declare function instantiate(options?: BamlInstantiateOptions): Promise<B
     out
 }
 
-pub(crate) struct TempWasmRun {
+pub struct TempWasmRun {
     _temp_dir: tempfile::TempDir,
-    pub(crate) entry_mjs: PathBuf,
+    pub entry_mjs: PathBuf,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct TempWasmRunOptions {
-    pub(crate) guest_argv: Option<Vec<String>>,
-    pub(crate) output_format_json: bool,
-    pub(crate) opt_level: Option<baml_bcu::mir::OptLevel>,
+pub struct TempWasmRunOptions {
+    pub guest_argv: Option<Vec<String>>,
+    pub output_format_json: bool,
+    pub opt_level: Option<baml_bcu::mir::OptLevel>,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_temp_wasm_runner(
+pub fn compile_temp_wasm_runner(
     prefix: &str,
     prog_name: &str,
     db: &ProjectDatabase,
@@ -1295,9 +1288,8 @@ pub(crate) fn compile_temp_wasm_runner(
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
     pack_mode: &NativePackMode,
-    native_flags: &NativeBuildFlags,
+    config: &NativeBuildConfig<'_>,
     run_opts: &TempWasmRunOptions,
-    reporter: &Reporter,
 ) -> Result<TempWasmRun> {
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
@@ -1305,8 +1297,7 @@ pub(crate) fn compile_temp_wasm_runner(
         .context("failed to create temporary directory for wasm build")?;
     let wasm_path = temp_dir.path().join("program.wasm");
     let wasm_pack_mode = convert_pack_mode(roots, pack_mode)?;
-    let mut config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
+    let mut config = *config;
     if let Some(opt_level) = run_opts.opt_level {
         config.opt_level = opt_level;
     }
@@ -1384,7 +1375,7 @@ fn derive_wasm_compiler_path(output_base: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-pub(crate) fn spawn_node_inherited(
+pub fn spawn_node_inherited(
     entry_mjs: &Path,
     child_args: &[String],
 ) -> Result<std::process::ExitStatus> {

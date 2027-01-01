@@ -132,6 +132,12 @@ impl Default for Reporter {
     }
 }
 
+impl baml_build::native_build::BuildReporter for Reporter {
+    fn spin(&self, verb: &str, detail: String) {
+        Reporter::spin(self, verb, detail);
+    }
+}
+
 fn format_status(verb: &str, msg: &str) -> String {
     let padded = format!("{verb:>12}");
     let styled = accent_style().apply_to(padded);

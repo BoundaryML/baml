@@ -144,12 +144,16 @@ impl Command for CheckArgs {
                     .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
                     .map_err(|err| format!("native check failed: {err}"))?;
                 let roots = baml_cranelift::CompileRoots::root_package(&linked);
-                crate::native_build::optimize_for_roots(
+                baml_build::native_build::optimize_for_roots(
                     &mut linked,
                     &roots,
                     crate::project_session::CLI_OPT_LEVEL,
                 );
-                crate::native_build::check_native_readonly(&linked).map_err(|err| err.to_string())
+                baml_build::native_build::check_native_readonly(
+                    &linked,
+                    crate::project_session::CLI_OPT_LEVEL,
+                )
+                .map_err(|err| err.to_string())
             });
             if let Err(err) = checked {
                 crate::reporter::print_error(format_args!("{err}"));
