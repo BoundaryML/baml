@@ -1,4 +1,5 @@
 //! 5. `IoPollerOps` + naked `baml_rt_async_await` + `baml_rt_arm_native_timer_cancellable`
+//!    end-to-end integration.
 #![cfg(not(stackless))]
 #![cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #![allow(
@@ -163,12 +164,11 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
             sched.stacks.trim(due);
         }
         eprintln!(
-            "[torture_20k] cancelled {FANOUT} tasks in {:?}, arenas={}, scavenged={}, live_tasks={}, live_waiters={}",
+            "[torture_20k] cancelled {FANOUT} tasks in {:?}, arenas={}, scavenged={}, live_tasks={}",
             cancel_elapsed,
             sched.stacks.arena_count(),
             sched.stacks.scavenged_count(),
             sched.tasks.live_count(),
-            sched.waiters.live_count(),
         );
 
         assert!(PARENT_WAS_SHARDED.load(Ordering::Acquire));
@@ -188,11 +188,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
             1,
             "leaked BexTasks after 20k cancel"
         );
-        assert_eq!(
-            sched.waiters.live_count(),
-            0,
-            "leaked WaiterNodes after 20k cancel"
-        );
 
         if !out.is_null() {
             unsafe { *out = Value::int(FANOUT as i64) };
@@ -208,7 +203,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
     assert!(!worker.has_exception());
     assert_eq!(res.as_int(), Some(FANOUT as i64));
     assert_eq!(sched.tasks.live_count(), 0, "root task must also be freed");
-    assert_eq!(sched.waiters.live_count(), 0);
     sched.detach();
 }
 
@@ -530,7 +524,7 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
 
         let mut handles = Vec::new();
         for _ in 0..32 {
-            handles.push(sched.spawn_native_future_ref(MultiStepNativeFuture {
+            handles.push(sched.spawn_native_future(MultiStepNativeFuture {
                 step: 0,
                 ext_ready: Arc::new(AtomicBool::new(false)),
                 ext_waker: Arc::new(Mutex::new(None)),
@@ -540,8 +534,7 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
 
         let mut cancel_handles = Vec::new();
         for _ in 0..16 {
-            cancel_handles
-                .push(sched.spawn_native_future_ref(NeverReadyFuture { waker_slot: None }));
+            cancel_handles.push(sched.spawn_native_future(NeverReadyFuture { waker_slot: None }));
         }
 
         let mut c_handles = Vec::new();
@@ -1023,18 +1016,18 @@ fn nb66_nb75_panicking_native_future_completes_without_killing_worker() {
         let mut w = worker;
         let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
 
-        let h_poll_panic = sched.spawn_native_future_ref(async {
+        let h_poll_panic = sched.spawn_native_future(async {
             panic!("intentional NativeFutureTask poll panic");
         });
-        let h_ready_drop_panic = sched.spawn_native_future_ref(PanicOnDrop(true));
-        let h_cancel_drop_panic = sched.spawn_native_future_ref(PanicOnDrop(false));
+        let h_ready_drop_panic = sched.spawn_native_future(PanicOnDrop(true));
+        let h_cancel_drop_panic = sched.spawn_native_future(PanicOnDrop(false));
 
         w = unsafe { task_sleep_ns(w, 5_000_000, false) };
         h_cancel_drop_panic.cancel();
 
         let mut survivors = Vec::new();
         for _ in 0..8 {
-            survivors.push(sched.spawn_native_future_ref(async {
+            survivors.push(sched.spawn_native_future(async {
                 SURVIVOR_DONE.fetch_add(1, Ordering::SeqCst);
             }));
         }

@@ -54,6 +54,12 @@ bitflags! {
     }
 }
 
+impl Default for Value {
+    fn default() -> Self {
+        Self::NULL
+    }
+}
+
 impl Value {
     pub const NULL: Self = Self::null();
     pub const OMITTED: Self = Self::omitted();

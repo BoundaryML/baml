@@ -12,10 +12,10 @@ pub struct FutureObject {
     pub(crate) header: ObjectHeader,
     /// Lazily assigned unique identity id (`0` = unassigned).
     pub identity_id: AtomicU32,
-    /// While the task has not finished, zero or the address of the first task
-    /// waiting. Then [`FUTURE_READY`], [`FUTURE_ERROR`], or [`FUTURE_CANCELLED`],
-    /// written once with `value` already in place: a reader loads the state
-    /// first, then the value.
+    /// While the task has not finished, zero or the address of the first waiter,
+    /// with bit 2 set while the waiters change. Then [`FUTURE_READY`],
+    /// [`FUTURE_ERROR`], or [`FUTURE_CANCELLED`], written once with `value`
+    /// already in place: a reader loads the state first, then the value.
     pub state: AtomicU64,
     pub value: SharedValue,
     /// The packed handle of the task settling it (`generation << 32 | slab
@@ -55,8 +55,8 @@ impl FutureObject {
 pub const FUTURE_READY: u64 = 1;
 pub const FUTURE_ERROR: u64 = 2;
 pub const FUTURE_CANCELLED: u64 = 3;
-/// The bits of the state that say it is settled. Tasks are aligned, so the
-/// address of a waiting task has neither.
+/// The bits of the state that say it is settled. Waiters are aligned, so the
+/// address of one has neither.
 pub const FUTURE_SETTLED: u64 = 3;
 
 bitflags! {
@@ -64,8 +64,6 @@ bitflags! {
     pub struct FutureFlags: u64 {
         /// An `await` has thrown the error the future settled with.
         const OBSERVED = 1 << 0;
-        /// Single-writer settlement latch claimed before publishing `value` and `trace`.
-        const SETTLING = 1 << 1;
     }
 }
 
