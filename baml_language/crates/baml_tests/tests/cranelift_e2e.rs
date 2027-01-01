@@ -1272,6 +1272,44 @@ function main_test() -> string throws never {
     }
 }
 
+/// `spawn` builds the type of its future, which recurses into the result type,
+/// so it must not do that on a nearly full task stack.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_spawn_of_a_deeply_nested_type_leaves_a_nearly_full_task_stack() {
+    // Each function spawns in the last frame that fits.
+    let src = r#"
+function nested() -> DEEP { [] }
+
+function closure() -> bool {
+    { let r = closure(); r && true } catch (_) {
+        baml.panics.StackOverflow => { let f = spawn { nested() }; (await f).length() == 0 }
+    }
+}
+
+function plan() -> bool {
+    { let r = plan(); r && true } catch (_) {
+        baml.panics.StackOverflow => { let f = spawn "named" { nested() }; (await f).length() == 0 }
+    }
+}
+
+function main_test() -> string {
+    let closure = await spawn { closure() };
+    let plan = await spawn { plan() };
+    `closure: ${closure}, plan: ${plan}`
+}
+"#
+    .replace("DEEP", &format!("int{}", "[]".repeat(200)));
+    // With guard pages, leaving the stack is a crash, not silent corruption.
+    let envs = [("BAML_STACK_GUARD_PAGES", "1")];
+    for options in [O0_CHECKED, O2] {
+        assert_eq!(
+            compile_and_run_single(&src, "main_test", &[], &envs, options),
+            "closure: true, plan: true"
+        );
+    }
+}
+
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {

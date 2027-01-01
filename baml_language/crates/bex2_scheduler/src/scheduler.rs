@@ -28,6 +28,10 @@ use bex2_heap_types::{
     TypeObject, Value,
 };
 
+#[cfg(stackless)]
+use crate::stackless::on_thread_stack;
+#[cfg(not(stackless))]
+use crate::switch::on_thread_stack;
 use crate::{
     future::{
         AwaitAnyGroup, FutureCallbackFn, LOCAL_WAITER_CACHE_CAP, WAITER_KIND_AWAIT_ANY,
@@ -4839,6 +4843,16 @@ fn extract_type_ptr(val: Value) -> Option<ThinPtr<bex2_heap_types::TypeObject>> 
     NonNull::new(raw.cast()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
 }
 
+/// Allocates `Future<ok, err>`. Copying, hashing and comparing types recurse, and
+/// so does growing the table of all types, whatever `ok` and `err` are.
+fn alloc_future_ty(
+    worker: &mut OSWorker,
+    ok: ThinPtr<TypeObject>,
+    err: ThinPtr<TypeObject>,
+) -> ThinPtr<TypeObject> {
+    on_thread_stack(worker, |worker| worker.alloc_future_ty_from_parts(ok, err))
+}
+
 /// Extracts `Plan<T, E>`'s leading two type-argument slots and allocates a
 /// `TypeObject(RealizedTy::Future(T, E))` (safe across GC; `plan_val` must be
 /// rooted by the caller before invoking this helper).
@@ -4859,7 +4873,7 @@ fn synthesize_future_ty_from_plan(
     let slots = unsafe { instance_slots_ptr(raw) };
     let ok_ty = extract_type_ptr(unsafe { (*slots.add(0)).get_relaxed() })?;
     let err_ty = extract_type_ptr(unsafe { (*slots.add(1)).get_relaxed() })?;
-    Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty))
+    Some(alloc_future_ty(worker, ok_ty, err_ty))
 }
 
 /// Resolves a `TypeObject(RealizedTy::Future(ret, throws))` from a callable
@@ -4875,7 +4889,8 @@ fn synthesize_future_ty_from_callable(
     if !raw_fn.is_null() {
         // SAFETY: Stored by `register_callable_future_ty_fn` with exact `CallableFutureTyFn` type.
         let hook: CallableFutureTyFn = unsafe { std::mem::transmute(raw_fn) };
-        if let Some(ty) = hook(worker, worker.get_root(r_callable)) {
+        let callable = worker.get_root(r_callable);
+        if let Some(ty) = on_thread_stack(worker, |worker| hook(worker, callable)) {
             worker.pop_roots_to(mark);
             return Some(ty);
         }
@@ -4889,7 +4904,7 @@ fn synthesize_future_ty_from_callable(
         let hc_ref = unsafe { hc.as_ref() };
         let ok_ty = *hc_ref.return_ty();
         let err_ty = *hc_ref.throws_ty();
-        return Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty));
+        return Some(alloc_future_ty(worker, ok_ty, err_ty));
     }
     None
 }

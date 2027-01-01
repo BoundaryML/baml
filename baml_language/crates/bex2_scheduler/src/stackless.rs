@@ -382,6 +382,11 @@ pub fn safepoint_poll(worker: &mut OSWorker) -> u8 {
     u8::from(sched.worker_should_yield(worker))
 }
 
+/// Calls `f`. Every task already runs on the stack of the thread.
+pub(crate) fn on_thread_stack<R>(worker: &mut OSWorker, f: impl FnOnce(&mut OSWorker) -> R) -> R {
+    f(worker)
+}
+
 /// Calls `run(data)`. Without stacks to switch between, every task already runs
 /// on that of the thread.
 ///
