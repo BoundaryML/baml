@@ -15,9 +15,6 @@ from typing_extensions import assert_type
 import baml_sdk  # pyright: ignore[reportUnusedImport] — initializes the BAML runtime
 from baml_sdk import interface_methods as ns
 
-if not hasattr(ns.Cat, "upcast"):
-    pytest.skip("the default back end's bridge does not call interface methods", allow_module_level=True)
-
 Animal = ns.Animal
 Cat = ns.Cat
 Cyborg = ns.Cyborg

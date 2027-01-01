@@ -4,10 +4,7 @@ list element. The host calls them (`await scaler.scale(3)`, or
 function can be one too.
 """
 
-import importlib.util
 import typing
-
-import pytest
 
 import baml_sdk  # pyright: ignore[reportUnusedImport] — initializes the BAML runtime
 from baml_sdk import ListRef
@@ -68,10 +65,6 @@ async def test_nested_functions_list_elements():
     assert await apply_all(mixed, 2) == 7
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("baml_sdk._baml_native") is None,
-    reason="the default back end's bridge cannot convert a host closure inside a returned value (SdkPanic)",
-)
 # SDK_PARITY_LINT(skip): nested function values run in Rust, Go, Python and TypeScript (review/nested-functions.md)
 async def test_nested_functions_csv_reader_with_on_skip():
     skipped = []
