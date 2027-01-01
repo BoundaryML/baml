@@ -10,10 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-use bex2_abi::RtPanic;
 use bex2_abi::{OSWorker, ProgramInitFn, TrampolineFn};
-use bex2_heap::RootVisitor;
 use bex2_heap_types::Value;
 
 use super::{
@@ -26,7 +23,7 @@ pub(super) use crate::stack::{
 use crate::{
     deque::ChaseLevDeque,
     park::{GlobalQueue, OSWorkerParker, ParkHost, SchedulerParkState, Watchdog},
-    pkg_init::program_init_trampoline,
+    roots::RootTaskOutcome,
     switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
     task::{BexTask, RunItem},
 };
@@ -95,15 +92,12 @@ pub(super) fn detect_migrate_stress() -> bool {
 
 #[inline]
 pub(super) fn init_task_stack(task: &mut BexTask, stack: BexTaskStack) {
-    task.init_stack(stack, baml_rt_task_boot_trampoline as *const () as usize);
-}
-
-#[inline]
-pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
-    task.init_stack(
-        stack,
-        baml_rt_finalizer_loop_trampoline as *const () as usize,
-    );
+    let boot = if task.is_finalizer {
+        baml_rt_finalizer_loop_trampoline as *const ()
+    } else {
+        baml_rt_task_boot_trampoline as *const ()
+    };
+    task.init_stack(stack, boot as usize);
 }
 
 pub(super) struct LocalCacheExtra {
@@ -145,6 +139,7 @@ pub(super) struct WorkerSlotExtra {
     /// Counts how often a run of a task started or ended here: odd during a run. Unlike
     /// a start time, it needs no clock.
     run_seq: AtomicU64,
+    pub(super) preempt_requested: AtomicBool,
     pub(super) preempt_stack_limit_ptr: AtomicPtr<AtomicUsize>,
     /// Reader refcount + `PREEMPT_EXITING` bit guarding `preempt_stack_limit_ptr` teardown.
     pub(super) preempt_guard: AtomicUsize,
@@ -157,6 +152,7 @@ impl WorkerSlotExtra {
             next_run_seq: AtomicU64::new(0),
             deque: ChaseLevDeque::new(),
             run_seq: AtomicU64::new(0),
+            preempt_requested: AtomicBool::new(false),
             preempt_stack_limit_ptr: AtomicPtr::new(ptr::null_mut()),
             preempt_guard: AtomicUsize::new(PREEMPT_EXITING),
         }
@@ -212,9 +208,6 @@ pub(super) struct SchedulerBackend {
     io_poller_waker: OnceLock<IoPollerWaker>,
     preempt_mon: Arc<PreemptMonitor>,
     pub(super) root_done: AtomicBool,
-    /// GC-traced pinned values for stackful host operations (e.g., dynamic package `$init` futures).
-    pub(super) pinned_values: Mutex<std::collections::HashMap<u64, Vec<Value>>>,
-    pub(super) next_pin_id: AtomicU64,
     /// Active `run_pinned_task_step` executions currently running on `OsThread`s.
     /// Waited to zero before `shutdown_background_workers` / `detach` unregisters GC roots.
     pub(super) active_pinned_steps: AtomicUsize,
@@ -243,8 +236,6 @@ impl SchedulerBackend {
             io_poller_waker: OnceLock::new(),
             preempt_mon: Arc::new(PreemptMonitor::default()),
             root_done: AtomicBool::new(false),
-            pinned_values: Mutex::new(std::collections::HashMap::new()),
-            next_pin_id: AtomicU64::new(1),
             active_pinned_steps: AtomicUsize::new(0),
             pinned_step_lock: Mutex::new(()),
             pinned_step_cv: Condvar::new(),
@@ -288,137 +279,7 @@ impl TaskTurn {
     }
 }
 
-pub enum StackfulInitOutcome {
-    Pending,
-    Ok,
-    Cancelled,
-    Threw { value: Value, context: Value },
-    Failed,
-}
-
 impl BexScheduler {
-    #[inline]
-    pub(super) unsafe fn visit_backend_gc_roots(&self, visitor: &mut dyn RootVisitor) {
-        let mut pins = self
-            .backend
-            .pinned_values
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for vals in pins.values_mut() {
-            for v in vals.iter_mut() {
-                unsafe { visitor.visit_value(&raw mut *v, false) };
-            }
-        }
-    }
-
-    /// Spawns a child `BexTask` executing a dynamically grafted package's `$init`
-    /// (`ProgramInitFn`) with zero Rust frames on its task stack.
-    ///
-    /// Returns `Some((pin_id, task_handle))` where `pin_id` identifies the GC-pinned
-    /// `FutureObject` and `task_handle` can be passed to [`Self::cancel_task`], or
-    /// `None` if spawning failed (e.g. task slab exhaustion, with `AllocFailure`
-    /// already raised on `worker`). A pre-cancelled parent returns `Some((pin_id, 0))`
-    /// with a settled cancellation `FutureObject`.
-    ///
-    /// # Safety
-    /// `init` must be a valid `ProgramInitFn` for the current target, and
-    /// `worker` must be in `SAFEPOINT_RUNNING`.
-    pub unsafe fn spawn_package_init_stackful(
-        &self,
-        worker: &mut OSWorker,
-        init: ProgramInitFn,
-        on_done: Box<dyn FnOnce() + Send>,
-    ) -> Option<(u64, u64)> {
-        let mut on_done = Some(on_done);
-        let mut task_handle = 0u64;
-        // SAFETY: forwarded from caller.
-        let fut = unsafe {
-            self.spawn_child(worker, Value::NULL, |_, child| {
-                child.boot_fn = program_init_trampoline as *const () as usize;
-                child.boot_args_ptr = init as usize;
-                child.boot_arg_count = 0;
-                task_handle = child.handle();
-                child.on_done = on_done.take();
-            })
-        };
-        // `spawn_child` returns `Value::NULL` only when allocation failed (raising
-        // `AllocFailure` on `worker`); a pre-cancelled parent returns a settled
-        // cancellation `FutureObject`.
-        crate::future::value_as_future(fut)?;
-        let pin_id = self.backend.next_pin_id.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut pins = self
-                .backend
-                .pinned_values
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pins.insert(pin_id, vec![fut]);
-        }
-        if let Some(cb) = on_done {
-            cb();
-        }
-        Some((pin_id, task_handle))
-    }
-
-    /// Reads the settled outcome of a stackful package `$init` spawned by
-    /// [`Self::spawn_package_init_stackful`], releasing its GC pin once settled.
-    ///
-    /// # Safety
-    /// `worker` must be a live mutator registered on this scheduler's runtime
-    /// currently in `SAFEPOINT_RUNNING` (excluding moving GC while reading the
-    /// pinned `FutureObject` and until the caller roots or consumes any returned
-    /// `Value`s).
-    pub unsafe fn take_package_init_outcome_stackful(
-        &self,
-        _worker: &OSWorker,
-        pin_id: u64,
-    ) -> StackfulInitOutcome {
-        let fut_val = {
-            let pins = self
-                .backend
-                .pinned_values
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(vals) = pins.get(&pin_id) else {
-                return StackfulInitOutcome::Failed;
-            };
-            vals[0]
-        };
-        let Some(fut_ptr) = crate::future::value_as_future(fut_val) else {
-            self.release_package_init_pin(pin_id);
-            return StackfulInitOutcome::Failed;
-        };
-        // SAFETY: `worker` is in `SAFEPOINT_RUNNING` (no moving GC can relocate
-        // `fut_ptr` or its settled fields), and `fut_ptr` is GC-pinned in
-        // `pinned_values` until `release_package_init_pin` below.
-        let status = unsafe { crate::future::future_status(fut_ptr) };
-        if status == bex2_abi::FUTURE_PENDING {
-            return StackfulInitOutcome::Pending;
-        }
-        let outcome = if status == bex2_heap_types::FUTURE_READY {
-            StackfulInitOutcome::Ok
-        } else {
-            let (settled_status, value, context) =
-                unsafe { crate::future::future_read_settled(fut_ptr) };
-            if settled_status == bex2_heap_types::FUTURE_CANCELLED && value.is_null() {
-                StackfulInitOutcome::Cancelled
-            } else {
-                StackfulInitOutcome::Threw { value, context }
-            }
-        };
-        self.release_package_init_pin(pin_id);
-        outcome
-    }
-
-    pub fn release_package_init_pin(&self, pin_id: u64) {
-        let mut pins = self
-            .backend
-            .pinned_values
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pins.remove(&pin_id);
-    }
-
     #[inline]
     pub(super) fn on_earlier_timer_armed(&self) {
         self.backend
@@ -427,33 +288,19 @@ impl BexScheduler {
     }
 
     #[inline]
-    #[allow(clippy::unused_self)]
-    pub(super) fn ensure_root_stack(
-        &self,
-        _slot: Option<usize>,
-        _worker: &mut OSWorker,
-        _task: *mut BexTask,
-    ) -> bool {
-        true
-    }
-
-    #[inline]
-    #[allow(clippy::unused_self)]
-    pub(super) const fn is_root_abandoned(&self, _task: *mut BexTask) -> bool {
-        false
-    }
-
-    #[inline]
-    #[allow(clippy::unused_self)]
     pub(super) unsafe fn execute_task_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
+        // `shutdown_background_workers` and `detach` set `shutdown` before they poison
+        // the stack limit, which the caller has just overwritten.
+        if self.shutdown.load(Ordering::SeqCst) {
+            worker.stack_limit().store(usize::MAX, Ordering::SeqCst);
+        }
         // SAFETY: `task.sp` points to a valid `SwitchFrame` on `task.stack`.
         unsafe {
             enter_task(ptr::from_mut(worker), task);
         }
     }
 
-    pub(super) fn complete_root_task(&self, slot: Option<usize>, task: *mut BexTask) {
-        self.release_task_resources(slot, task);
+    pub(crate) fn on_root_ended(&self) {
         self.backend.root_done.store(true, Ordering::SeqCst);
         self.wake_all_workers();
     }
@@ -729,7 +576,7 @@ impl BexScheduler {
             }
         }
 
-        ws.preempt_requested.store(true, Ordering::Release);
+        ws.extra.preempt_requested.store(true, Ordering::Release);
         let sl_ptr = ws.extra.preempt_stack_limit_ptr.load(Ordering::Acquire);
         if !sl_ptr.is_null() {
             // SAFETY: Holding a `preempt_guard` reader reference guarantees `OSWorker`
@@ -743,7 +590,10 @@ impl BexScheduler {
 
     #[inline]
     pub(super) fn should_yield(&self, slot: usize) -> bool {
-        self.workers[slot].preempt_requested.load(Ordering::Acquire)
+        self.workers[slot]
+            .extra
+            .preempt_requested
+            .load(Ordering::Acquire)
     }
 
     /// Executes a BAML [`TrampolineFn`] inside a root [`BexTask`] on an 8 MiB
@@ -765,47 +615,35 @@ impl BexScheduler {
         type_args_ptr: *const Value,
         type_arg_count: usize,
     ) -> Value {
+        self.run_root(worker, false, |task| {
+            task.boot_fn = trampoline as usize;
+            task.boot_args_ptr = args_ptr as usize;
+            task.boot_arg_count = arg_count;
+            task.boot_type_args_ptr = type_args_ptr as usize;
+            task.boot_type_arg_count = type_arg_count;
+        })
+    }
+
+    /// Runs a root task, which runs what `install` sets, and the tasks it starts, until
+    /// it ends. Returns its result, or throws its exception on `worker`.
+    fn run_root(
+        self: &Arc<Self>,
+        worker: &mut OSWorker,
+        is_static_init: bool,
+        install: impl FnOnce(&mut BexTask),
+    ) -> Value {
         self.backend.root_done.store(false, Ordering::Release);
         self.shutdown.store(false, Ordering::Release);
-
-        let root_task = self.tasks.allocate();
-        let root_stack = self.stacks.allocate_main_stack();
-
-        // SAFETY: `root_task` was exclusively allocated above and not yet shared.
-        unsafe {
-            (*root_task).is_root = true;
-            (*root_task).boot_fn = trampoline as usize;
-            (*root_task).boot_args_ptr = args_ptr as usize;
-            (*root_task).boot_arg_count = arg_count;
-            (*root_task).boot_type_args_ptr = type_args_ptr as usize;
-            (*root_task).boot_type_arg_count = type_arg_count;
-            (*root_task).init_stack(
-                root_stack,
-                baml_rt_task_boot_trampoline as *const () as usize,
-            );
-        }
-
-        self.enqueue_run_item(0, RunItem::from_bex_task(root_task));
+        let root = self.spawn_root(is_static_init, install);
         self.worker_loop(0, worker, true);
         self.shutdown_background_workers(worker);
-
-        // SAFETY: `root_task` is `TASK_DEAD` and all background workers have joined.
-        let (result, thrown_val, thrown_ctx, has_exc) = unsafe {
-            (
-                (*root_task).boot_out,
-                (*root_task).thrown_value,
-                (*root_task).thrown_context,
-                (*root_task).has_exception,
-            )
-        };
-        // SAFETY: Exclusive ownership of `TASK_DEAD` `root_task`.
-        unsafe { self.tasks.free(root_task) };
-
-        if has_exc != 0 {
-            worker.rethrow_exception(thrown_val, thrown_ctx);
-            Value::NULL
-        } else {
-            result
+        match self.take_root_outcome(root) {
+            Some(RootTaskOutcome::Returned(result)) => result,
+            Some(RootTaskOutcome::Threw { value, context }) => {
+                worker.rethrow_exception(value, context);
+                Value::NULL
+            }
+            _ => unreachable!("the main worker stops once the root task has ended"),
         }
     }
 
@@ -845,85 +683,27 @@ impl BexScheduler {
         worker: &mut OSWorker,
         init_fn: ProgramInitFn,
     ) {
-        if self.pkg_init.is_static_init_done() {
+        if !self.pkg_init.claim(worker) {
             return;
         }
         #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-        {
-            // SAFETY: Caller guarantees `worker` and `init_fn` are valid.
-            let Some(root_task) = (unsafe {
-                self.pkg_init
-                    .claim_static_init_for_root(worker, &self.tasks)
-            }) else {
-                return;
-            };
-
-            self.backend.root_done.store(false, Ordering::Release);
-            self.shutdown.store(false, Ordering::Release);
-
-            let root_stack = self.stacks.allocate_main_stack();
-
-            // SAFETY: Exclusively owned newly allocated `root_task`.
-            unsafe {
-                (*root_task).is_root = true;
-                (*root_task).boot_fn = program_init_trampoline as *const () as usize;
-                (*root_task).boot_args_ptr = init_fn as usize;
-                (*root_task).boot_arg_count = 0;
-                (*root_task).init_stack(
-                    root_stack,
-                    baml_rt_task_boot_trampoline as *const () as usize,
-                );
-            }
-
-            self.enqueue_run_item(0, RunItem::from_bex_task(root_task));
-            self.worker_loop(0, worker, true);
-            self.shutdown_background_workers(worker);
-
-            // SAFETY: `root_task` is `TASK_DEAD` after root completion.
-            let (thrown_val, thrown_ctx, has_exc) = unsafe {
-                (
-                    (*root_task).thrown_value,
-                    (*root_task).thrown_context,
-                    (*root_task).has_exception,
-                )
-            };
-            // SAFETY: Complete static init and free `root_task`.
-            unsafe {
-                self.pkg_init
-                    .complete_static_init_for_root(has_exc != 0, thrown_val, thrown_ctx);
-                self.tasks.free(root_task);
-            }
-            if has_exc != 0 {
-                worker.rethrow_exception(thrown_val, thrown_ctx);
-            }
-        }
+        self.run_root(worker, true, |task| {
+            crate::pkg_init::InitEntry::Function(init_fn).install(task);
+        });
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            if self.pkg_init.is_initializing_on_this_thread() {
-                worker.throw_panic(RtPanic::UserPanic("cyclic static program initialization"));
-                return;
-            }
-            // SAFETY: Caller guarantees `worker` is valid.
-            let Some(root_task) = (unsafe {
-                self.pkg_init
-                    .claim_static_init_for_root(worker, &self.tasks)
-            }) else {
-                return;
-            };
             Self::with_fresh_direct_task_id(worker, |w| {
                 // SAFETY: Caller guarantees `init_fn` is valid.
                 unsafe { init_fn(ptr::from_mut(w).cast::<c_void>()) };
             });
-            // SAFETY: This call claimed static init, and `root_task` never ran.
-            unsafe {
-                self.pkg_init.complete_static_init_for_root(
-                    worker.has_exception(),
-                    worker.ext.thrown_value,
-                    worker.ext.thrown_context,
-                );
-                self.tasks.free(root_task);
-            }
         }
+        // Only now may other threads use the scheduler: `run_root` has stopped its workers.
+        let ext = &worker.ext;
+        self.pkg_init.complete(if worker.has_exception() {
+            Err((ext.thrown_value, ext.thrown_context))
+        } else {
+            Ok(())
+        });
     }
 
     pub unsafe fn run_root_task_with_init(
@@ -1151,7 +931,7 @@ impl BexScheduler {
             ptr::from_ref(&*worker.header.stack_limit).cast_mut(),
             Ordering::Release,
         );
-        ws.preempt_requested.store(false, Ordering::Release);
+        ws.extra.preempt_requested.store(false, Ordering::Release);
         ws.extra.preempt_guard.store(0, Ordering::Release);
 
         let mut is_searching = false;
@@ -1177,7 +957,7 @@ impl BexScheduler {
         }
 
         self.finish_search(&mut is_searching);
-        ws.preempt_requested.store(false, Ordering::Release);
+        ws.extra.preempt_requested.store(false, Ordering::Release);
         ws.extra
             .preempt_guard
             .fetch_or(PREEMPT_EXITING, Ordering::AcqRel);
@@ -1197,6 +977,7 @@ impl BexScheduler {
     )]
     #[inline(always)]
     pub(super) fn begin_run(&self, ws: &WorkerSlot) {
+        ws.extra.preempt_requested.store(false, Ordering::Relaxed);
         let run_seq = &ws.extra.run_seq;
         run_seq.store(run_seq.load(Ordering::Relaxed) + 1, Ordering::Release);
         self.backend.preempt_mon.watchdog.wake_if_asleep();
@@ -1210,6 +991,7 @@ impl BexScheduler {
     pub(super) fn end_run(ws: &WorkerSlot) {
         let run_seq = &ws.extra.run_seq;
         run_seq.store(run_seq.load(Ordering::Relaxed) + 1, Ordering::Release);
+        ws.extra.preempt_requested.store(false, Ordering::Relaxed);
     }
 
     fn is_running(&self, slot: usize) -> bool {

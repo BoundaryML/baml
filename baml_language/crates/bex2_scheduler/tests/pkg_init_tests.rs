@@ -426,3 +426,51 @@ fn static_program_init_reentry_is_a_cycle_error() {
     assert!(!scheduler.pkg_init.is_static_init_done());
     scheduler.detach();
 }
+
+/// The thread that ran static init must have left the scheduler before one that waited for
+/// it may use it.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn a_thread_that_waited_for_static_init_can_run_a_call_at_once() {
+    use std::sync::atomic::AtomicBool;
+
+    static STARTED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn init(worker: *mut c_void) {
+        STARTED.store(true, Ordering::SeqCst);
+        unsafe { task_sleep_ns(worker.cast(), 200_000, false) };
+    }
+    unsafe extern "C" fn call(
+        _worker: *mut c_void,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+        _type_args: *const Value,
+        _type_arg_count: usize,
+    ) {
+        unsafe { *out = Value::int(7) };
+    }
+
+    for _ in 0..500 {
+        STARTED.store(false, Ordering::SeqCst);
+        let runtime = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&runtime));
+        let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), 4);
+        let waiter = {
+            let scheduler = Arc::clone(&scheduler);
+            std::thread::spawn(move || {
+                while !STARTED.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                let mut worker = OSWorker::new(runtime);
+                let result = unsafe {
+                    scheduler.run_root_task_with_init(&mut worker, Some(init), call, ptr::null(), 0)
+                };
+                result.as_int()
+            })
+        };
+        unsafe { scheduler.run_program_init_once(&mut worker, init) };
+        assert_eq!(worker.in_native(|| waiter.join()).unwrap(), Some(7));
+        scheduler.detach();
+    }
+}

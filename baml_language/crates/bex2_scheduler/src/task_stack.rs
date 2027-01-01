@@ -56,11 +56,12 @@ pub fn task_stack_usable_bytes() -> usize {
     }
 }
 
-/// The size a task's stack may grow to (see [`set_task_stack_size`]).
+/// The size a task's stack, or a program's main stack, may grow to (see
+/// [`set_task_stack_size`]).
 #[inline]
-pub fn max_stack_usable_bytes(is_root: bool) -> usize {
+pub fn max_stack_usable_bytes(is_main: bool) -> usize {
     match TASK_STACK_SIZE.load(Ordering::Relaxed) {
-        0 if is_root => MAIN_STACK_USABLE,
+        0 if is_main => MAIN_STACK_USABLE,
         0 => DEFAULT_TASK_STACK_USABLE,
         size => size,
     }
@@ -244,8 +245,9 @@ impl BexStackArenaPool {
         self.try_acquire_task_stack()
     }
 
-    pub fn allocate_main_stack(&self) -> BexTaskStack {
-        self.acquire_task_stack()
+    /// As [`Self::try_acquire_task_stack`].
+    pub fn allocate_main_stack(&self) -> io::Result<BexTaskStack> {
+        self.try_acquire_task_stack()
     }
 
     /// Frees `stack` for reuse.

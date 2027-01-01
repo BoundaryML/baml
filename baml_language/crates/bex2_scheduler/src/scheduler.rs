@@ -6,14 +6,12 @@ use std::{
     pin::Pin,
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
     task::{Context, Poll},
 };
 
-#[cfg(not(stackless))]
-pub use backend::StackfulInitOutcome;
 use backend::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes};
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtPanic, Runtime, TAG_OBJ_TYPE, WellKnownClass,
@@ -42,6 +40,7 @@ use crate::{
     },
     park::{TimerHandle, TimerTarget, Timers},
     pkg_init::PackageInitTable,
+    roots::HostTable,
     sync::{
         AdmissionTable, CancelNode, CancelTokenInner, ChannelInner, ChannelRequest, ChannelStatus,
         Need, PermitDropGuard, Ticket, WakeList, array_elements, snapshot_array_len_and_storage,
@@ -65,9 +64,9 @@ mod backend;
 #[path = "stackless_driver.rs"]
 mod backend;
 
-pub use backend::monotonic_now_ns;
 #[cfg(stackless)]
-pub use backend::{DriverStatus, RootTaskId, RootTaskOutcome};
+pub use backend::DriverStatus;
+pub use backend::monotonic_now_ns;
 
 #[inline]
 #[cfg(not(stackless))]
@@ -123,9 +122,8 @@ struct FinalizerEpochWaiter {
 unsafe impl Send for FinalizerEpochWaiter {}
 
 struct FinalizerState {
-    /// Lazily allocated single persistent `run_finalizer_queue` task (`null` until first finalizer).
-    task: AtomicPtr<BexTask>,
-    init_lock: Mutex<()>,
+    /// The task that runs all finalizers, from the first one on.
+    task: OnceLock<BexTaskRef>,
     /// `true` ONLY while `run_finalizer_queue` is parking/parked on `ActiveWait::FinalizerQueue`,
     /// preventing spurious wakeups while `run_finalizer_queue` is suspended inside a `cleanup()` body.
     parked_on_queue: AtomicBool,
@@ -138,8 +136,7 @@ struct FinalizerState {
 impl FinalizerState {
     fn new() -> Self {
         Self {
-            task: AtomicPtr::new(ptr::null_mut()),
-            init_lock: Mutex::new(()),
+            task: OnceLock::new(),
             parked_on_queue: AtomicBool::new(false),
             waiters: Mutex::new(Vec::new()),
             drain_target_epoch: AtomicU64::new(0),
@@ -233,7 +230,10 @@ pub fn register_callable_future_ty_fn(f: CallableFutureTyFn) {
 
 /// Drops a pending `NativeAsyncOp` created by an inline-rejected async closure
 /// (`PARK_FLAG_INLINE_PARKED`) so its boxed `OpState` is not leaked.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(all(
+    not(stackless),
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
+))]
 pub(crate) unsafe extern "C" fn cleanup_rejected_inline_async_op(
     worker: *mut OSWorker,
     op_ptr: *mut c_void,
@@ -262,7 +262,6 @@ pub(crate) unsafe extern "C" fn cleanup_rejected_inline_async_op(
 /// without nested `block_on`. Returns non-zero if it performed work or woke tasks.
 pub type ExternalPumpFn = unsafe extern "C" fn() -> u8;
 
-static HAS_EXTERNAL_PUMPS: AtomicBool = AtomicBool::new(false);
 static EXTERNAL_PUMPS: Mutex<Vec<ExternalPumpFn>> = Mutex::new(Vec::new());
 
 /// Registers a cooperative external runtime pump called by the stackless driver loop.
@@ -279,7 +278,6 @@ pub unsafe fn register_external_pump(pump: ExternalPumpFn) {
     let addr = pump as usize;
     if !list.iter().any(|&p| p as usize == addr) {
         list.push(pump);
-        HAS_EXTERNAL_PUMPS.store(true, Ordering::Release);
     }
 }
 
@@ -533,9 +531,7 @@ impl WorkerLocalCaches {
 /// handshake, and owner-exclusive local freelists).
 #[repr(C, align(128))]
 struct WorkerSlot {
-    #[allow(dead_code)]
     extra: backend::WorkerSlotExtra,
-    preempt_requested: AtomicBool,
     /// Owner-only local caches (accessed strictly when `CURRENT_WORKER_SLOT == Some((sched, slot))`).
     local: RefCell<WorkerLocalCaches>,
 }
@@ -543,14 +539,14 @@ struct WorkerSlot {
 // SAFETY: `local` is accessed strictly by the single OS thread bound to this `slot`
 // (and drained only in `Scheduler::drop` after all worker threads have joined).
 unsafe impl Send for WorkerSlot {}
-// SAFETY: Shared fields are atomic or mutex-protected; `local` is slot-owner exclusive.
+// SAFETY: Shared fields are atomic or mutex-protected; `local` is slot-owner exclusive,
+// and so is `extra` in the stackless model, which has one worker.
 unsafe impl Sync for WorkerSlot {}
 
 impl WorkerSlot {
     fn new(slot: usize) -> Self {
         Self {
             extra: backend::WorkerSlotExtra::new(),
-            preempt_requested: AtomicBool::new(false),
             local: RefCell::new(WorkerLocalCaches::new(slot)),
         }
     }
@@ -795,6 +791,7 @@ pub struct BexScheduler {
     pub stacks: BexStackArenaPool,
     pub admissions: Arc<AdmissionTable>,
     pub pkg_init: PackageInitTable,
+    pub(crate) hosted: crate::sync_primitives::Mutex<HostTable>,
     wake_gate: Arc<SchedulerWakeGate>,
     backend: backend::SchedulerBackend,
 
@@ -815,7 +812,7 @@ pub struct BexScheduler {
     shutdown: AtomicBool,
     /// Latched by [`Self::request_shutdown`] so an early shutdown signal is
     /// never cleared when [`Self::serve`] starts after `run_root` init.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(stackless))]
     serve_shutdown: AtomicBool,
     finalizers: FinalizerState,
     telemetry_hooks: Mutex<TelemetryHooks>,
@@ -868,7 +865,7 @@ unsafe fn visit_scheduler_roots(
     unsafe {
         scheduler.tasks.visit_gc_roots(stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
-        scheduler.visit_backend_gc_roots(visitor);
+        scheduler.hosted.lock().visit_gc_roots(visitor);
     }
 }
 
@@ -974,6 +971,7 @@ impl BexScheduler {
             stacks: BexStackArenaPool::new(task_stack_usable_bytes(), max_workers),
             admissions: Arc::default(),
             pkg_init: PackageInitTable::new(),
+            hosted: crate::sync_primitives::Mutex::default(),
             wake_gate,
             backend: backend::SchedulerBackend::new(max_workers),
             #[cfg(not(stackless))]
@@ -985,7 +983,7 @@ impl BexScheduler {
             #[cfg(not(stackless))]
             last_netpoll_ns: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(not(stackless))]
             serve_shutdown: AtomicBool::new(false),
             finalizers: FinalizerState::new(),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
@@ -1225,6 +1223,7 @@ impl BexScheduler {
     /// - `rust_depth >= 2` means the compiled BAML code is nested under a real
     ///   Rust frame (`prev_depth >= 1`), so preemption is still refused to
     ///   preserve `NB-01`/`NB-93` (never park with Rust frames on `BexTaskStack`).
+    #[cfg(not(stackless))]
     #[inline]
     pub fn take_preempt_request_from_anchor(&self, worker: &OSWorker) -> bool {
         if worker.ext.rust_depth > 1 || worker.ext.current_task.is_null() {
@@ -1237,6 +1236,7 @@ impl BexScheduler {
             return false;
         };
         self.workers[slot]
+            .extra
             .preempt_requested
             .swap(false, Ordering::AcqRel)
     }
@@ -1310,34 +1310,25 @@ impl BexScheduler {
         if !self.shutdown.load(Ordering::Acquire) {
             self.ensure_workers_started();
         }
-        let mut run_finalizer_queue = self.finalizers.task.load(Ordering::Acquire);
-        if run_finalizer_queue.is_null() {
-            let guard = self.finalizers.init_lock.lock().unwrap();
-            run_finalizer_queue = self.finalizers.task.load(Ordering::Acquire);
-            if run_finalizer_queue.is_null() {
-                let task = self.tasks.allocate();
-                let stack = self.stacks.acquire_task_stack();
-                // SAFETY: `task` was exclusively allocated above and not yet published.
-                unsafe {
-                    (*task).is_finalizer = true;
-                    (*task).in_finalizer_scope = true;
-                    (*task).has_started = true;
-                    backend::init_finalizer_stack(&mut *task, stack);
-                }
-                self.finalizers.task.store(task, Ordering::Release);
-                drop(guard);
-                self.wake_run_item(RunItem::from_bex_task(task));
-                return;
+        let mut is_new = false;
+        let task = *self.finalizers.task.get_or_init(|| {
+            is_new = true;
+            let task = self.tasks.allocate();
+            // SAFETY: the task is ours until it is queued.
+            unsafe {
+                (*task).is_finalizer = true;
+                (*task).in_finalizer_scope = true;
+                BexTaskRef::from_raw(task)
             }
-        }
-        if self
+        });
+        if is_new {
+            self.wake_run_item(RunItem::from_bex_task(task.ptr));
+        } else if self
             .finalizers
             .parked_on_queue
             .swap(false, Ordering::SeqCst)
         {
-            // SAFETY: `run_finalizer_queue` is a non-moving slab entry valid for scheduler lifetime.
-            let task_gen = unsafe { (*run_finalizer_queue).generation(Ordering::Acquire) };
-            self.wake_task(run_finalizer_queue, task_gen);
+            self.wake_task(task.ptr, task.generation);
         }
     }
 
@@ -1807,19 +1798,7 @@ impl BexScheduler {
                 child.boot_type_args = (argc..argc + ntypeargs)
                     .map(|i| worker.get_root(mark + i))
                     .collect();
-                child.boot_fn = entry as usize;
-                child.boot_args_ptr = if child.boot_args.is_empty() {
-                    0
-                } else {
-                    child.boot_args.as_ptr() as usize
-                };
-                child.boot_arg_count = argc;
-                child.boot_type_args_ptr = if child.boot_type_args.is_empty() {
-                    0
-                } else {
-                    child.boot_type_args.as_ptr() as usize
-                };
-                child.boot_type_arg_count = ntypeargs;
+                child.set_boot(entry as usize);
             })
         };
         worker.pop_roots_to(mark);
@@ -1831,7 +1810,7 @@ impl BexScheduler {
     ///
     /// `install` runs after the last allocation, so it must read heap values
     /// from roots and must not allocate.
-    unsafe fn spawn_child(
+    pub(crate) unsafe fn spawn_child(
         &self,
         worker: &mut OSWorker,
         future_ty_val: Value,
@@ -2092,50 +2071,10 @@ impl BexScheduler {
             }
 
             if !t.has_started {
-                if t.is_cancelled() {
-                    self.cancel_unstarted_task(slot, worker, task);
-                    return;
+                match self.start_task(slot, worker, task) {
+                    StepNext::ContinueSameTask => continue,
+                    StepNext::YieldToScheduler => return,
                 }
-                if !t.is_root {
-                    if !self.prepare_spawned_task_boot(slot, worker, task) {
-                        return;
-                    }
-                    match self.try_acquire_stack_fast(slot) {
-                        Ok(stack) => backend::init_task_stack(t, stack),
-                        Err(err) => {
-                            let msg = worker
-                                .alloc_string_val(&format!("failed to allocate task stack: {err}"));
-                            // SAFETY: `task` is non-moving.
-                            let t = unsafe { &mut *task };
-                            if let Some(call) = t.root_call.take() {
-                                call.complete(
-                                    worker,
-                                    RootCallEnd::Threw {
-                                        value: msg,
-                                        context: Value::NULL,
-                                        cancelled: false,
-                                    },
-                                );
-                                self.finish_and_free_spawned_task(slot, task);
-                            } else {
-                                self.settle_and_free_spawned_task(
-                                    slot,
-                                    worker,
-                                    task,
-                                    FUTURE_ERROR,
-                                    msg,
-                                    Value::NULL,
-                                );
-                            }
-                            return;
-                        }
-                    }
-                }
-                if !self.ensure_root_stack(slot, worker, task) {
-                    return;
-                }
-                // SAFETY: `task` is non-moving and still exclusively ours.
-                unsafe { (*task).has_started = true };
             }
 
             if self.has_telemetry_hooks.load(Ordering::Acquire) {
@@ -2154,18 +2093,11 @@ impl BexScheduler {
             *worker.header.anchor_head = t.saved_anchor_head;
             t.load_exception_state(&mut worker.ext);
             if let Some(ws) = ws {
-                ws.preempt_requested.store(false, Ordering::Relaxed);
                 turn.mark_run_start(self, ws);
             }
             worker.set_task_stack_limit(t.stack_limit);
-            // Dekker `SeqCst` pair with `shutdown_background_workers()` / `detach()`
-            // (`shutdown.store(true, SeqCst)` -> `poison_active_pinned_stack_limits()`)
-            // so installing `t.stack_limit` never clears an in-flight shutdown poison.
-            if self.shutdown.load(Ordering::SeqCst) {
-                worker.stack_limit().store(usize::MAX, Ordering::SeqCst);
-            }
 
-            // 5. Enter compiled BAML code via the active execution backend.
+            // Enter compiled BAML code via the active execution backend.
             // SAFETY: `task` is prepared and installed on `worker`.
             unsafe {
                 self.execute_task_frames(worker, task);
@@ -2177,7 +2109,6 @@ impl BexScheduler {
 
             if let Some(ws) = ws {
                 Self::end_run(ws);
-                ws.preempt_requested.store(false, Ordering::Relaxed);
             }
 
             let op = t.park_op;
@@ -2207,6 +2138,59 @@ impl BexScheduler {
         }
     }
 
+    /// Prepares `task` for its first run: it gets its entry point and its stack. A
+    /// task that cannot run ends here instead. Out of line, because it is rare next
+    /// to resuming a task and slows that down inside [`Self::run_task_step`].
+    #[inline(never)]
+    fn start_task(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> StepNext {
+        /// How long the finalizer task waits for memory before it tries again.
+        const FINALIZER_RETRY_NS: u64 = 10_000_000;
+
+        // SAFETY: Exclusive ownership of `task`, which does not move.
+        let t = unsafe { &mut *task };
+        if t.is_cancelled() {
+            self.cancel_unstarted_task(slot, worker, task);
+            return StepNext::YieldToScheduler;
+        }
+        if !self.prepare_spawned_task_boot(slot, worker, task) {
+            return StepNext::YieldToScheduler;
+        }
+        let stack = if t.is_root {
+            self.stacks.allocate_main_stack()
+        } else {
+            self.try_acquire_stack_fast(slot)
+        };
+        match stack {
+            Ok(stack) => {
+                backend::init_task_stack(t, stack);
+                t.has_started = true;
+            }
+            // Finalizers stay queued, and tasks may be waiting for them.
+            Err(_) if t.is_finalizer => {
+                t.active_wait = ActiveWait::Sleep {
+                    deadline_ns: monotonic_now_ns().saturating_add(FINALIZER_RETRY_NS),
+                    timer: None,
+                };
+            }
+            Err(err) => {
+                let message = format!("failed to allocate task stack: {err}");
+                let (exc, ctx) =
+                    worker.build_panic_with_cause(RtPanic::UserPanic(&message), Value::NULL);
+                t.thrown_value = exc;
+                t.thrown_context = ctx;
+                t.has_exception = 1;
+                self.handle_complete(slot, worker, task);
+                return StepNext::YieldToScheduler;
+            }
+        }
+        StepNext::ContinueSameTask
+    }
+
     /// Resolves `boot_fn` / `boot_args_ptr` / `boot_arg_count` from `task.entry` right before
     /// first execution (after any GCs that happened while waiting on semaphores).
     fn prepare_spawned_task_boot(
@@ -2216,44 +2200,24 @@ impl BexScheduler {
         task: *mut BexTask,
     ) -> bool {
         // SAFETY: Exclusive ownership of `task`.
-        if unsafe { (*task).root_call.is_some() } {
-            let mut call = unsafe { (*task).root_call.take().unwrap() };
-            let entry_opt = {
-                // SAFETY: `boot_args` and `boot_type_args` are GC-visited in
-                // `visit_single_task_roots`, so values pushed into `boot` survive
-                // any GC triggered by subsequent allocations in `prepare`.
-                let mut boot = unsafe {
-                    BootSlots {
-                        args: &mut (*task).boot_args,
-                        type_args: &mut (*task).boot_type_args,
-                    }
-                };
-                call.prepare(worker, &mut boot)
+        let t = unsafe { &mut *task };
+        if t.boot_fn != 0 || t.is_finalizer {
+            return true;
+        }
+        if let Some(mut call) = t.root_call.take() {
+            // The collector visits both, so what `prepare` puts there survives the
+            // allocations it makes.
+            let mut boot = BootSlots {
+                args: &mut t.boot_args,
+                type_args: &mut t.boot_type_args,
             };
-            let Some(trampoline) = entry_opt else {
+            let Some(trampoline) = call.prepare(worker, &mut boot) else {
                 call.complete(worker, RootCallEnd::NotStarted);
                 self.finish_and_free_spawned_task(slot, task);
                 return false;
             };
-            let t = unsafe { &mut *task };
             t.root_call = Some(call);
-            t.boot_fn = trampoline as usize;
-            t.boot_arg_count = t.boot_args.len();
-            t.boot_args_ptr = if t.boot_args.is_empty() {
-                0
-            } else {
-                t.boot_args.as_ptr() as usize
-            };
-            t.boot_type_arg_count = t.boot_type_args.len();
-            t.boot_type_args_ptr = if t.boot_type_args.is_empty() {
-                0
-            } else {
-                t.boot_type_args.as_ptr() as usize
-            };
-            return true;
-        }
-        let t = unsafe { &mut *task };
-        if t.boot_fn != 0 {
+            t.set_boot(trampoline as usize);
             return true;
         }
         let entry = t.entry;
@@ -2309,11 +2273,6 @@ impl BexScheduler {
         task: *mut BexTask,
     ) {
         let t = unsafe { &mut *task };
-        #[cfg(stackless)]
-        if t.is_root {
-            self.complete_stackless_root(slot.unwrap_or(0), task);
-            return;
-        }
         if let Some(call) = t.root_call.take() {
             call.complete(worker, RootCallEnd::CancelledBeforeStart);
             self.finish_and_free_spawned_task(slot, task);
@@ -2422,13 +2381,11 @@ impl BexScheduler {
         worker.set_top_fp(unsafe { (*task).sp });
         *worker.ext.current_task = task.cast::<c_void>();
         if let Some(ws) = ws {
-            ws.preempt_requested.store(false, Ordering::Relaxed);
             self.begin_run(ws);
         }
         let step = self.poll_until_parked(slot, worker, task);
         if let Some(ws) = ws {
             Self::end_run(ws);
-            ws.preempt_requested.store(false, Ordering::Relaxed);
         }
         *worker.ext.current_task = ptr::null_mut();
         worker.set_task_stack_limit(ptr::null_mut());
@@ -2500,7 +2457,7 @@ impl BexScheduler {
         task: *mut BexTask,
         polls: u32,
     ) -> Option<WaitEnd> {
-        let interrupted = self.is_interrupted(task);
+        let interrupted = Self::is_interrupted(task);
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
         match &mut t.active_wait {
@@ -2665,9 +2622,10 @@ impl BexScheduler {
     }
 
     /// Whether `task` must stop waiting. An abandoned root ignores shields.
-    fn is_interrupted(&self, task: *mut BexTask) -> bool {
+    fn is_interrupted(task: *mut BexTask) -> bool {
         // SAFETY: slab tasks never move.
-        self.is_root_abandoned(task) || unsafe { !(*task).wait_shielded && (*task).is_cancelled() }
+        let t = unsafe { &*task };
+        t.abandoned || (!t.wait_shielded && t.is_cancelled())
     }
 
     /// Arms a timer that wakes `task`.
@@ -2852,11 +2810,6 @@ impl BexScheduler {
     fn handle_complete(&self, slot: Option<usize>, worker: &mut OSWorker, task: *mut BexTask) {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
-        if t.is_root {
-            self.complete_root_task(slot, task);
-            return;
-        }
-
         if let Some(call) = t.root_call.take() {
             let end = if t.has_exception != 0 {
                 let exc = t.thrown_value;
@@ -3116,7 +3069,7 @@ impl BexScheduler {
             None => Some((ChannelStatus::Closed, Value::NULL)),
             // Waiting is a cancellation checkpoint, but an attempt that is already
             // out of time does not wait.
-            Some(_) if !request.is_expired() && self.is_interrupted(task) => {
+            Some(_) if !request.is_expired() && Self::is_interrupted(task) => {
                 Some((ChannelStatus::Cancelled, Value::NULL))
             }
             Some(channel) => {
@@ -3213,14 +3166,6 @@ impl Drop for BexScheduler {
         // embedded `Waker` clones cannot form permanent reference cycles across shutdown.
         for task in self.wake_gate.close_and_drain_native_futures() {
             task.cancel_on_shutdown();
-        }
-
-        let run_finalizer_queue = self.finalizers.task.swap(ptr::null_mut(), Ordering::AcqRel);
-        if !run_finalizer_queue.is_null() {
-            // SAFETY: All `OSWorker`s have joined and `wake_gate` is closed.
-            if let Some(stack) = unsafe { (*run_finalizer_queue).stack.take() } {
-                self.stacks.release(stack);
-            }
         }
 
         let self_ptr = ptr::from_ref(self).cast::<c_void>().cast_mut();

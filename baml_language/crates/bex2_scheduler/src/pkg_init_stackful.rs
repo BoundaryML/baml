@@ -1,90 +1,14 @@
-//! Stackful-only static-init wait loop, static-init boot trampolines, and the
-//! two-phase async Rust closure trampoline for host callbacks.
+//! The two-phase async Rust closure trampoline for host callbacks.
 use std::{ffi::c_void, ptr::NonNull};
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-use bex2_abi::ProgramInitFn;
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
     OS_WORKER_RUST_DEPTH_OFFSET,
 };
-use bex2_abi::{OSWorker, value_layout, write_out};
-use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Value};
-
-use crate::pkg_init::{PackageInitState, PackageInitTable};
-
-impl PackageInitTable {
-    pub(super) unsafe fn wait_static_outside_task(&self, worker: *mut OSWorker) {
-        let worker_ref = unsafe { &mut *worker };
-        loop {
-            worker_ref.poll_safepoint();
-            let outcome = {
-                let guard = self.state.lock().unwrap();
-                match *guard {
-                    PackageInitState::Done => Some(None),
-                    PackageInitState::Failed { error, context } => Some(Some((error, context))),
-                    PackageInitState::Initializing { .. } | PackageInitState::Uninit => None,
-                }
-            };
-            match outcome {
-                Some(None) => return,
-                Some(Some((error, context))) => {
-                    worker_ref.rethrow_exception(error, context);
-                    return;
-                }
-                None => std::thread::yield_now(),
-            }
-        }
-    }
-}
-
-/// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
-/// in `args` (`x1`) with **ZERO** Rust frames on `BexTaskStack`.
-#[cfg(target_arch = "aarch64")]
-#[unsafe(naked)]
-pub(crate) unsafe extern "C" fn program_init_trampoline(
-    _worker: *mut c_void,
-    _init_fn_as_args: *const Value,
-    _arg_count: usize,
-    _out: *mut Value,
-    _type_args: *const Value,
-    _type_arg_count: usize,
-) {
-    core::arch::naked_asm!("br x1");
-}
-
-/// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
-/// in `args` (`rsi`) with **ZERO** Rust frames on `BexTaskStack`.
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-#[unsafe(naked)]
-pub(crate) unsafe extern "C" fn program_init_trampoline(
-    _worker: *mut c_void,
-    _init_fn_as_args: *const Value,
-    _arg_count: usize,
-    _out: *mut Value,
-    _type_args: *const Value,
-    _type_arg_count: usize,
-) {
-    core::arch::naked_asm!("jmp rsi");
-}
-
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-#[allow(dead_code)]
-pub(crate) unsafe extern "C" fn program_init_trampoline(
-    worker: *mut c_void,
-    init_fn_as_args: *const Value,
-    _arg_count: usize,
-    _out: *mut Value,
-    _type_args: *const Value,
-    _type_arg_count: usize,
-) {
-    // SAFETY: Caller passes a valid `ProgramInitFn` pointer in `init_fn_as_args`.
-    let init_fn: ProgramInitFn = unsafe { std::mem::transmute(init_fn_as_args) };
-    // SAFETY: Caller guarantees `worker` is valid.
-    unsafe { init_fn(worker) };
-}
+use bex2_abi::{OSWorker, write_out};
+use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, Value};
 
 pub const ASYNC_START_READY: u64 = 0;
 pub const ASYNC_START_THREW: u64 = 1;
@@ -426,30 +350,15 @@ unsafe extern "C" fn dispatch_rust_async_closure_trampoline(
     out: *mut Value,
     out_outcome: *mut RustAsyncStartOutcome,
 ) -> *mut OSWorker {
-    if arg_count == 0 || args.is_null() {
-        return worker;
-    }
-    let closure_val = unsafe { *args };
-    if unsafe { value_layout(closure_val) } != Some(ObjectLayout::Closure) {
-        return worker;
-    }
-    let Some(obj) = closure_val.as_ptr() else {
-        return worker;
-    };
-    let clo = unsafe { obj.cast::<ClosureObject>().as_ref() };
-    let captures = clo.captures();
-    if captures.is_empty() {
-        return worker;
-    }
-    let cell_ptr = unsafe { captures[0].cell };
-    let Some(fn_addr) = unsafe { cell_ptr.as_ref() }.value.get_relaxed().as_int() else {
-        return worker;
-    };
-    if fn_addr == 0 {
-        return worker;
-    }
+    debug_assert!(arg_count > 0);
+    // SAFETY: only `alloc_rust_async_closure_with_params` makes closures with this
+    // entry point. A closure is its own first argument, and `target` its first capture.
     #[allow(clippy::cast_possible_truncation)]
-    let target: RustAsyncStartFn = unsafe { std::mem::transmute(fn_addr as usize) };
+    let target: RustAsyncStartFn = unsafe {
+        let closure = (*args).as_object().cast::<ClosureObject>().as_ref();
+        let target = closure.captures()[0].cell.as_ref().value.get_relaxed();
+        std::mem::transmute(target.as_int().expect("a function address") as usize)
+    };
     let outcome = unsafe { target(worker, args, arg_count, out) };
     unsafe { write_out(out_outcome, outcome) };
     worker
