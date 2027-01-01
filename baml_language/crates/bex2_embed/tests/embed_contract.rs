@@ -247,6 +247,31 @@ fn guest_inline_call_and_accidental_park_raises_error_instead_of_abort() {
     );
 }
 
+/// Compiled functions compare their frame with the stack limit, so a limit has to
+/// belong to the stack that the guest runs on.
+#[test]
+fn guest_stack_limit_belongs_to_the_stack_in_use() {
+    let _guard = SYSOPS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let engine = unsafe { Engine::start(empty_tables(), 1) }.expect("engine start");
+    let mut guest = engine.new_guest(DEFAULT_GUEST_STACK_BYTES);
+    let (limit, here) = guest
+        .run(|w| {
+            let here = 0_u8;
+            (
+                w.raw_mut().saved_stack_limit().addr(),
+                (&raw const here).addr(),
+            )
+        })
+        .expect("guest run did not panic");
+    if bex2_scheduler::SWITCHES_STACKS {
+        assert!((limit..limit + DEFAULT_GUEST_STACK_BYTES).contains(&here));
+    } else {
+        assert_eq!(limit, 0, "the host thread's stack has no known limit");
+    }
+}
+
 #[test]
 fn heap_roundtrip_scalars_containers_and_typed_rust_payload() {
     struct MyHandle(u64);

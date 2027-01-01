@@ -613,6 +613,9 @@ impl BexScheduler {
             // long-running tasks yield promptly to let waiting sockets make progress.
             self.try_poll_io_from_preempt_monitor();
             self.check_and_preempt_long_runners();
+            if self.stacks.trim_deadline_ns() != u64::MAX {
+                self.stacks.trim(monotonic_now_ns());
+            }
             self.look_for_deadlock(quiet_ticks);
         }
     }
