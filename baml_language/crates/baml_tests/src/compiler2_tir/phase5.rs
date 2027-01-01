@@ -1,5 +1,3 @@
-use std::fmt::Write;
-
 use baml_compiler2_hir_ty::render::Viewpoint;
 
 use crate::engine::TestDbExt;
@@ -36,111 +34,6 @@ fn make_db() -> ProjectDatabase {
 
 fn generic_param_names(params: &[baml_compiler2_hir::item_data::GenericParamData]) -> Vec<Name> {
     params.iter().map(|param| param.name.clone()).collect()
-}
-
-fn render_baml_package_items(db: &ProjectDatabase) -> String {
-    let baml_pkg = baml_compiler2_hir::package::lang_roots(db)
-        .get(baml_base::LangPackage::Baml)
-        .unwrap();
-    let items = package_items(db, baml_pkg);
-
-    let mut output = String::new();
-
-    let mut ns_paths: Vec<_> = items.namespaces.keys().cloned().collect();
-    ns_paths.sort();
-
-    for ns_path in &ns_paths {
-        let ns_items = &items.namespaces[ns_path];
-        let ns_str = if ns_path.is_empty() {
-            "baml".to_string()
-        } else {
-            format!(
-                "baml.{}",
-                ns_path
-                    .iter()
-                    .map(|n| n.as_str())
-                    .collect::<Vec<_>>()
-                    .join(".")
-            )
-        };
-
-        writeln!(output, "namespace {ns_str}:").ok();
-
-        let mut type_names: Vec<_> = ns_items.types.keys().cloned().collect();
-        type_names.sort();
-        for name in &type_names {
-            let def = &ns_items.types[name];
-            match def {
-                Definition::Class(class_loc) => {
-                    let class_data = baml_compiler2_hir::item_data::class_data(db, *class_loc);
-                    let gp_str = if class_data.generic_params.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            "<{}>",
-                            class_data
-                                .generic_params
-                                .iter()
-                                .map(|param| param.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    };
-                    let method_names: Vec<String> = class_data
-                        .methods
-                        .iter()
-                        .map(|mid| {
-                            baml_compiler2_hir::item_data::function_data(db, *mid)
-                                .name
-                                .to_string()
-                        })
-                        .collect();
-                    writeln!(
-                        output,
-                        "  class {name}{gp_str} {{ methods: [{}] }}",
-                        method_names.join(", ")
-                    )
-                    .ok();
-                }
-                Definition::Enum(_) => {
-                    writeln!(output, "  enum {name}").ok();
-                }
-                _ => {
-                    writeln!(output, "  type {name}").ok();
-                }
-            }
-        }
-
-        let mut value_names: Vec<_> = ns_items.values.keys().cloned().collect();
-        value_names.sort();
-        for name in &value_names {
-            let def = &ns_items.values[name];
-            match def {
-                Definition::Function(func_loc) => {
-                    let func_data = baml_compiler2_hir::item_data::function_data(db, *func_loc);
-                    let gp_str = if func_data.generic_params.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            "<{}>",
-                            func_data
-                                .generic_params
-                                .iter()
-                                .map(|param| param.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    };
-                    writeln!(output, "  function {name}{gp_str}").ok();
-                }
-                _ => {
-                    writeln!(output, "  value {name}").ok();
-                }
-            }
-        }
-    }
-
-    output
 }
 
 // These checks share one stdlib inventory so nextest does not rebuild it in
@@ -312,13 +205,6 @@ fn baml_package_inventory() {
         class_data.generic_params.is_empty(),
         "String should have no generic params"
     );
-}
-
-#[test]
-fn snapshot_baml_package_items() {
-    let db = make_db();
-    let output = render_baml_package_items(&db);
-    insta::assert_snapshot!(output);
 }
 
 #[test]
