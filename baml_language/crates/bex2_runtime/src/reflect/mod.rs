@@ -603,6 +603,7 @@ pub fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeH
 
 /// Allocates a `TypeObject` holding `RealizedTy::Future(ret, throws)` derived
 /// from `callable`'s realized function type, if available.
+#[on_thread_stack]
 pub fn callable_future_ty_ptr(w: &mut OSWorker, callable: Value) -> Option<ThinPtr<TypeObject>> {
     let RealizedTy::Function { ret, throws, .. } = callable_realized_ty(w, callable)? else {
         return None;
