@@ -1347,43 +1347,105 @@ mod tests {
         }
     }
 
+    fn prop(name: &str, ty: Ty) -> ClassProperty {
+        ClassProperty {
+            name: BaseName::new(name),
+            docstring: None,
+            ty,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
+        }
+    }
+
+    fn doc_prop(name: &str, docstring: &str, ty: Ty) -> ClassProperty {
+        ClassProperty {
+            docstring: Some(docstring.to_string()),
+            ..prop(name, ty)
+        }
+    }
+
+    fn empty_class(name: Name, file: &str, span: u32) -> Class {
+        Class {
+            crossing: baml_sdkgen_types::ClassCrossing::Fields,
+            generic_params: Vec::new(),
+            name,
+            docstring: None,
+            properties: vec![],
+            static_methods: vec![],
+            instance_methods: vec![],
+            origin: origin(file, span),
+            json_omit_nulls: false,
+        }
+    }
+
+    fn variant(name: &str) -> EnumVariant {
+        EnumVariant {
+            name: BaseName::new(name),
+            docstring: None,
+            value: name.to_string(),
+            json_rename: None,
+        }
+    }
+
+    fn enum_def(name: Name, variants: Vec<EnumVariant>, file: &str, span: u32) -> Enum {
+        Enum {
+            name,
+            docstring: None,
+            variants,
+            origin: origin(file, span),
+        }
+    }
+
+    fn arg(name: &str, ty: Ty) -> FunctionArgument {
+        FunctionArgument {
+            name: BaseName::new(name),
+            docstring: None,
+            ty,
+            default: None,
+        }
+    }
+
+    fn default_arg(name: &str, ty: Ty, default: FunctionArgumentDefault) -> FunctionArgument {
+        FunctionArgument {
+            default: Some(default),
+            ..arg(name, ty)
+        }
+    }
+
+    fn function(
+        name: &str,
+        generic_params: &[&str],
+        arguments: Vec<FunctionArgument>,
+        return_type: Ty,
+        file: &str,
+        span: u32,
+    ) -> Function {
+        Function {
+            generic_params: generic_params.iter().map(|p| BaseName::new(*p)).collect(),
+            name: BaseName::new(name),
+            docstring: None,
+            arguments,
+            return_type,
+            throws: None,
+            watchers: vec![],
+            origin: origin(file, span),
+        }
+    }
+
     fn class(name: Name) -> Symbol {
         class_at(name, "x.baml", 0)
     }
 
     fn class_at(name: Name, file: &str, span: u32) -> Symbol {
         Symbol::Class(Class {
-            crossing: baml_sdkgen_types::ClassCrossing::Fields,
-            generic_params: Vec::new(),
-            name,
-            docstring: None,
-            properties: vec![ClassProperty {
-                name: BaseName::new("a"),
-                docstring: None,
-                ty: Ty::Int,
-                json_fallback: false,
-                json_flatten: false,
-                json_rename: None,
-            }],
-            static_methods: vec![],
-            instance_methods: vec![],
-            origin: origin(file, span),
-            json_omit_nulls: false,
+            properties: vec![prop("a", Ty::Int)],
+            ..empty_class(name, file, span)
         })
     }
 
     fn enum_(name: Name, file: &str, span: u32) -> Symbol {
-        Symbol::Enum(Enum {
-            name,
-            docstring: None,
-            variants: vec![EnumVariant {
-                name: BaseName::new("A"),
-                docstring: None,
-                value: "A".to_string(),
-                json_rename: None,
-            }],
-            origin: origin(file, span),
-        })
+        Symbol::Enum(enum_def(name, vec![variant("A")], file, span))
     }
 
     fn alias(name: Name, file: &str, span: u32) -> Symbol {
@@ -1396,21 +1458,7 @@ mod tests {
     }
 
     fn bare_func(bare: &str, file: &str, span: u32) -> Function {
-        Function {
-            generic_params: Vec::new(),
-            name: BaseName::new(bare),
-            docstring: None,
-            arguments: vec![FunctionArgument {
-                name: BaseName::new("x"),
-                docstring: None,
-                ty: Ty::Int,
-                default: None,
-            }],
-            return_type: Ty::Int,
-            throws: None,
-            watchers: vec![],
-            origin: origin(file, span),
-        }
+        function(bare, &[], vec![arg("x", Ty::Int)], Ty::Int, file, span)
     }
 
     fn func_sym(bare: &str, file: &str, span: u32) -> Symbol {
@@ -1612,25 +1660,16 @@ mod tests {
         pool.insert(
             consumer_name.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                generic_params: Vec::new(),
-                name: consumer_name,
-                docstring: None,
                 properties: kind_namespaces
                     .iter()
-                    .map(|(source, _, helper)| ClassProperty {
-                        name: BaseName::new(format!("{source}_type")),
-                        docstring: None,
-                        ty: class_ty(cg_name("reflect", &[source], helper), vec![]),
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
+                    .map(|(source, _, helper)| {
+                        prop(
+                            &format!("{source}_type"),
+                            class_ty(cg_name("reflect", &[source], helper), vec![]),
+                        )
                     })
                     .collect(),
-                static_methods: vec![],
-                instance_methods: vec![],
-                origin: origin("x.baml", 0),
-                json_omit_nulls: false,
+                ..empty_class(consumer_name, "x.baml", 0)
             }),
         );
 
@@ -1672,14 +1711,7 @@ mod tests {
             let Symbol::Class(mut holder_class) = class(holder.clone()) else {
                 unreachable!()
             };
-            holder_class.properties = vec![ClassProperty {
-                name: BaseName::new("_handle"),
-                docstring: None,
-                ty: handle,
-                json_fallback: false,
-                json_flatten: false,
-                json_rename: None,
-            }];
+            holder_class.properties = vec![prop("_handle", handle)];
             let mut pool: SymbolPool = HashMap::new();
             pool.insert(holder.clone(), Symbol::Class(holder_class));
             pool
@@ -1814,15 +1846,9 @@ mod tests {
         properties: Vec<ClassProperty>,
     ) -> Symbol {
         Symbol::Class(Class {
-            crossing: baml_sdkgen_types::ClassCrossing::Fields,
-            generic_params: Vec::new(),
-            name,
             docstring: docstring.map(String::from),
             properties,
-            static_methods: vec![],
-            instance_methods: vec![],
-            origin: origin("x.baml", 0),
-            json_omit_nulls: false,
+            ..empty_class(name, "x.baml", 0)
         })
     }
 
@@ -1832,18 +1858,7 @@ mod tests {
         let n = cg_name("user", &["lorem"], "Resume");
         pool.insert(
             n.clone(),
-            class_with_docs(
-                n,
-                Some("Job applicant resume."),
-                vec![ClassProperty {
-                    name: BaseName::new("a"),
-                    docstring: None,
-                    ty: Ty::Int,
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
-            ),
+            class_with_docs(n, Some("Job applicant resume."), vec![prop("a", Ty::Int)]),
         );
 
         let leaf = &to_source_code(&pool, &[], NamingConvention::PreserveCase)
@@ -1862,18 +1877,7 @@ mod tests {
         let n = cg_name("user", &["lorem"], "Resume");
         pool.insert(
             n.clone(),
-            class_with_docs(
-                n,
-                None,
-                vec![ClassProperty {
-                    name: BaseName::new("a"),
-                    docstring: Some("Identifier".to_string()),
-                    ty: Ty::Int,
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
-            ),
+            class_with_docs(n, None, vec![doc_prop("a", "Identifier", Ty::Int)]),
         );
 
         let leaf = &to_source_code(&pool, &[], NamingConvention::PreserveCase)
@@ -1900,22 +1904,12 @@ mod tests {
                 n,
                 Some("A document with a title and an optional body."),
                 vec![
-                    ClassProperty {
-                        name: BaseName::new("title"),
-                        docstring: Some("Title shown in lists.".to_string()),
-                        ty: Ty::String,
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    },
-                    ClassProperty {
-                        name: BaseName::new("body"),
-                        docstring: Some("Free-form body text.".to_string()),
-                        ty: union(vec![Ty::String, Ty::Null]),
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    },
+                    doc_prop("title", "Title shown in lists.", Ty::String),
+                    doc_prop(
+                        "body",
+                        "Free-form body text.",
+                        union(vec![Ty::String, Ty::Null]),
+                    ),
                 ],
             ),
         );
@@ -1936,18 +1930,7 @@ mod tests {
         let n = cg_name("user", &["lorem"], "Resume");
         pool.insert(
             n.clone(),
-            class_with_docs(
-                n,
-                Some("first line\nsecond line"),
-                vec![ClassProperty {
-                    name: BaseName::new("a"),
-                    docstring: None,
-                    ty: Ty::Int,
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
-            ),
+            class_with_docs(n, Some("first line\nsecond line"), vec![prop("a", Ty::Int)]),
         );
 
         let leaf = &to_source_code(&pool, &[], NamingConvention::PreserveCase)
@@ -1974,12 +1957,7 @@ mod tests {
                         value: "HAPPY".to_string(),
                         json_rename: None,
                     },
-                    EnumVariant {
-                        name: BaseName::new("SAD"),
-                        docstring: None,
-                        value: "SAD".to_string(),
-                        json_rename: None,
-                    },
+                    variant("SAD"),
                 ],
                 origin: origin("x.baml", 0),
             }),
@@ -2004,20 +1982,7 @@ mod tests {
             Symbol::Enum(Enum {
                 name: n,
                 docstring: Some("Sentiment scale".to_string()),
-                variants: vec![
-                    EnumVariant {
-                        name: BaseName::new("HAPPY"),
-                        docstring: None,
-                        value: "HAPPY".to_string(),
-                        json_rename: None,
-                    },
-                    EnumVariant {
-                        name: BaseName::new("SAD"),
-                        docstring: None,
-                        value: "SAD".to_string(),
-                        json_rename: None,
-                    },
-                ],
+                variants: vec![variant("HAPPY"), variant("SAD")],
                 origin: origin("x.baml", 0),
             }),
         );
@@ -2045,24 +2010,7 @@ mod tests {
             class_with_docs(
                 n,
                 Some("Job applicant resume."),
-                vec![
-                    ClassProperty {
-                        name: BaseName::new("a"),
-                        docstring: None,
-                        ty: Ty::Int,
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    },
-                    ClassProperty {
-                        name: BaseName::new("b"),
-                        docstring: None,
-                        ty: Ty::Int,
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    },
-                ],
+                vec![prop("a", Ty::Int), prop("b", Ty::Int)],
             ),
         );
 
@@ -2083,24 +2031,7 @@ mod tests {
             class_with_docs(
                 n,
                 None,
-                vec![
-                    ClassProperty {
-                        name: BaseName::new("a"),
-                        docstring: Some("First.".to_string()),
-                        ty: Ty::Int,
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    },
-                    ClassProperty {
-                        name: BaseName::new("b"),
-                        docstring: None,
-                        ty: Ty::Int,
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    },
-                ],
+                vec![doc_prop("a", "First.", Ty::Int), prop("b", Ty::Int)],
             ),
         );
 
@@ -2171,31 +2102,13 @@ mod tests {
         let n = cg_name("user", &["lorem"], "Resume");
         let mut method = bare_func("summarize", "x.baml", 100);
         method.docstring = Some("Summarize the resume.".to_string());
-        method.arguments = vec![FunctionArgument {
-            name: BaseName::new("self"),
-            docstring: None,
-            ty: class_ty(n.clone(), vec![]),
-            default: None,
-        }];
+        method.arguments = vec![arg("self", class_ty(n.clone(), vec![]))];
         pool.insert(
             n.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                generic_params: Vec::new(),
-                name: n,
-                docstring: None,
-                properties: vec![ClassProperty {
-                    name: BaseName::new("a"),
-                    docstring: None,
-                    ty: Ty::Int,
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
-                static_methods: vec![],
+                properties: vec![prop("a", Ty::Int)],
                 instance_methods: vec![method],
-                origin: origin("x.baml", 0),
-                json_omit_nulls: false,
+                ..empty_class(n, "x.baml", 0)
             }),
         );
 
@@ -2433,25 +2346,8 @@ mod tests {
 
     fn class_with_props(name: Name, props: Vec<(&str, Ty)>, file: &str, span: u32) -> Symbol {
         Symbol::Class(Class {
-            crossing: baml_sdkgen_types::ClassCrossing::Fields,
-            generic_params: Vec::new(),
-            name,
-            docstring: None,
-            properties: props
-                .into_iter()
-                .map(|(n, ty)| ClassProperty {
-                    name: BaseName::new(n),
-                    docstring: None,
-                    ty,
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                })
-                .collect(),
-            static_methods: vec![],
-            instance_methods: vec![],
-            origin: origin(file, span),
-            json_omit_nulls: false,
+            properties: props.into_iter().map(|(n, ty)| prop(n, ty)).collect(),
+            ..empty_class(name, file, span)
         })
     }
 
@@ -2579,31 +2475,12 @@ mod tests {
         let n = cg_name("user", &["ipsum"], "Sentiment");
         pool.insert(
             n.clone(),
-            Symbol::Enum(Enum {
-                name: n,
-                docstring: None,
-                variants: vec![
-                    EnumVariant {
-                        name: BaseName::new("POSITIVE"),
-                        docstring: None,
-                        value: "POSITIVE".to_string(),
-                        json_rename: None,
-                    },
-                    EnumVariant {
-                        name: BaseName::new("NEGATIVE"),
-                        docstring: None,
-                        value: "NEGATIVE".to_string(),
-                        json_rename: None,
-                    },
-                    EnumVariant {
-                        name: BaseName::new("NEUTRAL"),
-                        docstring: None,
-                        value: "NEUTRAL".to_string(),
-                        json_rename: None,
-                    },
-                ],
-                origin: origin("x.baml", 0),
-            }),
+            Symbol::Enum(enum_def(
+                n,
+                vec![variant("POSITIVE"), variant("NEGATIVE"), variant("NEUTRAL")],
+                "x.baml",
+                0,
+            )),
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("ipsum/__init__.py")];
@@ -2618,15 +2495,7 @@ mod tests {
     fn empty_enum_emits_defensive_pass() {
         let mut pool: SymbolPool = HashMap::new();
         let n = cg_name("user", &["lorem"], "Nothing");
-        pool.insert(
-            n.clone(),
-            Symbol::Enum(Enum {
-                name: n,
-                docstring: None,
-                variants: vec![],
-                origin: origin("x.baml", 0),
-            }),
-        );
+        pool.insert(n.clone(), Symbol::Enum(enum_def(n, vec![], "x.baml", 0)));
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let leaf = &out[&PathBuf::from("lorem/__init__.py")];
         assert!(leaf.contains("class Nothing(str, enum.Enum):\n    pass\n"));
@@ -2713,17 +2582,12 @@ mod tests {
         let envelope = cg_name("user", &["lorem"], "Envelope");
         pool.insert(
             sentiment.clone(),
-            Symbol::Enum(Enum {
-                name: sentiment.clone(),
-                docstring: None,
-                variants: vec![EnumVariant {
-                    name: BaseName::new("POSITIVE"),
-                    docstring: None,
-                    value: "POSITIVE".to_string(),
-                    json_rename: None,
-                }],
-                origin: origin("ipsum.baml", 0),
-            }),
+            Symbol::Enum(enum_def(
+                sentiment.clone(),
+                vec![variant("POSITIVE")],
+                "ipsum.baml",
+                0,
+            )),
         );
         pool.insert(
             envelope.clone(),
@@ -2748,24 +2612,14 @@ mod tests {
     }
 
     fn make_func(bare: &str, args: &[&str], file: &str, span: u32) -> Function {
-        Function {
-            generic_params: Vec::new(),
-            name: BaseName::new(bare),
-            docstring: None,
-            arguments: args
-                .iter()
-                .map(|n| FunctionArgument {
-                    name: BaseName::new(*n),
-                    docstring: None,
-                    ty: Ty::String,
-                    default: None,
-                })
-                .collect(),
-            return_type: Ty::Int,
-            throws: None,
-            watchers: vec![],
-            origin: origin(file, span),
-        }
+        function(
+            bare,
+            &[],
+            args.iter().map(|n| arg(n, Ty::String)).collect(),
+            Ty::Int,
+            file,
+            span,
+        )
     }
 
     fn insert_parent_only(
@@ -2817,60 +2671,48 @@ mod tests {
         let key = cg_name("user", &["lorem"], "search");
         pool.insert(
             key,
-            Symbol::Function(Function {
-                generic_params: Vec::new(),
-                name: BaseName::new("search"),
-                docstring: None,
-                arguments: vec![
-                    FunctionArgument {
-                        name: BaseName::new("query"),
-                        docstring: None,
-                        ty: Ty::String,
-                        default: None,
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("max_results"),
-                        docstring: None,
-                        ty: Ty::Int,
-                        default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
+            Symbol::Function(function(
+                "search",
+                &[],
+                vec![
+                    arg("query", Ty::String),
+                    default_arg(
+                        "max_results",
+                        Ty::Int,
+                        FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
                             baml_base::Literal::Int(10),
-                        ))),
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("filter"),
-                        docstring: None,
-                        ty: Ty::String,
-                        default: Some(FunctionArgumentDefault::Expression {
+                        )),
+                    ),
+                    default_arg(
+                        "filter",
+                        Ty::String,
+                        FunctionArgumentDefault::Expression {
                             source: Some("default_filter()".to_string()),
-                        }),
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("tags"),
-                        docstring: None,
-                        ty: list(Box::new(Ty::String)),
-                        default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyList)),
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("metadata"),
-                        docstring: None,
-                        ty: Ty::Map {
+                        },
+                    ),
+                    default_arg(
+                        "tags",
+                        list(Box::new(Ty::String)),
+                        FunctionArgumentDefault::Literal(DefaultLiteral::EmptyList),
+                    ),
+                    default_arg(
+                        "metadata",
+                        Ty::Map {
                             key: Box::new(Ty::String),
                             value: Box::new(Ty::String),
                         },
-                        default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyMap)),
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("fallback"),
-                        docstring: None,
-                        ty: union(vec![Ty::String, Ty::Null]),
-                        default: Some(FunctionArgumentDefault::Null),
-                    },
+                        FunctionArgumentDefault::Literal(DefaultLiteral::EmptyMap),
+                    ),
+                    default_arg(
+                        "fallback",
+                        union(vec![Ty::String, Ty::Null]),
+                        FunctionArgumentDefault::Null,
+                    ),
                 ],
-                return_type: Ty::String,
-                throws: None,
-                watchers: vec![],
-                origin: origin("x.baml", 0),
-            }),
+                Ty::String,
+                "x.baml",
+                0,
+            )),
         );
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
@@ -2896,38 +2738,33 @@ mod tests {
         let key = cg_name("user", &["lorem"], "defaults");
         pool.insert(
             key,
-            Symbol::Function(Function {
-                generic_params: Vec::new(),
-                name: BaseName::new("defaults"),
-                docstring: None,
-                arguments: vec![
-                    FunctionArgument {
-                        name: BaseName::new("tags"),
-                        docstring: None,
-                        ty: list(Box::new(Ty::String)),
-                        default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyList)),
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("metadata"),
-                        docstring: None,
-                        ty: Ty::Map {
+            Symbol::Function(function(
+                "defaults",
+                &[],
+                vec![
+                    default_arg(
+                        "tags",
+                        list(Box::new(Ty::String)),
+                        FunctionArgumentDefault::Literal(DefaultLiteral::EmptyList),
+                    ),
+                    default_arg(
+                        "metadata",
+                        Ty::Map {
                             key: Box::new(Ty::String),
                             value: Box::new(Ty::Int),
                         },
-                        default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyMap)),
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("fallback"),
-                        docstring: None,
-                        ty: union(vec![Ty::String, Ty::Null]),
-                        default: Some(FunctionArgumentDefault::Null),
-                    },
+                        FunctionArgumentDefault::Literal(DefaultLiteral::EmptyMap),
+                    ),
+                    default_arg(
+                        "fallback",
+                        union(vec![Ty::String, Ty::Null]),
+                        FunctionArgumentDefault::Null,
+                    ),
                 ],
-                return_type: Ty::String,
-                throws: None,
-                watchers: vec![],
-                origin: origin("x.baml", 0),
-            }),
+                Ty::String,
+                "x.baml",
+                0,
+            )),
         );
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
@@ -3013,37 +2850,21 @@ mod tests {
         span: u32,
     ) -> Symbol {
         Symbol::Class(Class {
-            crossing: baml_sdkgen_types::ClassCrossing::Fields,
-            generic_params: Vec::new(),
-            name,
-            docstring: None,
-            properties: vec![],
             static_methods,
             instance_methods,
-            origin: origin(file, span),
-            json_omit_nulls: false,
+            ..empty_class(name, file, span)
         })
     }
 
     fn method_func(bare: &str, args: &[&str], file: &str, span: u32) -> Function {
-        Function {
-            generic_params: Vec::new(),
-            name: BaseName::new(bare),
-            docstring: None,
-            arguments: args
-                .iter()
-                .map(|n| FunctionArgument {
-                    name: BaseName::new(*n),
-                    docstring: None,
-                    ty: Ty::Int,
-                    default: None,
-                })
-                .collect(),
-            return_type: Ty::Int,
-            throws: None,
-            watchers: vec![],
-            origin: origin(file, span),
-        }
+        function(
+            bare,
+            &[],
+            args.iter().map(|n| arg(n, Ty::Int)).collect(),
+            Ty::Int,
+            file,
+            span,
+        )
     }
 
     #[test]
@@ -3324,25 +3145,12 @@ mod tests {
         let n = cg_name("user", &["ipsum"], "Sentiment");
         pool.insert(
             n.clone(),
-            Symbol::Enum(Enum {
-                name: n,
-                docstring: None,
-                variants: vec![
-                    EnumVariant {
-                        name: BaseName::new("POSITIVE"),
-                        docstring: None,
-                        value: "POSITIVE".to_string(),
-                        json_rename: None,
-                    },
-                    EnumVariant {
-                        name: BaseName::new("NEGATIVE"),
-                        docstring: None,
-                        value: "NEGATIVE".to_string(),
-                        json_rename: None,
-                    },
-                ],
-                origin: origin("x.baml", 0),
-            }),
+            Symbol::Enum(enum_def(
+                n,
+                vec![variant("POSITIVE"), variant("NEGATIVE")],
+                "x.baml",
+                0,
+            )),
         );
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
@@ -3363,21 +3171,14 @@ mod tests {
         pool.insert(resume.clone(), class(resume.clone()));
         pool.insert(
             n,
-            Symbol::Function(Function {
-                generic_params: Vec::new(),
-                name: BaseName::new("extract_resume"),
-                docstring: None,
-                arguments: vec![FunctionArgument {
-                    name: BaseName::new("text"),
-                    docstring: None,
-                    ty: Ty::String,
-                    default: None,
-                }],
-                return_type: class_ty(resume, vec![]),
-                throws: None,
-                watchers: vec![],
-                origin: origin("x.baml", 100),
-            }),
+            Symbol::Function(function(
+                "extract_resume",
+                &[],
+                vec![arg("text", Ty::String)],
+                class_ty(resume, vec![]),
+                "x.baml",
+                100,
+            )),
         );
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
@@ -3554,17 +3355,12 @@ mod tests {
         let envelope = cg_name("user", &["lorem"], "Envelope");
         pool.insert(
             sentiment.clone(),
-            Symbol::Enum(Enum {
-                name: sentiment.clone(),
-                docstring: None,
-                variants: vec![EnumVariant {
-                    name: BaseName::new("POSITIVE"),
-                    docstring: None,
-                    value: "POSITIVE".to_string(),
-                    json_rename: None,
-                }],
-                origin: origin("ipsum.baml", 0),
-            }),
+            Symbol::Enum(enum_def(
+                sentiment.clone(),
+                vec![variant("POSITIVE")],
+                "ipsum.baml",
+                0,
+            )),
         );
         pool.insert(
             envelope.clone(),
@@ -3738,17 +3534,7 @@ mod tests {
         let response = cg_name("baml", &["http"], "Response");
         pool.insert(
             sentiment.clone(),
-            Symbol::Enum(Enum {
-                name: sentiment.clone(),
-                docstring: None,
-                variants: vec![EnumVariant {
-                    name: BaseName::new("X"),
-                    docstring: None,
-                    value: "X".to_string(),
-                    json_rename: None,
-                }],
-                origin: origin("x.baml", 0),
-            }),
+            Symbol::Enum(enum_def(sentiment.clone(), vec![variant("X")], "x.baml", 0)),
         );
         pool.insert(bucket.clone(), class(bucket.clone()));
         pool.insert(response.clone(), class(response.clone()));
@@ -3843,35 +3629,18 @@ mod tests {
         let func = cg_name("user", &["lorem"], "classify");
         pool.insert(
             sentiment.clone(),
-            Symbol::Enum(Enum {
-                name: sentiment.clone(),
-                docstring: None,
-                variants: vec![EnumVariant {
-                    name: BaseName::new("X"),
-                    docstring: None,
-                    value: "X".to_string(),
-                    json_rename: None,
-                }],
-                origin: origin("x.baml", 0),
-            }),
+            Symbol::Enum(enum_def(sentiment.clone(), vec![variant("X")], "x.baml", 0)),
         );
         pool.insert(
             func,
-            Symbol::Function(Function {
-                generic_params: Vec::new(),
-                name: BaseName::new("classify"),
-                docstring: None,
-                arguments: vec![FunctionArgument {
-                    name: BaseName::new("text"),
-                    docstring: None,
-                    ty: Ty::String,
-                    default: None,
-                }],
-                return_type: enum_ty(sentiment),
-                throws: None,
-                watchers: vec![],
-                origin: origin("x.baml", 100),
-            }),
+            Symbol::Function(function(
+                "classify",
+                &[],
+                vec![arg("text", Ty::String)],
+                enum_ty(sentiment),
+                "x.baml",
+                100,
+            )),
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let pyi = &out[&PathBuf::from("lorem/__init__.pyi")];
@@ -3897,46 +3666,23 @@ mod tests {
         pool.insert(
             box_name.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                name: box_name,
                 generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                properties: vec![ClassProperty {
-                    name: BaseName::new("item"),
-                    docstring: None,
-                    ty: type_var(BaseName::new("T")),
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
-                static_methods: vec![],
-                instance_methods: vec![],
-                origin: origin("box.baml", 0),
-                json_omit_nulls: false,
+                properties: vec![prop("item", type_var(BaseName::new("T")))],
+                ..empty_class(box_name, "box.baml", 0)
             }),
         );
         pool.insert(
             crate_name.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                name: crate_name,
                 generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                properties: vec![ClassProperty {
-                    name: BaseName::new("contents"),
-                    docstring: None,
-                    ty: list(Box::new(class_ty(
+                properties: vec![prop(
+                    "contents",
+                    list(Box::new(class_ty(
                         cg_name("user", &["lorem"], "Box"),
                         vec![type_var(BaseName::new("T"))],
                     ))),
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
-                static_methods: vec![],
-                instance_methods: vec![],
-                origin: origin("box.baml", 100),
-                json_omit_nulls: false,
+                )],
+                ..empty_class(crate_name, "box.baml", 100)
             }),
         );
 
@@ -4008,34 +3754,25 @@ mod tests {
         let key = cg_name("user", &["lorem"], "echo");
         pool.insert(
             key,
-            Symbol::Function(Function {
-                name: BaseName::new("echo"),
-                generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                arguments: vec![FunctionArgument {
-                    name: BaseName::new("value"),
-                    docstring: None,
-                    ty: type_var(BaseName::new("T")),
-                    default: None,
-                }],
-                return_type: type_var(BaseName::new("T")),
-                throws: None,
-                watchers: vec![],
-                origin: origin("echo.baml", 0),
-            }),
+            Symbol::Function(function(
+                "echo",
+                &["T"],
+                vec![arg("value", type_var(BaseName::new("T")))],
+                type_var(BaseName::new("T")),
+                "echo.baml",
+                0,
+            )),
         );
         pool.insert(
             cg_name("user", &["lorem"], "one_type_arg"),
-            Symbol::Function(Function {
-                name: BaseName::new("one_type_arg"),
-                generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                arguments: vec![],
-                return_type: Ty::String,
-                throws: None,
-                watchers: vec![],
-                origin: origin("echo.baml", 100),
-            }),
+            Symbol::Function(function(
+                "one_type_arg",
+                &["T"],
+                vec![],
+                Ty::String,
+                "echo.baml",
+                100,
+            )),
         );
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
         let pyi = &out[&PathBuf::from("lorem/__init__.pyi")];
@@ -4070,65 +3807,51 @@ mod tests {
     #[test]
     fn generic_function_types_kwarg_tracks_engine_inference_sources() {
         let mut pool: SymbolPool = HashMap::new();
-        let default_label = || FunctionArgument {
-            name: BaseName::new("label"),
-            docstring: None,
-            ty: Ty::String,
-            default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
-                baml_base::Literal::String("default".to_string()),
-            ))),
+        let default_label = || {
+            default_arg(
+                "label",
+                Ty::String,
+                FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
+                    baml_base::Literal::String("default".to_string()),
+                )),
+            )
         };
 
         pool.insert(
             cg_name("user", &["lorem"], "identity_with_default"),
-            Symbol::Function(Function {
-                name: BaseName::new("identity_with_default"),
-                generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                arguments: vec![
-                    FunctionArgument {
-                        name: BaseName::new("value"),
-                        docstring: None,
-                        ty: type_var(BaseName::new("T")),
-                        default: None,
-                    },
-                    default_label(),
-                ],
-                return_type: type_var(BaseName::new("T")),
-                throws: None,
-                watchers: vec![],
-                origin: origin("generic.baml", 0),
-            }),
+            Symbol::Function(function(
+                "identity_with_default",
+                &["T"],
+                vec![arg("value", type_var(BaseName::new("T"))), default_label()],
+                type_var(BaseName::new("T")),
+                "generic.baml",
+                0,
+            )),
         );
         pool.insert(
             cg_name("user", &["lorem"], "optional_only"),
-            Symbol::Function(Function {
-                name: BaseName::new("optional_only"),
-                generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                arguments: vec![FunctionArgument {
-                    name: BaseName::new("value"),
-                    docstring: None,
-                    ty: union(vec![type_var(BaseName::new("T")), Ty::Null]),
-                    default: Some(FunctionArgumentDefault::Null),
-                }],
-                return_type: type_var(BaseName::new("T")),
-                throws: None,
-                watchers: vec![],
-                origin: origin("generic.baml", 100),
-            }),
+            Symbol::Function(function(
+                "optional_only",
+                &["T"],
+                vec![default_arg(
+                    "value",
+                    union(vec![type_var(BaseName::new("T")), Ty::Null]),
+                    FunctionArgumentDefault::Null,
+                )],
+                type_var(BaseName::new("T")),
+                "generic.baml",
+                100,
+            )),
         );
         pool.insert(
             cg_name("user", &["lorem"], "apply"),
-            Symbol::Function(Function {
-                name: BaseName::new("apply"),
-                generic_params: vec![BaseName::new("T"), BaseName::new("R")],
-                docstring: None,
-                arguments: vec![
-                    FunctionArgument {
-                        name: BaseName::new("callback"),
-                        docstring: None,
-                        ty: Ty::Function {
+            Symbol::Function(function(
+                "apply",
+                &["T", "R"],
+                vec![
+                    arg(
+                        "callback",
+                        Ty::Function {
                             params: Box::new([baml_sdkgen_types::CallableParam::required(
                                 None,
                                 type_var(BaseName::new("T")),
@@ -4136,78 +3859,53 @@ mod tests {
                             ret: Box::new(type_var(BaseName::new("R"))),
                             throws: Box::new(Ty::Never),
                         },
-                        default: None,
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("value"),
-                        docstring: None,
-                        ty: type_var(BaseName::new("T")),
-                        default: None,
-                    },
+                    ),
+                    arg("value", type_var(BaseName::new("T"))),
                 ],
-                return_type: type_var(BaseName::new("R")),
-                throws: None,
-                watchers: vec![],
-                origin: origin("generic.baml", 200),
-            }),
+                type_var(BaseName::new("R")),
+                "generic.baml",
+                200,
+            )),
         );
         pool.insert(
             cg_name("user", &["lorem"], "ambiguous"),
-            Symbol::Function(Function {
-                name: BaseName::new("ambiguous"),
-                generic_params: vec![BaseName::new("T"), BaseName::new("U")],
-                docstring: None,
-                arguments: vec![FunctionArgument {
-                    name: BaseName::new("value"),
-                    docstring: None,
-                    ty: union(vec![
+            Symbol::Function(function(
+                "ambiguous",
+                &["T", "U"],
+                vec![arg(
+                    "value",
+                    union(vec![
                         type_var(BaseName::new("T")),
                         type_var(BaseName::new("U")),
                         Ty::Int,
                     ]),
-                    default: None,
-                }],
-                return_type: Ty::String,
-                throws: None,
-                watchers: vec![],
-                origin: origin("generic.baml", 300),
-            }),
+                )],
+                Ty::String,
+                "generic.baml",
+                300,
+            )),
         );
         pool.insert(
             cg_name("user", &["lorem"], "ambiguous_with_values"),
-            Symbol::Function(Function {
-                name: BaseName::new("ambiguous_with_values"),
-                generic_params: vec![BaseName::new("T"), BaseName::new("U")],
-                docstring: None,
-                arguments: vec![
-                    FunctionArgument {
-                        name: BaseName::new("ambiguous"),
-                        docstring: None,
-                        ty: union(vec![
+            Symbol::Function(function(
+                "ambiguous_with_values",
+                &["T", "U"],
+                vec![
+                    arg(
+                        "ambiguous",
+                        union(vec![
                             type_var(BaseName::new("T")),
                             type_var(BaseName::new("U")),
                             Ty::Int,
                         ]),
-                        default: None,
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("left"),
-                        docstring: None,
-                        ty: type_var(BaseName::new("T")),
-                        default: None,
-                    },
-                    FunctionArgument {
-                        name: BaseName::new("right"),
-                        docstring: None,
-                        ty: type_var(BaseName::new("U")),
-                        default: None,
-                    },
+                    ),
+                    arg("left", type_var(BaseName::new("T"))),
+                    arg("right", type_var(BaseName::new("U"))),
                 ],
-                return_type: Ty::String,
-                throws: None,
-                watchers: vec![],
-                origin: origin("generic.baml", 400),
-            }),
+                Ty::String,
+                "generic.baml",
+                400,
+            )),
         );
 
         let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
@@ -4268,100 +3966,64 @@ mod tests {
     fn generic_method_types_kwarg_is_optional_in_stub() {
         let mut pool: SymbolPool = HashMap::new();
         let box_name = cg_name("user", &["lorem"], "Box");
-        let pair_method = Function {
-            name: BaseName::new("pair_with"),
-            generic_params: vec![BaseName::new("U")],
-            docstring: None,
-            arguments: vec![FunctionArgument {
-                name: BaseName::new("other"),
-                docstring: None,
-                ty: type_var(BaseName::new("U")),
-                default: None,
-            }],
-            return_type: type_var(BaseName::new("U")),
-            throws: None,
-            watchers: vec![],
-            origin: origin("box.baml", 10),
-        };
-        let pair_with_default = Function {
-            name: BaseName::new("pair_with_default"),
-            generic_params: vec![BaseName::new("U")],
-            docstring: None,
-            arguments: vec![
-                FunctionArgument {
-                    name: BaseName::new("other"),
-                    docstring: None,
-                    ty: type_var(BaseName::new("U")),
-                    default: None,
-                },
-                FunctionArgument {
-                    name: BaseName::new("label"),
-                    docstring: None,
-                    ty: Ty::String,
-                    default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
+        let pair_method = function(
+            "pair_with",
+            &["U"],
+            vec![arg("other", type_var(BaseName::new("U")))],
+            type_var(BaseName::new("U")),
+            "box.baml",
+            10,
+        );
+        let pair_with_default = function(
+            "pair_with_default",
+            &["U"],
+            vec![
+                arg("other", type_var(BaseName::new("U"))),
+                default_arg(
+                    "label",
+                    Ty::String,
+                    FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
                         baml_base::Literal::String("default".to_string()),
-                    ))),
-                },
+                    )),
+                ),
             ],
-            return_type: type_var(BaseName::new("U")),
-            throws: None,
-            watchers: vec![],
-            origin: origin("box.baml", 20),
-        };
-        let static_type_name = Function {
-            name: BaseName::new("static_type_name"),
-            generic_params: vec![BaseName::new("V")],
-            docstring: None,
-            arguments: vec![],
-            return_type: Ty::String,
-            throws: None,
-            watchers: vec![],
-            origin: origin("box.baml", 30),
-        };
-        let static_with_default = Function {
-            name: BaseName::new("static_with_default"),
-            generic_params: vec![BaseName::new("V")],
-            docstring: None,
-            arguments: vec![
-                FunctionArgument {
-                    name: BaseName::new("value"),
-                    docstring: None,
-                    ty: type_var(BaseName::new("V")),
-                    default: None,
-                },
-                FunctionArgument {
-                    name: BaseName::new("label"),
-                    docstring: None,
-                    ty: Ty::String,
-                    default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
+            type_var(BaseName::new("U")),
+            "box.baml",
+            20,
+        );
+        let static_type_name = function(
+            "static_type_name",
+            &["V"],
+            vec![],
+            Ty::String,
+            "box.baml",
+            30,
+        );
+        let static_with_default = function(
+            "static_with_default",
+            &["V"],
+            vec![
+                arg("value", type_var(BaseName::new("V"))),
+                default_arg(
+                    "label",
+                    Ty::String,
+                    FunctionArgumentDefault::Literal(DefaultLiteral::Scalar(
                         baml_base::Literal::String("default".to_string()),
-                    ))),
-                },
+                    )),
+                ),
             ],
-            return_type: type_var(BaseName::new("V")),
-            throws: None,
-            watchers: vec![],
-            origin: origin("box.baml", 40),
-        };
+            type_var(BaseName::new("V")),
+            "box.baml",
+            40,
+        );
         pool.insert(
             box_name.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                name: box_name,
                 generic_params: vec![BaseName::new("T")],
-                docstring: None,
-                properties: vec![ClassProperty {
-                    name: BaseName::new("item"),
-                    docstring: None,
-                    ty: type_var(BaseName::new("T")),
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                }],
+                properties: vec![prop("item", type_var(BaseName::new("T")))],
                 static_methods: vec![static_type_name, static_with_default],
                 instance_methods: vec![pair_method, pair_with_default],
-                origin: origin("box.baml", 0),
-                json_omit_nulls: false,
+                ..empty_class(box_name, "box.baml", 0)
             }),
         );
 
@@ -4454,51 +4116,27 @@ mod tests {
         pool.insert(
             page.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                name: page.clone(),
-                generic_params: Vec::new(),
-                docstring: None,
                 properties: ["nextCursor", "modelDump", "items"]
                     .into_iter()
-                    .map(|name| ClassProperty {
-                        name: BaseName::new(name),
-                        docstring: None,
-                        ty: Ty::Int,
-                        json_fallback: false,
-                        json_flatten: false,
-                        json_rename: None,
-                    })
+                    .map(|name| prop(name, Ty::Int))
                     .collect(),
-                static_methods: Vec::new(),
-                instance_methods: Vec::new(),
-                origin: origin("naming.baml", 0),
-                json_omit_nulls: false,
+                ..empty_class(page.clone(), "naming.baml", 0)
             }),
         );
         let status = cg_name("user", &["deploymentGroups"], "Status");
         pool.insert(
             status.clone(),
-            Symbol::Enum(Enum {
-                name: status,
-                docstring: None,
-                variants: vec![EnumVariant {
-                    name: BaseName::new("NotFound"),
-                    docstring: None,
-                    value: "NotFound".to_string(),
-                    json_rename: None,
-                }],
-                origin: origin("naming.baml", 1),
-            }),
+            Symbol::Enum(enum_def(
+                status,
+                vec![variant("NotFound")],
+                "naming.baml",
+                1,
+            )),
         );
         let mut function = bare_func("createToken", "naming.baml", 2);
         function.arguments = ["groupId", "Class"]
             .into_iter()
-            .map(|name| FunctionArgument {
-                name: BaseName::new(name),
-                docstring: None,
-                ty: Ty::String,
-                default: None,
-            })
+            .map(|name| arg(name, Ty::String))
             .collect();
         function.return_type = class_ty(page, Vec::new());
         pool.insert(
@@ -4575,10 +4213,6 @@ mod tests {
         pool.insert(
             keyword_name.clone(),
             Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                name: keyword_name.clone(),
-                generic_params: Vec::new(),
-                docstring: None,
                 properties: [
                     "None",
                     "None_",
@@ -4589,69 +4223,31 @@ mod tests {
                     "model_config",
                 ]
                 .into_iter()
-                .map(|name| ClassProperty {
-                    name: BaseName::new(name),
-                    docstring: None,
-                    ty: Ty::Int,
-                    json_fallback: false,
-                    json_flatten: false,
-                    json_rename: None,
-                })
+                .map(|name| prop(name, Ty::Int))
                 .collect(),
-                static_methods: Vec::new(),
-                instance_methods: Vec::new(),
-                origin: origin("keywords.baml", 0),
-                json_omit_nulls: false,
+                ..empty_class(keyword_name.clone(), "keywords.baml", 0)
             }),
         );
         pool.insert(
             collision_name.clone(),
-            Symbol::Class(Class {
-                crossing: baml_sdkgen_types::ClassCrossing::Fields,
-                name: collision_name,
-                generic_params: Vec::new(),
-                docstring: None,
-                properties: Vec::new(),
-                static_methods: Vec::new(),
-                instance_methods: Vec::new(),
-                origin: origin("keywords.baml", 1),
-                json_omit_nulls: false,
-            }),
+            Symbol::Class(empty_class(collision_name, "keywords.baml", 1)),
         );
 
         let enum_name = cg_name("user", &[], "Choice");
         pool.insert(
             enum_name.clone(),
-            Symbol::Enum(Enum {
-                name: enum_name,
-                docstring: None,
-                variants: vec![
-                    EnumVariant {
-                        name: BaseName::new("None"),
-                        docstring: None,
-                        value: "None".to_string(),
-                        json_rename: None,
-                    },
-                    EnumVariant {
-                        name: BaseName::new("None_"),
-                        docstring: None,
-                        value: "None_".to_string(),
-                        json_rename: None,
-                    },
-                ],
-                origin: origin("keywords.baml", 2),
-            }),
+            Symbol::Enum(enum_def(
+                enum_name,
+                vec![variant("None"), variant("None_")],
+                "keywords.baml",
+                2,
+            )),
         );
 
         let mut function = bare_func("from", "keywords.baml", 3);
         function.arguments = ["class", "class_", "_types"]
             .into_iter()
-            .map(|name| FunctionArgument {
-                name: BaseName::new(name),
-                docstring: None,
-                ty: class_ty(keyword_name.clone(), Vec::new()),
-                default: None,
-            })
+            .map(|name| arg(name, class_ty(keyword_name.clone(), Vec::new())))
             .collect();
         function.return_type = class_ty(keyword_name, Vec::new());
         pool.insert(cg_name("user", &[], "from"), Symbol::Function(function));

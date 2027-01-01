@@ -764,6 +764,49 @@ function bedrock_tool_replay_null_arg() -> json {
     baml.json.path<json>(body, ".messages[1].content[0].toolUse.input")
 }
 
+// The same holds for an unset field of a class instance inside the arguments.
+class BedrockToolFilter {
+    kind: string,
+    limit: int?,
+}
+
+function bedrock_tool_replay_class_arg() -> json {
+    let args: map<string, unknown> = {
+        "filter": BedrockToolFilter {
+            kind: "recent",
+            limit: null,
+        },
+    };
+    let log: ai.events.Event[] = [
+        ai.events.AssistantMessage {
+            content: [
+                ai.content.ToolUse {
+                    id: "tu_1",
+                    name: "get_weather",
+                    args: args,
+                },
+            ],
+            resolved_model: ai.events.ModelKey {
+                provider: "aws-bedrock",
+                model: _model(),
+            },
+            requested_model: _model(),
+        },
+        ai.events.ToolCompleted.new("tu_1", "sunny"),
+    ];
+    let journal = ai.Journal { log: log };
+    let body = _body(
+        _client(null),
+        _turn_input(BedrockUserOnly_spec("go"), journal, _weather_tools()),
+    );
+    baml.json.path<json>(body, ".messages[1].content[0].toolUse.input")
+}
+
+test "bedrock_tool_replay_class_arg" {
+    let expected: json = { "filter": { "kind": "recent", "limit": null } };
+    assert.equal(bedrock_tool_replay_class_arg(), expected)
+}
+
 test "bedrock_tool_replay_null_arg" {
     let expected: json = { "city": "SF", "filter": null };
     assert.equal(bedrock_tool_replay_null_arg(), expected)

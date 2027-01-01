@@ -15,7 +15,6 @@ use quote::quote;
 use crate::{
     idents,
     names::{Binding, CallableId},
-    translate_ty,
     translate_ty::TyCtx,
 };
 
@@ -37,14 +36,9 @@ pub(crate) fn emit(
             .first()
             .map_or("Item", |assoc| assoc.name.as_str())
     );
-    let native = analysis.backend == crate::Backend::Native;
     let associated = interface.associated_types.iter().map(|assoc| {
         let ident = idents::ident(assoc.name.as_str());
-        if native {
-            quote! { type #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
-        } else {
-            quote! { type #ident: crate::baml_bridge::BamlValue; }
-        }
+        quote! { type #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
     });
     let impls: Vec<_> = interface
         .implementations
@@ -64,32 +58,24 @@ pub(crate) fn emit(
                 boxing_for: None,
                 generic_params: &params,
             };
-            if analysis.backend == crate::Backend::Native
-                && crate::native::check(&implementation.for_ty, analysis).is_err()
-            {
+            if crate::native::check(&implementation.for_ty, analysis).is_err() {
                 return None;
             }
-            // `uint8array` (`Vec<u8>`) and `T[]` (`Vec<T>`) share Rust's `Vec`
-            // carrier, so an interface implemented for both (such as
-            // `baml.ops.Equals`) fails coherence (E0119): keep the generic
+            // `string[]` and `T[]` share Rust's `Vec` carrier, so an interface
+            // implemented for both fails coherence (E0119): keep the generic
             // `Vec<T>` impl and drop narrower concrete `Vec` impls that
             // overlap it.
-            let overlaps_generic_vec = match &implementation.for_ty {
-                Ty::Uint8Array if !native => true,
-                Ty::List(inner) => !matches!(inner.as_ref(), Ty::TypeVar(_)),
-                _ => false,
-            } && interface.implementations.iter().any(|other| {
+            let overlaps_generic_vec = matches!(
+                &implementation.for_ty,
+                Ty::List(inner) if !matches!(inner.as_ref(), Ty::TypeVar(_))
+            ) && interface.implementations.iter().any(|other| {
                 matches!(&other.for_ty, Ty::List(inner) if matches!(inner.as_ref(), Ty::TypeVar(_)))
                     && other.interface_args.len() == implementation.interface_args.len()
             });
             if overlaps_generic_vec {
                 return None;
             }
-            let for_ty = if native {
-                crate::bridge3::ref_ty(&implementation.for_ty, &impl_ctx).ok()?
-            } else {
-                translate_ty::translate(&implementation.for_ty, &impl_ctx).ok()?
-            };
+            let for_ty = crate::bridge3::ref_ty(&implementation.for_ty, &impl_ctx).ok()?;
             let bindings = interface
                 .associated_types
                 .iter()
@@ -101,11 +87,7 @@ pub(crate) fn emit(
                         .find(|(n, _)| *n == assoc.name)
                         .map(|(_, ty)| ty)
                         .or(assoc.default.as_ref())?;
-                    let ty = if native {
-                        crate::bridge3::ref_ty(bound, &impl_ctx).ok()?
-                    } else {
-                        translate_ty::translate(bound, &impl_ctx).ok()?
-                    };
+                    let ty = crate::bridge3::ref_ty(bound, &impl_ctx).ok()?;
                     Some(quote! { type #ident = #ty; })
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -114,11 +96,7 @@ pub(crate) fn emit(
             } else {
                 let decls = params.iter().map(|p| {
                     let ident = idents::ident(p);
-                    if analysis.backend == crate::Backend::Native {
-                        quote! { #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync }
-                    } else {
-                        quote! { #ident: crate::baml_bridge::BamlValue }
-                    }
+                    quote! { #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync }
                 });
                 quote! { <#(#decls),*> }
             };
@@ -129,11 +107,7 @@ pub(crate) fn emit(
                     .interface_args
                     .iter()
                     .map(|a| {
-                        if native {
-                            crate::bridge3::ref_ty(a, &impl_ctx).ok()
-                        } else {
-                            translate_ty::translate(a, &impl_ctx).ok()
-                        }
+                        crate::bridge3::ref_ty(a, &impl_ctx).ok()
                     })
                     .collect::<Option<Vec<_>>>()?;
                 quote! { <#(#args),*> }
@@ -176,7 +150,7 @@ pub(crate) fn emit(
         generic_params: &scope,
     };
     let mut declared: Vec<(String, TokenStream)> = Vec::new();
-    for method in interface.methods.iter().filter(|_| native) {
+    for method in &interface.methods {
         let function = as_self(&method.function, &interface.self_param);
         let fqn = format!("{}.{}", name_text(name_of(interface)), method.function.name);
         if crate::native::function_skip(&function, true, true, false, analysis).is_some() {
@@ -261,11 +235,7 @@ pub(crate) fn emit(
          method of a class is also an inherent method, needing no import.{prelude_note}",
         name_text(name_of(interface))
     );
-    let supertraits = if native {
-        quote! { : ::std::marker::Sized + ::std::marker::Send + ::std::marker::Sync }
-    } else {
-        TokenStream::new()
-    };
+    let supertraits = quote! { : ::std::marker::Sized + ::std::marker::Send + ::std::marker::Sync };
     let impls = impls.into_iter().map(|(header, bindings, params, index)| {
         let forwarders = trait_impl_methods(name, index, &params, &declared_names, ctx);
         quote! {
@@ -275,11 +245,7 @@ pub(crate) fn emit(
             }
         }
     });
-    let dyn_handle = if native {
-        crate::bridge3::emit_bridge3_interface_handle(name, interface, ctx)
-    } else {
-        TokenStream::new()
-    };
+    let dyn_handle = crate::bridge3::emit_bridge3_interface_handle(name, interface, ctx);
     (
         quote! {
             #[doc = #doc]
@@ -323,26 +289,16 @@ fn signature(
         .allocate_params(visible.iter().map(|a| &a.name));
     let mut params = Vec::with_capacity(visible.len());
     let mut args = Vec::with_capacity(visible.len());
-    let native = ctx.analysis.backend == crate::Backend::Native;
     for argument in visible {
         let ident = idents::ident(&param_names[&argument.name]);
-        let ty = if native {
-            crate::bridge3::ref_ty(&argument.ty, ctx).map_err(|u| u.reason)?
-        } else {
-            translate_ty::translate(&argument.ty, ctx).map_err(|u| u.reason)?
-        };
+        let ty = crate::bridge3::ref_ty(&argument.ty, ctx).map_err(|u| u.reason)?;
         params.push(quote! { #ident: #ty });
         args.push(ident);
     }
-    let ret = if native {
-        crate::bridge3::ref_ty(&function.return_type, ctx).map_err(|u| u.reason)?
-    } else {
-        translate_ty::translate(&function.return_type, ctx).map_err(|u| u.reason)?
-    };
+    let ret = crate::bridge3::ref_ty(&function.return_type, ctx).map_err(|u| u.reason)?;
     let throws = match &function.throws {
         None => quote! { ::core::convert::Infallible },
-        Some(ty) if native => crate::bridge3::ref_throws_ty(ty, ctx).map_err(|u| u.reason)?,
-        Some(ty) => translate_ty::translate_throws(ty, ctx).map_err(|u| u.reason)?,
+        Some(ty) => crate::bridge3::ref_throws_ty(ty, ctx).map_err(|u| u.reason)?,
     };
     Ok(Some(Signature {
         receiver: if is_instance {

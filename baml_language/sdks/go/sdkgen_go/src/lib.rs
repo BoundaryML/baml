@@ -1723,91 +1723,62 @@ struct TypeImportContext<'a> {
     sdk_import_path: &'a str,
 }
 
-fn add_function_surface_imports(
+impl TypeImportContext<'_> {
+    fn add_package(&self, package: &BaseName, imports: &mut GoImports) {
+        let target = self.packages.get(package);
+        if target.go_name() != self.current_package {
+            imports.add_package(target.go_name(), &target.import_path(self.sdk_import_path));
+        }
+    }
+}
+
+/// Imports what spelling `ty` in Go needs. A union is spelled by the name of
+/// the type `owner` declares for it, so its members add nothing here.
+fn add_type_imports(
     ty: &GoTy,
-    surface_owner_package: &BaseName,
+    owner: &BaseName,
     context: &TypeImportContext<'_>,
     imports: &mut GoImports,
 ) {
     match ty {
-        GoTy::RecursiveAlias(name) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
         GoTy::Bigint => imports.add_generator(GeneratorIdent::BigPackage, "math/big"),
         GoTy::Null | GoTy::Media(_) | GoTy::ReflectedType | GoTy::HostValue | GoTy::Prompt(_) => {
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
         }
-        GoTy::Future { value } => {
-            imports.add_bamllib();
-            add_function_surface_imports(value, surface_owner_package, context, imports);
+        GoTy::Literal(literal) => {
+            add_type_imports(&literal_surface(literal), owner, context, imports);
         }
-        GoTy::Literal(literal) => add_function_surface_imports(
-            &literal_surface(literal),
-            surface_owner_package,
-            context,
-            imports,
-        ),
-        GoTy::Enum(name)
-        | GoTy::EnumVariant(name, _)
-        | GoTy::Class(name, _)
-        | GoTy::Interface(name, _)
-        | GoTy::Opaque(name, _) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-            if let GoTy::Class(_, arguments)
-            | GoTy::Interface(_, arguments)
-            | GoTy::Opaque(_, arguments) = ty
-            {
-                for argument in arguments {
-                    add_function_surface_imports(argument, surface_owner_package, context, imports);
-                }
+        GoTy::RecursiveAlias(name) | GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
+            context.add_package(name.package(), imports);
+        }
+        GoTy::Class(name, arguments)
+        | GoTy::Interface(name, arguments)
+        | GoTy::Opaque(name, arguments) => {
+            context.add_package(name.package(), imports);
+            for argument in arguments {
+                add_type_imports(argument, owner, context, imports);
             }
         }
-        GoTy::List(inner) => {
+        GoTy::List(inner) | GoTy::Future { value: inner } => {
             imports.add_bamllib();
-            add_function_surface_imports(inner, surface_owner_package, context, imports);
+            add_type_imports(inner, owner, context, imports);
         }
-        GoTy::Optional(inner) => {
-            add_function_surface_imports(inner, surface_owner_package, context, imports);
-        }
-        GoTy::FunctionSpec { output } => {
+        GoTy::Optional(inner) => add_type_imports(inner, owner, context, imports),
+        GoTy::FunctionSpec { output: inner } | GoTy::Stream { value: inner } => {
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_function_surface_imports(output, surface_owner_package, context, imports);
-        }
-        GoTy::Stream { value } => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_function_surface_imports(value, surface_owner_package, context, imports);
+            add_type_imports(inner, owner, context, imports);
         }
         GoTy::Map { key, value } => {
             imports.add_bamllib();
-            add_function_surface_imports(key, surface_owner_package, context, imports);
-            add_function_surface_imports(value, surface_owner_package, context, imports);
+            add_type_imports(key, owner, context, imports);
+            add_type_imports(value, owner, context, imports);
         }
-        GoTy::TypedUnion(_) => {
-            let target = context.packages.get(surface_owner_package);
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
+        GoTy::TypedUnion(_) => context.add_package(owner, imports),
         GoTy::Tuple(key) => {
             imports.add_bamllib();
             if key.slots().len() == 2 {
                 for slot in key.slots() {
-                    add_function_surface_imports(slot, surface_owner_package, context, imports);
+                    add_type_imports(slot, owner, context, imports);
                 }
             }
         }
@@ -1815,7 +1786,7 @@ fn add_function_surface_imports(
             imports.add_generator(GeneratorIdent::ContextPackage, "context");
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
             for component in key.component_tys() {
-                add_function_surface_imports(component, surface_owner_package, context, imports);
+                add_type_imports(component, owner, context, imports);
             }
         }
         GoTy::String
@@ -1830,151 +1801,90 @@ fn add_function_surface_imports(
     }
 }
 
-fn add_projected_type_imports(
-    ty: &GoTy,
-    surface_owner_package: &BaseName,
-    context: &TypeImportContext<'_>,
-    imports: &mut GoImports,
-) {
-    match ty {
-        GoTy::Bigint => imports.add_generator(GeneratorIdent::BigPackage, "math/big"),
-        GoTy::Null | GoTy::Media(_) | GoTy::ReflectedType | GoTy::HostValue | GoTy::Prompt(_) => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-        }
-        GoTy::Future { value } => {
-            imports.add_bamllib();
-            add_projected_type_imports(value, surface_owner_package, context, imports);
-        }
-        GoTy::Json => {}
-        GoTy::Literal(literal) => {
-            add_projected_type_imports(
-                &literal_surface(literal),
-                surface_owner_package,
-                context,
-                imports,
-            );
-        }
-        GoTy::Enum(name) | GoTy::EnumVariant(name, _) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
-        GoTy::Class(name, arguments)
-        | GoTy::Interface(name, arguments)
-        | GoTy::Opaque(name, arguments) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-            for argument in arguments {
-                add_projected_type_imports(argument, surface_owner_package, context, imports);
-            }
-        }
-        GoTy::List(inner) => {
-            imports.add_bamllib();
-            add_projected_type_imports(inner, surface_owner_package, context, imports);
-        }
-        GoTy::Optional(inner) => {
-            add_projected_type_imports(inner, surface_owner_package, context, imports);
-        }
-        GoTy::FunctionSpec { output } => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_projected_type_imports(output, surface_owner_package, context, imports);
-        }
-        GoTy::Stream { value } => {
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            add_projected_type_imports(value, surface_owner_package, context, imports);
-        }
-        GoTy::Map { key, value } => {
-            imports.add_bamllib();
-            add_projected_type_imports(key, surface_owner_package, context, imports);
-            add_projected_type_imports(value, surface_owner_package, context, imports);
-        }
-        GoTy::TypedUnion(_) => {
-            let target = context.packages.get(surface_owner_package);
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
-        GoTy::Tuple(key) => {
-            imports.add_bamllib();
-            if key.slots().len() == 2 {
-                for slot in key.slots() {
-                    add_projected_type_imports(slot, surface_owner_package, context, imports);
-                }
-            }
-        }
-        GoTy::DynamicUnion { .. } => {}
-        GoTy::RecursiveAlias(name) => {
-            let target = context.packages.get(name.package());
-            if target.go_name() != context.current_package {
-                imports.add_package(
-                    target.go_name(),
-                    &target.import_path(context.sdk_import_path),
-                );
-            }
-        }
-        GoTy::Function(key) => {
-            imports.add_generator(GeneratorIdent::ContextPackage, "context");
-            imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
-            for component in key.component_tys() {
-                add_projected_type_imports(component, surface_owner_package, context, imports);
-            }
-        }
-        _ => {}
+#[cfg(test)]
+mod type_import_tests {
+    use baml_sdkgen_types::{CallableParam, CodegenFunctionParamMode};
+
+    use super::*;
+
+    fn models_invoice() -> Name {
+        Name::new(BaseName::new("models"), vec![], BaseName::new("Invoice"))
+    }
+
+    /// The import block for spelling a `ty` that `owner` declares inside the
+    /// `user` package.
+    fn imports(ty: &Ty, owner: &str) -> String {
+        let pool = SymbolPool::default();
+        let interfaces = BTreeSet::from([
+            models_invoice(),
+            Name::new(BaseName::new("shop"), vec![], BaseName::new("Cart")),
+        ]);
+        let packages =
+            GoPackages::for_pool_with_interfaces(&pool, &interfaces, DEFAULT_PACKAGE_NAME);
+        let context = TypeImportContext {
+            current_package: packages.get(&BaseName::new("user")).go_name(),
+            packages: &packages,
+            sdk_import_path: "example.com/sdk",
+        };
+        let projected = GoTypeProjection::new(&pool, usize::MAX).project(ty);
+        let mut imports = GoImports::default();
+        add_type_imports(&projected, &BaseName::new(owner), &context, &mut imports);
+        imports.render()
+    }
+
+    fn invoice_or_bigint() -> Ty {
+        Ty::Union(vec![Ty::Enum(models_invoice()), Ty::Bigint].into()).canonicalize()
+    }
+
+    #[test]
+    fn a_function_type_imports_context_the_runtime_and_its_components() {
+        let callback = Ty::Function {
+            params: vec![CallableParam {
+                name: None,
+                ty: Ty::Bigint,
+                mode: CodegenFunctionParamMode::Required,
+            }]
+            .into(),
+            ret: Box::new(Ty::Enum(models_invoice())),
+            throws: Box::new(Ty::Never),
+        };
+        let needed = "\t\"github.com/boundaryml/baml-go\"\n\t\"math/big\"\n\t\"context\"\n\tmodels \"example.com/sdk/packages/models\"\n";
+        assert_eq!(
+            imports(&callback, "user"),
+            format!("import (\n{needed})\n\n")
+        );
+        assert_eq!(
+            imports(&Ty::List(Box::new(callback)), "user"),
+            format!(
+                "import (\n\t_bamllib \"github.com/boundaryml/baml-go/bamllib\"\n{needed})\n\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_union_imports_the_package_that_declares_it_and_not_its_members() {
+        assert_eq!(imports(&invoice_or_bigint(), "user"), "");
+        assert_eq!(
+            imports(&invoice_or_bigint(), "shop"),
+            "import (\n\tshop \"example.com/sdk/packages/shop\"\n)\n\n"
+        );
     }
 }
 
-fn function_go_type(
-    ty: &Ty,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
-    projection: &GoTypeProjection<'_>,
-    type_vars: TypeVarScope<'_>,
-) -> String {
-    render_projected_go_type(
-        &projection.project(ty),
-        current_baml_package,
-        current_package,
-        names,
-        type_vars,
-    )
+/// Where a type is spelled: the package that declares its unions and callback
+/// options, the Go package of the file, and the type variables in scope.
+#[derive(Clone, Copy)]
+struct GoTypeScope<'a> {
+    baml_package: &'a BaseName,
+    package: &'a GoPackageName,
+    names: &'a GoNames,
+    type_vars: TypeVarScope<'a>,
 }
 
-fn function_return_go_type(
-    ty: &Ty,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
-    projection: &GoTypeProjection<'_>,
-    type_vars: TypeVarScope<'_>,
-) -> String {
-    match projection.project(ty) {
-        GoTy::Function(key) => render_returned_callback_go_type(
-            &key,
-            current_baml_package,
-            current_package,
-            names,
-            type_vars,
-        ),
-        projected => render_projected_go_type(
-            &projected,
-            current_baml_package,
-            current_package,
-            names,
-            type_vars,
-        ),
+fn function_return_go_type(ty: &GoTy, scope: GoTypeScope<'_>) -> String {
+    match ty {
+        GoTy::Function(key) => render_returned_callback_go_type(key, scope),
+        projected => render_projected_go_type(projected, scope),
     }
 }
 
@@ -2031,21 +1941,16 @@ impl TypeVarScope<'_> {
     }
 }
 
-fn render_projected_go_type(
-    ty: &GoTy,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
-    type_vars: TypeVarScope<'_>,
-) -> String {
+fn render_projected_go_type(ty: &GoTy, scope: GoTypeScope<'_>) -> String {
     match ty {
-        GoTy::RecursiveAlias(name) => names
+        GoTy::RecursiveAlias(name) => scope
+            .names
             .project(
                 &BamlFqn::symbol(name),
                 GoNameKind::TypeAlias,
                 GoVisibility::Exported,
             )
-            .identifier(current_package)
+            .identifier(scope.package)
             .to_string(),
         GoTy::String => GeneratorIdent::StringType.to_string(),
         GoTy::Int => GeneratorIdent::Int64Type.to_string(),
@@ -2065,53 +1970,30 @@ fn render_projected_go_type(
         GoTy::Future { value } => format!(
             "*{}.FutureRef[{}]",
             native::LIB,
-            render_projected_go_type(
-                value,
-                current_baml_package,
-                current_package,
-                names,
-                type_vars,
-            )
+            render_projected_go_type(value, scope)
         ),
         GoTy::Prompt(_) => format!("{}.Prompt", GeneratorIdent::RuntimePackage),
         GoTy::FunctionSpec { output } => format!(
             "{}.FunctionSpec[{}]",
             GeneratorIdent::RuntimePackage,
-            render_projected_go_type(
-                output,
-                current_baml_package,
-                current_package,
-                names,
-                type_vars,
-            ),
+            render_projected_go_type(output, scope),
         ),
         GoTy::Stream { value } => format!(
             "{}.Stream[{}]",
             GeneratorIdent::RuntimePackage,
-            render_projected_go_type(
-                value,
-                current_baml_package,
-                current_package,
-                names,
-                type_vars,
-            ),
+            render_projected_go_type(value, scope),
         ),
-        GoTy::Literal(literal) => render_projected_go_type(
-            &literal_surface(literal),
-            current_baml_package,
-            current_package,
-            names,
-            type_vars,
-        ),
-        GoTy::TypeVar(name) => type_vars.identifier(name, names, current_package),
+        GoTy::Literal(literal) => render_projected_go_type(&literal_surface(literal), scope),
+        GoTy::TypeVar(name) => scope.type_vars.identifier(name, scope.names, scope.package),
         GoTy::Class(name, arguments) => {
-            let base = names
+            let base = scope
+                .names
                 .project(
                     &BamlFqn::symbol(name),
                     GoNameKind::Class,
                     GoVisibility::Exported,
                 )
-                .identifier(current_package)
+                .identifier(scope.package)
                 .to_string();
             if arguments.is_empty() {
                 format!("*{base}")
@@ -2120,26 +2002,21 @@ fn render_projected_go_type(
                     "*{base}[{}]",
                     arguments
                         .iter()
-                        .map(|argument| render_projected_go_type(
-                            argument,
-                            current_baml_package,
-                            current_package,
-                            names,
-                            type_vars,
-                        ))
+                        .map(|argument| render_projected_go_type(argument, scope))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
             }
         }
         GoTy::Interface(name, arguments) => {
-            let base = names
+            let base = scope
+                .names
                 .project(
                     &BamlFqn::symbol(name),
                     GoNameKind::InterfaceToken,
                     GoVisibility::Exported,
                 )
-                .identifier(current_package)
+                .identifier(scope.package)
                 .to_string();
             if arguments.is_empty() {
                 format!("*{base}")
@@ -2148,26 +2025,21 @@ fn render_projected_go_type(
                     "*{base}[{}]",
                     arguments
                         .iter()
-                        .map(|argument| render_projected_go_type(
-                            argument,
-                            current_baml_package,
-                            current_package,
-                            names,
-                            type_vars,
-                        ))
+                        .map(|argument| render_projected_go_type(argument, scope))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
             }
         }
         GoTy::Opaque(name, arguments) => {
-            let base = names
+            let base = scope
+                .names
                 .project(
                     &BamlFqn::symbol(name),
                     GoNameKind::Class,
                     GoVisibility::Exported,
                 )
-                .identifier(current_package)
+                .identifier(scope.package)
                 .to_string();
             if arguments.is_empty() {
                 base
@@ -2176,25 +2048,20 @@ fn render_projected_go_type(
                     "{base}[{}]",
                     arguments
                         .iter()
-                        .map(|argument| render_projected_go_type(
-                            argument,
-                            current_baml_package,
-                            current_package,
-                            names,
-                            type_vars,
-                        ))
+                        .map(|argument| render_projected_go_type(argument, scope))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
             }
         }
-        GoTy::Enum(name) | GoTy::EnumVariant(name, _) => names
+        GoTy::Enum(name) | GoTy::EnumVariant(name, _) => scope
+            .names
             .project(
                 &BamlFqn::symbol(name),
                 GoNameKind::Enum,
                 GoVisibility::Exported,
             )
-            .identifier(current_package)
+            .identifier(scope.package)
             .to_string(),
         GoTy::List(inner) => {
             if let GoTy::Optional(opt_inner) = inner.as_ref()
@@ -2203,25 +2070,13 @@ fn render_projected_go_type(
                 format!(
                     "*{}.OptionalListRef[{}]",
                     native::LIB,
-                    render_projected_go_type(
-                        opt_inner,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars
-                    )
+                    render_projected_go_type(opt_inner, scope)
                 )
             } else {
                 format!(
                     "*{}.ListRef[{}]",
                     native::LIB,
-                    render_projected_go_type(
-                        inner,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars
-                    )
+                    render_projected_go_type(inner, scope)
                 )
             }
         }
@@ -2232,60 +2087,31 @@ fn render_projected_go_type(
                 format!(
                     "*{}.OptionalMapRef[{}, {}]",
                     native::LIB,
-                    render_projected_go_type(
-                        key,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars
-                    ),
-                    render_projected_go_type(
-                        opt_val,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars
-                    )
+                    render_projected_go_type(key, scope),
+                    render_projected_go_type(opt_val, scope)
                 )
             } else {
                 format!(
                     "*{}.MapRef[{}, {}]",
                     native::LIB,
-                    render_projected_go_type(
-                        key,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars
-                    ),
-                    render_projected_go_type(
-                        value,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars
-                    )
+                    render_projected_go_type(key, scope),
+                    render_projected_go_type(value, scope)
                 )
             }
         }
         GoTy::Optional(inner) => {
-            let rendered = render_projected_go_type(
-                inner,
-                current_baml_package,
-                current_package,
-                names,
-                type_vars,
-            );
+            let rendered = render_projected_go_type(inner, scope);
             if projected_has_pointer_representation(inner) {
                 rendered
             } else {
                 format!("*{rendered}")
             }
         }
-        GoTy::TypedUnion(key) => names
-            .union(current_baml_package, key)
+        GoTy::TypedUnion(key) => scope
+            .names
+            .union(scope.baml_package, key)
             .type_name()
-            .identifier(current_package)
+            .identifier(scope.package)
             .to_string(),
         GoTy::DynamicUnion { .. } => "any".to_string(),
         GoTy::Tuple(key) => {
@@ -2294,71 +2120,41 @@ fn render_projected_go_type(
                 format!(
                     "*{}.Tuple2Ref[{}, {}]",
                     native::LIB,
-                    render_projected_go_type(
-                        &slots[0],
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars,
-                    ),
-                    render_projected_go_type(
-                        &slots[1],
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars,
-                    )
+                    render_projected_go_type(&slots[0], scope),
+                    render_projected_go_type(&slots[1], scope)
                 )
             } else {
                 format!("*{}.TupleRef", native::LIB)
             }
         }
-        GoTy::Function(key) => {
-            render_callback_go_type(key, current_baml_package, current_package, names, type_vars)
-        }
+        GoTy::Function(key) => render_callback_go_type(key, scope),
         GoTy::Unsupported => unreachable!("unsupported Go type reached rendering"),
     }
 }
 
-fn render_callback_go_type(
-    key: &GoFunctionKey,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
-    type_vars: TypeVarScope<'_>,
-) -> String {
+fn render_callback_go_type(key: &GoFunctionKey, scope: GoTypeScope<'_>) -> String {
     let mut params = vec![format!("{}.Context", GeneratorIdent::ContextPackage)];
     params.extend(
         key.required_params()
-            .map(|param| {
-                render_projected_go_type(
-                    param.ty(),
-                    current_baml_package,
-                    current_package,
-                    names,
-                    type_vars,
-                )
-            })
+            .map(|param| render_projected_go_type(param.ty(), scope))
             .collect::<Vec<_>>(),
     );
     if key.has_optional_params() {
         params.push(
-            names
-                .callback_options(current_baml_package, key)
+            scope
+                .names
+                .callback_options(scope.baml_package, key)
                 .type_name()
-                .identifier(current_package)
+                .identifier(scope.package)
                 .to_string(),
         );
     }
     let params = params.join(", ");
     match (key.ret(), key.throws().returns_error()) {
-        (Some(ret), false) => format!(
-            "func({params}) {}",
-            render_projected_go_type(ret, current_baml_package, current_package, names, type_vars,)
-        ),
+        (Some(ret), false) => format!("func({params}) {}", render_projected_go_type(ret, scope)),
         (Some(ret), true) => format!(
             "func({params}) ({}, {})",
-            render_projected_go_type(ret, current_baml_package, current_package, names, type_vars,),
+            render_projected_go_type(ret, scope),
             GeneratorIdent::ErrorType
         ),
         (None, false) => format!("func({params})"),
@@ -2366,15 +2162,8 @@ fn render_callback_go_type(
     }
 }
 
-fn render_returned_callback_go_type(
-    key: &GoFunctionKey,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
-    type_vars: TypeVarScope<'_>,
-) -> String {
-    let rendered =
-        render_callback_go_type(key, current_baml_package, current_package, names, type_vars);
+fn render_returned_callback_go_type(key: &GoFunctionKey, scope: GoTypeScope<'_>) -> String {
+    let rendered = render_callback_go_type(key, scope);
     let mut depth = 0;
     let close = rendered
         .char_indices()
@@ -2631,11 +2420,13 @@ fn render_types(
         let dynamic_notes = dynamic_union_doc_notes(
             &context.projection.project(&generated.alias.resolves_to),
             &format!("Alias {alias_name}"),
-            context.current_baml_package,
-            context.current_package,
-            context.names,
             DynamicDocContext::Representation,
-            TypeVarScope::default(),
+            GoTypeScope {
+                baml_package: context.current_baml_package,
+                package: context.current_package,
+                names: context.names,
+                type_vars: TypeVarScope::default(),
+            },
         );
         let docstring = docstring_with_generated_notes(None, &dynamic_notes);
         render_go_doc_comment(&mut body, &alias_name.to_string(), docstring.as_deref());
@@ -2932,11 +2723,8 @@ enum DynamicDocContext {
 fn dynamic_union_doc_notes(
     ty: &GoTy,
     subject: &str,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
     context: DynamicDocContext,
-    type_vars: TypeVarScope<'_>,
+    scope: GoTypeScope<'_>,
 ) -> Vec<String> {
     let mut unions = Vec::new();
     collect_dynamic_unions(ty, "", &mut unions);
@@ -2949,10 +2737,7 @@ fn dynamic_union_doc_notes(
                 .map(|member| {
                     render_projected_go_doc_type(
                         member,
-                        current_baml_package,
-                        current_package,
-                        names,
-                        type_vars,
+                        scope
                     )
                 })
                 .collect::<Vec<_>>();
@@ -3024,26 +2809,14 @@ fn nested_doc_path(path: &str, child: &str) -> String {
     }
 }
 
-fn render_projected_go_doc_type(
-    ty: &GoTy,
-    current_baml_package: &BaseName,
-    current_package: &GoPackageName,
-    names: &GoNames,
-    type_vars: TypeVarScope<'_>,
-) -> String {
+fn render_projected_go_doc_type(ty: &GoTy, scope: GoTypeScope<'_>) -> String {
     match ty {
         GoTy::Literal(GoLiteral::String(value)) => format!("{value:?}"),
         GoTy::Literal(GoLiteral::Int(value)) => value.to_string(),
         GoTy::Literal(GoLiteral::Bigint(value)) => format!("bigint({value})"),
         GoTy::Literal(GoLiteral::Float(value)) => value.clone(),
         GoTy::Literal(GoLiteral::Bool(value)) => value.to_string(),
-        other => render_projected_go_type(
-            other,
-            current_baml_package,
-            current_package,
-            names,
-            type_vars,
-        ),
+        other => render_projected_go_type(other, scope),
     }
 }
 
@@ -3783,7 +3556,7 @@ impl ClassTypeRenderer<'_> {
             packages: self.packages,
             sdk_import_path: self.sdk_import_path,
         };
-        add_projected_type_imports(ty, owner.package(), &import_context, &mut self.imports);
+        add_type_imports(ty, owner.package(), &import_context, &mut self.imports);
         let effective = if optional {
             GoTy::Optional(Box::new(ty.clone()))
         } else {
@@ -3792,14 +3565,14 @@ impl ClassTypeRenderer<'_> {
         let class_fqn = BamlFqn::symbol(owner);
         render_projected_go_type(
             &effective,
-            owner.package(),
-            self.current_package,
-            self.names,
-            TypeVarScope {
-                callback: None,
-                helper: None,
-                callable: None,
-                class: Some(&class_fqn),
+            GoTypeScope {
+                baml_package: owner.package(),
+                package: self.current_package,
+                names: self.names,
+                type_vars: TypeVarScope {
+                    class: Some(&class_fqn),
+                    ..TypeVarScope::default()
+                },
             },
         )
     }

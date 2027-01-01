@@ -2,6 +2,9 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod common;
+#[path = "common/native.rs"]
+#[expect(dead_code, reason = "pack_native_e2e needs more of it")]
+mod native;
 
 use std::{
     fs,
@@ -9,6 +12,8 @@ use std::{
     process::Command,
     sync::OnceLock,
 };
+
+use native::ensure_shared_library_archives;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_go");
 const BAMLLIB_GO_SUM: &str = concat!(
@@ -56,118 +61,9 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-struct Libs {
-    boundary: PathBuf,
-    std_dir: PathBuf,
-}
-
-const STD_CRATES: &[&str] = &[
-    "std_core",
-    "std_env",
-    "std_io",
-    "std_sys",
-    "std_process",
-    "std_fs",
-    "std_net",
-    "std_http",
-    "std_ws",
-    "std_json",
-    "std_time",
-    "std_random",
-    "std_regex",
-    "std_crypto",
-    "std_csv",
-    "std_toml",
-    "std_yaml",
-    "std_glob",
-    "std_archive",
-    "std_sap",
-];
-
-fn ensure_libs() -> &'static Libs {
-    static LIBS: OnceLock<Libs> = OnceLock::new();
-    LIBS.get_or_init(|| {
-        let bin_dir = common::baml_cli().parent().expect("bin dir").to_path_buf();
-        if let (Ok(b), Ok(s)) = (
-            std::env::var("BAML_BOUNDARY_LIB"),
-            std::env::var("BAML_NATIVE_STD_LIB_DIR"),
-        ) {
-            return Libs {
-                boundary: PathBuf::from(b),
-                std_dir: PathBuf::from(s),
-            };
-        }
-        let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        let target_dir = tmpdir.parent().unwrap_or(&tmpdir);
-        let rel: Vec<String> = bin_dir
-            .strip_prefix(target_dir)
-            .ok()
-            .map(|p| {
-                p.components()
-                    .filter_map(|c| match c {
-                        std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let (triple, profile) = match rel.as_slice() {
-            [profile] => (None, profile.clone()),
-            [triple, profile] => (Some(triple.clone()), profile.clone()),
-            _ => (None, "debug".to_string()),
-        };
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let build = |args: &[&str]| {
-            let mut cmd = Command::new(&cargo);
-            cmd.arg("build").args(args);
-            if let Some(t) = &triple {
-                cmd.args(["--target", t]);
-            }
-            match profile.as_str() {
-                "debug" => {}
-                "release" => {
-                    cmd.arg("--release");
-                }
-                other => {
-                    cmd.args(["--profile", other]);
-                }
-            }
-            assert!(
-                cmd.status().expect("spawn cargo").success(),
-                "cargo build {args:?} failed"
-            );
-        };
-        let prebuilt = std::env::var("BAML_RUNTIME_LIB_PREBUILT").is_ok_and(|v| v == "1");
-        let all_std_present = STD_CRATES
-            .iter()
-            .all(|c| bin_dir.join(format!("lib{c}.a")).is_file());
-        if !(prebuilt && all_std_present) {
-            let mut std_args = Vec::new();
-            for c in STD_CRATES {
-                std_args.extend(["-p", c]);
-            }
-            build(&std_args);
-        }
-        let bin_boundary = bin_dir.join("libbex2_boundary.a");
-        if !(prebuilt && bin_boundary.is_file()) {
-            build(&["-p", "bex2_boundary", "--features", "library"]);
-        }
-        let aside = bin_dir
-            .join("native-go-e2e")
-            .join(std::process::id().to_string());
-        fs::create_dir_all(&aside).unwrap();
-        let boundary = aside.join("libbex2_boundary.a");
-        fs::copy(&bin_boundary, &boundary).unwrap();
-        Libs {
-            boundary,
-            std_dir: bin_dir,
-        }
-    })
-}
-
 fn project() -> &'static Project {
     PROJECT.get_or_init(|| {
-        let libs = ensure_libs();
+        let libs = ensure_shared_library_archives();
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("native_go_e2e")
             .join(std::process::id().to_string());
@@ -302,7 +198,7 @@ fn go_native_sysop_overrides() {
     )
     .unwrap();
 
-    let libs = ensure_libs();
+    let libs = ensure_shared_library_archives();
     let out = Command::new(common::baml_cli())
         .args(["bridge", "build", "--project-dir", dir.to_str().unwrap()])
         .env("BAML_HOME", common::shared_baml_home())
@@ -474,7 +370,7 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     )
     .unwrap();
 
-    let libs = ensure_libs();
+    let libs = ensure_shared_library_archives();
     for (name, proj) in [("alpha", &alpha_dir), ("beta", &beta_dir)] {
         let out = Command::new(common::baml_cli())
             .args(["bridge", "build", "--project-dir", proj.to_str().unwrap()])

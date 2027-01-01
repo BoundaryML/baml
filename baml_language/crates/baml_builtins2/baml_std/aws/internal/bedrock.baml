@@ -77,7 +77,7 @@ function _default_cache_point() -> baml.json.json {
 class ToolUseBlock {
     toolUseId: string,
     name: string,
-    input: map<string, unknown>,
+    input: baml.json.json,
 }
 
 class ToolResultBlock {
@@ -261,72 +261,6 @@ class ConverseRequest {
     inferenceConfig: InferenceConfig?,
     toolConfig: ToolConfig?,
     additionalModelRequestFields: baml.json.json?,
-}
-
-// ---------------------------------------------------------------------------
-// 3. Null pruning
-//
-// `baml.json.from` emits `"field": null` for an unset optional, but the
-// Converse endpoint expects absent members (the SDK serializer uses
-// `skip_serializing_if = Option::is_none` throughout,
-// `forks/aws-bedrock/src/lib.rs:269-276`), and an externally tagged union with
-// eight null members is not a union at all. So the serialized request is run
-// through `_prune_nulls` before it goes on the wire.
-//
-// Four keys are copied VERBATIM without recursing, because their values are
-// authored elsewhere (by the user or by the model) and a `null` inside them is
-// meaningful data rather than an unset member:
-//
-//   * `additionalModelRequestFields` — the model-specific parameter blob;
-//   * `json` — a tool's `inputSchema.json` (a JSON Schema may legitimately
-//     say `{"default": null}`);
-//   * `cachePoint` — the `args` of a `${cache(args)}` in the prompt, which
-//     this client sends as written;
-//   * `input` — a replayed `toolUse.input`, i.e. the arguments the MODEL
-//     authored for a tool call. Pruning them rewrites history: a tool whose
-//     schema has nullable parameters would see its explicit `"filter": null`
-//     silently become absent on every replay turn. `input` is the only key
-//     with that name in a Converse request body (the tool schema lives under
-//     `inputSchema.json`, itself already opaque), so a flat key test is
-//     enough.
-//
-// A `null` value is dropped before the key is even consulted, so a null blob
-// (no passthrough configured) still disappears.
-// ---------------------------------------------------------------------------
-
-function _is_opaque_key(key: string) -> bool {
-    key == "additionalModelRequestFields" || key == "json" || key == "input" || key == "cachePoint"
-}
-
-function _prune_nulls(value: baml.json.json) -> baml.json.json {
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let member) in object.entries()) {
-                match (member) {
-                    null => null,
-                    _ => {
-                        if (_is_opaque_key(key)) {
-                            let _ = out.set(key, member);
-                            null
-                        } else {
-                            let _ = out.set(key, _prune_nulls(member));
-                            null
-                        }
-                    },
-                };
-            }
-            out
-        },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
-                out.push(_prune_nulls(item));
-            }
-            out
-        },
-        _ => value,
-    }
 }
 
 /// (internal) Every LOCAL, pre-send rejection in this file throws ONE error identity:
@@ -779,7 +713,7 @@ function _lower_journal(
                             content.push(ContentBlock.of_tool_use(ToolUseBlock {
                                 toolUseId: use.id,
                                 name: use.name,
-                                input: use.args,
+                                input: baml.json.from(use.args),
                             }));
                             null
                         },
@@ -1139,8 +1073,9 @@ function build_request(
     preview: bool = false,
     stream: bool = false,
 ) -> baml.http.Request {
-    let body = _prune_nulls(
-        baml.json.from(converse_request(client, input, preview = preview)),
+    let body = baml.json.from(
+        converse_request(client, input, preview = preview),
+        omit_nulls = true,
     );
     let merged = ai.wire.merge_request_body(body, client.request_body);
     let accept = if (stream) {

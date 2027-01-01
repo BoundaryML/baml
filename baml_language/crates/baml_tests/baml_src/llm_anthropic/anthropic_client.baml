@@ -1419,7 +1419,7 @@ test "anthropic_missing_key_invoke" {
 
 // ─── replayed tool arguments ─────────────────────────────────────────────────
 
-// `_anth_drop_nulls` prunes UNSET REQUEST OPTIONS, and must not touch the two
+// Leaving out UNSET REQUEST OPTIONS must not touch the two
 // opaque JSON subtrees: a replayed tool call's `input` and a tool's
 // `input_schema`. A null argument is the schema-conformant answer for an
 // optional parameter (the generated schema types it `["string","null"]` and

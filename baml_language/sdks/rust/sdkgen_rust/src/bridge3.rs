@@ -658,7 +658,7 @@ pub(crate) fn ref_ty_is_eq_hash(ty: &Ty, ctx: &TyCtx<'_>) -> bool {
 }
 
 /// Emits the single handle-backed Rust struct for a `ClassCrossing::Fields`
-/// class on `Backend::Native`:
+/// class:
 /// `pub struct Person(crate::baml_bridge::ObjectHandle);`
 /// with constructor `new(...)`, field getters/setters (`clear_*` for optionals),
 /// `downgrade`, `repr`, cycle-safe `Debug`, BAML methods, and all flat Format v7

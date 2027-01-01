@@ -264,32 +264,25 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
         }
         Ty::Class(name, args) => {
             match (ctx.analysis.crossing(name), &args[..]) {
-                (Some(ClassCrossing::FunctionSpec), [output]) => {
-                    let output = translate_inner(output, ctx, true)?;
-                    return Ok(quote! { crate::baml_bridge::FunctionSpec<#output> });
-                }
-                (Some(ClassCrossing::Stream), [value]) => {
-                    let value = translate_inner(value, ctx, true)?;
-                    return Ok(quote! { crate::baml_bridge::Stream<#value> });
-                }
-                (Some(ClassCrossing::Prompt), []) => {
-                    return Ok(quote! { crate::baml_bridge::Prompt });
-                }
                 (Some(ClassCrossing::HostValue), []) => {
                     return Ok(quote! { crate::baml_bridge::HostValue });
                 }
+                (Some(ClassCrossing::HostValue), _) => {
+                    return Err(unsupported(&format!(
+                        "`{name}` with {} type arguments",
+                        args.len()
+                    )));
+                }
                 (
                     Some(
-                        ClassCrossing::FunctionSpec
+                        crossing @ (ClassCrossing::FunctionSpec
                         | ClassCrossing::Stream
-                        | ClassCrossing::Prompt
-                        | ClassCrossing::HostValue,
+                        | ClassCrossing::Prompt),
                     ),
                     _,
                 ) => {
                     return Err(unsupported(&format!(
-                        "`{name}` with {} type arguments",
-                        args.len()
+                        "`{name}`, which crosses as {crossing:?}"
                     )));
                 }
                 (Some(ClassCrossing::Media(kind)), _) => {
@@ -403,12 +396,9 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 Ok(quote! { #param_ident::#member_ident })
             }
         }
-        Ty::Unknown | Ty::AssociatedTypeProjection { .. }
-            if ctx.analysis.backend == crate::Backend::Native =>
-        {
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
             Ok(quote! { crate::baml_bridge::Value })
         }
-        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => Err(unsupported("unknown")),
         Ty::Function {
             params,
             ret,
@@ -437,7 +427,7 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             };
             Ok(quote! { crate::baml_bridge::BamlFunction<#arguments, #ret, #throws> })
         }
-        Ty::Future(value, throws) if ctx.analysis.backend == crate::Backend::Native => {
+        Ty::Future(value, throws) => {
             let val_ref = crate::bridge3::ref_ty(value, ctx)?;
             let throws_ty = match throws.as_ref() {
                 Ty::Never => quote! { ::core::convert::Infallible },
@@ -446,7 +436,6 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             };
             Ok(quote! { crate::baml_bridge::FutureRef<#val_ref, #throws_ty> })
         }
-        Ty::Future(..) => Err(unsupported("future handle")),
         Ty::Interface(..) => Err(unsupported("interface")),
         Ty::Type => Err(unsupported("type metatype")),
         Ty::Resource => Err(unsupported("resource handle")),

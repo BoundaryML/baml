@@ -169,7 +169,7 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
                 }
                 tys.push(&alias.resolves_to);
             }
-            Symbol::Interface(interface) if analysis.backend == crate::Backend::Native => {
+            Symbol::Interface(interface) => {
                 if !analysis.is_emitted(name) {
                     continue;
                 }
@@ -191,7 +191,6 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
                     }
                 }
             }
-            Symbol::Interface(_) => {}
         }
         for ty in tys {
             register_unions_in(ty, &leaf, &namer, analysis, &mut registry);
@@ -514,17 +513,14 @@ fn collect_arm_type_vars(
 }
 
 pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
-    let native = analysis.backend == crate::Backend::Native;
     match ty {
         Ty::Int | Ty::Bigint | Ty::Float | Ty::String | Ty::Bool | Ty::Uint8Array => true,
         Ty::TypeVar(..) => true,
         Ty::Class(name, args) => {
             analysis.is_emitted(name)
-                && (args.is_empty()
-                    || (native
-                        && args.iter().all(|arg| {
-                            matches!(arg, Ty::Null) || arm_is_representable(arg, analysis)
-                        })))
+                && args
+                    .iter()
+                    .all(|arg| matches!(arg, Ty::Null) || arm_is_representable(arg, analysis))
         }
         Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => true,
         Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::TypeAlias(name) => {
@@ -540,12 +536,12 @@ pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
         Ty::Map { key, value, .. } => {
             matches!(key.as_ref(), Ty::String) && arm_is_representable(value, analysis)
         }
-        Ty::Future(val, throws) if native => {
+        Ty::Future(val, throws) => {
             (matches!(val.as_ref(), Ty::Null) || arm_is_representable(val, analysis))
                 && (matches!(throws.as_ref(), Ty::Never | Ty::Unknown)
                     || arm_is_representable(throws, analysis))
         }
-        Ty::Function { .. } if native => crate::native::check(ty, analysis).is_ok(),
+        Ty::Function { .. } => crate::native::check(ty, analysis).is_ok(),
         // A nested union arm inside a list/map arm collapses to its only
         // non-null member here; real multi-arm nesting is rejected
         // upstream by `Ty::validate`.
@@ -553,7 +549,7 @@ pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
             let (arms, _) = strip_null(items);
             arms.len() == 1 && arm_is_representable(&arms[0], analysis)
         }
-        Ty::Interface(name, args, _) if native => {
+        Ty::Interface(name, args, _) => {
             analysis.is_emitted(name) && args.iter().all(|a| arm_is_representable(a, analysis))
         }
         Ty::Null
@@ -561,9 +557,6 @@ pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
         | Ty::Media(..)
         | Ty::Unknown
         | Ty::AssociatedTypeProjection { .. }
-        | Ty::Function { .. }
-        | Ty::Future(..)
-        | Ty::Interface(..)
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst

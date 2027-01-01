@@ -1,4 +1,4 @@
-//! Unit tests of the native back end (`Backend::Native`): pools built by
+//! Unit tests of the generated SDK: pools built by
 //! hand, assertions on the generated text, in the style of `lib.rs`'s tests.
 
 use std::path::PathBuf;
@@ -10,8 +10,7 @@ use baml_sdkgen_types::{
 use pretty_assertions::assert_eq;
 
 use crate::{
-    Backend, ClientMode, DEFAULT_LIB_NAME, FileContent, Generated, NamingConvention,
-    RustGenOptions, to_source_code_for_backend,
+    ClientMode, DEFAULT_LIB_NAME, Generated, NamingConvention, RustGenOptions, to_source_code,
 };
 
 fn options() -> RustGenOptions {
@@ -20,7 +19,6 @@ fn options() -> RustGenOptions {
         client_mode: ClientMode::Async,
         package_name: "baml_sdk".to_string(),
         lib_name: DEFAULT_LIB_NAME.to_string(),
-        runtime_dep: "{ path = \"../bridge_native\" }".to_string(),
         manifest_extra: None,
         edition: "2024".to_string(),
     }
@@ -87,10 +85,7 @@ fn class(n: &Name, fields: Vec<(&str, Ty)>) -> Symbol {
 }
 
 fn text<'a>(generated: &'a Generated, path: &str) -> &'a str {
-    match &generated.files[&PathBuf::from(path)] {
-        FileContent::Text(s) => s,
-        FileContent::Binary(_) => panic!("{path} is binary"),
-    }
+    &generated.files[&PathBuf::from(path)]
 }
 
 fn flat(src: &str) -> String {
@@ -102,7 +97,7 @@ fn flat_sig(src: &str) -> String {
 }
 
 fn generate(pool: &SymbolPool) -> Generated {
-    to_source_code_for_backend(pool, b"", None, &options(), Backend::Native)
+    to_source_code(pool, &options())
 }
 
 fn person_pool() -> (SymbolPool, Name) {
@@ -130,14 +125,6 @@ fn person_pool() -> (SymbolPool, Name) {
         )),
     );
     (pool, person)
-}
-
-#[test]
-fn backend_parses_from_the_manifest_values() {
-    assert!("bridge".parse::<Backend>().is_err());
-    assert_eq!("native".parse::<Backend>(), Ok(Backend::Native));
-    assert!("boundary".parse::<Backend>().is_err());
-    assert_eq!(Backend::default(), Backend::Native);
 }
 
 #[test]
@@ -187,16 +174,7 @@ fn native_crate_calls_the_library_instead_of_embedding_bytecode() {
 #[test]
 fn native_manifest_has_no_external_baml_runtime_dependency() {
     let (pool, _) = person_pool();
-    let generated = to_source_code_for_backend(
-        &pool,
-        b"",
-        None,
-        &RustGenOptions {
-            runtime_dep: "\"=0.26.0\"".to_string(),
-            ..options()
-        },
-        Backend::Native,
-    );
+    let generated = generate(&pool);
     let manifest = text(&generated, "Cargo.toml");
     assert!(!manifest.contains("baml_native"), "{manifest}");
     assert!(!manifest.contains("baml_bridge"), "{manifest}");
@@ -884,10 +862,7 @@ fn a_class_with_a_private_field_crosses_by_its_fields() {
     let all: String = generated
         .files
         .values()
-        .filter_map(|content| match content {
-            FileContent::Text(text) => Some(flat_sig(text)),
-            FileContent::Binary(_) => None,
-        })
+        .map(|content| flat_sig(content))
         .collect();
     assert!(
         all.contains(&flat_sig(
@@ -1013,8 +988,7 @@ fn recursive_alias(n: &Name, ty: Ty) -> Symbol {
 
 /// `alias_cases.baml` (review/union-names): one enum per distinct union,
 /// named by its members; aliases stay `pub type`s; a spliced alias converts
-/// into the wider union; the previous name stays, deprecated. Both back
-/// ends share the type code.
+/// into the wider union; the previous name stays, deprecated.
 #[test]
 fn unions_are_flat_and_named_by_their_members() {
     let another = name("user", &[], "AnotherAlias");
@@ -1059,33 +1033,20 @@ fn unions_are_flat_and_named_by_their_members() {
         g.clone(),
         Symbol::Function(function(&g, vec![("a", Ty::TypeAlias(same))], Ty::Int)),
     );
-    for backend in [Backend::Native] {
-        let generated = to_source_code_for_backend(&pool, b"", None, &options(), backend);
-        assert!(
-            generated.warnings.is_empty(),
-            "{backend:?}: {:?}",
-            generated.warnings
-        );
-        let lib = flat(text(&generated, "src/lib.rs"));
-        for expected in [
-            "pubtypeAnotherAlias=crate::BoolOrString;",
-            "pubtypeSameAsAnother=crate::BoolOrString;",
-            "pubtypeAlias=crate::BoolOrIntOrKlassOrString;",
-            "pubenumBoolOrIntOrKlassOrString{Bool(::core::primitive::bool),\
-             Int(::core::primitive::i64),Klass(crate::Klass),String(::std::string::String),}",
-            "impl::std::convert::From<crate::BoolOrString>forBoolOrIntOrKlassOrString{",
-        ] {
-            assert!(
-                lib.contains(expected),
-                "{backend:?}: missing `{expected}` in {lib}"
-            );
-        }
-        assert_eq!(
-            lib.matches("pubenumBoolOrString{").count(),
-            1,
-            "{backend:?}: {lib}"
-        );
+    let generated = generate(&pool);
+    assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+    let lib = flat(text(&generated, "src/lib.rs"));
+    for expected in [
+        "pubtypeAnotherAlias=crate::BoolOrString;",
+        "pubtypeSameAsAnother=crate::BoolOrString;",
+        "pubtypeAlias=crate::BoolOrIntOrKlassOrString;",
+        "pubenumBoolOrIntOrKlassOrString{Bool(::core::primitive::bool),\
+         Int(::core::primitive::i64),Klass(crate::Klass),String(::std::string::String),}",
+        "impl::std::convert::From<crate::BoolOrString>forBoolOrIntOrKlassOrString{",
+    ] {
+        assert!(lib.contains(expected), "missing `{expected}` in {lib}");
     }
+    assert_eq!(lib.matches("pubenumBoolOrString{").count(), 1, "{lib}");
 }
 
 /// `edge_cases.baml`: literal members of every kind, a recursive alias of
@@ -1136,55 +1097,44 @@ fn literal_unions_and_recursive_aliases_are_represented() {
             )),
         );
     }
-    for backend in [Backend::Native] {
-        let generated = to_source_code_for_backend(&pool, b"", None, &options(), backend);
-        assert!(
-            generated.warnings.is_empty(),
-            "{backend:?}: {:?}",
-            generated.warnings
-        );
-        let lib = flat(text(&generated, "src/lib.rs"));
-        for expected in [
-            "pubenumActiveOrInt1OrTrue{Active,Int1,True,}",
-            "pubtypeRecList=crate::IntOrRecListList;",
-            "RecListList(crate::baml_bridge::ListRef<crate::RecList>)",
-            "pubstructNested(pubcrate::baml_bridge::ListRef<crate::Nested>);",
-            "pubasyncfnflip(",
-            "pubasyncfndepth(",
-            "pubasyncfnnest(",
-        ] {
-            assert!(
-                lib.contains(expected),
-                "{backend:?}: missing `{expected}` in {lib}"
-            );
-        }
-        if backend == Backend::Native {
-            // The library describes an alias's references to itself as
-            // `unknown`; they cross self-describing.
-            let native = flat(text(&generated, "src/_native.rs"));
-            for expected in [
-                r#"shape:"(x:<int|unknown[]>)-><int|unknown[]>""#,
-                r#"shape:"(x:unknown[])->unknown[]""#,
-            ] {
-                assert!(
-                    native.contains(expected),
-                    "missing `{expected}` in {native}"
-                );
-            }
-            // Recursive encoders guard depth with `__w.enter()` / `__w.leave()`
-            // and recursive newtypes implement `BamlType`.
-            assert!(
-                lib.contains("implcrate::baml_bridge::codec::BamlTypeforNested{"),
-                "{lib}"
-            );
-            assert!(
-                lib.contains(
-                    "fnencode(&self,__w:&mutcrate::baml_bridge::Writer<'_>){if!__w.enter(){return;}"
-                ),
-                "{lib}"
-            );
-        }
+    let generated = generate(&pool);
+    assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+    let lib = flat(text(&generated, "src/lib.rs"));
+    for expected in [
+        "pubenumActiveOrInt1OrTrue{Active,Int1,True,}",
+        "pubtypeRecList=crate::IntOrRecListList;",
+        "RecListList(crate::baml_bridge::ListRef<crate::RecList>)",
+        "pubstructNested(pubcrate::baml_bridge::ListRef<crate::Nested>);",
+        "pubasyncfnflip(",
+        "pubasyncfndepth(",
+        "pubasyncfnnest(",
+    ] {
+        assert!(lib.contains(expected), "missing `{expected}` in {lib}");
     }
+    // The library describes an alias's references to itself as
+    // `unknown`; they cross self-describing.
+    let native = flat(text(&generated, "src/_native.rs"));
+    for expected in [
+        r#"shape:"(x:<int|unknown[]>)-><int|unknown[]>""#,
+        r#"shape:"(x:unknown[])->unknown[]""#,
+    ] {
+        assert!(
+            native.contains(expected),
+            "missing `{expected}` in {native}"
+        );
+    }
+    // Recursive encoders guard depth with `__w.enter()` / `__w.leave()`
+    // and recursive newtypes implement `BamlType`.
+    assert!(
+        lib.contains("implcrate::baml_bridge::codec::BamlTypeforNested{"),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(
+            "fnencode(&self,__w:&mutcrate::baml_bridge::Writer<'_>){if!__w.enter(){return;}"
+        ),
+        "{lib}"
+    );
 }
 
 #[test]
@@ -1336,15 +1286,12 @@ fn interface_methods_and_hidden_bindings_avoid_collisions() {
 #[test]
 fn sync_client_mode_emits_unsuffixed_sync_bindings() {
     let (pool, _) = person_pool();
-    let generated = to_source_code_for_backend(
+    let generated = to_source_code(
         &pool,
-        b"",
-        None,
         &RustGenOptions {
             client_mode: ClientMode::Sync,
             ..options()
         },
-        Backend::Native,
     );
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
     let lib = flat(text(&generated, "src/lib.rs"));
@@ -1558,15 +1505,12 @@ fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split()
         cls(&cache_entry),
     );
 
-    let generated = to_source_code_for_backend(
+    let generated = to_source_code(
         &pool,
-        b"",
-        None,
         &RustGenOptions {
             client_mode: ClientMode::Sync,
             ..options()
         },
-        Backend::Native,
     );
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
     let lib = flat_sig(text(&generated, "src/lib.rs"));

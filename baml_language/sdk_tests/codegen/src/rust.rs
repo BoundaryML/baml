@@ -38,13 +38,6 @@ use crate::{
     CodegenCtx, load_fixture, symlink_customizable, write_codegen_output, write_if_changed,
 };
 
-/// Dependency spec wiring each fixture crate to the local `baml_bridge`
-/// sources. 5 ancestors up from `crates/rust/<F>/generated/Cargo.toml`:
-/// `generated` → `<F>` → `rust` → `crates` → `sdk_tests` → `baml_language`
-/// (same relative depth as python's `[tool.uv.sources]` and node's
-/// `file:` dep).
-const BAML_NATIVE_DEP: &str = r#"{ path = "../../../../../sdks/rust/bridge_native" }"#;
-
 /// Appended verbatim to each generated `Cargo.toml`
 /// (`RustGenOptions::manifest_extra`): dependencies of the ported test
 /// suite, not of the generated SDK itself.
@@ -206,18 +199,11 @@ fn codegen_fixture(fixtures_root: &Path, fixture: &str, crate_dir: &Path) {
         client_mode: ClientMode::Async,
         package_name: format!("sdk-tests-rust-{}", fixture.replace('_', "-")),
         lib_name: lib_name(fixture).to_string(),
-        runtime_dep: BAML_NATIVE_DEP.to_string(),
         manifest_extra: Some(MANIFEST_EXTRA.to_string()),
         edition: GENERATED_EDITION.to_string(),
     };
     let pool = loaded.pool;
-    let output = sdkgen_rust::to_source_code_for_backend(
-        &pool,
-        &[],
-        None,
-        &options,
-        sdkgen_rust::Backend::Native,
-    );
+    let output = sdkgen_rust::to_source_code(&pool, &options);
     // Skipped symbols are the expected state while the generator's type
     // coverage grows, so summarize instead of one line per symbol (stdlib
     // pools alone would produce dozens per fixture).

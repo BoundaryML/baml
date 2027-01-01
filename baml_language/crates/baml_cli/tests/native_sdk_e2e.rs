@@ -2,6 +2,9 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod common;
+#[path = "common/native.rs"]
+#[expect(dead_code, reason = "pack_native_e2e needs more of it")]
+mod native;
 
 use std::{
     fmt::Write as _,
@@ -13,6 +16,8 @@ use std::{
     sync::OnceLock,
     time::{Duration, Instant},
 };
+
+use native::ensure_shared_library_archives;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_sdk");
 
@@ -48,137 +53,6 @@ fn copy_dir(from: &Path, to: &Path) {
             fs::copy(entry.path(), target).unwrap();
         }
     }
-}
-
-struct Libs {
-    boundary: PathBuf,
-    std_dir: PathBuf,
-}
-
-const STD_CRATES: &[&str] = &[
-    "std_core",
-    "std_env",
-    "std_io",
-    "std_sys",
-    "std_process",
-    "std_fs",
-    "std_net",
-    "std_http",
-    "std_ws",
-    "std_json",
-    "std_time",
-    "std_random",
-    "std_regex",
-    "std_crypto",
-    "std_csv",
-    "std_toml",
-    "std_yaml",
-    "std_glob",
-    "std_archive",
-    "std_sap",
-];
-
-fn ensure_libs() -> &'static Libs {
-    static LIBS: OnceLock<Libs> = OnceLock::new();
-    LIBS.get_or_init(|| {
-        let bin_dir = common::baml_cli().parent().expect("bin dir").to_path_buf();
-        if let (Ok(b), Ok(s)) = (
-            std::env::var("BAML_BOUNDARY_LIB"),
-            std::env::var("BAML_NATIVE_STD_LIB_DIR"),
-        ) {
-            return Libs {
-                boundary: PathBuf::from(b),
-                std_dir: PathBuf::from(s),
-            };
-        }
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let target_root = Path::new(env!("CARGO_TARGET_TMPDIR")).parent();
-        let (target_triple, profile_dir): (Option<String>, Option<String>) = target_root
-            .and_then(|root| bin_dir.strip_prefix(root).ok())
-            .map(|rel| {
-                let parts: Vec<&str> = rel.iter().filter_map(|p| p.to_str()).collect();
-                match parts.as_slice() {
-                    [profile] => (None, Some((*profile).to_string())),
-                    [triple, profile] => {
-                        (Some((*triple).to_string()), Some((*profile).to_string()))
-                    }
-                    _ => (
-                        None,
-                        bin_dir
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .map(str::to_string),
-                    ),
-                }
-            })
-            .unwrap_or_else(|| {
-                (
-                    None,
-                    bin_dir
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .map(str::to_string),
-                )
-            });
-        let build = |args: &[&str]| {
-            let mut cmd = Command::new(&cargo);
-            cmd.arg("build").args(args);
-            match profile_dir.as_deref() {
-                Some("debug") => {}
-                Some("release") => {
-                    cmd.arg("--release");
-                }
-                Some(profile) => {
-                    cmd.args(["--profile", profile]);
-                }
-                None if !cfg!(debug_assertions) => {
-                    cmd.arg("--release");
-                }
-                None => {}
-            }
-            if let Some(triple) = target_triple.as_deref() {
-                cmd.args(["--target", triple]);
-            }
-            assert!(
-                cmd.status().expect("spawn cargo").success(),
-                "cargo build {args:?} failed"
-            );
-        };
-        let prebuilt = std::env::var("BAML_RUNTIME_LIB_PREBUILT").is_ok_and(|v| v == "1");
-        let all_std_present = STD_CRATES
-            .iter()
-            .all(|c| bin_dir.join(format!("lib{c}.a")).is_file());
-        if !(prebuilt && all_std_present) {
-            let mut std_args = Vec::new();
-            for c in STD_CRATES {
-                std_args.extend(["-p", c]);
-            }
-            build(&std_args);
-        }
-        let boundary = if let Some(explicit) = std::env::var_os("BAML_NATIVE_BOUNDARY_LIB")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-        {
-            explicit
-        } else {
-            let bin_boundary = bin_dir.join("libbex2_boundary.a");
-            if !(prebuilt && bin_boundary.is_file()) {
-                build(&["-p", "bex2_boundary", "--features", "library"]);
-            }
-            let aside = bin_dir.join("native-sdk-e2e");
-            fs::create_dir_all(&aside).unwrap();
-            let boundary = aside.join("libbex2_boundary.a");
-            let tmp_boundary = aside.join(format!("libbex2_boundary.{}.a.tmp", std::process::id()));
-            fs::copy(&bin_boundary, &tmp_boundary).unwrap();
-            fs::rename(&tmp_boundary, &boundary).unwrap();
-            boundary
-        };
-        Libs {
-            boundary,
-            std_dir: bin_dir,
-        }
-    })
 }
 
 fn project() -> &'static Project {
@@ -240,7 +114,7 @@ fn project() -> &'static Project {
 }
 
 fn pack(dir: &Path, out: &Path) {
-    let libs = ensure_libs();
+    let libs = ensure_shared_library_archives();
     let res = cli(&[
         "build",
         "--shared",
@@ -808,7 +682,7 @@ fn native_packages_take_their_own_file_names_as_symbol_names() {
         eprintln!("skipped: set BAML_NATIVE_E2E_PYTHON and BAML_NATIVE_E2E_NODE_MODULES");
         return;
     };
-    ensure_libs();
+    ensure_shared_library_archives();
     for kind in ["function", "class", "enum", "alias", "namespace"] {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("native_sdk_file_names")
@@ -929,7 +803,7 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
         ts_lib.display()
     );
 
-    let libs = ensure_libs();
+    let libs = ensure_shared_library_archives();
     let out = Command::new(common::baml_cli())
         .args(["bridge", "build", "--project-dir", dir.to_str().unwrap()])
         .env("BAML_HOME", common::shared_baml_home())
@@ -996,7 +870,7 @@ fn native_sysop_overrides_python_and_typescript() {
     )
     .unwrap();
 
-    let libs = ensure_libs();
+    let libs = ensure_shared_library_archives();
     let out = Command::new(common::baml_cli())
         .args(["bridge", "build", "--project-dir", dir.to_str().unwrap()])
         .env("BAML_HOME", common::shared_baml_home())
@@ -1136,7 +1010,7 @@ describe("native sysop overrides", () => {
 
 #[test]
 fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
-    let libs = ensure_libs();
+    let libs = ensure_shared_library_archives();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("native_sdk_two_sdks")
         .join(std::process::id().to_string());

@@ -1788,10 +1788,8 @@ test "chat_cache_delimiter_is_a_breakpoint_on_the_part_before" {
     assert.equal(got[2], collapsed)
 }
 
-// `args` is sent AS WRITTEN, which includes a null nested inside it. The
-// body's null-pruning pass exists to drop the CLIENT's unset options — it must
-// not reach into `args`, which is why the breakpoint rides a parked, opaque
-// subtree until after the prune. A delimiter with nothing before it in its
+// `args` is sent AS WRITTEN, which includes a null nested inside it: only the
+// CLIENT's unset options are left out. A delimiter with nothing before it in its
 // message sends no breakpoint. One with null `args` takes the client's default,
 // which this client's model (GPT-5.5 or earlier) does not have: it is as if it
 // were not written.
@@ -1813,8 +1811,6 @@ function ChatCacheArgs(args: json, client: ai.Client? = null, on_event: ((ai.eve
 class ChatCacheArgsRequest {
     system: json,
     stable: json,
-    // whether the reserved parking key reached the wire
-    parked: bool,
 }
 
 function _chat_cache_args(args: json) -> ChatCacheArgsRequest {
@@ -1831,12 +1827,10 @@ function _chat_cache_args(args: json) -> ChatCacheArgsRequest {
                     output_type: spec.output_type(),
                 },
             );
-            let raw = mock.last_request().body;
             let body = mock.last_request().json();
             ChatCacheArgsRequest {
                 system: baml.json.path<json>(body, ".messages[0].content"),
                 stable: baml.json.path<json>(body, ".messages[1].content[0]"),
-                parked: raw.includes("__baml_directives"),
             }
         },
     )
@@ -1854,13 +1848,11 @@ test "chat_cache_delimiter_args_as_written" {
         "prompt_cache_breakpoint": { "mode": "explicit", "ttl": null },
     };
     assert.equal(explicit.stable, marked);
-    assert.equal(explicit.parked, false);
 
     let nulled = _chat_cache_args(null);
     assert.equal(nulled.system, rules);
     let unmarked: json = { "type": "text", "text": "Stable. Variable." };
-    assert.equal(nulled.stable, unmarked);
-    assert.equal(nulled.parked, false)
+    assert.equal(nulled.stable, unmarked)
 }
 
 // `${cache()}` takes the client's default: `{"mode": "explicit"}`, the one value

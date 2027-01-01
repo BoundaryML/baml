@@ -29,6 +29,7 @@ pub(crate) enum CallableId {
 }
 
 pub(crate) const ROOT_TYPE_NAMES: &[&str] = &[
+    "_native",
     "_inlinedbaml",
     "_runtime",
     "baml_bridge",
@@ -39,18 +40,14 @@ pub(crate) const ROOT_TYPE_NAMES: &[&str] = &[
     "experimental",
 ];
 
-pub(crate) const ROOT_VALUE_NAMES: &[&str] = &["init"];
-
-pub(crate) const NATIVE_ROOT_TYPE_NAMES: &[&str] = &["_native"];
 /// Parameter names that do not compile as Rust parameters: the prelude's
 /// variants (a parameter pattern cannot shadow a tuple variant, E0530) and
 /// `gen` (a keyword since edition 2024 that `syn` still accepts bare).
-/// Reserved on the native back end; the bridge back end has the same bug.
-pub(crate) const NATIVE_RESERVED_PARAMS: &[&str] = &["Some", "None", "Ok", "Err", "gen"];
+pub(crate) const RESERVED_PARAMS: &[&str] = &["Some", "None", "Ok", "Err", "gen"];
 
-pub(crate) const NATIVE_RESERVED_FIELDS: &[&str] = &["gen"];
+pub(crate) const RESERVED_FIELDS: &[&str] = &["gen"];
 
-pub(crate) const NATIVE_ROOT_VALUE_NAMES: &[&str] = &[
+pub(crate) const ROOT_VALUE_NAMES: &[&str] = &[
     "abi_info",
     "init",
     "init_with_config",
@@ -99,7 +96,6 @@ pub(crate) struct RustNames {
     fields: HashMap<(Name, baml_base::Name), String>,
     variants: HashMap<(Name, baml_base::Name), String>,
     params: HashMap<(CallableId, baml_base::Name), String>,
-    native: bool,
     convention: NamingConvention,
     constructors: HashMap<Name, String>,
     /// Each interface trait method's async Rust name.
@@ -111,22 +107,11 @@ pub(crate) struct RustNames {
 const CONSTRUCTOR: &str = "new";
 
 impl RustNames {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn build(
         pool: &SymbolPool,
         emitted: &HashSet<Name>,
         convention: NamingConvention,
     ) -> Self {
-        Self::build_for(pool, emitted, convention, crate::Backend::Native)
-    }
-
-    pub(crate) fn build_for(
-        pool: &SymbolPool,
-        emitted: &HashSet<Name>,
-        convention: NamingConvention,
-        backend: crate::Backend,
-    ) -> Self {
-        let native = backend == crate::Backend::Native;
         let mut names = Self {
             modules: HashMap::new(),
             types: HashMap::new(),
@@ -134,7 +119,6 @@ impl RustNames {
             fields: HashMap::new(),
             variants: HashMap::new(),
             params: HashMap::new(),
-            native,
             convention,
             constructors: HashMap::new(),
             interface_methods: HashMap::new(),
@@ -151,10 +135,7 @@ impl RustNames {
                 .push((name, symbol));
         }
         let mut emitted_types: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
-        let mut root_types = root_reserved_types(convention);
-        if native {
-            root_types.extend(NATIVE_ROOT_TYPE_NAMES.iter().map(|n| (*n).to_string()));
-        }
+        let root_types = root_reserved_types(convention);
         for (path, members) in &by_path {
             let (declared, skipped): (Vec<_>, Vec<_>) = members
                 .iter()
@@ -175,29 +156,27 @@ impl RustNames {
                 .iter()
                 .map(|(name, _)| types[*name].clone())
                 .collect();
-            if native {
-                let mut dyn_reserved: Vec<String> = reserved_types.to_vec();
-                dyn_reserved.extend(types.values().cloned());
-                let iface_entries: Vec<(Name, String)> = declared
+            let mut dyn_reserved: Vec<String> = reserved_types.to_vec();
+            dyn_reserved.extend(types.values().cloned());
+            let iface_entries: Vec<(Name, String)> = declared
+                .iter()
+                .chain(&skipped)
+                .filter(|(_, sym)| matches!(sym, Symbol::Interface(_)))
+                .map(|(name, _)| ((*name).clone(), format!("Dyn{}", types[*name])))
+                .collect();
+            let dyn_alloc = allocate(
+                iface_entries
                     .iter()
-                    .chain(&skipped)
-                    .filter(|(_, sym)| matches!(sym, Symbol::Interface(_)))
-                    .map(|(name, _)| ((*name).clone(), format!("Dyn{}", types[*name])))
-                    .collect();
-                let dyn_alloc = allocate(
-                    iface_entries
-                        .iter()
-                        .map(|(name, raw)| (name.clone(), raw.as_str(), Case::UpperCamel)),
-                    convention,
-                    dyn_reserved.iter().map(String::as_str),
-                );
-                for (name, _) in &declared {
-                    if let Some(dn) = dyn_alloc.get(*name) {
-                        module_taken.insert(dn.clone());
-                    }
+                    .map(|(name, raw)| (name.clone(), raw.as_str(), Case::UpperCamel)),
+                convention,
+                dyn_reserved.iter().map(String::as_str),
+            );
+            for (name, _) in &declared {
+                if let Some(dn) = dyn_alloc.get(*name) {
+                    module_taken.insert(dn.clone());
                 }
-                names.dyn_interfaces.extend(dyn_alloc);
             }
+            names.dyn_interfaces.extend(dyn_alloc);
             emitted_types.insert(path.clone(), module_taken);
             names.types.extend(types);
 
@@ -212,14 +191,14 @@ impl RustNames {
                 | Symbol::TypeAlias(_)
                 | Symbol::Interface(_) => None,
             });
-            let reserved: &[&str] = match (path.is_empty(), native) {
-                (true, false) => ROOT_VALUE_NAMES,
-                (true, true) => NATIVE_ROOT_VALUE_NAMES,
-                (false, _) => &[],
+            let reserved: &[&str] = if path.is_empty() {
+                ROOT_VALUE_NAMES
+            } else {
+                &[]
             };
             names.allocate_callables(functions, convention, reserved);
         }
-        names.allocate_modules(by_path.keys(), &emitted_types, convention, native);
+        names.allocate_modules(by_path.keys(), &emitted_types, convention);
 
         for (name, symbol) in symbols {
             match symbol {
@@ -233,9 +212,7 @@ impl RustNames {
                             )
                         }),
                         convention,
-                        if native { NATIVE_RESERVED_FIELDS } else { &[] }
-                            .iter()
-                            .copied(),
+                        RESERVED_FIELDS.iter().copied(),
                     ));
                     let methods = class
                         .static_methods
@@ -276,9 +253,7 @@ impl RustNames {
                             )
                         }),
                         convention,
-                        if native { NATIVE_RESERVED_FIELDS } else { &[] }
-                            .iter()
-                            .copied(),
+                        RESERVED_FIELDS.iter().copied(),
                     ));
                     names.allocate_interface_methods(name, interface, convention);
                 }
@@ -360,13 +335,7 @@ impl RustNames {
         allocate(
             params.map(|name| (name.clone(), name.as_str(), Case::Snake)),
             self.convention,
-            if self.native {
-                NATIVE_RESERVED_PARAMS
-            } else {
-                &[]
-            }
-            .iter()
-            .copied(),
+            RESERVED_PARAMS.iter().copied(),
         )
     }
 
@@ -457,13 +426,7 @@ impl RustNames {
                     )
                 }),
                 convention,
-                if self.native {
-                    NATIVE_RESERVED_PARAMS
-                } else {
-                    &[]
-                }
-                .iter()
-                .copied(),
+                RESERVED_PARAMS.iter().copied(),
             ));
         }
     }
@@ -477,9 +440,7 @@ impl RustNames {
         leaves: impl Iterator<Item = &'a Vec<String>>,
         emitted_types: &HashMap<Vec<String>, HashSet<String>>,
         convention: NamingConvention,
-        native: bool,
     ) {
-        let native_root: &[&str] = if native { NATIVE_ROOT_TYPE_NAMES } else { &[] };
         let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
         for leaf in leaves {
             for depth in 0..leaf.len() {
@@ -496,7 +457,6 @@ impl RustNames {
             let root_items = ROOT_TYPE_NAMES
                 .iter()
                 .chain(ROOT_SPECIAL_MODULES)
-                .chain(native_root)
                 .copied()
                 .filter(|_| parent.is_empty());
             let reserved = emitted_types

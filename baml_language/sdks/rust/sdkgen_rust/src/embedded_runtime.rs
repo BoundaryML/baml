@@ -8,8 +8,6 @@
 
 use std::path::PathBuf;
 
-use crate::FileContent;
-
 const MOD_RS_TEMPLATE: &str = include_str!("../../bridge_native/src/lib.rs");
 
 const RUNTIME_MODULES: &[(&str, &str)] = &[
@@ -68,7 +66,7 @@ const RUNTIME_MODULES: &[(&str, &str)] = &[
 ];
 
 /// Returns all files for the embedded `baml_bridge` runtime module.
-pub(crate) fn files() -> Vec<(PathBuf, FileContent)> {
+pub(crate) fn files() -> Vec<(PathBuf, String)> {
     let version = baml_version::CANONICAL_VERSION;
     let mod_rs = strip_cfg_test_modules(MOD_RS_TEMPLATE)
         .replace("env!(\"CARGO_PKG_VERSION\")", &format!("{version:?}"));
@@ -82,17 +80,14 @@ pub(crate) fn files() -> Vec<(PathBuf, FileContent)> {
     );
 
     let mut out = Vec::with_capacity(RUNTIME_MODULES.len() + 1);
-    out.push((
-        PathBuf::from("src/baml_bridge/mod.rs"),
-        FileContent::Text(mod_rs),
-    ));
+    out.push((PathBuf::from("src/baml_bridge/mod.rs"), mod_rs));
     for &(path, content) in RUNTIME_MODULES {
         let stripped = strip_cfg_test_modules(content);
         assert!(
             !stripped.contains("#[cfg(test)]\nmod "),
             "embedded runtime file `{path}` still contains a `#[cfg(test)] mod` block"
         );
-        out.push((PathBuf::from(path), FileContent::Text(stripped)));
+        out.push((PathBuf::from(path), stripped));
     }
     out
 }
@@ -244,10 +239,7 @@ mod tests {
     #[test]
     fn embedded_runtime_strips_all_cfg_test_modules_and_repo_fixtures() {
         let embedded = files();
-        for (path, content) in &embedded {
-            let FileContent::Text(text) = content else {
-                continue;
-            };
+        for (path, text) in &embedded {
             assert!(
                 !text.contains("#[cfg(test)]\nmod "),
                 "{} still contains a #[cfg(test)] mod block",

@@ -476,6 +476,86 @@ test "google_tool_loop_replays_signature" {
     )
 }
 
+// A tool's schema and a replayed call's arguments are not this client's
+// options: a null in them is data, an unset class field's included.
+class GoogleToolFilter {
+    kind: string,
+    limit: int?,
+}
+
+function google_tool_json_keeps_nulls() -> json[] {
+    root.llm_mock.mock_json_serve(
+        [root.llm_mock.MockResponse.ok(_canned_turn())],
+        (mock: root.llm_mock.MockJsonServer) -> {
+            let cl = google.GeminiClient.new(
+                model = "gemini-2.5-flash",
+                api_key = "test-key",
+                base_url = mock.base_url(),
+            );
+            let args: map<string, unknown> = {
+                "city": null,
+                "filter": GoogleToolFilter {
+                    kind: "recent",
+                    limit: null,
+                },
+            };
+            let log: ai.events.Event[] = [
+                ai.events.AssistantMessage {
+                    content: [
+                        ai.content.ToolUse {
+                            id: "c1",
+                            name: "lookup",
+                            args: args,
+                        },
+                    ],
+                    resolved_model: ai.events.ModelKey {
+                        provider: "google",
+                        model: cl.model,
+                    },
+                    requested_model: cl.model,
+                },
+                ai.events.ToolCompleted.new("c1", "sunny"),
+            ];
+            let schema: map<string, unknown> = { "type": "object", "default": null };
+            let spec = GoogleEcho_spec("hi");
+            let _ = cl.invoke(ai.ModelTurnInput {
+                prompt: spec.prompt_template,
+                journal: ai.Journal { log: log },
+                toolbox: ai.tools.Toolbox.new([
+                    ai.tools.raw_tool(
+                        name = "lookup",
+                        description = "Look something up",
+                        input_schema = schema,
+                        handler = (args) -> { "ok" },
+                    ),
+                ]),
+                output_type: spec.output_type(),
+            });
+            let body = mock.last_request().json();
+            [
+                baml.json.path<json>(body, ".contents[1].parts[0]"),
+                baml.json.path<json>(
+                    body,
+                    ".tools[0].functionDeclarations[0].parametersJsonSchema",
+                ),
+            ]
+        },
+    )
+}
+
+test "google_tool_json_keeps_nulls" {
+    let expected: json[] = [
+        {
+            "functionCall": {
+                "name": "lookup",
+                "args": { "city": null, "filter": { "kind": "recent", "limit": null } },
+            },
+        },
+        { "type": "object", "default": null },
+    ];
+    assert.equal(google_tool_json_keeps_nulls(), expected)
+}
+
 // A model that issues no signature (2.x) must not grow a null/empty
 // `thoughtSignature` key on the replayed part.
 test "google_tool_loop_without_signature" {

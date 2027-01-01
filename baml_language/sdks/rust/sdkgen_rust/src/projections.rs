@@ -22,9 +22,6 @@ use std::{
 
 use baml_sdkgen_types::{Function, Interface, MethodAccess, Name, Symbol, SymbolPool, Ty};
 
-/// The pool as this SDK reads it: every type as before projections, except
-/// the projections it types; and, of the interface tables, only those a
-/// typed projection names.
 fn collect_ifaces_in_ty(ty: &Ty, out: &mut BTreeSet<Name>) {
     match ty {
         Ty::Interface(n, args, assoc) => {
@@ -60,7 +57,10 @@ fn collect_ifaces_in_ty(ty: &Ty, out: &mut BTreeSet<Name>) {
     }
 }
 
-pub(crate) fn rust_view_for(pool: &SymbolPool, native_backend: bool) -> SymbolPool {
+/// The pool as this SDK reads it: every type as before projections, except
+/// the projections it types; and, of the interface tables, those a typed
+/// projection names, the local ones and those the local symbols mention.
+pub(crate) fn rust_view(pool: &SymbolPool) -> SymbolPool {
     let tables: BTreeMap<&Name, &Interface> = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
@@ -76,68 +76,66 @@ pub(crate) fn rust_view_for(pool: &SymbolPool, native_backend: bool) -> SymbolPo
             view.insert(name.clone(), Symbol::Function(typed));
         }
     }
-    if native_backend {
-        // Under Bridge3 native, every local interface and every interface
-        // referenced in any type position gets a live `Dyn<Interface>` handle.
-        for name in tables.keys() {
-            if name.is_local() {
-                used.insert((*name).clone());
-            }
+    // Under Bridge3 native, every local interface and every interface
+    // referenced in any type position gets a live `Dyn<Interface>` handle.
+    for name in tables.keys() {
+        if name.is_local() {
+            used.insert((*name).clone());
         }
-        let mut referenced = BTreeSet::new();
-        for (sym_name, symbol) in pool {
-            if !sym_name.is_local() {
-                continue;
+    }
+    let mut referenced = BTreeSet::new();
+    for (sym_name, symbol) in pool {
+        if !sym_name.is_local() {
+            continue;
+        }
+        match symbol {
+            Symbol::Function(f) => {
+                for a in &f.arguments {
+                    collect_ifaces_in_ty(&a.ty, &mut referenced);
+                }
+                collect_ifaces_in_ty(&f.return_type, &mut referenced);
+                if let Some(t) = &f.throws {
+                    collect_ifaces_in_ty(t, &mut referenced);
+                }
             }
-            match symbol {
-                Symbol::Function(f) => {
-                    for a in &f.arguments {
+            Symbol::Class(c) => {
+                for p in &c.properties {
+                    collect_ifaces_in_ty(&p.ty, &mut referenced);
+                }
+                for m in c.static_methods.iter().chain(&c.instance_methods) {
+                    for a in &m.arguments {
                         collect_ifaces_in_ty(&a.ty, &mut referenced);
                     }
-                    collect_ifaces_in_ty(&f.return_type, &mut referenced);
-                    if let Some(t) = &f.throws {
+                    collect_ifaces_in_ty(&m.return_type, &mut referenced);
+                    if let Some(t) = &m.throws {
                         collect_ifaces_in_ty(t, &mut referenced);
                     }
                 }
-                Symbol::Class(c) => {
-                    for p in &c.properties {
-                        collect_ifaces_in_ty(&p.ty, &mut referenced);
-                    }
-                    for m in c.static_methods.iter().chain(&c.instance_methods) {
-                        for a in &m.arguments {
-                            collect_ifaces_in_ty(&a.ty, &mut referenced);
-                        }
-                        collect_ifaces_in_ty(&m.return_type, &mut referenced);
-                        if let Some(t) = &m.throws {
-                            collect_ifaces_in_ty(t, &mut referenced);
-                        }
-                    }
-                }
-                Symbol::TypeAlias(a) => collect_ifaces_in_ty(&a.resolves_to, &mut referenced),
-                Symbol::Interface(i) => {
-                    for req in &i.requires {
-                        referenced.insert(req.name.clone());
-                        req.args
-                            .iter()
-                            .for_each(|a| collect_ifaces_in_ty(a, &mut referenced));
-                    }
-                    for f in &i.fields {
-                        collect_ifaces_in_ty(&f.ty, &mut referenced);
-                    }
-                }
-                Symbol::Enum(_) => {}
             }
+            Symbol::TypeAlias(a) => collect_ifaces_in_ty(&a.resolves_to, &mut referenced),
+            Symbol::Interface(i) => {
+                for req in &i.requires {
+                    referenced.insert(req.name.clone());
+                    req.args
+                        .iter()
+                        .for_each(|a| collect_ifaces_in_ty(a, &mut referenced));
+                }
+                for f in &i.fields {
+                    collect_ifaces_in_ty(&f.ty, &mut referenced);
+                }
+            }
+            Symbol::Enum(_) => {}
         }
-        // Close transitively over `requires` for all kept interfaces.
-        let mut work: Vec<Name> = used.iter().chain(&referenced).cloned().collect();
-        while let Some(n) = work.pop() {
-            if used.insert(n.clone())
-                && let Some(iface) = tables.get(&n)
-            {
-                for req in &iface.requires {
-                    if !used.contains(&req.name) {
-                        work.push(req.name.clone());
-                    }
+    }
+    // Close transitively over `requires` for all kept interfaces.
+    let mut work: Vec<Name> = used.iter().chain(&referenced).cloned().collect();
+    while let Some(n) = work.pop() {
+        if used.insert(n.clone())
+            && let Some(iface) = tables.get(&n)
+        {
+            for req in &iface.requires {
+                if !used.contains(&req.name) {
+                    work.push(req.name.clone());
                 }
             }
         }

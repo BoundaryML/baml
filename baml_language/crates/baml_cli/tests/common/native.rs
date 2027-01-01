@@ -38,6 +38,13 @@ pub(crate) struct NativeBuiltPaths {
     pub(crate) runtime_lib: PathBuf,
 }
 
+/// What `baml build --shared` links: the boundary library and the directory of
+/// the `std_*` archives.
+pub(crate) struct SharedLibraryArchives {
+    pub(crate) boundary: PathBuf,
+    pub(crate) std_dir: PathBuf,
+}
+
 static NATIVE_BUILT: OnceLock<NativeBuiltPaths> = OnceLock::new();
 
 pub(crate) fn runtime_lib_filename() -> &'static str {
@@ -63,14 +70,14 @@ fn lock_build(path: &Path) -> File {
         fs::create_dir_all(parent).expect("create lock directory");
     }
     let file = File::create(path).expect("open the build lock");
-    let deadline = Instant::now() + Duration::from_secs(300);
+    let deadline = Instant::now() + Duration::from_mins(15);
     loop {
         match file.try_lock() {
             Ok(()) => return file,
             Err(TryLockError::WouldBlock) => {
                 assert!(
                     Instant::now() < deadline,
-                    "timed out waiting for bex2_runtime build lock at {}",
+                    "timed out waiting for the native archive build lock at {}",
                     path.display()
                 );
                 thread::sleep(Duration::from_millis(100));
@@ -109,8 +116,75 @@ fn detect_target_and_profile(bin_dir: &Path, target_root: &Path) -> (Option<Stri
     (None, profile)
 }
 
-/// Ensure `bex2_runtime` staticlib (with `entry,checks`) and all 20 `std_*`
-/// static archives are built in one unified Cargo invocation into the exact
+fn setup_prebuilt() -> bool {
+    std::env::var("BAML_RUNTIME_LIB_PREBUILT").is_ok_and(|v| v == "1")
+}
+
+fn std_archives_present(bin_dir: &Path) -> bool {
+    STD_CRATES
+        .iter()
+        .all(|c| bin_dir.join(std_lib_filename(c)).is_file())
+}
+
+/// Cargo builds into the directory of the `baml-cli` under test, one test
+/// process at a time.
+struct ArchiveBuild {
+    target_triple: Option<String>,
+    profile_name: String,
+    _lock: File,
+}
+
+impl ArchiveBuild {
+    fn lock(bin_dir: &Path) -> Self {
+        let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let target_root = tmpdir
+            .parent()
+            .expect("CARGO_TARGET_TMPDIR should sit directly under target/");
+        let (target_triple, profile_name) = detect_target_and_profile(bin_dir, target_root);
+        let mut hasher = DefaultHasher::new();
+        bin_dir.hash(&mut hasher);
+        let lock_path = tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish()));
+        Self {
+            target_triple,
+            profile_name,
+            _lock: lock_build(&lock_path),
+        }
+    }
+
+    fn cargo_build(&self, packages: &[&str], features: &str) {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let mut build = Command::new(cargo);
+        build.arg("build");
+        for package in packages {
+            build.args(["-p", package]);
+        }
+        if !features.is_empty() {
+            build.args(["--features", features]);
+        }
+        if let Some(triple) = &self.target_triple {
+            build.args(["--target", triple]);
+        }
+        match self.profile_name.as_str() {
+            "debug" => {}
+            "release" => {
+                build.arg("--release");
+            }
+            other => {
+                build.args(["--profile", other]);
+            }
+        }
+        let status = build.status().expect("spawn cargo build");
+        assert!(
+            status.success(),
+            "cargo build of {packages:?} failed for target={:?}, profile=`{}`",
+            self.target_triple,
+            self.profile_name
+        );
+    }
+}
+
+/// Ensure `bex2_runtime` staticlib (with `entry,checks`) and every `std_*`
+/// static archive are built in one unified Cargo invocation into the exact
 /// same directory as `baml-cli` so sibling auto-discovery works without extra
 /// configuration.
 pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
@@ -118,58 +192,17 @@ pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
         let baml_cli = crate::common::baml_cli();
         let bin_dir = baml_cli
             .parent()
-            .expect("CARGO_BIN_EXE_baml-cli should have a parent directory")
-            .to_path_buf();
+            .expect("CARGO_BIN_EXE_baml-cli should have a parent directory");
         let runtime_lib = bin_dir.join(runtime_lib_filename());
-        let all_std_present = || {
-            bin_dir
-                .join(std_lib_filename("baml_native_compiler"))
-                .is_file()
-                && STD_CRATES
-                    .iter()
-                    .all(|c| bin_dir.join(std_lib_filename(c)).is_file())
-        };
-
-        let setup_prebuilt =
-            std::env::var("BAML_RUNTIME_LIB_PREBUILT").is_ok_and(|v| v == "1");
-        if !(setup_prebuilt && runtime_lib.is_file() && all_std_present()) {
-            let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-            let target_root = tmpdir
-                .parent()
-                .expect("CARGO_TARGET_TMPDIR should sit directly under target/");
-            let (target_triple, profile_name) = detect_target_and_profile(&bin_dir, target_root);
-
-            let mut hasher = DefaultHasher::new();
-            bin_dir.hash(&mut hasher);
-            let lock_path = tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish()));
-            let _lock = lock_build(&lock_path);
-
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut build = Command::new(&cargo);
-            build.args(["build", "-p", "bex2_runtime", "-p", "baml_native_compiler"]);
-            for crate_name in STD_CRATES {
-                build.args(["-p", crate_name]);
-            }
-            build.args(["--features", "bex2_runtime/entry,bex2_runtime/checks"]);
-            if let Some(triple) = &target_triple {
-                build.args(["--target", triple]);
-            }
-            match profile_name.as_str() {
-                "debug" => {}
-                "release" => {
-                    build.arg("--release");
-                }
-                other => {
-                    build.args(["--profile", other]);
-                }
-            }
-            let status = build
-                .status()
-                .expect("spawn unified cargo build for bex2_runtime + std_*");
-            assert!(
-                status.success(),
-                "unified cargo build for bex2_runtime + std_* failed for target={target_triple:?}, profile=`{profile_name}`"
-            );
+        let compiler_lib = bin_dir.join(std_lib_filename("baml_native_compiler"));
+        if !(setup_prebuilt()
+            && runtime_lib.is_file()
+            && compiler_lib.is_file()
+            && std_archives_present(bin_dir))
+        {
+            let packages = [&["bex2_runtime", "baml_native_compiler"], STD_CRATES].concat();
+            ArchiveBuild::lock(bin_dir)
+                .cargo_build(&packages, "bex2_runtime/entry,bex2_runtime/checks");
         }
 
         assert!(
@@ -189,6 +222,57 @@ pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
         NativeBuiltPaths {
             baml_cli,
             runtime_lib,
+        }
+    })
+}
+
+/// Ensure the archives `baml build --shared` links, or take the ones
+/// `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name.
+/// `BAML_NATIVE_BOUNDARY_LIB` alone names just the boundary library. One built
+/// here is copied aside, because another build of the crate without its
+/// `library` feature writes the same file.
+pub(crate) fn ensure_shared_library_archives() -> &'static SharedLibraryArchives {
+    static BUILT: OnceLock<SharedLibraryArchives> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        if let (Ok(boundary), Ok(std_dir)) = (
+            std::env::var("BAML_BOUNDARY_LIB"),
+            std::env::var("BAML_NATIVE_STD_LIB_DIR"),
+        ) {
+            return SharedLibraryArchives {
+                boundary: PathBuf::from(boundary),
+                std_dir: PathBuf::from(std_dir),
+            };
+        }
+        let baml_cli = crate::common::baml_cli();
+        let bin_dir = baml_cli
+            .parent()
+            .expect("CARGO_BIN_EXE_baml-cli should have a parent directory");
+        let build = ArchiveBuild::lock(bin_dir);
+        if !(setup_prebuilt() && std_archives_present(bin_dir)) {
+            build.cargo_build(STD_CRATES, "");
+        }
+        let boundary = if let Some(explicit) = std::env::var_os("BAML_NATIVE_BOUNDARY_LIB")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+        {
+            explicit
+        } else {
+            let filename = std_lib_filename("bex2_boundary");
+            let built = bin_dir.join(&filename);
+            if !(setup_prebuilt() && built.is_file()) {
+                build.cargo_build(&["bex2_boundary"], "library");
+            }
+            let aside = bin_dir.join("native-sdk-libs");
+            fs::create_dir_all(&aside).unwrap();
+            let boundary = aside.join(&filename);
+            let partial = aside.join(format!("{filename}.{}.tmp", std::process::id()));
+            fs::copy(&built, &partial).unwrap();
+            fs::rename(&partial, &boundary).unwrap();
+            boundary
+        };
+        SharedLibraryArchives {
+            boundary,
+            std_dir: bin_dir.to_path_buf(),
         }
     })
 }

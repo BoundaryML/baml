@@ -23,9 +23,9 @@ use baml_base::Name as BaseName;
 use baml_sdkgen_types::{ClassCrossing, Name, Symbol, SymbolPool, Ty, describe_name};
 
 use crate::{
-    BAML_GO_MODULE, BANNER, DynamicDocContext, GeneratedFunction, TypeImportContext, TypeVarScope,
-    add_function_surface_imports, docstring_with_generated_notes, dynamic_union_doc_notes,
-    function_go_type, function_return_go_type, function_returns_only_error, media_go_type,
+    BAML_GO_MODULE, BANNER, DynamicDocContext, GeneratedFunction, GoTypeScope, TypeImportContext,
+    TypeVarScope, add_type_imports, docstring_with_generated_notes, dynamic_union_doc_notes,
+    function_return_go_type, function_returns_only_error, media_go_type,
     names::{BamlFqn, GoNameKind, GoNames, GoPackageName, GoVisibility},
     packages::GoPackages,
     render_go_doc_comment, render_go_literal_value, render_projected_go_type,
@@ -894,39 +894,41 @@ impl<'a> NativeRenderer<'a> {
         self.imports.add_package(&GoPackageName::new(NATIVE), &path);
     }
 
-    pub(crate) fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+    fn go_scope<'s>(&'s self, owner: &'s BaseName) -> GoTypeScope<'s> {
+        GoTypeScope {
+            baml_package: owner,
+            package: &self.current_go,
+            names: self.names,
+            type_vars: self.type_scope.scope(),
+        }
+    }
+
+    fn add_imports(&mut self, ty: &GoTy, owner: &BaseName) {
         let context = TypeImportContext {
             current_package: &self.current_go,
             packages: self.packages,
             sdk_import_path: self.sdk_import_path,
         };
-        add_function_surface_imports(ty, owner, &context, &mut self.imports);
+        add_type_imports(ty, owner, &context, &mut self.imports);
+    }
+
+    pub(crate) fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
+        self.add_imports(ty, owner);
         self.add_nested_imports(ty, owner);
-        let scope = self.type_scope.clone();
-        render_projected_go_type(ty, owner, &self.current_go, self.names, scope.scope())
+        render_projected_go_type(ty, self.go_scope(owner))
     }
 
     fn add_nested_imports(&mut self, ty: &GoTy, owner: &BaseName) {
         match ty {
             GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
                 for member in key.members() {
-                    let context = TypeImportContext {
-                        current_package: &self.current_go,
-                        packages: self.packages,
-                        sdk_import_path: self.sdk_import_path,
-                    };
-                    add_function_surface_imports(member, owner, &context, &mut self.imports);
+                    self.add_imports(member, owner);
                     self.add_nested_imports(member, owner);
                 }
             }
             GoTy::Tuple(key) => {
                 for slot in key.slots() {
-                    let context = TypeImportContext {
-                        current_package: &self.current_go,
-                        packages: self.packages,
-                        sdk_import_path: self.sdk_import_path,
-                    };
-                    add_function_surface_imports(slot, owner, &context, &mut self.imports);
+                    self.add_imports(slot, owner);
                     self.add_nested_imports(slot, owner);
                 }
             }
@@ -937,12 +939,7 @@ impl<'a> NativeRenderer<'a> {
             }
             GoTy::Function(key) => {
                 for ty in key.component_tys() {
-                    let context = TypeImportContext {
-                        current_package: &self.current_go,
-                        packages: self.packages,
-                        sdk_import_path: self.sdk_import_path,
-                    };
-                    add_function_surface_imports(ty, owner, &context, &mut self.imports);
+                    self.add_imports(ty, owner);
                     self.add_nested_imports(ty, owner);
                 }
             }
@@ -950,7 +947,7 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
-    fn use_owner_package(&mut self, owner: &BaseName) {
+    pub(crate) fn use_owner_package(&mut self, owner: &BaseName) {
         let target = self.packages.get(owner);
         if target.go_name() != &self.current_go {
             self.imports
@@ -2085,10 +2082,13 @@ impl<'a> NativeRenderer<'a> {
     fn fn_type_params(&self, key: &GoFunctionKey, function: &str) -> (String, String) {
         let mut vars = Vec::new();
         type_vars_of(&GoTy::Function(key.clone()), &mut vars);
-        let scope = self.type_scope.clone();
         let var_names = vars
             .iter()
-            .map(|var| scope.scope().identifier(var, self.names, &self.current_go))
+            .map(|var| {
+                self.type_scope
+                    .scope()
+                    .identifier(var, self.names, &self.current_go)
+            })
             .collect::<Vec<_>>();
         if var_names.is_empty() {
             (String::new(), function.to_string())
@@ -2234,14 +2234,7 @@ impl<'a> NativeRenderer<'a> {
         let factory = self.host_fn_factory(key, owner);
         let function = self.helper_name("callbackField");
         let (clause, instantiated) = self.fn_type_params(key, &function);
-        let scope = self.type_scope.clone();
-        let returned = crate::render_returned_callback_go_type(
-            key,
-            owner,
-            &self.current_go,
-            self.names,
-            scope.scope(),
-        );
+        let returned = crate::render_returned_callback_go_type(key, self.go_scope(owner));
         let params = key.required_params().collect::<Vec<_>>();
         let mut parameters = vec!["ctx context.Context".to_string()];
         let mut args = vec!["ctx".to_string()];
@@ -2279,8 +2272,7 @@ impl<'a> NativeRenderer<'a> {
         for ty in key.component_tys() {
             self.go_type(ty, owner);
         }
-        let scope = self.type_scope.clone();
-        crate::render_callback_go_type(key, owner, &self.current_go, self.names, scope.scope())
+        crate::render_callback_go_type(key, self.go_scope(owner))
     }
 
     pub(crate) fn returned_callback_go_type(
@@ -2295,14 +2287,7 @@ impl<'a> NativeRenderer<'a> {
         for ty in key.component_tys() {
             self.go_type(ty, owner);
         }
-        let scope = self.type_scope.clone();
-        crate::render_returned_callback_go_type(
-            key,
-            owner,
-            &self.current_go,
-            self.names,
-            scope.scope(),
-        )
+        crate::render_returned_callback_go_type(key, self.go_scope(owner))
     }
 
     fn closure_expr(&mut self, key: &GoFunctionKey, owner: &BaseName) -> String {
@@ -2316,14 +2301,7 @@ impl<'a> NativeRenderer<'a> {
         for ty in key.component_tys() {
             self.go_type(ty, owner);
         }
-        let scope = self.type_scope.clone();
-        let returned = crate::render_returned_callback_go_type(
-            key,
-            owner,
-            &self.current_go,
-            self.names,
-            scope.scope(),
-        );
+        let returned = crate::render_returned_callback_go_type(key, self.go_scope(owner));
         let params = key.required_params().collect::<Vec<_>>();
         let mut parameters = vec!["ctx context.Context".to_string()];
         for (index, param) in params.iter().enumerate() {
@@ -2425,14 +2403,7 @@ impl<'a> NativeRenderer<'a> {
             && in_field
         {
             let expr = self.closure_expr(key, owner);
-            let scope = self.type_scope.clone();
-            let returned = crate::render_returned_callback_go_type(
-                key,
-                owner,
-                &self.current_go,
-                self.names,
-                scope.scope(),
-            );
+            let returned = crate::render_returned_callback_go_type(key, self.go_scope(owner));
             return format!(
                 "func() *{returned} {{\n\t\tif \u{1}r.PeekSlotTag() == int({LIB}.SlotNull) {{\n\t\t\t\u{1}r.U8()\n\t\t\treturn nil\n\t\t}}\n\t\tx := {expr}\n\t\treturn &x\n\t}}()"
             );
@@ -2684,8 +2655,6 @@ impl<'a> NativeRenderer<'a> {
             .add_generator(GeneratorIdent::ContextPackage, "context");
 
         let go_name = routed.go_name.identifier(&self.current_go).to_string();
-        let type_scope = self.type_scope.clone();
-        let scope = type_scope.scope();
         let project_param = |parameter: &BaseName, kind: GoNameKind| {
             self.names
                 .project(&routed.fqn.member(parameter), kind, GoVisibility::Exported)
@@ -2745,7 +2714,10 @@ impl<'a> NativeRenderer<'a> {
         for parameter in &class_params {
             let baml = parameter.as_str();
             if routed.method_syntax && routed.receiver.is_some() {
-                let name = scope.identifier(parameter, self.names, &self.current_go);
+                let name =
+                    self.type_scope
+                        .scope()
+                        .identifier(parameter, self.names, &self.current_go);
                 type_args.push(format!("{LIB}.TypeArgFor[{name}]({baml:?})"));
                 stated.push(name);
             } else if routed.owner_type_parameters.contains(&parameter) {
@@ -2781,7 +2753,7 @@ impl<'a> NativeRenderer<'a> {
                     .option_setter
                     .as_ref()
                     .expect("defaulted argument must have an option setter");
-                let surface = self.signature_type(&argument.argument.ty, scope);
+                let surface = self.signature_type(&argument.argument.ty);
                 let mut vars = Vec::new();
                 type_vars_of(&self.projection.project(&argument.argument.ty), &mut vars);
                 let setter_params = vars
@@ -2789,7 +2761,9 @@ impl<'a> NativeRenderer<'a> {
                     .map(|var| {
                         format!(
                             "{} any",
-                            scope.identifier(var, self.names, &self.current_go)
+                            self.type_scope
+                                .scope()
+                                .identifier(var, self.names, &self.current_go)
                         )
                     })
                     .collect::<Vec<_>>();
@@ -2816,7 +2790,7 @@ impl<'a> NativeRenderer<'a> {
             .iter()
             .filter(|a| a.argument.default.is_none())
         {
-            let surface = self.signature_type(&argument.argument.ty, scope);
+            let surface = self.signature_type(&argument.argument.ty);
             signature.push(format!(
                 "{} {surface}",
                 argument.go_name.identifier(&self.current_go)
@@ -2832,25 +2806,9 @@ impl<'a> NativeRenderer<'a> {
         let return_types: Vec<String> = if only_error {
             Vec::new()
         } else {
-            let context = TypeImportContext {
-                current_package: &self.current_go,
-                packages: self.packages,
-                sdk_import_path: self.sdk_import_path,
-            };
-            add_function_surface_imports(
-                &self.projection.project(&function.return_type),
-                &root,
-                &context,
-                &mut self.imports,
-            );
-            vec![function_return_go_type(
-                &function.return_type,
-                &root,
-                &self.current_go,
-                self.names,
-                self.projection,
-                scope,
-            )]
+            let projected = self.projection.project(&function.return_type);
+            self.add_imports(&projected, &root);
+            vec![function_return_go_type(&projected, self.go_scope(&root))]
         };
         let zeros = (0..return_types.len())
             .map(|index| format!("_bamlZero{index}_"))
@@ -2871,21 +2829,15 @@ impl<'a> NativeRenderer<'a> {
                     "Parameter {}",
                     argument.go_name.identifier(&self.current_go)
                 ),
-                &root,
-                &self.current_go,
-                self.names,
                 DynamicDocContext::Argument,
-                scope,
+                self.go_scope(&root),
             ));
         }
         notes.extend(dynamic_union_doc_notes(
             &self.projection.project(&function.return_type),
             "The return value",
-            &root,
-            &self.current_go,
-            self.names,
             DynamicDocContext::Return,
-            scope,
+            self.go_scope(&root),
         ));
         if function.throws.is_some() || matches!(function.return_type, Ty::Never) {
             notes.push(
@@ -2978,7 +2930,7 @@ impl<'a> NativeRenderer<'a> {
             let ty = self.projection.project(&argument.argument.ty);
             let _ = writeln!(out, "\t\u{1}w.Arg({:?})", argument.argument.name.as_str());
             if argument.argument.default.is_some() {
-                let surface = self.signature_type(&argument.argument.ty, scope);
+                let surface = self.signature_type(&argument.argument.ty);
                 let stmt = self.encode_slot_stmt(&ty, &root, "_bamlV_", "0", 2);
                 let param = argument
                     .option_setter
@@ -3039,27 +2991,11 @@ impl<'a> NativeRenderer<'a> {
         self.type_scope = TypeScope::default();
     }
 
-    fn signature_type(&mut self, ty: &Ty, scope: TypeVarScope<'_>) -> String {
+    fn signature_type(&mut self, ty: &Ty) -> String {
         let root = self.current_baml.clone();
-        let context = TypeImportContext {
-            current_package: &self.current_go,
-            packages: self.packages,
-            sdk_import_path: self.sdk_import_path,
-        };
-        add_function_surface_imports(
-            &self.projection.project(ty),
-            &root,
-            &context,
-            &mut self.imports,
-        );
-        function_go_type(
-            ty,
-            &root,
-            &self.current_go,
-            self.names,
-            self.projection,
-            scope,
-        )
+        let projected = self.projection.project(ty);
+        self.add_imports(&projected, &root);
+        render_projected_go_type(&projected, self.go_scope(&root))
     }
 
     pub(crate) fn render_file(&mut self) -> String {
@@ -3720,6 +3656,35 @@ mod tests {
                 .contains(r#"{Name: "identity", Params: []string{"erased"}, Returns: "erased", "#),
             "{manifest}"
         );
+    }
+
+    #[test]
+    fn a_callback_field_over_a_union_imports_what_its_type_spells() {
+        let holder = user("Holder");
+        let union = Ty::Union(vec![Ty::Int, Ty::String].into()).canonicalize();
+        let pool = SymbolPool::from([class(
+            &holder,
+            vec![(
+                "cb",
+                callable(vec![(None, union), (None, Ty::Bigint)], Ty::Bool, Ty::Never),
+            )],
+        )]);
+        let generated = native(&pool);
+        let functions = file(&generated, "native_functions.go");
+        assert!(
+            functions.contains(
+                "Cb(ctx context.Context) (func(context.Context, IntOrString, *big.Int, \
+                 ...baml_go.CallOption) (bool, error), error)"
+            ),
+            "{functions}"
+        );
+        for import in ["\"context\"", "\"math/big\"", "/baml_go\""] {
+            assert_eq!(
+                functions.matches(import).count(),
+                1,
+                "{import}\n{functions}"
+            );
+        }
     }
 
     #[test]
