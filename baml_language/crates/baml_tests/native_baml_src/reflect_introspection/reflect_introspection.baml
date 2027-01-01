@@ -219,8 +219,8 @@ test "Class.class_kind distinguishes Baml classes from Rust classes" {
     own box_cls = Box<int>.type().as_class() ?? throw "expected Box<int> class";
     own file_cls = baml.fs.File.type().as_class() ?? throw "expected baml.fs.File class";
     own regex_cls = baml.regex.Regex.type().as_class() ?? throw "expected baml.regex.Regex class";
-    own chan_cls = baml.sync.Channel<int>.type().as_class()
-        ?? throw "expected baml.sync.Channel<int> class";
+    own room_cls = baml.sync.Semaphore.type().as_class()
+        ?? throw "expected baml.sync.Semaphore class";
 
     assert.equal(user_cls.class_kind(), reflect.class.Kind.Baml);
     assert.equal(empty_cls.class_kind(), reflect.class.Kind.Baml);
@@ -228,7 +228,7 @@ test "Class.class_kind distinguishes Baml classes from Rust classes" {
 
     assert.equal(file_cls.class_kind(), reflect.class.Kind.Rust);
     assert.equal(regex_cls.class_kind(), reflect.class.Kind.Rust);
-    assert.equal(chan_cls.class_kind(), reflect.class.Kind.Rust);
+    assert.equal(room_cls.class_kind(), reflect.class.Kind.Rust);
 
     // `TypeView.kind()` on `reflect.Class` must remain untouched.
     assert.is_true(user_cls.kind() is reflect.Class);

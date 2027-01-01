@@ -14,6 +14,7 @@ namespace baml:
   type FromJson
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
   class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear, take_all] }
+  class Mutex<T> { methods: [new, lock] }
   class Null { methods: [] }
   class Set<T> { methods: [new, from, add, has, remove, length, is_empty, clear, values, union, intersection, difference] }
   type Sortable
@@ -386,15 +387,21 @@ namespace baml.spawn:
   function _task_id_hash
   function _task_id_to_string
 namespace baml.sync:
-  class Channel<T> { methods: [bounded, unbounded, send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _try_send_raw, _send_raw, _recv_timeout_raw] }
+  class Channel<T> { methods: [bounded, unbounded, sender, send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full] }
   class ChannelClosed { methods: [] }
   class ChannelEmpty { methods: [] }
   class ChannelFull { methods: [] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
+  class Sender<T> { methods: [send, try_send, send_timeout, is_closed] }
+  class _Queue<T> { methods: [send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _send, _try_send, _try_send_raw, _send_raw, _recv_timeout_raw] }
+  class _Shared<T> { methods: [] }
   function _admitted
-  function _channel_new<T>
   function _lock
+  function _place_of<T>
+  function _put<T>
+  function _queue_new<T>
+  function _take<T>
   function _wait_permit
 namespace baml.sys:
   class HostInfo { methods: [] }
@@ -417,6 +424,7 @@ namespace baml.sys:
   function _end_abandoned
   function _end_inside
   function _end_left
+  function _end_loan
   function _end_lost
   function _end_rest
   function _lose
@@ -424,10 +432,12 @@ namespace baml.sys:
   function _os_thread_hash
   function _os_thread_spawn
   function _run
+  function _share<T>
   function _shell
   function _sleep
   function _strip_carriage_return
   function _subprocess
+  function _swap_loan_end
   function argv
   function collect_garbage
   function current_dir

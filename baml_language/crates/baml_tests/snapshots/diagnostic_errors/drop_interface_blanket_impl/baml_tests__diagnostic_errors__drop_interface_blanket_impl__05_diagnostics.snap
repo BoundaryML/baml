@@ -11,10 +11,10 @@ source: crates/baml_tests/src/generated_tests.rs
  4 │ ╰─▶ }
    ╰────
   ╰─▶   ☞ conflicting implementation is here
-           ╭─[sys.baml:146:16]
-       146 │     implements root.Drop {
-           ·                ─────────
-           ╰────
+          ╭─[mutex.baml:65:16]
+       65 │     implements Drop {
+          ·                ────
+          ╰────
 
   [type] E0126
 

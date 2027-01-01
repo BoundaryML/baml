@@ -200,7 +200,6 @@ test "the error of a task leaves the scope and stops the others, whose changes s
             };
             await job;
         }
-        0
     } catch (e) {
         Lost => e.at
     };
