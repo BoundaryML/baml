@@ -151,13 +151,11 @@ fn emit_binding_in(
         .iter()
         .map(|param| param.as_str().to_string())
         .collect();
-    // The compiler requires a method's own params to be distinct from the
-    // enclosing class's (a shadowing name would make the named TyArg wire
-    // ambiguous).
-    debug_assert!(
-        own_params.iter().all(|own| !class_params.contains(own)),
-        "method type param shadows a class type param in {fqn}"
-    );
+    if own_params.iter().any(|own| class_params.contains(own)) {
+        return Err(skip(
+            "method type parameter shadows enclosing class type parameter".to_string(),
+        ));
+    }
     // A callback parameter with an inferred `throws` carries a synthetic
     // effect-param typevar (the type system desugars `foo(cb: () -> void)` to
     // `foo<E>(cb: () -> void throws E) -> … throws E`). It is deliberately NOT
@@ -502,7 +500,9 @@ fn emit_binding_in(
             append_by_value_note(&mut doc_attrs, ByValueSubject::ReceiverAndArguments);
         }
         Receiver::RefHandle => {}
-        Receiver::None if !function.arguments.is_empty() && !bridge3_ref_mode => {
+        Receiver::None
+            if !function.arguments.is_empty() && !bridge3_ref_mode && !native_backend =>
+        {
             append_by_value_note(&mut doc_attrs, ByValueSubject::Arguments);
         }
         Receiver::None => {}

@@ -401,6 +401,11 @@ impl GoNames {
                 Symbol::Interface(interface) => {
                     requests.push(NameRequest::new(
                         fqn.clone(),
+                        GoNameKind::InterfaceToken,
+                        GoVisibility::Exported,
+                    ));
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
                         GoNameKind::InterfaceView,
                         GoVisibility::Exported,
                     ));
@@ -413,13 +418,28 @@ impl GoNames {
                             )
                         },
                     ));
-                    requests.extend(interface.methods.iter().map(|method| {
+                    requests.extend(interface.fields.iter().map(|field| {
                         NameRequest::new(
-                            fqn.member(&method.function.name),
-                            GoNameKind::Method,
+                            fqn.member(&field.name),
+                            GoNameKind::Field,
                             GoVisibility::Exported,
                         )
                     }));
+                    for method in &interface.methods {
+                        let method_fqn = fqn.member(&method.function.name);
+                        requests.push(NameRequest::new(
+                            method_fqn.clone(),
+                            GoNameKind::Method,
+                            GoVisibility::Exported,
+                        ));
+                        requests.extend(method.function.arguments.iter().map(|argument| {
+                            NameRequest::new(
+                                method_fqn.member(&argument.name),
+                                GoNameKind::Parameter,
+                                GoVisibility::Exported,
+                            )
+                        }));
+                    }
                     continue;
                 }
             };
@@ -585,11 +605,13 @@ impl GoNames {
             }
         }
         for name in interface_tokens {
-            requests.push(NameRequest::new(
-                BamlFqn::symbol(name),
-                GoNameKind::InterfaceToken,
-                GoVisibility::Exported,
-            ));
+            if !matches!(pool.get(name), Some(Symbol::Interface(_))) {
+                requests.push(NameRequest::new(
+                    BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                ));
+            }
         }
         for implementation in crate::projections::class_implementations(pool) {
             let Some(Symbol::Class(class)) = pool.get(implementation.class_name) else {
@@ -1364,6 +1386,21 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             }
             component
         }
+        GoTy::Interface(name, arguments) => {
+            let mut component = names
+                .project(
+                    &BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                )
+                .canonical
+                .name
+                .to_string();
+            for argument in arguments {
+                component.push_str(&union_type_component(argument, names));
+            }
+            component
+        }
         GoTy::Enum(name) => names
             .project(
                 &BamlFqn::symbol(name),
@@ -1491,6 +1528,13 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
                 hash_go_ty(hash, argument);
             }
         }
+        GoTy::Interface(name, arguments) => {
+            hash.byte(26);
+            hash.component(&nominal_type_hash(name, GoNameKind::InterfaceToken));
+            for argument in arguments {
+                hash_go_ty(hash, argument);
+            }
+        }
         // Hashed as the class it is, so its identity does not depend on how
         // it crosses.
         GoTy::Prompt(name) => {
@@ -1597,6 +1641,7 @@ fn nominal_type_hash(name: &Name, kind: GoNameKind) -> String {
     hash.byte(match kind {
         GoNameKind::Class => 1,
         GoNameKind::Enum => 2,
+        GoNameKind::InterfaceToken => 3,
         _ => unreachable!("only nominal union-arm kinds are hashed"),
     });
     format!("{:016x}", hash.finish())

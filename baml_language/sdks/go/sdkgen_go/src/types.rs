@@ -62,6 +62,7 @@ pub(crate) enum GoTy {
     RecursiveAlias(Name),
     Literal(GoLiteral),
     Class(Name, Box<[Self]>),
+    Interface(Name, Box<[Self]>),
     Enum(Name),
     /// A narrowed enum variant. It renders as the owning Go enum but remains
     /// semantically distinct for descriptors and generic reifiability.
@@ -371,7 +372,11 @@ impl<'a> GoTypeProjection<'a> {
         let mut by_package: Vec<(BaseName, Vec<&Ty>)> = Vec::new();
         for (name, symbol) in &symbols {
             if let Symbol::Interface(interface) = symbol {
-                let mut tys = Vec::new();
+                let mut tys = interface
+                    .fields
+                    .iter()
+                    .map(|field| &field.ty)
+                    .collect::<Vec<_>>();
                 for method in &interface.methods {
                     tys.extend(function_tys(&method.function));
                 }
@@ -533,6 +538,20 @@ impl<'a> GoTypeProjection<'a> {
             },
             Ty::Enum(name) => GoTy::Enum(name.clone()),
             Ty::EnumVariant(name, variant) => GoTy::EnumVariant(name.clone(), variant.clone()),
+            Ty::Interface(name, arguments, _) => {
+                if !matches!(self.pool.get(name), Some(Symbol::Interface(_))) {
+                    return GoTy::Unsupported;
+                }
+                let projected = arguments
+                    .iter()
+                    .map(|argument| self.project_inner(argument, aliases))
+                    .collect::<Vec<_>>();
+                if projected.iter().any(contains_unsupported) {
+                    GoTy::Unsupported
+                } else {
+                    GoTy::Interface(name.clone(), projected.into_boxed_slice())
+                }
+            }
             Ty::List(inner) => GoTy::List(Box::new(self.project_inner(inner, aliases))),
             Ty::Map { key, value, .. } => GoTy::Map {
                 key: Box::new(self.project_inner(key, aliases)),
@@ -857,7 +876,7 @@ fn collect_typed_unions(ty: &GoTy, found: &mut BTreeSet<GoUnionKey>) {
                 collect_typed_unions(member, found);
             }
         }
-        GoTy::Class(_, arguments) => {
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
             for argument in arguments {
                 collect_typed_unions(argument, found);
             }
@@ -897,7 +916,7 @@ fn collect_typed_tuples(ty: &GoTy, found: &mut BTreeSet<GoTupleKey>) {
                 collect_typed_tuples(member, found);
             }
         }
-        GoTy::Class(_, arguments) => {
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
             for argument in arguments {
                 collect_typed_tuples(argument, found);
             }
@@ -927,7 +946,7 @@ fn collect_callback_options(ty: &GoTy, found: &mut BTreeSet<GoFunctionKey>) {
                 }
             }
         }
-        GoTy::Class(_, arguments) => {
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
             for argument in arguments {
                 collect_callback_options(argument, found);
             }
@@ -956,7 +975,9 @@ fn collect_callback_options(ty: &GoTy, found: &mut BTreeSet<GoFunctionKey>) {
 fn contains_unsupported(ty: &GoTy) -> bool {
     match ty {
         GoTy::Unsupported => true,
-        GoTy::Class(_, arguments) => arguments.iter().any(contains_unsupported),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
+            arguments.iter().any(contains_unsupported)
+        }
         GoTy::FunctionSpec { output } => contains_unsupported(output),
         GoTy::Stream { value } | GoTy::Future { value } => contains_unsupported(value),
         GoTy::List(inner) | GoTy::Optional(inner) => contains_unsupported(inner),
@@ -973,7 +994,9 @@ fn contains_unsupported(ty: &GoTy) -> bool {
 fn contains_type_var(ty: &GoTy) -> bool {
     match ty {
         GoTy::TypeVar(_) => true,
-        GoTy::Class(_, arguments) => arguments.iter().any(contains_type_var),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
+            arguments.iter().any(contains_type_var)
+        }
         GoTy::FunctionSpec { output } => contains_type_var(output),
         GoTy::Stream { value } | GoTy::Future { value } => contains_type_var(value),
         GoTy::List(inner) | GoTy::Optional(inner) => contains_type_var(inner),
@@ -1005,7 +1028,9 @@ fn callback_component_is_unsupported(ty: &GoTy) -> bool {
 fn contains_function(ty: &GoTy) -> bool {
     match ty {
         GoTy::Function(_) => true,
-        GoTy::Class(_, arguments) => arguments.iter().any(contains_function),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
+            arguments.iter().any(contains_function)
+        }
         GoTy::FunctionSpec { output } => contains_function(output),
         GoTy::Stream { value } | GoTy::Future { value } => contains_function(value),
         GoTy::List(inner) | GoTy::Optional(inner) => contains_function(inner),
@@ -1023,7 +1048,9 @@ fn contains_dynamic_union(ty: &GoTy) -> bool {
         GoTy::DynamicUnion { .. } => true,
         GoTy::TypedUnion(key) => key.members().iter().any(contains_dynamic_union),
         GoTy::Tuple(key) => !key.is_named() || key.slots().iter().any(contains_dynamic_union),
-        GoTy::Class(_, arguments) => arguments.iter().any(contains_dynamic_union),
+        GoTy::Class(_, arguments) | GoTy::Interface(_, arguments) => {
+            arguments.iter().any(contains_dynamic_union)
+        }
         GoTy::FunctionSpec { output } => contains_dynamic_union(output),
         GoTy::Stream { value } | GoTy::Future { value } => contains_dynamic_union(value),
         GoTy::List(inner) | GoTy::Optional(inner) => contains_dynamic_union(inner),

@@ -626,6 +626,37 @@ func (l *Library) handleTypeRaw(rawID uint64) ([]byte, error) {
 	return l.finishOut("handle_type", rc, ob)
 }
 
+// HandleIsType reports whether live handle h satisfies typeJSON via
+// baml_lib_handle_is_type (including interface conformance).
+func (l *Library) HandleIsType(ctx context.Context, h *Handle, typeJSON []byte) (bool, error) {
+	if err := checkContextAndPin(ctx, h, "handle_is_type"); err != nil {
+		return false, err
+	}
+	defer h.unpin()
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = typeJSON
+	if rc := l.api.handleIsType(h.id, ob); rc != rcOK {
+		return false, l.handleError("handle_is_type", rc)
+	}
+	return ob.outU8 != 0, nil
+}
+
+// handleIsTypeRaw checks whether a raw (pinned or wire) handle id satisfies
+// typeJSON via baml_lib_handle_is_type.
+func (l *Library) handleIsTypeRaw(rawID uint64, typeJSON []byte) (bool, error) {
+	if l == nil || rawID == 0 {
+		return false, staleError("handle_is_type")
+	}
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = typeJSON
+	if rc := l.api.handleIsType(rawID, ob); rc != rcOK {
+		return false, l.handleError("handle_is_type", rc)
+	}
+	return ob.outU8 != 0, nil
+}
+
 // RealizedTypeBytes fetches the pre-encoded Borsh RealizedTy bytes for an
 // interned realized_type_id via baml_lib_realized_type (lock-only on Rust side).
 func (l *Library) RealizedTypeBytes(realizedTypeID uint32) ([]byte, error) {

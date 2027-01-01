@@ -104,6 +104,8 @@ pub(crate) struct RustNames {
     constructors: HashMap<Name, String>,
     /// Each interface trait method's async Rust name.
     interface_methods: HashMap<(Name, String), String>,
+    /// Each Bridge3 interface handle struct name (`DynNamed`).
+    dyn_interfaces: HashMap<Name, String>,
 }
 
 const CONSTRUCTOR: &str = "new";
@@ -136,6 +138,7 @@ impl RustNames {
             convention,
             constructors: HashMap::new(),
             interface_methods: HashMap::new(),
+            dyn_interfaces: HashMap::new(),
         };
         let mut symbols: Vec<(&Name, &Symbol)> = pool.iter().collect();
         symbols.sort_by_key(|(name, _)| *name);
@@ -168,13 +171,34 @@ impl RustNames {
                 convention,
                 reserved_types.iter().map(String::as_str),
             );
-            emitted_types.insert(
-                path.clone(),
-                declared
+            let mut module_taken: HashSet<String> = declared
+                .iter()
+                .map(|(name, _)| types[*name].clone())
+                .collect();
+            if native {
+                let mut dyn_reserved: Vec<String> = reserved_types.to_vec();
+                dyn_reserved.extend(types.values().cloned());
+                let iface_entries: Vec<(Name, String)> = declared
                     .iter()
-                    .map(|(name, _)| types[*name].clone())
-                    .collect(),
-            );
+                    .chain(&skipped)
+                    .filter(|(_, sym)| matches!(sym, Symbol::Interface(_)))
+                    .map(|(name, _)| ((*name).clone(), format!("Dyn{}", types[*name])))
+                    .collect();
+                let dyn_alloc = allocate(
+                    iface_entries
+                        .iter()
+                        .map(|(name, raw)| (name.clone(), raw.as_str(), Case::UpperCamel)),
+                    convention,
+                    dyn_reserved.iter().map(String::as_str),
+                );
+                for (name, _) in &declared {
+                    if let Some(dn) = dyn_alloc.get(*name) {
+                        module_taken.insert(dn.clone());
+                    }
+                }
+                names.dyn_interfaces.extend(dyn_alloc);
+            }
+            emitted_types.insert(path.clone(), module_taken);
             names.types.extend(types);
 
             let functions = members.iter().filter_map(|(name, symbol)| match symbol {
@@ -243,6 +267,19 @@ impl RustNames {
                 )),
                 Symbol::Function(_) | Symbol::TypeAlias(_) => {}
                 Symbol::Interface(interface) => {
+                    names.fields.extend(allocate(
+                        interface.fields.iter().map(|property| {
+                            (
+                                (name.clone(), property.name.clone()),
+                                property.name.as_str(),
+                                Case::Snake,
+                            )
+                        }),
+                        convention,
+                        if native { NATIVE_RESERVED_FIELDS } else { &[] }
+                            .iter()
+                            .copied(),
+                    ));
                     names.allocate_interface_methods(name, interface, convention);
                 }
             }
@@ -261,6 +298,13 @@ impl RustNames {
         self.types
             .get(name)
             .unwrap_or_else(|| unreachable!("every pool type has a name: `{name}`"))
+    }
+
+    pub(crate) fn dyn_interface_name(&self, name: &Name) -> &str {
+        self.dyn_interfaces
+            .get(name)
+            .map(String::as_str)
+            .unwrap_or_else(|| self.type_name(name))
     }
 
     pub(crate) fn binding_if_any(&self, callable: &CallableId, binding: Binding) -> Option<&str> {

@@ -5547,6 +5547,33 @@ unsafe fn resolve_virtual_uncached(
     ptr::null()
 }
 
+/// Non-panicking interface field slot resolver for boundary FFI (`bex2_boundary`):
+/// returns the 0-based instance slot index (including leading type-arg slots) for
+/// `field_idx` of `iface` on `receiver`, or an error tag (`"not_instance"`,
+/// `"not_implementing"`, `"field_out_of_range"`).
+pub unsafe fn resolve_virtual_field_slot_index(
+    w: &OSWorker,
+    receiver: Value,
+    iface: ThinPtr<InterfaceObject>,
+    field_idx: u32,
+) -> Result<usize, &'static str> {
+    if unsafe { value_layout(receiver) } != Some(ObjectLayout::Instance) {
+        return Err("not_instance");
+    }
+    let Some(self_ty) = crate::reflect::value_concrete_ty(w, receiver) else {
+        return Err("not_implementing");
+    };
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    let Some(rule) = ctx.resolve_rule_for_field(&self_ty, iface) else {
+        return Err("not_implementing");
+    };
+    let field_links = unsafe { rule.field_links.as_slice_unchecked() };
+    let Some(&slot) = field_links.get(field_idx as usize) else {
+        return Err("field_out_of_range");
+    };
+    Ok(slot.raw() as usize)
+}
+
 /// Reads an interface field from `receiver` via `iface`'s rule `field_links`.
 unsafe fn resolve_virtual_field_slot(
     w: &mut OSWorker,

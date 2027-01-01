@@ -81,7 +81,9 @@ impl RealizedTypeInterner {
                     by_ty.insert(ty.clone(), id);
                     Some(InternedRealizedTy { ty, wire_bytes })
                 }
-                (TypeKind::Interface, RuntimeType::Interface(iface)) if def.type_params == 0 => {
+                (TypeKind::Interface { .. }, RuntimeType::Interface(iface))
+                    if def.type_params == 0 =>
+                {
                     let type_tag = unsafe { iface.as_ref().type_tag().raw() };
                     let head = WireHead::new(type_tag, Some(id), def.qualified_name.clone());
                     let ty = RealizedTy::Interface(head, Box::new([]), Box::new([]));

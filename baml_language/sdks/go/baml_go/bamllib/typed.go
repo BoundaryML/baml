@@ -37,6 +37,12 @@ type Codec[T any] struct {
 	// MatchesHandle reports whether a live handle whose runtime type is actual
 	// inhabits T.
 	MatchesHandle func(p *Program, actual *RealizedTy) bool
+	// MatchesHandleID optionally checks a live handle by raw (hid, rtid, actual)
+	// (used by interface codecs that check conformance via baml_lib_handle_is_type).
+	MatchesHandleID func(p *Program, hid uint64, rtid uint32, actual *RealizedTy) bool
+	// IsInterface marks interface handle codecs so union dispatch tries
+	// concrete classes/containers before interface arms.
+	IsInterface bool
 	// FromHandle wraps an already-adopted handle whose runtime type matched T.
 	FromHandle func(r *Reader, h *Handle, actual *RealizedTy) (T, error)
 	// Encode writes v as one flat Format v7 slot into w.
@@ -62,6 +68,17 @@ func CodecMatchesHandle[T any](c *Codec[T], p *Program, actual *RealizedTy) bool
 	return false
 }
 
+// CodecMatchesHandleID reports whether c accepts live handle (hid, rtid, actual).
+func CodecMatchesHandleID[T any](c *Codec[T], p *Program, hid uint64, rtid uint32, actual *RealizedTy) bool {
+	if c == nil {
+		return false
+	}
+	if c.MatchesHandleID != nil {
+		return c.MatchesHandleID(p, hid, rtid, actual)
+	}
+	return CodecMatchesHandle(c, p, actual)
+}
+
 // RealizedTyOf returns the canonical *RealizedTy for Go type T.
 func RealizedTyOf[T any](p *Program) (*RealizedTy, error) {
 	c, err := CodecFor[T]()
@@ -81,6 +98,19 @@ func MustRealizedTyOf[T any](p *Program) *RealizedTy {
 		return RTUnknown()
 	}
 	return rt
+}
+
+// InterfaceRealizedTyFromCodecs builds RTInterface for slot using codec RealizedTy providers.
+func InterfaceRealizedTyFromCodecs(p *Program, slot int, args ...func(*Program) (*RealizedTy, error)) (*RealizedTy, error) {
+	argRTs := make([]*RealizedTy, len(args))
+	for i, fn := range args {
+		rt, err := fn(p)
+		if err != nil {
+			return nil, err
+		}
+		argRTs[i] = rt
+	}
+	return p.InterfaceRealizedTy(slot, argRTs...)
 }
 
 // ClassRealizedTyFromCodecs builds RTClass for slot using codec RealizedTy providers.
@@ -118,12 +148,14 @@ type NativeCodec[T any] interface {
 func (c *Codec[T]) TypeOf(p *Program) (any, error) { return c.Type(p) }
 
 type erased struct {
-	typ           func(p *Program) (any, error)
-	realizedTy    func(p *Program) (*RealizedTy, error)
-	matchesHandle func(p *Program, actual *RealizedTy) bool
-	fromHandle    func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
-	encode        func(w *Writer, v any, d int)
-	decode        func(r *Reader, d int) any
+	typ             func(p *Program) (any, error)
+	realizedTy      func(p *Program) (*RealizedTy, error)
+	matchesHandle   func(p *Program, actual *RealizedTy) bool
+	matchesHandleID func(p *Program, hid uint64, rtid uint32, actual *RealizedTy) bool
+	isInterface     bool
+	fromHandle      func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
+	encode          func(w *Writer, v any, d int)
+	decode          func(r *Reader, d int) any
 }
 
 func (c *Codec[T]) erase() *erased {
@@ -134,12 +166,14 @@ func (c *Codec[T]) erase() *erased {
 		}
 	}
 	return &erased{
-		typ:           c.Type,
-		realizedTy:    c.RealizedTy,
-		matchesHandle: c.MatchesHandle,
-		fromHandle:    fh,
-		encode:        func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
-		decode:        func(r *Reader, d int) any { return c.Decode(r, d) },
+		typ:             c.Type,
+		realizedTy:      c.RealizedTy,
+		matchesHandle:   c.MatchesHandle,
+		matchesHandleID: c.MatchesHandleID,
+		isInterface:     c.IsInterface,
+		fromHandle:      fh,
+		encode:          func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
+		decode:          func(r *Reader, d int) any { return c.Decode(r, d) },
 	}
 }
 
@@ -445,12 +479,14 @@ func buildCodec[T any]() (*Codec[T], error) {
 		}
 	}
 	return &Codec[T]{
-		Type:          e.typ,
-		RealizedTy:    e.realizedTy,
-		MatchesHandle: e.matchesHandle,
-		FromHandle:    fh,
-		Encode:        func(w *Writer, v T, d int) { e.encode(w, v, d) },
-		Decode:        func(r *Reader, d int) T { return e.decode(r, d).(T) },
+		Type:            e.typ,
+		RealizedTy:      e.realizedTy,
+		MatchesHandle:   e.matchesHandle,
+		MatchesHandleID: e.matchesHandleID,
+		IsInterface:     e.isInterface,
+		FromHandle:      fh,
+		Encode:          func(w *Writer, v T, d int) { e.encode(w, v, d) },
+		Decode:          func(r *Reader, d int) T { return e.decode(r, d).(T) },
 	}, nil
 }
 
@@ -1072,6 +1108,18 @@ func ClassType(p *Program, slot int, args ...func(*Program) (any, error)) (any, 
 	return namedType(p, slot, "class", args)
 }
 
+func InterfaceType(p *Program, slot int, args ...func(*Program) (any, error)) (any, error) {
+	return namedType(p, slot, "interface", args)
+}
+
+func InterfaceTypeJSON(p *Program, slot int, args ...func(*Program) (any, error)) ([]byte, error) {
+	desc, err := InterfaceType(p, slot, args...)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(desc)
+}
+
 func UnionType(p *Program, members ...func(*Program) (any, error)) (any, error) {
 	list := make([]any, len(members))
 	for i, m := range members {
@@ -1132,17 +1180,19 @@ func namedType(p *Program, slot int, kind string, args []func(*Program) (any, er
 
 // UnionArm is one arm of a union whose arms include a type parameter (`T | string`).
 type UnionArm struct {
-	t             reflect.Type
-	err           error
-	typ           func(*Program) (any, error)
-	realizedTy    func(*Program) (*RealizedTy, error)
-	matchesHandle func(p *Program, actual *RealizedTy) bool
-	fromHandle    func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
-	isCatchAll    bool
-	is            func(v any) bool
-	encode        func(w *Writer, v any, d int)
-	decode        func(r *Reader, d int) any
-	none          any
+	t               reflect.Type
+	err             error
+	typ             func(*Program) (any, error)
+	realizedTy      func(*Program) (*RealizedTy, error)
+	matchesHandle   func(p *Program, actual *RealizedTy) bool
+	matchesHandleID func(p *Program, hid uint64, rtid uint32, actual *RealizedTy) bool
+	isInterface     bool
+	fromHandle      func(r *Reader, h *Handle, actual *RealizedTy) (any, error)
+	isCatchAll      bool
+	is              func(v any) bool
+	encode          func(w *Writer, v any, d int)
+	decode          func(r *Reader, d int) any
+	none            any
 }
 
 // Arm builds a UnionArm for codec c.
@@ -1160,12 +1210,16 @@ func Arm[T any](c *Codec[T]) UnionArm {
 		typ:           c.Type,
 		realizedTy:    c.RealizedTy,
 		matchesHandle: func(p *Program, actual *RealizedTy) bool { return CodecMatchesHandle(c, p, actual) },
-		fromHandle:    fh,
-		isCatchAll:    isCatchAll,
-		is:            func(v any) bool { _, ok := v.(T); return ok },
-		encode:        func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
-		decode:        func(r *Reader, d int) any { return c.Decode(r, d) },
-		none:          zero,
+		matchesHandleID: func(p *Program, hid uint64, rtid uint32, actual *RealizedTy) bool {
+			return CodecMatchesHandleID(c, p, hid, rtid, actual)
+		},
+		isInterface: c.IsInterface,
+		fromHandle:  fh,
+		isCatchAll:  isCatchAll,
+		is:          func(v any) bool { _, ok := v.(T); return ok },
+		encode:      func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
+		decode:      func(r *Reader, d int) any { return c.Decode(r, d) },
+		none:        zero,
 	}
 }
 
@@ -1234,15 +1288,30 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		w.FailMismatch("a Go %T is none of the union's members", v)
 		return -1
 	}
-	findHandleArm := func(prog *Program, actual *RealizedTy) (UnionArm, bool) {
+	findHandleArm := func(prog *Program, hid uint64, rtid uint32, actual *RealizedTy) (UnionArm, bool) {
+		// Tier 0: concrete non-interface, non-catch-all arms.
 		for _, a := range arms {
-			if a.isCatchAll || a.fromHandle == nil || a.matchesHandle == nil {
+			if a.isCatchAll || a.isInterface || a.fromHandle == nil || a.matchesHandle == nil {
 				continue
 			}
 			if a.matchesHandle(prog, actual) {
 				return a, true
 			}
 		}
+		// Tier 1: interface arms (check runtime conformance via HandleIsType).
+		for _, a := range arms {
+			if a.isCatchAll || !a.isInterface || a.fromHandle == nil {
+				continue
+			}
+			if hid != 0 && a.matchesHandleID != nil {
+				if a.matchesHandleID(prog, hid, rtid, actual) {
+					return a, true
+				}
+			} else if a.matchesHandle != nil && a.matchesHandle(prog, actual) {
+				return a, true
+			}
+		}
+		// Tier 2: catch-all arms (unknown / any).
 		for _, a := range arms {
 			if !a.isCatchAll || a.fromHandle == nil || a.matchesHandle == nil {
 				continue
@@ -1282,11 +1351,19 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 			return RTUnion(members...), nil
 		},
 		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
-			_, ok := findHandleArm(p, actual)
+			_, ok := findHandleArm(p, 0, ^uint32(0), actual)
+			return ok
+		},
+		MatchesHandleID: func(p *Program, hid uint64, rtid uint32, actual *RealizedTy) bool {
+			_, ok := findHandleArm(p, hid, rtid, actual)
 			return ok
 		},
 		FromHandle: func(r *Reader, h *Handle, actual *RealizedTy) (any, error) {
-			a, ok := findHandleArm(r.prog, actual)
+			var hid uint64
+			if h != nil {
+				hid = h.ID()
+			}
+			a, ok := findHandleArm(r.prog, hid, ^uint32(0), actual)
 			if !ok {
 				return nil, fmt.Errorf("handle of type %s did not match any arm of the union", actual)
 			}
@@ -1325,7 +1402,7 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 					r.Failf("failed to resolve runtime type for handle (rtid %d)", rtid)
 					return nil
 				}
-				a, matched := findHandleArm(r.prog, actual)
+				a, matched := findHandleArm(r.prog, hid, rtid, actual)
 				if !matched {
 					r.Failf("handle of type %s did not match any arm of the union", actual)
 					return nil

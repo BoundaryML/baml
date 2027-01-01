@@ -207,6 +207,18 @@ pub mod codec {
             actual.matches_expected(&Self::realized_ty(linked))
         }
 
+        /// Whether live handle `hid` (with optional session `rtid` and canonical `actual` type)
+        /// inhabits `Self`. Interface handles override this to check runtime conformance via
+        /// session-cached `baml_lib_handle_is_type`.
+        fn matches_handle_id(
+            linked: &super::library::Linked,
+            _hid: u64,
+            _rtid: Option<u32>,
+            actual: &super::realized_ty::RealizedTy,
+        ) -> bool {
+            Self::matches_handle_ty(linked, actual)
+        }
+
         /// Whether an inline leaf wire slot tag (`tag::INT`, `tag::STRING`, etc.)
         /// can be decoded as `Self`. Used by generic unions (`Either<L, R>`).
         fn matches_leaf_tag(_tag: u8) -> bool {

@@ -2503,3 +2503,596 @@ fn bridge3_failed_removal_encode_preserves_container() {
     assert_eq!(release(&s, map_h), OK);
     assert_eq!(stats_handles(&s), 0);
 }
+
+#[test]
+fn bridge3_generics_and_interfaces() {
+    let s = init_session();
+    let lib = common::lib();
+    let alloc: Symbol<unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32> =
+        unsafe { lib.get(b"baml_lib_alloc").unwrap() };
+    let field_get: Symbol<
+        unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { lib.get(b"baml_lib_field_get").unwrap() };
+    let field_set: Symbol<unsafe extern "C" fn(u64, u32, u32, *const u8, usize) -> i32> =
+        unsafe { lib.get(b"baml_lib_field_set").unwrap() };
+    let handle_is_type: Symbol<unsafe extern "C" fn(u64, *const u8, usize, *mut u8) -> i32> =
+        unsafe { lib.get(b"baml_lib_handle_is_type").unwrap() };
+    let instantiate: Symbol<
+        unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32,
+    > = unsafe { lib.get(b"baml_lib_instantiate").unwrap() };
+
+    let handle_arg = |h: u64| -> Vec<u8> {
+        let mut a = Vec::new();
+        put_u32(&mut a, 1);
+        put_slot_handle(&mut a, h);
+        a
+    };
+    let named_tid = type_id(&s.describe, "Named");
+    let container_tid = type_id(&s.describe, "Container");
+    let box_tid = type_id(&s.describe, "Box");
+    let person_tid = type_id(&s.describe, "NamedPerson");
+    let company_tid = type_id(&s.describe, "NamedCompany");
+    let counter_tid = type_id(&s.describe, "Counter");
+
+    // 1. Describe exposes interface fields and virtual methods.
+    let named_desc = &s.describe["types"][named_tid as usize];
+    assert_eq!(named_desc["kind"], "interface");
+    assert_eq!(named_desc["fields"][0]["name"], "name");
+    let container_desc = &s.describe["types"][container_tid as usize];
+    assert_eq!(container_desc["kind"], "interface");
+    assert_eq!(container_desc["type_params"], 1);
+    assert_eq!(container_desc["fields"][0]["name"], "value");
+
+    // 2. Calling an uninstantiated generic function directly is refused.
+    let id_fn = fn_id(&s.describe, "identity");
+    let mut id_args = Vec::new();
+    put_u32(&mut id_args, 1);
+    put_slot_int(&mut id_args, 42);
+    let (res, _) = call_sync_flat(&s, id_fn, &id_args);
+    assert_eq!(res.status, common::REFUSED);
+
+    // 3. Allocate NamedPerson (name at slot 0) & NamedCompany (name at slot 1)
+    //    and access/mutate their `name` field through `Named` interface TypeId.
+    let mut p_fields = Vec::new();
+    put_u32(&mut p_fields, 2);
+    put_slot_str(&mut p_fields, "Alice");
+    put_slot_int(&mut p_fields, 30);
+    let mut person_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                person_tid,
+                p_fields.as_ptr(),
+                p_fields.len(),
+                &raw mut person_h,
+            )
+        },
+        OK
+    );
+
+    let mut c_fields = Vec::new();
+    put_u32(&mut c_fields, 2);
+    put_slot_int(&mut c_fields, 7);
+    put_slot_str(&mut c_fields, "Acme");
+    let mut company_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                company_tid,
+                c_fields.as_ptr(),
+                c_fields.len(),
+                &raw mut company_h,
+            )
+        },
+        OK
+    );
+
+    let mut ctr_fields = Vec::new();
+    put_u32(&mut ctr_fields, 1);
+    put_slot_int(&mut ctr_fields, 1);
+    let mut counter_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                counter_tid,
+                ctr_fields.as_ptr(),
+                ctr_fields.len(),
+                &raw mut counter_h,
+            )
+        },
+        OK
+    );
+
+    // Pass through BAML interface return functions (`-> Named`).
+    let (res, np_bytes) = call_sync_flat(
+        &s,
+        fn_id(&s.describe, "as_named_person"),
+        &handle_arg(person_h),
+    );
+    assert_eq!(res.status, common::RETURNED);
+    let (np_h, kind, _) = read_ref_handle(&np_bytes);
+    assert_eq!(kind, KIND_INSTANCE);
+    let (res, nc_bytes) = call_sync_flat(
+        &s,
+        fn_id(&s.describe, "as_named_company"),
+        &handle_arg(company_h),
+    );
+    assert_eq!(res.status, common::RETURNED);
+    let (nc_h, kind, _) = read_ref_handle(&nc_bytes);
+    assert_eq!(kind, KIND_INSTANCE);
+
+    // Interface field get & set via `field_get`/`field_set` with `named_tid`!
+    let mut buf = vec![0u8; 4096];
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    for (h, expected_before, updated, expected_label, expected_greeting) in [
+        (np_h, "Alice", "Alicia", "person:Alicia", "hi:person:Alicia"),
+        (
+            nc_h,
+            "Acme",
+            "Boundary",
+            "company:Boundary",
+            "hi:company:Boundary",
+        ),
+    ] {
+        assert_eq!(
+            unsafe {
+                field_get(
+                    h,
+                    named_tid,
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut out_len,
+                    &raw mut take_id,
+                )
+            },
+            OK
+        );
+        assert_eq!(read_slot_str(&buf[..out_len]), expected_before);
+
+        let mut new_val = Vec::new();
+        put_slot_str(&mut new_val, updated);
+        assert_eq!(
+            unsafe { field_set(h, named_tid, 0, new_val.as_ptr(), new_val.len()) },
+            OK
+        );
+
+        // Dynamic virtual method dispatch: `<dyn Named>.label`
+        let (res, lbl_bytes) =
+            call_sync_flat(&s, fn_id(&s.describe, "<dyn Named>.label"), &handle_arg(h));
+        assert_eq!(res.status, common::RETURNED);
+        assert_eq!(read_slot_str(&lbl_bytes), expected_label);
+
+        // Dynamic virtual default method dispatch: `<dyn Named>.greeting`
+        let mut g_args = Vec::new();
+        put_u32(&mut g_args, 2);
+        put_slot_handle(&mut g_args, h);
+        put_slot_str(&mut g_args, "hi");
+        let (res, greet_bytes) =
+            call_sync_flat(&s, fn_id(&s.describe, "<dyn Named>.greeting"), &g_args);
+        assert_eq!(res.status, common::RETURNED);
+        assert_eq!(read_slot_str(&greet_bytes), expected_greeting);
+
+        // Passing interface handle back to BAML `read_named_label(n: Named)`.
+        let (res, rl_bytes) =
+            call_sync_flat(&s, fn_id(&s.describe, "read_named_label"), &handle_arg(h));
+        assert_eq!(res.status, common::RETURNED);
+        assert_eq!(read_slot_str(&rl_bytes), expected_label);
+    }
+
+    // Non-implementing handle rejected by `field_get(..., named_tid, 0)` with ERR_TYPE_MISMATCH.
+    assert_eq!(
+        unsafe {
+            field_get(
+                counter_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_TYPE_MISMATCH
+    );
+    // Out-of-range interface field index returns ERR_FIELD_NOT_FOUND (-10).
+    assert_eq!(
+        unsafe {
+            field_get(
+                np_h,
+                named_tid,
+                99,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        -10
+    );
+
+    // 4. Generic interface `Container<int>` & `Container<string>`:
+    //    `Box<int>` implements `Container<int>`, NOT `Container<string>`.
+    let mut b_arg = Vec::new();
+    put_u32(&mut b_arg, 1);
+    put_slot_int(&mut b_arg, 42);
+    let (res, int_box_bytes) = call_sync_flat(&s, fn_id(&s.describe, "make_int_box"), &b_arg);
+    assert_eq!(res.status, common::RETURNED);
+    let (int_box_h, _, _) = read_ref_handle(&int_box_bytes);
+
+    let mut s_arg = Vec::new();
+    put_u32(&mut s_arg, 1);
+    put_slot_str(&mut s_arg, "hello");
+    let (res, str_box_bytes) = call_sync_flat(&s, fn_id(&s.describe, "make_str_box"), &s_arg);
+    assert_eq!(res.status, common::RETURNED);
+    let (str_box_h, _, _) = read_ref_handle(&str_box_bytes);
+
+    // `baml_lib_handle_is_type` checks non-generic and generic interfaces accurately!
+    let check_is_type = |h: u64, ty_json: serde_json::Value| -> bool {
+        let bytes = ty_json.to_string().into_bytes();
+        let mut m = 0u8;
+        assert_eq!(
+            unsafe { handle_is_type(h, bytes.as_ptr(), bytes.len(), &raw mut m) },
+            OK
+        );
+        m == 1
+    };
+    assert!(check_is_type(
+        np_h,
+        serde_json::json!({"kind": "interface", "id": named_tid})
+    ));
+    assert!(!check_is_type(
+        counter_h,
+        serde_json::json!({"kind": "interface", "id": named_tid})
+    ));
+    assert!(check_is_type(
+        int_box_h,
+        serde_json::json!({"kind": "interface", "id": container_tid, "args": [{"kind": "int"}]})
+    ));
+    assert!(!check_is_type(
+        int_box_h,
+        serde_json::json!({"kind": "interface", "id": container_tid, "args": [{"kind": "string"}]})
+    ));
+    assert!(check_is_type(
+        str_box_h,
+        serde_json::json!({"kind": "interface", "id": container_tid, "args": [{"kind": "string"}]})
+    ));
+    assert!(check_is_type(
+        int_box_h,
+        serde_json::json!({"kind": "class", "id": box_tid, "args": [{"kind": "int"}]})
+    ));
+    assert!(!check_is_type(
+        int_box_h,
+        serde_json::json!({"kind": "class", "id": box_tid, "args": [{"kind": "string"}]})
+    ));
+
+    // Passing `Box<string>` to `read_int_container(c: Container<int>)` is REFUSED!
+    let (res, _) = call_sync_flat(
+        &s,
+        fn_id(&s.describe, "read_int_container"),
+        &handle_arg(str_box_h),
+    );
+    assert_eq!(res.status, common::REFUSED);
+    let (res, val_bytes) = call_sync_flat(
+        &s,
+        fn_id(&s.describe, "read_int_container"),
+        &handle_arg(int_box_h),
+    );
+    assert_eq!(res.status, common::RETURNED);
+    assert_eq!(val_bytes[0], SLOT_INT);
+    assert_eq!(read_u64(&val_bytes[1..9]) as i64, 42);
+
+    // Generic interface virtual method dispatch: instantiate `<dyn Container>.get` for `int` and `string`!
+    let dyn_get_id = fn_id(&s.describe, "<dyn Container>.get");
+    let mut inst_buf = vec![0u8; 8192];
+    let mut inst_len = 0usize;
+    let mut derived_int_get = 0u64;
+    let int_targs = br#"[{"kind":"int"}]"#;
+    assert_eq!(
+        unsafe {
+            instantiate(
+                dyn_get_id,
+                int_targs.as_ptr(),
+                int_targs.len(),
+                &raw mut derived_int_get,
+                inst_buf.as_mut_ptr(),
+                inst_buf.len(),
+                &raw mut inst_len,
+            )
+        },
+        OK
+    );
+    let (res, got_int) = call_sync_flat(&s, derived_int_get, &handle_arg(int_box_h));
+    assert_eq!(res.status, common::RETURNED);
+    assert_eq!(got_int[0], SLOT_INT);
+    assert_eq!(read_u64(&got_int[1..9]) as i64, 42);
+
+    // Generic interface field access on `Box<int>` via `Container` TypeId!
+    assert_eq!(
+        unsafe {
+            field_get(
+                int_box_h,
+                container_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(buf[0], SLOT_INT);
+    assert_eq!(read_u64(&buf[1..9]) as i64, 42);
+    // Writing wrong type (string into Box<int>.value via Container) is rejected!
+    let mut wrong_val = Vec::new();
+    put_slot_str(&mut wrong_val, "oops");
+    assert_eq!(
+        unsafe {
+            field_set(
+                int_box_h,
+                container_tid,
+                0,
+                wrong_val.as_ptr(),
+                wrong_val.len(),
+            )
+        },
+        ERR_TYPE_MISMATCH
+    );
+    let mut right_val = Vec::new();
+    put_slot_int(&mut right_val, 99);
+    assert_eq!(
+        unsafe {
+            field_set(
+                int_box_h,
+                container_tid,
+                0,
+                right_val.as_ptr(),
+                right_val.len(),
+            )
+        },
+        OK
+    );
+    let (res, got_int2) = call_sync_flat(&s, derived_int_get, &handle_arg(int_box_h));
+    assert_eq!(res.status, common::RETURNED);
+    assert_eq!(read_u64(&got_int2[1..9]) as i64, 99);
+
+    // 5. Primitive implementing an interface (`implement Showable for int`)!
+    let mut show_args = Vec::new();
+    put_u32(&mut show_args, 1);
+    put_slot_int(&mut show_args, 123);
+    let (res, shown_bytes) = call_sync_flat(&s, fn_id(&s.describe, "show_it"), &show_args);
+    assert_eq!(res.status, common::RETURNED);
+    assert_eq!(read_slot_str(&shown_bytes), "int:123");
+
+    assert_eq!(release(&s, np_h), OK);
+    assert_eq!(release(&s, nc_h), OK);
+    assert_eq!(release(&s, person_h), OK);
+    assert_eq!(release(&s, company_h), OK);
+    assert_eq!(release(&s, counter_h), OK);
+    assert_eq!(release(&s, int_box_h), OK);
+    assert_eq!(release(&s, str_box_h), OK);
+    assert_eq!(stats_handles(&s), 0);
+}
+
+#[test]
+fn bridge3_bounded_interface_field_access() {
+    let s = init_session();
+    let lib = common::lib();
+    let alloc: Symbol<unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32> =
+        unsafe { lib.get(b"baml_lib_alloc").unwrap() };
+    let alloc_typed: Symbol<
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32,
+    > = unsafe { lib.get(b"baml_lib_alloc_typed").unwrap() };
+    let field_get: Symbol<
+        unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32,
+    > = unsafe { lib.get(b"baml_lib_field_get").unwrap() };
+    let field_set: Symbol<unsafe extern "C" fn(u64, u32, u32, *const u8, usize) -> i32> =
+        unsafe { lib.get(b"baml_lib_field_set").unwrap() };
+    let handle_is_type: Symbol<unsafe extern "C" fn(u64, *const u8, usize, *mut u8) -> i32> =
+        unsafe { lib.get(b"baml_lib_handle_is_type").unwrap() };
+
+    let named_tid = type_id(&s.describe, "Named");
+    let with_marker_tid = type_id(&s.describe, "WithMarker");
+    let non_marker_tid = type_id(&s.describe, "NonMarker");
+    let marked_box_tid = type_id(&s.describe, "MarkedBox");
+
+    // Allocate WithMarker and NonMarker instances.
+    let mut empty_fields = Vec::new();
+    put_u32(&mut empty_fields, 0);
+    let mut with_marker_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                with_marker_tid,
+                empty_fields.as_ptr(),
+                empty_fields.len(),
+                &raw mut with_marker_h,
+            )
+        },
+        OK
+    );
+    let mut non_marker_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc(
+                non_marker_tid,
+                empty_fields.as_ptr(),
+                empty_fields.len(),
+                &raw mut non_marker_h,
+            )
+        },
+        OK
+    );
+
+    // Allocate MarkedBox<WithMarker> (satisfies `T extends Marker`).
+    let ok_ty = serde_json::json!({
+        "kind": "class",
+        "id": marked_box_tid,
+        "args": [{"kind": "class", "id": with_marker_tid}]
+    })
+    .to_string()
+    .into_bytes();
+    let mut ok_fields = Vec::new();
+    put_u32(&mut ok_fields, 2);
+    put_slot_str(&mut ok_fields, "alpha");
+    put_slot_handle(&mut ok_fields, with_marker_h);
+    let mut ok_box_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                ok_ty.as_ptr(),
+                ok_ty.len(),
+                ok_fields.as_ptr(),
+                ok_fields.len(),
+                &raw mut ok_box_h,
+            )
+        },
+        OK
+    );
+
+    // Allocate MarkedBox<NonMarker> (violates `T extends Marker`).
+    let bad_ty = serde_json::json!({
+        "kind": "class",
+        "id": marked_box_tid,
+        "args": [{"kind": "class", "id": non_marker_tid}]
+    })
+    .to_string()
+    .into_bytes();
+    let mut bad_fields = Vec::new();
+    put_u32(&mut bad_fields, 2);
+    put_slot_str(&mut bad_fields, "secret");
+    put_slot_handle(&mut bad_fields, non_marker_h);
+    let mut bad_box_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                bad_ty.as_ptr(),
+                bad_ty.len(),
+                bad_fields.as_ptr(),
+                bad_fields.len(),
+                &raw mut bad_box_h,
+            )
+        },
+        OK
+    );
+
+    // `handle_is_type` confirms conformance matches the generic bound.
+    let named_json = serde_json::json!({"kind": "interface", "id": named_tid})
+        .to_string()
+        .into_bytes();
+    let mut is_named = 0u8;
+    assert_eq!(
+        unsafe {
+            handle_is_type(
+                ok_box_h,
+                named_json.as_ptr(),
+                named_json.len(),
+                &raw mut is_named,
+            )
+        },
+        OK
+    );
+    assert_eq!(is_named, 1);
+    assert_eq!(
+        unsafe {
+            handle_is_type(
+                bad_box_h,
+                named_json.as_ptr(),
+                named_json.len(),
+                &raw mut is_named,
+            )
+        },
+        OK
+    );
+    assert_eq!(is_named, 0);
+
+    // Conforming MarkedBox<WithMarker>: field_get & field_set through Named succeed.
+    let mut buf = vec![0u8; 4096];
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    assert_eq!(
+        unsafe {
+            field_get(
+                ok_box_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(read_slot_str(&buf[..out_len]), "alpha");
+
+    let mut updated = Vec::new();
+    put_slot_str(&mut updated, "beta");
+    assert_eq!(
+        unsafe { field_set(ok_box_h, named_tid, 0, updated.as_ptr(), updated.len()) },
+        OK
+    );
+    assert_eq!(
+        unsafe {
+            field_get(
+                ok_box_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(read_slot_str(&buf[..out_len]), "beta");
+
+    // Non-conforming MarkedBox<NonMarker>: field_get & field_set through Named
+    // MUST be rejected with ERR_TYPE_MISMATCH (generic bound `T extends Marker` fails).
+    assert_eq!(
+        unsafe {
+            field_get(
+                bad_box_h,
+                named_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        ERR_TYPE_MISMATCH
+    );
+    let mut hacked = Vec::new();
+    put_slot_str(&mut hacked, "mutated");
+    assert_eq!(
+        unsafe { field_set(bad_box_h, named_tid, 0, hacked.as_ptr(), hacked.len()) },
+        ERR_TYPE_MISMATCH
+    );
+
+    // Concrete field on MarkedBox<NonMarker> remains untouched.
+    assert_eq!(
+        unsafe {
+            field_get(
+                bad_box_h,
+                marked_box_tid,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(read_slot_str(&buf[..out_len]), "secret");
+
+    assert_eq!(release(&s, ok_box_h), OK);
+    assert_eq!(release(&s, bad_box_h), OK);
+    assert_eq!(release(&s, with_marker_h), OK);
+    assert_eq!(release(&s, non_marker_h), OK);
+    assert_eq!(stats_handles(&s), 0);
+}

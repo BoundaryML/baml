@@ -309,7 +309,8 @@ pub(crate) fn analyze_for(
                 for prop in properties {
                     collect_non_recursive_type_vars(&prop.ty, name, &mut used);
                 }
-                if let ClassShape::Fields(_) = shape
+                if !native
+                    && let ClassShape::Fields(_) = shape
                     && let Some(unused) = class_params.iter().find(|param| !used.contains(**param))
                 {
                     warnings.push(SkipWarning::new(
@@ -356,16 +357,19 @@ pub(crate) fn analyze_for(
         }
     }
 
+    let interface_set: HashSet<Name> = interfaces.iter().cloned().collect();
     loop {
         let mut removed = Vec::new();
         for (name, class_deps) in &deps {
             if !alive.contains(*name) {
                 continue;
             }
-            if let Some(dead) = class_deps
-                .iter()
-                .find(|dep| !alive.contains(dep) && !enums.contains(dep) && !bridged.contains(dep))
-            {
+            if let Some(dead) = class_deps.iter().find(|dep| {
+                !(alive.contains(dep)
+                    || enums.contains(dep)
+                    || bridged.contains(dep)
+                    || (native && interface_set.contains(dep)))
+            }) {
                 warnings.push(SkipWarning::new(
                     name,
                     format!("references skipped or unknown type `{dead}`"),
@@ -497,10 +501,13 @@ pub(crate) fn analyze_for(
             Symbol::Class(_) | Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Interface(_)
         ) && emitted.contains(name)
         {
-            type_names_by_leaf
+            let entry = type_names_by_leaf
                 .entry(names.module_path(name).to_vec())
-                .or_default()
-                .insert(names.type_name(name).to_string());
+                .or_default();
+            entry.insert(names.type_name(name).to_string());
+            if native && matches!(symbol, Symbol::Interface(_)) {
+                entry.insert(names.dyn_interface_name(name).to_string());
+            }
         }
     }
 
@@ -699,6 +706,16 @@ fn field_deps(
             }
         }
         Ty::Future(..) => Err("unsupported type: future handle".to_string()),
+        Ty::Interface(name, args, assoc) if native => {
+            for a in args {
+                field_deps(a, generic_params, native, namer, deps)?;
+            }
+            for (_, a) in assoc {
+                field_deps(a, generic_params, native, namer, deps)?;
+            }
+            deps.push(name.clone());
+            Ok(())
+        }
         Ty::Interface(..) => Err("unsupported type: interface".to_string()),
         Ty::Type => Err("unsupported type: reflect.Type metatype".to_string()),
         Ty::Resource => Err("unsupported type: resource handle".to_string()),

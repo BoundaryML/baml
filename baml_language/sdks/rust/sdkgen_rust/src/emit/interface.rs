@@ -275,6 +275,11 @@ pub(crate) fn emit(
             }
         }
     });
+    let dyn_handle = if native {
+        crate::bridge3::emit_bridge3_interface_handle(name, interface, ctx)
+    } else {
+        TokenStream::new()
+    };
     (
         quote! {
             #[doc = #doc]
@@ -285,6 +290,7 @@ pub(crate) fn emit(
                 #(#declared_methods)*
             }
             #(#impls)*
+            #dyn_handle
         },
         warnings,
     )

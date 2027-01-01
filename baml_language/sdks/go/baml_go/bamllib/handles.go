@@ -16,6 +16,14 @@ type handleCarrier interface {
 	Handle() *Handle
 }
 
+// RefHandle is implemented by every live Bridge3 handle (*ObjectHandle,
+// *Person, *Box[T], *Named, *Container[T], *ListRef[T], *MapRef[K, V],
+// *Tuple2Ref[T0, T1], *TupleRef, *FutureRef[T]).
+type RefHandle interface {
+	Program() *Program
+	Handle() *Handle
+}
+
 // IsNilInput reports whether v is either an untyped nil interface or a typed
 // nil pointer (e.g., `var t *Team = nil` passed as a union interface).
 func IsNilInput(v any) bool {
@@ -131,6 +139,68 @@ func (o *ObjectHandle) Handle() *Handle {
 		return nil
 	}
 	return o.h
+}
+
+// IsType reports whether this live BAML heap object satisfies typeJSON
+// (including interface conformance) via baml_lib_handle_is_type.
+func (o *ObjectHandle) IsType(typeJSON []byte) (bool, error) {
+	if o == nil || o.h == nil || o.prog == nil || o.prog.lib == nil {
+		return false, staleError("handle_is_type")
+	}
+	if !o.h.pin() {
+		return false, staleError("handle_is_type")
+	}
+	defer o.h.unpin()
+	return o.prog.HandleIsType(o.h.id, ^uint32(0), typeJSON)
+}
+
+// Downcast attempts to downcast/cast any live Bridge3 handle src to target
+// handle type T (e.g. *Dog, *Box[int64], *Labeled, *ListRef[int64]).
+//
+// For concrete classes and containers, matching is zero-FFI when src's
+// RealizedTy is already cached. For interfaces, conformance is checked via
+// baml_lib_handle_is_type. Returns (zero, false) if src is nil, released, or
+// does not satisfy T.
+func Downcast[T any](src RefHandle) (T, bool) {
+	var zero T
+	if IsNilInput(src) {
+		return zero, false
+	}
+	p := src.Program()
+	h := src.Handle()
+	if p == nil || h == nil || !h.pin() {
+		return zero, false
+	}
+	defer h.unpin()
+	c, err := CodecFor[T]()
+	if err != nil || c == nil || c.FromHandle == nil {
+		return zero, false
+	}
+	actual := h.CachedRealizedType()
+	if actual == nil && !c.IsInterface {
+		if p.lib == nil {
+			return zero, false
+		}
+		raw, err := p.lib.handleTypeRaw(h.id)
+		if err != nil {
+			return zero, false
+		}
+		decoded, err := DecodeRealizedTy(raw)
+		if err != nil {
+			return zero, false
+		}
+		actual = decoded.Canonicalize()
+		h.SetRealizedType(actual)
+	}
+	if !CodecMatchesHandleID(c, p, h.id, ^uint32(0), actual) {
+		return zero, false
+	}
+	r := &Reader{prog: p}
+	out, err := c.FromHandle(r, h, actual)
+	if err != nil {
+		return zero, false
+	}
+	return out, true
 }
 
 // Equal reports whether o and other point to the same live BAML heap object.

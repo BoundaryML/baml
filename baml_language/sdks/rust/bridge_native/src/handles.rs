@@ -184,6 +184,23 @@ impl ObjectHandle {
         Ok(out != 0)
     }
 
+    /// Checks whether this live handle satisfies the BAML type described by `type_desc`.
+    pub fn is_type(&self, type_desc: &str) -> Result<bool, HandleError> {
+        self.linked.handle_is_type(self.id(), None, type_desc)
+    }
+
+    /// Downcasts this live handle to `T` (e.g. `Person`, `Box<i64>`, or `DynNamed`).
+    /// Concrete classes and containers check `RealizedTy` with zero extra FFI;
+    /// interface targets check runtime conformance via `baml_lib_handle_is_type`.
+    pub fn downcast<T: BamlType + RefObject>(&self) -> Option<T> {
+        let actual = self.realized_ty().ok()?;
+        if !T::matches_handle_id(&self.linked, self.id(), None, &actual) {
+            return None;
+        }
+        let retained = self.clone();
+        T::from_object_handle(retained).ok()
+    }
+
     pub fn repr(&self) -> Result<String, HandleError> {
         let api = self.linked.api()?;
         let bytes = run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
@@ -587,6 +604,77 @@ pub fn try_read_typed_ref_handle<T: BamlType>(
                 let handle = r.adopt_handle(id_pos, id)?;
                 return Ok(Some(ObjectHandle::from_parts(handle, r.linked_arc())));
             }
+        }
+    }
+    r.seek(pos);
+    Ok(None)
+}
+
+/// Deterministically decodes a BAML interface `REF_HANDLE` slot (`DynNamed`,
+/// `DynContainer<T>`), validating runtime conformance via session-cached
+/// `baml_lib_handle_is_type` before adopting `hid` (Invariant T4).
+#[doc(hidden)]
+pub fn read_ref_interface<T: BamlType>(
+    r: &mut Reader<'_>,
+    expected_sdk_type: usize,
+    expected_qualified: &'static str,
+) -> Result<ObjectHandle, DecodeError> {
+    let t = r.u8()?;
+    if t != tag::REF_HANDLE {
+        return Err(DecodeError::WrongType {
+            expected: expected_qualified,
+            got: "another tag",
+        });
+    }
+    let id_pos = r.position();
+    let id = r.u64()?;
+    let _kind = r.u8()?;
+    let rtid = r.u32()?;
+    let type_desc = T::baml_type().to_string();
+    let ok = r
+        .linked()
+        .handle_is_type(id, Some(rtid), &type_desc)
+        .map_err(|e| DecodeError::FqnMismatch {
+            expected: expected_qualified,
+            got: format!("handle_is_type failed: {e}"),
+        })?;
+    if !ok {
+        let actual = r
+            .resolve_handle_ty(id, rtid)
+            .map(|ty| ty.to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        return Err(DecodeError::FqnMismatch {
+            expected: expected_qualified,
+            got: actual,
+        });
+    }
+    r.linked().check_sdk_type_ok(expected_sdk_type)?;
+    let handle = r.adopt_handle(id_pos, id)?;
+    Ok(ObjectHandle::from_parts(handle, r.linked_arc()))
+}
+
+/// Non-consuming variant of [`read_ref_interface`] for `FromDynamic` union dispatch.
+#[doc(hidden)]
+pub fn try_read_ref_interface_dynamic<T: BamlType>(
+    r: &mut Reader<'_>,
+    expected_sdk_type: usize,
+) -> Result<Option<ObjectHandle>, DecodeError> {
+    let pos = r.position();
+    if let Ok(t) = r.u8()
+        && t == tag::REF_HANDLE
+    {
+        let id_pos = r.position();
+        let id = r.u64()?;
+        let _kind = r.u8()?;
+        let rtid = r.u32()?;
+        let type_desc = T::baml_type().to_string();
+        if r.linked()
+            .handle_is_type(id, Some(rtid), &type_desc)
+            .unwrap_or(false)
+        {
+            r.linked().check_sdk_type_ok(expected_sdk_type)?;
+            let handle = r.adopt_handle(id_pos, id)?;
+            return Ok(Some(ObjectHandle::from_parts(handle, r.linked_arc())));
         }
     }
     r.seek(pos);

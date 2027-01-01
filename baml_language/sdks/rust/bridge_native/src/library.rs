@@ -177,6 +177,7 @@ type HandleKindFn = unsafe extern "C" fn(u64, *mut u8) -> i32;
 type HandleTypeIdFn = unsafe extern "C" fn(u64, *mut u32) -> i32;
 type HandleTypeFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type RealizedTypeFn = unsafe extern "C" fn(u32, *mut u8, usize, *mut usize, *mut u64) -> i32;
+type HandleIsTypeFn = unsafe extern "C" fn(u64, *const u8, usize, *mut u8) -> i32;
 type HandleSameFn = unsafe extern "C" fn(u64, u64, *mut u8) -> i32;
 type HandleDowngradeFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
 type HandleUpgradeFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
@@ -255,10 +256,15 @@ pub(crate) struct TypeDef {
 pub(crate) enum TypeKind {
     Class(Vec<(String, DescribedTy)>),
     Enum(Vec<String>),
+    Interface(Vec<(String, DescribedTy)>),
     /// Crosses as a handle (a file, a class with a private field).
     Opaque,
     Other,
 }
+
+/// Cached `baml_lib_handle_is_type` results keyed by `(realized_type_id, type_desc_json)`,
+/// scoped to the active runtime generation.
+type IsTypeCache = (Option<u64>, HashMap<(u32, String), bool>);
 
 /// Derived functions by (SDK function number, the type arguments' Rust
 /// types): the library generation each was made in, and its link.
@@ -302,6 +308,8 @@ pub struct Linked {
     /// generation so dynamic `rtid`s reassigned after a restart never hit
     /// stale entries.
     realized_types: RwLock<RealizedTypeCache>,
+    /// Session cache of `baml_lib_handle_is_type` results keyed by `(rtid, type_desc)`.
+    is_type_cache: RwLock<IsTypeCache>,
     /// Test-only synthetic runtime generation when `shared` is `None`.
     #[cfg(test)]
     test_generation: Mutex<Option<u64>>,
@@ -361,6 +369,20 @@ impl Linked {
                         .unwrap_or_default()
                         .iter()
                         .map(|v| v.as_str().unwrap_or("").to_string())
+                        .collect(),
+                ),
+                Some("interface") => TypeKind::Interface(
+                    t["fields"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|f| {
+                            (
+                                f["name"].as_str().unwrap_or("").to_string(),
+                                DescribedTy::parse(&f["type"]),
+                            )
+                        })
                         .collect(),
                 ),
                 _ => TypeKind::Other,
@@ -447,6 +469,9 @@ impl Linked {
                             Some(RealizedTy::Class(head, Box::new([])))
                         }
                         TypeKind::Enum(_) => Some(RealizedTy::Enum(head)),
+                        TypeKind::Interface(_) => {
+                            Some(RealizedTy::Interface(head, Box::new([]), Box::new([])))
+                        }
                         TypeKind::Other => None,
                     };
                     if let Some(ty) = ty {
@@ -470,6 +495,7 @@ impl Linked {
             by_name,
             derived: Mutex::new(HashMap::new()),
             realized_types: RwLock::new((initial_generation, initial_realized_types.clone())),
+            is_type_cache: RwLock::new((initial_generation, HashMap::new())),
             nominal_realized_types: initial_realized_types,
             #[cfg(test)]
             test_generation: Mutex::new(None),
@@ -539,10 +565,12 @@ impl Linked {
             let class_id = u64::from(*linked.by_name.get(class)?);
             describe["functions"].as_array()?.iter().find(|f| {
                 // An interface implementation's method (`<Dog as
-                // Animal>.speak`, it has an `interface`) is found by its
-                // whole name only, never as the class's own `speak`.
+                // Animal>.speak`, it has an `interface`) or a virtual interface
+                // method (`<dyn Animal>.speak`, it has `virtual_interface`) is
+                // found by its whole name only, never as the class's own method.
                 f["method_of"].as_u64() == Some(class_id)
                     && f.get("interface").is_none_or(Json::is_null)
+                    && f.get("virtual_interface").is_none_or(Json::is_null)
                     && f["name"]
                         .as_str()
                         .and_then(|n| n.rsplit_once('.'))
@@ -644,6 +672,15 @@ impl Linked {
                         })
             }
             (TypeKind::Enum(variants), Some(check::TypeShape::Enum(sdk))) => *variants == sdk,
+            (TypeKind::Interface(fields), Some(check::TypeShape::Interface(sdk))) => {
+                fields.len() == sdk.len()
+                    && fields
+                        .iter()
+                        .zip(&sdk)
+                        .all(|((name, lib), (sdk_name, sdk_ty))| {
+                            name == sdk_name && check::same(lib, sdk_ty, self)
+                        })
+            }
             (TypeKind::Opaque, Some(check::TypeShape::Opaque)) => true,
             _ => false,
         }
@@ -1067,6 +1104,56 @@ impl Linked {
         &self.abi_info
     }
 
+    /// Checks whether `handle` satisfies the BAML type described by `type_desc`
+    /// (e.g. `{"kind":"interface","id":N,"args":[...]}`), caching the verdict by
+    /// `(realized_type_id, type_desc)` scoped to the active runtime generation.
+    pub fn handle_is_type(
+        &self,
+        handle: u64,
+        rtid: Option<u32>,
+        type_desc: &str,
+    ) -> Result<bool, super::error::HandleError> {
+        let generation = self.current_runtime_generation();
+        if let Some(rtid) = rtid {
+            let guard = self
+                .is_type_cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.0 == generation
+                && let Some(&cached) = guard.1.get(&(rtid, type_desc.to_string()))
+            {
+                return Ok(cached);
+            }
+        }
+        let api = self.api()?;
+        let Some(f) = api.handle_is_type else {
+            return Err(super::error::HandleError::InvalidOperation {
+                message: "loaded native library does not export baml_lib_handle_is_type"
+                    .to_string(),
+            });
+        };
+        let mut out = 0u8;
+        let bytes = type_desc.as_bytes();
+        // SAFETY: valid input buffer and out pointer.
+        let rc = unsafe { f(handle, bytes.as_ptr(), bytes.len(), &raw mut out) };
+        if rc != OK {
+            return Err(self.map_handle_error(rc, handle));
+        }
+        let matches = out != 0;
+        if let Some(rtid) = rtid {
+            let mut guard = self
+                .is_type_cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.0 != generation {
+                guard.0 = generation;
+                guard.1.clear();
+            }
+            guard.1.insert((rtid, type_desc.to_string()), matches);
+        }
+        Ok(matches)
+    }
+
     /// Returns the loaded library's bound C ABI function table.
     pub(crate) fn api(&self) -> Result<&Api, super::error::HandleError> {
         self.shared
@@ -1303,6 +1390,17 @@ mod shape {
             Some(TypeKind::Enum(variants)) => {
                 let _ = write!(out, "#({})", variants.join(","));
             }
+            Some(TypeKind::Interface(fields)) => {
+                out.push_str("interface{");
+                for (i, (name, fty)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let _ = write!(out, "{name}:");
+                    write_ty(&mut out, fty, linked);
+                }
+                out.push('}');
+            }
             Some(TypeKind::Opaque | TypeKind::Other) | None => out.push_str("!opaque"),
         }
         out
@@ -1392,7 +1490,21 @@ mod shape {
                 out.push('>');
             }
             DescribedTy::Alias { body, .. } => write_ty(out, body, linked),
-            DescribedTy::Dynamic | DescribedTy::RecursiveAlias(_) | DescribedTy::Interface(_) => {
+            DescribedTy::Interface(id, args, _) => {
+                let name = linked.described(*id).map_or("?", |d| d.qualified.as_str());
+                let _ = write!(out, "@{name}");
+                if !args.is_empty() {
+                    out.push('<');
+                    for (i, t) in args.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        write_ty(out, t, linked);
+                    }
+                    out.push('>');
+                }
+            }
+            DescribedTy::Dynamic | DescribedTy::RecursiveAlias(_) => {
                 out.push_str("unknown");
             }
             DescribedTy::HostValue => out.push_str("hostvalue"),
@@ -1481,6 +1593,7 @@ pub(crate) struct Api {
     pub(crate) handle_type_id: HandleTypeIdFn,
     pub(crate) handle_type: Option<HandleTypeFn>,
     pub(crate) realized_type: Option<RealizedTypeFn>,
+    pub(crate) handle_is_type: Option<HandleIsTypeFn>,
     pub(crate) handle_same: HandleSameFn,
     pub(crate) handle_downgrade: HandleDowngradeFn,
     pub(crate) handle_upgrade: HandleUpgradeFn,
@@ -1645,6 +1758,7 @@ impl Shared {
             handle_type_id: symbol(&lib, b"baml_lib_handle_type_id")?,
             handle_type: symbol(&lib, b"baml_lib_handle_type").ok(),
             realized_type: symbol(&lib, b"baml_lib_realized_type").ok(),
+            handle_is_type: symbol(&lib, b"baml_lib_handle_is_type").ok(),
             handle_same: symbol(&lib, b"baml_lib_handle_same")?,
             handle_downgrade: symbol(&lib, b"baml_lib_handle_downgrade")?,
             handle_upgrade: symbol(&lib, b"baml_lib_handle_upgrade")?,

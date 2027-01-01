@@ -65,11 +65,13 @@ type FuncSpec struct {
 }
 
 // TypeSpec names one class (with its field names in declaration order and
-// the canonical key of each field's type) or one enum (with its variants).
+// the canonical key of each field's type), one enum (with its variants), or
+// one interface (with its field names and types).
 type TypeSpec struct {
 	Name       string
 	Enum       bool
 	Opaque     bool // an opaque class: crosses as a handle
+	Interface  bool // a BAML interface: crosses as a live handle
 	Fields     []string
 	FieldTypes []string
 	Variants   []string
@@ -104,7 +106,9 @@ type Program struct {
 	instances sync.Map
 	// realizedTypes caches decoded canonical *RealizedTy by realized_type_id (uint32).
 	realizedTypes sync.Map
-	anyEncoders   map[reflect.Type]func(*Writer, any, int)
+	// isTypeCache caches baml_lib_handle_is_type answers by (rtid, typeJSON).
+	isTypeCache sync.Map
+	anyEncoders map[reflect.Type]func(*Writer, any, int)
 }
 
 type refDecoderEntry struct {
@@ -245,6 +249,7 @@ func (p *Program) load(path string) error {
 	p.path = path
 	p.lib = lib
 	p.realizedTypes = sync.Map{}
+	p.isTypeCache = sync.Map{}
 	lib.mu.Lock()
 	lib.progs = append(lib.progs, p)
 	lib.mu.Unlock()
@@ -355,6 +360,24 @@ func (p *Program) checkType(spec TypeSpec, t *TypeDesc) error {
 	if spec.Enum {
 		if t.Kind != "enum" || strings.Join(t.Variants, ",") != strings.Join(spec.Variants, ",") {
 			return mismatch("enum %s has variants %v in the library, %v here", spec.Name, t.Variants, spec.Variants)
+		}
+		return nil
+	}
+	if spec.Interface {
+		if t.Kind != "interface" {
+			return mismatch("%s is a %s in the library, an interface here", spec.Name, t.Kind)
+		}
+		names := make([]string, len(t.Fields))
+		for j, f := range t.Fields {
+			names[j] = f.Name
+		}
+		if strings.Join(names, ",") != strings.Join(spec.Fields, ",") {
+			return mismatch("interface %s has fields %v in the library, %v here", spec.Name, names, spec.Fields)
+		}
+		for j, want := range spec.FieldTypes {
+			if got := t.Fields[j].Type.canonicalKey(p); got != want {
+				return mismatch("field %s of %s is %s in the library, %s here", t.Fields[j].Name, spec.Name, got, want)
+			}
 		}
 		return nil
 	}
@@ -476,6 +499,60 @@ func (p *Program) ClassHeadByName(qn string) WireHead {
 		}
 	}
 	return WireHead{QualifiedName: qn}
+}
+
+type isTypeCacheKey struct {
+	rtid     uint32
+	typeJSON string
+}
+
+// HandleIsType checks whether raw handle hid (with optional realized_type_id
+// rtid, or ^uint32(0) if unknown) satisfies typeJSON (including interface
+// conformance), caching answers by (rtid, typeJSON) per loaded program.
+func (p *Program) HandleIsType(hid uint64, rtid uint32, typeJSON []byte) (bool, error) {
+	if p == nil {
+		return false, errors.New("BAML program is nil")
+	}
+	var key isTypeCacheKey
+	if rtid != ^uint32(0) {
+		key = isTypeCacheKey{rtid: rtid, typeJSON: string(typeJSON)}
+		if v, ok := p.isTypeCache.Load(key); ok {
+			return v.(bool), nil
+		}
+	}
+	if !p.ready() {
+		if err := p.ensure(); err != nil {
+			return false, err
+		}
+	}
+	matched, err := p.lib.handleIsTypeRaw(hid, typeJSON)
+	if err != nil {
+		return false, err
+	}
+	if rtid != ^uint32(0) {
+		p.isTypeCache.Store(key, matched)
+	}
+	return matched, nil
+}
+
+// InterfaceRealizedTy returns the canonical *RealizedTy for interface slot with args.
+func (p *Program) InterfaceRealizedTy(slot int, args ...*RealizedTy) (*RealizedTy, error) {
+	if p == nil {
+		return nil, errors.New("BAML program is nil")
+	}
+	if !p.ready() {
+		if err := p.ensure(); err != nil {
+			return nil, err
+		}
+	}
+	if slot < 0 || slot >= len(p.typeIDs) || p.typeIDs[slot] == ^uint32(0) {
+		name := "?"
+		if slot >= 0 && slot < len(p.m.Types) {
+			name = p.m.Types[slot].Name
+		}
+		return nil, fmt.Errorf("type %s is not in the BAML library", name)
+	}
+	return RTInterface(p.NominalHead(slot), args, nil), nil
 }
 
 // ClassRealizedTy returns the canonical *RealizedTy for class slot with args.

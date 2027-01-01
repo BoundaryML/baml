@@ -1592,6 +1592,37 @@ pub unsafe extern "C" fn baml_lib_realized_type(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_handle_is_type(
+    handle: u64,
+    type_json: *const u8,
+    type_json_len: usize,
+    out_matches: *mut u8,
+) -> i32 {
+    handle_ops::clear_last_error();
+    if !out_matches.is_null() {
+        unsafe { *out_matches = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if out_matches.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        let Some(tj) = (unsafe { input(type_json, type_json_len) }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match handle_ops::handle_is_type(&lib, handle, tj) {
+            Ok(m) => {
+                unsafe { *out_matches = u8::from(m) };
+                BAML_LIB_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_lib_handle_same(a: u64, b: u64, out_same: *mut u8) -> i32 {
     handle_ops::clear_last_error();
     if !out_same.is_null() {

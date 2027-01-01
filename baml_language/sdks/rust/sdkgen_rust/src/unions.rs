@@ -169,6 +169,28 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
                 }
                 tys.push(&alias.resolves_to);
             }
+            Symbol::Interface(interface) if analysis.backend == crate::Backend::Native => {
+                if !analysis.is_emitted(name) {
+                    continue;
+                }
+                for prop in &interface.fields {
+                    tys.push(&prop.ty);
+                }
+                if name.is_local() {
+                    for method in &interface.methods {
+                        if !method.is_instance {
+                            continue;
+                        }
+                        for arg in &method.function.arguments {
+                            tys.push(&arg.ty);
+                        }
+                        tys.push(&method.function.return_type);
+                        if let Some(throws) = &method.function.throws {
+                            throws_tys.push(throws);
+                        }
+                    }
+                }
+            }
             Symbol::Interface(_) => {}
         }
         for ty in tys {
@@ -461,7 +483,7 @@ fn collect_arm_type_vars(
         Ty::Union(items) | Ty::Tuple(items) => items
             .iter()
             .for_each(|item| collect_arm_type_vars(item, analysis, out, seen)),
-        Ty::Class(_, args) => args
+        Ty::Class(_, args) | Ty::Interface(_, args, _) => args
             .iter()
             .for_each(|arg| collect_arm_type_vars(arg, analysis, out, seen)),
         Ty::Future(val, throws) => {
@@ -530,6 +552,9 @@ pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
         Ty::Union(items) => {
             let (arms, _) = strip_null(items);
             arms.len() == 1 && arm_is_representable(&arms[0], analysis)
+        }
+        Ty::Interface(name, args, _) if native => {
+            analysis.is_emitted(name) && args.iter().all(|a| arm_is_representable(a, analysis))
         }
         Ty::Null
         | Ty::Literal(..)

@@ -78,8 +78,11 @@ pub enum NTy {
     /// into the member list `describe` gives. Host to library: the
     /// self-describing form.
     Union(usize),
-    /// The self-describing form: `unknown` and interfaces.
+    /// The self-describing form: `unknown` (and interfaces when handles are unavailable).
     Any,
+    /// A BAML interface crossing as a live Bridge3 handle (`caps.handles`),
+    /// preserving its qualified name, generic type arguments, and associated-type bindings.
+    Interface(Name, Vec<NTy>, Vec<(String, NTy)>),
     /// An instance of an opaque class (a Rust-backed class: files, sockets,
     /// cancel tokens): a `u64` handle both ways
     /// ([`NativeCaps::handles`]). Self-describing: tag 10, its type id,
@@ -485,6 +488,14 @@ impl NativePlan {
             NTy::Handle(n) => {
                 out.insert(describe_name(n));
             }
+            NTy::Interface(_, args, assoc) => {
+                for a in args {
+                    self.reach_from(a, out, seen);
+                }
+                for (_, a) in assoc {
+                    self.reach_from(a, out, seen);
+                }
+            }
             NTy::Function(f) => {
                 for (_, t) in &f.params {
                     self.reach_from(t, out, seen);
@@ -593,6 +604,20 @@ impl NTy {
             },
             NTy::Null => "null".into(),
             NTy::Any => "unknown".into(),
+            NTy::Interface(n, args, assoc) => {
+                if args.is_empty() && assoc.is_empty() {
+                    format!("interface:{}", describe_name(n))
+                } else {
+                    let mut parts: Vec<String> = args.iter().map(|a| a.key(plan)).collect();
+                    let mut sorted_assoc: Vec<(&str, &NTy)> =
+                        assoc.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                    sorted_assoc.sort_by_key(|(k, _)| *k);
+                    for (k, v) in sorted_assoc {
+                        parts.push(format!("{k}={}", v.key(plan)));
+                    }
+                    format!("interface:{}<{}>", describe_name(n), parts.join(","))
+                }
+            }
             NTy::Literal(lit) => literal_key(lit),
             // `describe` names an instance by its class (the arguments are
             // an extra key the runtimes do not read).
@@ -656,6 +681,10 @@ impl NTy {
         match self {
             NTy::TypeParam(_) => true,
             NTy::Class(_, args) => args.iter().any(Self::has_type_param),
+            NTy::Interface(_, args, assoc) => {
+                args.iter().any(Self::has_type_param)
+                    || assoc.iter().any(|(_, t)| t.has_type_param())
+            }
             NTy::Optional(t) | NTy::List(t) => t.has_type_param(),
             NTy::Map(k, v) => k.has_type_param() || v.has_type_param(),
             NTy::Tuple(items) => items.iter().any(Self::has_type_param),
@@ -683,6 +712,14 @@ impl NTy {
             NTy::Class(n, args) => {
                 NTy::Class(n.clone(), args.iter().map(|a| a.substitute(env)).collect())
             }
+            NTy::Interface(n, args, assoc) => NTy::Interface(
+                n.clone(),
+                args.iter().map(|a| a.substitute(env)).collect(),
+                assoc
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.substitute(env)))
+                    .collect(),
+            ),
             NTy::Optional(t) => NTy::Optional(Box::new(t.substitute(env))),
             NTy::List(t) => NTy::List(Box::new(t.substitute(env))),
             NTy::Map(k, v) => NTy::Map(Box::new(k.substitute(env)), Box::new(v.substitute(env))),
@@ -982,14 +1019,16 @@ impl Builder<'_> {
             Ty::Never => NThrows::Never,
             t => NThrows::Ty(self.lower(t).map_err(why)?),
         };
-        let has_generic_class = ps.iter().any(|(_, t)| self.contains_generic_class(t))
-            || self.contains_generic_class(&ret)
-            || matches!(&throws, NThrows::Ty(t) if self.contains_generic_class(t));
-        if has_generic_class {
-            return Err(
-                "a function type containing a generic class instance (it would cross self-described without its type arguments), not available natively yet"
-                    .into(),
-            );
+        if !self.plan.caps.handles {
+            let has_generic_class = ps.iter().any(|(_, t)| self.contains_generic_class(t))
+                || self.contains_generic_class(&ret)
+                || matches!(&throws, NThrows::Ty(t) if self.contains_generic_class(t));
+            if has_generic_class {
+                return Err(
+                    "a function type containing a generic class instance (it would cross self-described without its type arguments), not available natively yet"
+                        .into(),
+                );
+            }
         }
         Ok(NTy::Function(Box::new(NFn {
             params: ps,
@@ -1031,6 +1070,10 @@ impl Builder<'_> {
             NTy::Map(k, v) => self.nty_contains(k, needle) || self.nty_contains(v, needle),
             NTy::Tuple(items) | NTy::Class(_, items) => {
                 items.iter().any(|i| self.nty_contains(i, needle))
+            }
+            NTy::Interface(_, args, assoc) => {
+                args.iter().any(|i| self.nty_contains(i, needle))
+                    || assoc.iter().any(|(_, i)| self.nty_contains(i, needle))
             }
             NTy::Union(u) => self.plan.unions[*u]
                 .members
@@ -1179,10 +1222,7 @@ impl Builder<'_> {
                 self.enum_(name)?;
                 NTy::EnumLit(name.clone(), vec![variant.to_string()])
             }
-            Ty::Interface(_, generics, associated) => {
-                // The value is self-described, but `baml pack --shared`
-                // leaves the function out when the type arguments reach a
-                // type parameter, a generic class or a recursive alias.
+            Ty::Interface(name, generics, associated) => {
                 let mut seen = HashSet::new();
                 let args = generics.iter().chain(associated.iter().map(|(_, t)| t));
                 for t in args {
@@ -1190,7 +1230,19 @@ impl Builder<'_> {
                         return Err(why);
                     }
                 }
-                NTy::Any
+                if self.plan.caps.handles {
+                    let lowered_generics = generics
+                        .iter()
+                        .map(|t| self.lower(t))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let lowered_assoc = associated
+                        .iter()
+                        .map(|(k, t)| Ok((k.to_string(), self.lower(t)?)))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    NTy::Interface(name.clone(), lowered_generics, lowered_assoc)
+                } else {
+                    NTy::Any
+                }
             }
             Ty::Unknown | Ty::AssociatedTypeProjection { .. } => NTy::Any,
             Ty::TypeVar(_) => return Err(GENERIC.into()),
@@ -1248,9 +1300,11 @@ impl Builder<'_> {
                 for m in lowered {
                     self.flatten_into(m, &mut out, &mut nullable);
                 }
-                // An instance of a generic class crosses a union
-                // self-described, where it carries no type arguments.
-                if out.len() > 1
+                // Pre-Format-v7: an instance of a generic class crossed a union
+                // self-described without its type arguments. Under Bridge3
+                // (`caps.handles`) every generic instance carries its realized_type_id.
+                if !self.plan.caps.handles
+                    && out.len() > 1
                     && out
                         .iter()
                         .any(|m| matches!(m, NTy::Class(_, a) if !a.is_empty()))
@@ -1543,7 +1597,7 @@ impl Builder<'_> {
                 let Some(Symbol::Class(c)) = self.pool.get(name) else {
                     return None;
                 };
-                if !c.generic_params.is_empty() {
+                if !self.plan.caps.handles && !c.generic_params.is_empty() {
                     return Some(format!("class `{name}` is generic: {GENERIC}"));
                 }
                 // An opaque class is a handle: nothing below it crosses.

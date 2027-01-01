@@ -1077,3 +1077,470 @@ destination = "gen/py"
         "missing success marker: {stdout}"
     );
 }
+
+const GENERICS_INTERFACES_BAML: &str = r#"
+interface Named {
+  name: string
+  function label(self) -> string throws never
+}
+
+interface Labeled requires Named {
+  tag: string
+  function badge(self) -> string throws never
+}
+
+interface Container<T> {
+  function peek(self) -> T throws never
+}
+
+class Box<T> {
+  value: T
+
+  implements Container<T> {
+    function peek(self) -> T throws never {
+      self.value
+    }
+  }
+
+  function get_value(self) -> T {
+    self.value
+  }
+
+  function set_value(self, v: T) -> T {
+    self.value = v;
+    self.value
+  }
+
+  function map_to<U>(self, f: (T) -> U throws never) -> Box<U> {
+    Box<U> { value: f(self.value) }
+  }
+}
+
+class Pair<A, B> {
+  first: A
+  second: B
+
+  implements Container<B> {
+    function peek(self) -> B throws never {
+      self.second
+    }
+  }
+}
+
+class Holder {
+  int_box: Box<int>
+  str_int_pair: Pair<string, int>
+}
+
+class Dog {
+  name: string
+  tag: string
+  breed: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "dog:" + self.name
+    }
+  }
+
+  implements Labeled {
+    function badge(self) -> string throws never {
+      "[" + self.tag + "] " + self.name
+    }
+  }
+}
+
+class Cat {
+  name: string
+  indoor: bool
+
+  implements Named {
+    function label(self) -> string throws never {
+      "cat:" + self.name
+    }
+  }
+}
+
+class Rock {
+  weight: int
+}
+
+function identity<T>(x: T) -> T {
+  x
+}
+
+function make_pair<A, B>(a: A, b: B) -> Pair<A, B> {
+  Pair<A, B> { first: a, second: b }
+}
+
+function swap_generic_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+  Pair<B, A> { first: p.second, second: p.first }
+}
+
+function box_union(which: bool) -> Box<int> | Box<string> {
+  if (which) {
+    Box<int> { value: 42 }
+  } else {
+    Box<string> { value: "hello" }
+  }
+}
+
+function unwrap_box_union(u: Box<int> | Box<string>) -> string {
+  if (u is Box<int>) {
+    "int:42"
+  } else {
+    "str:" + u.value
+  }
+}
+
+function read_name(n: Named) -> string {
+  n.name
+}
+
+function call_label(n: Named) -> string {
+  n.label()
+}
+
+function rename_named(n: Named, next_name: string) -> Named {
+  n.name = next_name;
+  n
+}
+
+function read_badge(l: Labeled) -> string {
+  l.badge()
+}
+
+function pick_named(dog: bool) -> Named {
+  if (dog) {
+    Dog { name: "Fido", tag: "K9", breed: "Corgi" }
+  } else {
+    Cat { name: "Whiskers", indoor: true }
+  }
+}
+
+function peek_int(c: Container<int>) -> int {
+  c.peek()
+}
+
+function echo_int_container(c: Container<int>) -> Container<int> {
+  c
+}
+
+function collect_labels(items: Named[]) -> string[] {
+  let out: string[] = [];
+  for (let item in items) {
+    out.push(item.label());
+  }
+  out
+}
+
+function count_named_map(m: map<string, Named>) -> int {
+  m.length()
+}
+
+function unwrap_named_box(b: Box<Named>) -> string {
+  b.value.label()
+}
+
+function describe_named_or_int(v: Named | int) -> string {
+  if (v is Named) {
+    v.label()
+  } else {
+    "num"
+  }
+}
+
+function describe_dog_or_named(v: Dog | Named) -> string {
+  if (v is Dog) {
+    "concrete-dog:" + v.breed
+  } else {
+    "iface:" + v.label()
+  }
+}
+
+function force_gc() -> int {
+  baml.sys.collect_garbage();
+  1
+}
+"#;
+
+const PY_GENERICS_INTERFACES_HARNESS: &str = r#"
+import asyncio
+import gc
+import sys
+import baml_sdk
+from baml_sdk import (
+    BamlInterface,
+    BamlRef,
+    Box,
+    Cat,
+    Container,
+    Dog,
+    Holder,
+    Labeled,
+    ListRef,
+    MapRef,
+    Named,
+    Pair,
+    Rock,
+    box_union,
+    call_label,
+    collect_labels,
+    count_named_map,
+    describe_dog_or_named,
+    describe_named_or_int,
+    echo_int_container,
+    force_gc,
+    identity,
+    make_pair,
+    peek_int,
+    pick_named,
+    read_badge,
+    read_name,
+    rename_named,
+    swap_generic_pair,
+    unwrap_box_union,
+    unwrap_named_box,
+)
+from baml_sdk._baml_native import stats as native_stats
+
+
+async def run_scenarios():
+    assert "pydantic" not in sys.modules
+    assert issubclass(Named, BamlInterface)
+    assert issubclass(Labeled, BamlInterface)
+    assert issubclass(Container, BamlInterface)
+
+    # 1. Generic classes, nested generics, non-generic Holder with generic fields
+    b_int = Box[int](10)
+    b_str = Box[str]("hi")
+    assert isinstance(b_int, Box)
+    assert isinstance(b_int, Box[int])
+    assert not isinstance(b_int, Box[str])
+    assert b_int.as_concrete(Box[int]) is b_int
+    assert b_int.as_concrete(Box[str]) is None
+    assert b_int.value == 10
+    assert await b_int.get_value() == 10
+    assert await b_int.set_value(25) == 25
+    assert b_int.value == 25
+
+    mapped = await b_int.map_to[str](lambda x: f"v={x}")
+    assert isinstance(mapped, Box[str])
+    assert mapped.value == "v=25"
+
+    nested = Box[Box[str]](b_str)
+    assert isinstance(nested, Box[Box[str]])
+    assert nested.value is b_str
+    assert nested.value.value == "hi"
+
+    p = await make_pair[str, int]("age", 30)
+    assert isinstance(p, Pair[str, int])
+    assert p.first == "age" and p.second == 30
+    swapped = await swap_generic_pair(p)
+    assert isinstance(swapped, Pair[int, str])
+    assert swapped.first == 30 and swapped.second == "age"
+
+    holder = Holder(b_int, p)
+    assert holder.int_box is b_int
+    assert holder.str_int_pair is p
+
+    # 2. Generic free function + union & containers of generics
+    assert await identity[int](99) == 99
+    assert await identity(b_int) is b_int
+
+    u1 = await box_union(True)
+    u2 = await box_union(False)
+    assert isinstance(u1, Box[int]) and u1.value == 42
+    assert isinstance(u2, Box[str]) and u2.value == "hello"
+    assert await unwrap_box_union(u1) == "int:42"
+    assert await unwrap_box_union(u2) == "str:hello"
+
+    box_list = ListRef[Box[int]]([b_int, u1])
+    assert len(box_list) == 2
+    assert box_list[0] is b_int and box_list[1] is u1
+
+    box_map = MapRef[str, Box[int]]({"a": b_int, "b": u1})
+    assert box_map["a"] is b_int and box_map["b"] is u1
+
+    # 3. Non-generic interfaces (Named, Labeled requires Named)
+    dog = Dog("Buddy", "VIP", "Beagle")
+    cat = Cat("Mittens", True)
+    rock = Rock(50)
+
+    assert isinstance(dog, Named)
+    assert isinstance(dog, Labeled)
+    assert isinstance(cat, Named)
+    assert not isinstance(cat, Labeled)
+    assert not isinstance(rock, Named)
+    assert not isinstance(rock, Labeled)
+
+    assert await read_name(dog) == "Buddy"
+    assert await read_name(cat) == "Mittens"
+    assert await call_label(dog) == "dog:Buddy"
+    assert await call_label(cat) == "cat:Mittens"
+    assert await read_badge(dog) == "[VIP] Buddy"
+
+    # Dynamic virtual dispatch through BamlInterface classes
+    assert await Named.label(dog) == "dog:Buddy"
+    assert await Named.label(cat) == "cat:Mittens"
+    assert await Labeled.badge(dog) == "[VIP] Buddy"
+    assert await Labeled.label(dog) == "dog:Buddy"
+
+    # Interface mutation + 1:1 identity preservation on return
+    renamed = await rename_named(dog, "Rex")
+    assert renamed is dog
+    assert dog.name == "Rex"
+
+    # Returning Named preserves concrete subclass + as_concrete narrowing
+    picked_dog = await pick_named(True)
+    picked_cat = await pick_named(False)
+    assert isinstance(picked_dog, Dog) and isinstance(picked_dog, Named)
+    assert isinstance(picked_cat, Cat) and isinstance(picked_cat, Named)
+    assert picked_dog.as_concrete(Dog) is picked_dog
+    assert picked_dog.as_concrete(Cat) is None
+    assert picked_cat.as_concrete(Cat) is picked_cat
+
+    # upcast(Interface) view with BOTH interface fields and methods
+    dog_view = dog.upcast(Named)
+    assert dog_view.name == "Rex"
+    dog_view.name = "Max"
+    assert dog.name == "Max"
+    assert await dog_view.label() == "dog:Max"
+    assert dog_view.as_concrete(Dog) is dog
+    assert isinstance(dog_view, Named)
+    assert await call_label(dog_view) == "dog:Max"
+
+    # Non-implementor rejected cleanly
+    try:
+        await read_name(rock)
+        raise AssertionError("expected TypeError for Rock passed to Named")
+    except TypeError:
+        pass
+
+    # 4. Generic interface Container<T> (implemented by Box<T> and Pair<A, B> as Container<B>)
+    assert isinstance(b_int, Container[int])
+    assert not isinstance(b_int, Container[str])
+    assert isinstance(p, Container[int])
+    assert not isinstance(p, Container[str])
+    assert not isinstance(b_str, Container[int])
+    assert isinstance(b_str, Container[str])
+
+    assert await peek_int(b_int) == 25
+    assert await peek_int(p) == 30
+    assert await echo_int_container(b_int) is b_int
+    assert await echo_int_container(p) is p
+
+    # Dynamic virtual dispatch on generic interface
+    assert await Container[int].peek(b_int) == 25
+    assert await Container.peek(b_int) == 25
+    assert await Container[int].peek(p) == 30
+    assert await Container[str].peek(b_str) == "hi"
+
+    # Wrong generic interface instantiation rejected
+    try:
+        await peek_int(b_str)
+        raise AssertionError("expected TypeError for Box[str] passed to Container[int]")
+    except TypeError:
+        pass
+
+    # 5. Containers and unions of interfaces
+    named_list = ListRef[Named]([dog, cat])
+    assert named_list[0] is dog and named_list[1] is cat
+    labels = await collect_labels(named_list)
+    assert list(labels) == ["dog:Max", "cat:Mittens"]
+
+    named_map = MapRef[str, Named]({"d": dog, "c": cat})
+    assert await count_named_map(named_map) == 2
+    assert named_map["d"] is dog and named_map["c"] is cat
+
+    named_box = Box[Named](dog)
+    assert named_box.value is dog
+    assert await unwrap_named_box(named_box) == "dog:Max"
+
+    assert await describe_named_or_int(dog) == "dog:Max"
+    assert await describe_named_or_int(7) == "num"
+    assert await describe_dog_or_named(dog) == "concrete-dog:Beagle"
+    assert await describe_dog_or_named(cat) == "iface:cat:Mittens"
+
+    # Reject non-implementor in ListRef[Named]
+    try:
+        ListRef[Named]([rock])
+        raise AssertionError("expected TypeError for Rock in ListRef[Named]")
+    except TypeError:
+        pass
+
+
+async def main():
+    await run_scenarios()
+    await force_gc()
+    await asyncio.sleep(0.05)
+    gc.collect()
+    gc.collect()
+    st_counts = native_stats()
+    assert st_counts.get("handles", -1) == 0, f"handle leak detected: {st_counts}"
+    assert st_counts.get("handle_counts", -1) == 0, f"handle refcount leak detected: {st_counts}"
+    assert "pydantic" not in sys.modules
+    print("ALL_PYTHON_GENERICS_INTERFACES_OK")
+
+
+asyncio.run(main())
+"#;
+
+#[test]
+fn bridge3_python_generics_and_interfaces_e2e() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_py_gen_iface_test"
+version = "0.1.0"
+
+[bridge.py]
+language = "python"
+backend = "native"
+naming_convention = "preserve-case"
+client_mode = "async"
+destination = "gen/py"
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("baml_src/main.baml"), GENERICS_INTERFACES_BAML).unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let gen_py = root.join("gen/py");
+    assert!(
+        gen_py.join("baml_sdk/__init__.py").is_file(),
+        "expected generated Python SDK"
+    );
+
+    let script = root.join("run_generics_interfaces.py");
+    fs::write(&script, PY_GENERICS_INTERFACES_HARNESS).unwrap();
+
+    let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let run = Command::new(py)
+        .arg(&script)
+        .env("PYTHONPATH", &gen_py)
+        .output()
+        .expect("run python generics & interfaces harness");
+
+    assert!(
+        run.status.success(),
+        "Python Bridge3 generics & interfaces E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("ALL_PYTHON_GENERICS_INTERFACES_OK"),
+        "missing success marker: {stdout}"
+    );
+}

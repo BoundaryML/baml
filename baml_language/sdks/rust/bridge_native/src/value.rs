@@ -187,8 +187,9 @@ pub(crate) enum DescribedTy {
     Enum(u32),
     /// A single enum variant type (`Color.Red`).
     EnumVariant(u32, u32),
-    /// An interface type (`Animal`), preserving its `describe` id.
-    Interface(u32),
+    /// An interface type (`Animal`, `Container<int>`), preserving its `describe` id,
+    /// generic type arguments, and associated-type bindings.
+    Interface(u32, Vec<DescribedTy>, Vec<(String, DescribedTy)>),
     Optional(Box<DescribedTy>),
     List(Box<DescribedTy>),
     Map(Box<DescribedTy>, Box<DescribedTy>),
@@ -270,7 +271,29 @@ impl DescribedTy {
                     .unwrap_or_default(),
             ),
             "interface" => match ty["id"].as_u64().and_then(|v| u32::try_from(v).ok()) {
-                Some(iface_id) => Self::Interface(iface_id),
+                Some(iface_id) => {
+                    let args = ty["args"]
+                        .as_array()
+                        .map(|items| items.iter().map(Self::parse).collect())
+                        .unwrap_or_default();
+                    let assoc = ty["associated_types"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|pair| {
+                                    let arr = pair.as_array()?;
+                                    if arr.len() == 2 {
+                                        Some((arr[0].as_str()?.to_string(), Self::parse(&arr[1])))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Self::Interface(iface_id, args, assoc)
+                }
                 None => Self::Dynamic,
             },
             "host_value" => Self::HostValue,
@@ -348,7 +371,22 @@ impl DescribedTy {
                 "id": id,
                 "variant": variant,
             }),
-            Self::Interface(id) => serde_json::json!({"kind": "interface", "id": id}),
+            Self::Interface(id, args, assoc) => {
+                let mut obj = serde_json::json!({"kind": "interface", "id": id});
+                if !args.is_empty() {
+                    obj["args"] =
+                        serde_json::Value::Array(args.iter().map(Self::to_describe_json).collect());
+                }
+                if !assoc.is_empty() {
+                    obj["associated_types"] = serde_json::Value::Array(
+                        assoc
+                            .iter()
+                            .map(|(k, v)| serde_json::json!([k, v.to_describe_json()]))
+                            .collect(),
+                    );
+                }
+                obj
+            }
             Self::Optional(inner) => serde_json::json!({
                 "kind": "optional",
                 "of": inner.to_describe_json(),
@@ -771,9 +809,18 @@ fn described_to_realized(ty: &DescribedTy, linked: &Linked) -> Option<RealizedTy
             let variant = variants.get(*v_idx as usize)?.clone();
             RealizedTy::EnumVariant(wire_head_for_id(linked, *id), variant)
         }
-        DescribedTy::Interface(id) => {
-            RealizedTy::Interface(wire_head_for_id(linked, *id), Box::new([]), Box::new([]))
-        }
+        DescribedTy::Interface(id, args, assoc) => RealizedTy::Interface(
+            wire_head_for_id(linked, *id),
+            args.iter()
+                .map(|a| described_to_realized(a, linked))
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+            assoc
+                .iter()
+                .map(|(k, v)| Some((k.clone(), described_to_realized(v, linked)?)))
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+        ),
         DescribedTy::Optional(inner) => RealizedTy::Union(Box::new([
             described_to_realized(inner, linked)?,
             RealizedTy::Null,
@@ -1301,7 +1348,7 @@ fn value_matches_ty_memo<'a>(
             }
             _ => false,
         },
-        DescribedTy::Interface(_) => match value {
+        DescribedTy::Interface(..) => match value {
             Value::Instance { .. } | Value::Object { .. } | Value::Handle { .. } => true,
             Value::RefHandle { kind, .. } => matches!(
                 *kind,
@@ -1777,11 +1824,28 @@ fn realized_ty_to_describe_json(linked: &Linked, ty: &RealizedTy) -> Option<Json
             }
         }
         RealizedTy::Interface(head, generics, assoc) => {
-            if !generics.is_empty() || !assoc.is_empty() {
-                return None;
-            }
             let (id, _) = resolve_wire_head_def(linked, head)?;
-            serde_json::json!({"kind": "interface", "id": id})
+            let mut obj = serde_json::json!({"kind": "interface", "id": id});
+            if !generics.is_empty() {
+                let args_json: Vec<Json> = generics
+                    .iter()
+                    .map(|a| realized_ty_to_describe_json(linked, a))
+                    .collect::<Option<_>>()?;
+                obj["args"] = serde_json::Value::Array(args_json);
+            }
+            if !assoc.is_empty() {
+                let assoc_json: Vec<Json> = assoc
+                    .iter()
+                    .map(|(k, v)| {
+                        Some(serde_json::json!([
+                            k,
+                            realized_ty_to_describe_json(linked, v)?
+                        ]))
+                    })
+                    .collect::<Option<_>>()?;
+                obj["associated_types"] = serde_json::Value::Array(assoc_json);
+            }
+            obj
         }
         RealizedTy::Enum(head) => {
             let (id, def) = resolve_wire_head_def(linked, head)?;

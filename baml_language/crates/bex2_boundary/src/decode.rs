@@ -456,6 +456,8 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
             slot_tag::NULL => {
                 if accepts_null(ty) {
                     Ok(Value::NULL)
+                } else if let Some(v) = self.try_decode_interface_value(Value::NULL, ty)? {
+                    Ok(v)
                 } else {
                     Err(format!(
                         "expected {}, found null",
@@ -465,8 +467,11 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
             }
             slot_tag::BOOL => {
                 let b = self.r.bool()?;
+                let val = Value::boolean(b);
                 if ty_accepts_bool(ty, b) {
-                    Ok(Value::boolean(b))
+                    Ok(val)
+                } else if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                    Ok(v)
                 } else {
                     Err(format!(
                         "expected {}, found bool `{b}`",
@@ -480,8 +485,11 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
             }
             slot_tag::FLOAT => {
                 let f = self.r.f64()?;
+                let val = Value::float(f);
                 if ty_accepts_float(ty, f) {
-                    Ok(Value::float(f))
+                    Ok(val)
+                } else if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                    Ok(v)
                 } else {
                     Err(format!(
                         "expected {}, found float `{f}`",
@@ -497,6 +505,16 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
                 let b = self.r.blob()?;
                 if ty_accepts_bytes(ty) {
                     Ok(self.w().alloc_bytes_val(b))
+                } else if ty_mentions_interface(ty) {
+                    let val = self.w().alloc_bytes_val(b);
+                    if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                        Ok(v)
+                    } else {
+                        Err(format!(
+                            "expected {}, found bytes",
+                            type_text(self.program, ty, 0)
+                        ))
+                    }
                 } else {
                     Err(format!(
                         "expected {}, found bytes",
@@ -508,6 +526,16 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
                 let (neg, limbs) = self.r.bigint()?;
                 if ty_accepts_bigint(ty, neg, &limbs) {
                     Ok(self.alloc_bigint(neg, &limbs))
+                } else if ty_mentions_interface(ty) {
+                    let val = self.alloc_bigint(neg, &limbs);
+                    if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                        Ok(v)
+                    } else {
+                        Err(format!(
+                            "expected {}, found bigint",
+                            type_text(self.program, ty, 0)
+                        ))
+                    }
                 } else {
                     Err(format!(
                         "expected {}, found bigint",
@@ -521,6 +549,17 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
                 self.check_variant(id, variant)?;
                 if ty_accepts_enum(ty, id, variant) {
                     self.enum_value(id, variant)
+                } else if ty_mentions_interface(ty) {
+                    let val = self.enum_value(id, variant)?;
+                    if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                        Ok(v)
+                    } else {
+                        Err(format!(
+                            "expected {}, found `{}`",
+                            type_text(self.program, ty, 0),
+                            self.program.type_def(id).qualified_name
+                        ))
+                    }
                 } else {
                     Err(format!(
                         "expected {}, found `{}`",
@@ -544,6 +583,16 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
                 let variant = enum_by_name(self.program, id, variant_name)?;
                 if ty_accepts_enum(ty, id, variant) {
                     self.enum_value(id, variant)
+                } else if ty_mentions_interface(ty) {
+                    let val = self.enum_value(id, variant)?;
+                    if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                        Ok(v)
+                    } else {
+                        Err(format!(
+                            "expected {}, found `{enum_name}.{variant_name}`",
+                            type_text(self.program, ty, 0)
+                        ))
+                    }
                 } else {
                     Err(format!(
                         "expected {}, found `{enum_name}.{variant_name}`",
@@ -654,6 +703,9 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
                 _ => {}
             }
         }
+        if let Some(v) = self.try_decode_interface_value(Value::int(i), ty)? {
+            return Ok(v);
+        }
         Err(format!(
             "expected {}, found int `{i}`",
             type_text(self.program, ty, 0)
@@ -693,6 +745,12 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
                 _ => {}
             }
         }
+        if ty_mentions_interface(ty) {
+            let val = self.w().alloc_string_val(s);
+            if let Some(v) = self.try_decode_interface_value(val, ty)? {
+                return Ok(v);
+            }
+        }
         Err(format!(
             "expected {}, found string",
             type_text(self.program, ty, 0)
@@ -709,8 +767,8 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
             let m = unwrap_alias(m);
             match m {
                 Ty::Unknown => return Ok(val),
-                Ty::Interface(iface_id) => {
-                    if self.check_implements_interface(val, *iface_id)? {
+                Ty::Interface(..) => {
+                    if self.check_implements_interface(val, m)? {
                         return Ok(val);
                     }
                 }
@@ -727,8 +785,19 @@ impl<'a, 'c, 'tx> Decoder<'a, 'c, 'tx> {
         ))
     }
 
-    fn check_implements_interface(&mut self, val: Value, iface_id: TypeId) -> Result<bool, String> {
-        let Some(realized) = self.program.realized(&Ty::Interface(iface_id)) else {
+    fn try_decode_interface_value(&mut self, val: Value, ty: &Ty) -> Result<Option<Value>, String> {
+        let (members, _) = flat_view(ty);
+        for m in members {
+            let m = unwrap_alias(m);
+            if matches!(m, Ty::Interface(..)) && self.check_implements_interface(val, m)? {
+                return Ok(Some(val));
+            }
+        }
+        Ok(None)
+    }
+
+    fn check_implements_interface(&mut self, val: Value, iface_ty: &Ty) -> Result<bool, String> {
+        let Some(realized) = self.program.realized(iface_ty) else {
             return Err("interface has no run-time form".to_string());
         };
         let w = self.w();
@@ -1233,6 +1302,13 @@ fn unwrap_alias(mut ty: &Ty) -> &Ty {
     ty
 }
 
+fn ty_mentions_interface(ty: &Ty) -> bool {
+    let (members, _) = flat_view(ty);
+    members
+        .iter()
+        .any(|m| matches!(unwrap_alias(m), Ty::Interface(..)))
+}
+
 fn accepts_null(ty: &Ty) -> bool {
     let (members, nullable) = flat_view(unwrap_alias(ty));
     nullable
@@ -1680,8 +1756,26 @@ pub fn type_text(program: &Program, ty: &Ty, depth: usize) -> String {
         Ty::HostValue => "baml.host.Value".to_string(),
         Ty::Type => "type".to_string(),
         Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => "erased".to_string(),
-        Ty::Class(id) | Ty::Enum(id) | Ty::Opaque(id) | Ty::Interface(id) => {
+        Ty::Class(id) | Ty::Enum(id) | Ty::Opaque(id) => {
             program.type_def(*id).qualified_name.clone()
+        }
+        Ty::Interface(id, args, assoc) => {
+            if args.is_empty() && assoc.is_empty() {
+                program.type_def(*id).qualified_name.clone()
+            } else {
+                let mut parts: Vec<String> = args
+                    .iter()
+                    .map(|a| type_text(program, a, depth + 1))
+                    .collect();
+                for (k, v) in assoc {
+                    parts.push(format!("{k} = {}", type_text(program, v, depth + 1)));
+                }
+                format!(
+                    "{}<{}>",
+                    program.type_def(*id).qualified_name,
+                    parts.join(", ")
+                )
+            }
         }
         Ty::Generic(id, args) => {
             let inner: Vec<_> = args

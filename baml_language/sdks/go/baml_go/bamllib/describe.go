@@ -46,10 +46,11 @@ type FuncDesc struct {
 	// name, the interface with its arguments, and whether the body is the
 	// interface's default. A host resolves such a method by these, never by
 	// its name.
-	Class     *uint32   `json:"class"`
-	Method    string    `json:"method"`
-	Interface *TypeNode `json:"interface"`
-	Default   bool      `json:"default"`
+	Class            *uint32   `json:"class"`
+	Method           string    `json:"method"`
+	Interface        *TypeNode `json:"interface"`
+	VirtualInterface *TypeNode `json:"virtual_interface"`
+	Default          bool      `json:"default"`
 }
 
 type ParamDesc struct {
@@ -127,7 +128,7 @@ func (n *TypeNode) key(p *Program) string {
 	case "bytes":
 		return "bytes"
 	case "interface":
-		return "unknown"
+		return n.classKey(p)
 	case "enum":
 		return n.classKey(p)
 	case "list":
@@ -255,8 +256,8 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 			return keys[0]
 		}
 		return "union(" + strings.Join(keys, ",") + ")"
-	case "class":
-		if n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) && p.lib.desc.Types[*n.ID].Kind == "host_value" {
+	case "class", "interface":
+		if n.Kind == "class" && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) && p.lib.desc.Types[*n.ID].Kind == "host_value" {
 			return "host_value"
 		}
 		base := n.Kind + ":" + n.Name
@@ -414,7 +415,7 @@ func substituteTypeNode(p *Program, n *TypeNode, args []*TypeNode) *TypeNode {
 			items[i] = substituteTypeNode(p, it, args)
 		}
 		return &TypeNode{Kind: "tuple", Items: items}
-	case "class":
+	case "class", "interface":
 		if len(n.Args) == 0 {
 			return n
 		}
@@ -612,7 +613,7 @@ func (d *Description) methodByName(owner, method string) (*FuncDesc, bool) {
 		f := &d.Functions[i]
 		// An `implements` block's method (`<Dog as Animal>.speak`) is not
 		// the class's own.
-		if f.MethodOf != nil && *f.MethodOf == t.ID && f.Interface == nil && strings.HasSuffix(f.Name, "."+method) {
+		if f.MethodOf != nil && *f.MethodOf == t.ID && f.Interface == nil && f.VirtualInterface == nil && strings.HasSuffix(f.Name, "."+method) {
 			return f, true
 		}
 	}

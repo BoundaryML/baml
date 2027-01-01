@@ -104,6 +104,10 @@ func (s *stubCapi) handleType(handle uint64, b *opBuf) int32 {
 	return rcErrInvalidOperation
 }
 
+func (s *stubCapi) handleIsType(handle uint64, b *opBuf) int32 {
+	return rcErrInvalidOperation
+}
+
 func (s *stubCapi) realizedType(rtid uint32, b *opBuf) int32 {
 	if s.realizedTyFn != nil {
 		return s.realizedTyFn(rtid, b)

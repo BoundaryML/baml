@@ -1117,3 +1117,491 @@ destination = "gen/ts"
         "missing success marker: {stdout}"
     );
 }
+
+const GENERICS_INTERFACES_BAML: &str = r#"
+interface Named {
+  name: string
+  function label(self) -> string throws never
+}
+
+interface Labeled requires Named {
+  tag: string
+  function badge(self) -> string throws never
+}
+
+interface Container<T> {
+  function peek(self) -> T throws never
+}
+
+class Box<T> {
+  value: T
+
+  implements Container<T> {
+    function peek(self) -> T throws never {
+      self.value
+    }
+  }
+
+  function get_value(self) -> T {
+    self.value
+  }
+
+  function set_value(self, v: T) -> T {
+    self.value = v;
+    self.value
+  }
+
+  function map_to<U>(self, f: (T) -> U throws never) -> Box<U> {
+    Box<U> { value: f(self.value) }
+  }
+}
+
+class Pair<A, B> {
+  first: A
+  second: B
+
+  implements Container<B> {
+    function peek(self) -> B throws never {
+      self.second
+    }
+  }
+}
+
+class Holder {
+  int_box: Box<int>
+  str_int_pair: Pair<string, int>
+}
+
+class Dog {
+  name: string
+  tag: string
+  breed: string
+
+  implements Named {
+    function label(self) -> string throws never {
+      "dog:" + self.name
+    }
+  }
+
+  implements Labeled {
+    function badge(self) -> string throws never {
+      "[" + self.tag + "] " + self.name
+    }
+  }
+}
+
+class Cat {
+  name: string
+  indoor: bool
+
+  implements Named {
+    function label(self) -> string throws never {
+      "cat:" + self.name
+    }
+  }
+}
+
+class Rock {
+  weight: int
+}
+
+function identity<T>(x: T) -> T {
+  x
+}
+
+function make_pair<A, B>(a: A, b: B) -> Pair<A, B> {
+  Pair<A, B> { first: a, second: b }
+}
+
+function swap_generic_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+  Pair<B, A> { first: p.second, second: p.first }
+}
+
+function box_union(which: bool) -> Box<int> | Box<string> {
+  if (which) {
+    Box<int> { value: 42 }
+  } else {
+    Box<string> { value: "hello" }
+  }
+}
+
+function unwrap_box_union(u: Box<int> | Box<string>) -> string {
+  if (u is Box<int>) {
+    "int:42"
+  } else {
+    "str:" + u.value
+  }
+}
+
+function read_name(n: Named) -> string {
+  n.name
+}
+
+function call_label(n: Named) -> string {
+  n.label()
+}
+
+function rename_named(n: Named, next_name: string) -> Named {
+  n.name = next_name;
+  n
+}
+
+function read_badge(l: Labeled) -> string {
+  l.badge()
+}
+
+function pick_named(dog: bool) -> Named {
+  if (dog) {
+    Dog { name: "Fido", tag: "K9", breed: "Corgi" }
+  } else {
+    Cat { name: "Whiskers", indoor: true }
+  }
+}
+
+function peek_int(c: Container<int>) -> int {
+  c.peek()
+}
+
+function echo_int_container(c: Container<int>) -> Container<int> {
+  c
+}
+
+function collect_labels(items: Named[]) -> string[] {
+  let out: string[] = [];
+  for (let item in items) {
+    out.push(item.label());
+  }
+  out
+}
+
+function count_named_map(m: map<string, Named>) -> int {
+  m.length()
+}
+
+function unwrap_named_box(b: Box<Named>) -> string {
+  b.value.label()
+}
+
+function describe_named_or_int(v: Named | int) -> string {
+  if (v is Named) {
+    v.label()
+  } else {
+    "num"
+  }
+}
+
+function describe_dog_or_named(v: Dog | Named) -> string {
+  if (v is Dog) {
+    "concrete-dog:" + v.breed
+  } else {
+    "iface:" + v.label()
+  }
+}
+"#;
+
+const GENERICS_INTERFACES_TS_HARNESS: &str = r#"
+import assert from "node:assert/strict";
+import {
+  Box,
+  Cat,
+  Container,
+  Dog,
+  Holder,
+  Labeled,
+  ListRef,
+  MapRef,
+  Named,
+  Pair,
+  Rock,
+  box_union,
+  call_label,
+  collect_labels,
+  count_named_map,
+  describe_dog_or_named,
+  describe_named_or_int,
+  echo_int_container,
+  identity,
+  make_pair,
+  peek_int,
+  pick_named,
+  read_badge,
+  read_name,
+  rename_named,
+  swap_generic_pair,
+  unwrap_box_union,
+  unwrap_named_box,
+} from "./gen/ts/baml_sdk/index.js";
+
+async function runGenericsAndInterfacesTests() {
+  // 1. Generic classes, nested generics, non-generic Holder with generic fields
+  assert.throws(
+    () => new Box<number>({ value: 10 }),
+    /\$types/,
+    "constructing generic class without $types must throw",
+  );
+  const bInt = new Box<number>({ value: 10, $types: { T: "int" } });
+  const bStr = new Box<string>({ value: "hi", $types: { T: "string" } });
+  assert.equal(bInt.value, 10);
+  assert.equal(await bInt.get_value(), 10);
+  assert.equal(await bInt.set_value(25), 25);
+  assert.equal(bInt.value, 25);
+  assert.equal(bInt.asConcrete(Box, "int"), bInt);
+  assert.equal(bInt.asConcrete(Box, "string"), null);
+
+  const mapped = await bInt.map_to<string>((x) => `v=${x}`, { $types: { U: "string" } });
+  assert.ok(mapped instanceof Box);
+  assert.equal(mapped.asConcrete(Box, "string"), mapped);
+  assert.equal(mapped.value, "v=25");
+
+  const nested = new Box<Box<string>>({
+    value: bStr,
+    $types: { T: { class: Box, args: ["string"] } },
+  });
+  assert.equal(nested.value, bStr);
+  assert.equal(nested.value.value, "hi");
+
+  const p = await make_pair<string, number>("age", 30, { $types: { A: "string", B: "int" } });
+  assert.ok(p instanceof Pair);
+  assert.equal(p.first, "age");
+  assert.equal(p.second, 30);
+  const swapped = await swap_generic_pair(p);
+  assert.equal(swapped.first, 30);
+  assert.equal(swapped.second, "age");
+
+  const holder = new Holder({ int_box: bInt, str_int_pair: p });
+  assert.equal(holder.int_box, bInt);
+  assert.equal(holder.str_int_pair, p);
+
+  // 2. Generic free function + union & containers of generics
+  assert.equal(await identity<number>(99, { $types: { T: "int" } }), 99);
+  assert.equal(await identity(bInt), bInt);
+
+  const u1 = await box_union(true);
+  const u2 = await box_union(false);
+  assert.equal(u1.asConcrete(Box, "int"), u1);
+  assert.equal(u2.asConcrete(Box, "string"), u2);
+  assert.equal(await unwrap_box_union(u1), "int:42");
+  assert.equal(await unwrap_box_union(u2), "str:hello");
+
+  const boxList = new ListRef<Box<number>>({ class: Box, args: ["int"] }, [bInt, u1 as Box<number>]);
+  assert.equal(boxList.length, 2);
+  assert.equal(boxList.get(0), bInt);
+  assert.equal(boxList.get(1), u1);
+
+  const boxMap = new MapRef<string, Box<number>>("string", { class: Box, args: ["int"] }, [
+    ["a", bInt],
+    ["b", u1 as Box<number>],
+  ]);
+  assert.equal(boxMap.get("a"), bInt);
+  assert.equal(boxMap.get("b"), u1);
+
+  // 3. Non-generic interfaces (Named, Labeled requires Named)
+  const dog = new Dog({ name: "Buddy", tag: "VIP", breed: "Beagle" });
+  const cat = new Cat({ name: "Mittens", indoor: true });
+  const rock = new Rock({ weight: 50 });
+
+  assert.equal(Named.is(dog), true);
+  assert.equal(Labeled.is(dog), true);
+  assert.equal(Named.is(cat), true);
+  assert.equal(Labeled.is(cat), false);
+  assert.equal(Named.is(rock), false);
+  assert.equal(Labeled.is(rock), false);
+
+  assert.equal(await read_name(dog), "Buddy");
+  assert.equal(await read_name(cat), "Mittens");
+  assert.equal(await call_label(dog), "dog:Buddy");
+  assert.equal(await call_label(cat), "cat:Mittens");
+  assert.equal(await read_badge(dog), "[VIP] Buddy");
+
+  // Dynamic virtual dispatch through interface companion objects
+  assert.equal(await Named.label(dog), "dog:Buddy");
+  assert.equal(await Named.label(cat), "cat:Mittens");
+  assert.equal(await Labeled.badge(dog), "[VIP] Buddy");
+  assert.equal(await Labeled.label(dog), "dog:Buddy");
+
+  // Interface mutation + 1:1 identity preservation on return
+  const renamed = await rename_named(dog, "Rex");
+  assert.equal(renamed, dog);
+  assert.equal(dog.name, "Rex");
+
+  // Returning Named preserves concrete subclass + asConcrete narrowing
+  const pickedDog = await pick_named(true);
+  const pickedCat = await pick_named(false);
+  assert.ok(pickedDog instanceof Dog);
+  assert.ok(Named.is(pickedDog));
+  assert.ok(pickedCat instanceof Cat);
+  assert.ok(Named.is(pickedCat));
+  assert.equal(pickedDog.asConcrete(Dog), pickedDog);
+  assert.equal(pickedDog.asConcrete(Cat), null);
+  assert.equal(pickedCat.asConcrete(Cat), pickedCat);
+
+  // upcast(Interface) view with BOTH interface fields and methods
+  const dogView = dog.upcast(Named);
+  assert.equal(dogView.name, "Rex");
+  dogView.name = "Max";
+  assert.equal(dog.name, "Max");
+  assert.equal(await dogView.label(), "dog:Max");
+  assert.equal(dogView.asConcrete(Dog), dog);
+  assert.equal(Named.is(dogView), true);
+  assert.equal(await call_label(dogView), "dog:Max");
+
+  // Non-implementor rejected cleanly
+  await assert.rejects(async () => read_name(rock as unknown as Named));
+
+  // 4. Generic interface Container<T> (implemented by Box<T> and Pair<A, B> as Container<B>)
+  const intContainer = Container.of<number>("int");
+  const strContainer = Container.of<string>("string");
+  assert.equal(intContainer.is(bInt), true);
+  assert.equal(strContainer.is(bInt), false);
+  assert.equal(intContainer.is(p), true);
+  assert.equal(strContainer.is(p), false);
+  assert.equal(intContainer.is(bStr), false);
+  assert.equal(strContainer.is(bStr), true);
+
+  assert.equal(await peek_int(bInt), 25);
+  assert.equal(await peek_int(p), 30);
+  assert.equal(await echo_int_container(bInt), bInt);
+  assert.equal(await echo_int_container(p), p);
+
+  // Dynamic virtual dispatch on generic interface
+  assert.equal(await intContainer.peek(bInt), 25);
+  assert.equal(await Container.peek(bInt), 25);
+  assert.equal(await intContainer.peek(p), 30);
+  assert.equal(await strContainer.peek(bStr), "hi");
+
+  // Wrong generic interface instantiation rejected
+  await assert.rejects(async () => peek_int(bStr as unknown as Container<number>));
+
+  // 5. Containers and unions of interfaces
+  const namedList = new ListRef<Named>(Named, [dog, cat]);
+  assert.equal(namedList.get(0), dog);
+  assert.equal(namedList.get(1), cat);
+  const labels = await collect_labels(namedList);
+  assert.deepEqual([...labels], ["dog:Max", "cat:Mittens"]);
+
+  const namedMap = new MapRef<string, Named>("string", Named, [
+    ["d", dog],
+    ["c", cat],
+  ]);
+  assert.equal(await count_named_map(namedMap), 2);
+  assert.equal(namedMap.get("d"), dog);
+  assert.equal(namedMap.get("c"), cat);
+
+  const namedBox = new Box<Named>({ value: dog, $types: { T: Named } });
+  assert.equal(namedBox.value, dog);
+  assert.equal(await unwrap_named_box(namedBox), "dog:Max");
+
+  assert.equal(await describe_named_or_int(dog), "dog:Max");
+  assert.equal(await describe_named_or_int(7), "num");
+  assert.equal(await describe_dog_or_named(dog), "concrete-dog:Beagle");
+  assert.equal(await describe_dog_or_named(cat), "iface:cat:Mittens");
+
+  // Reject non-implementor in ListRef<Named>
+  assert.throws(() => new ListRef<Named>(Named, [rock as unknown as Named]));
+
+  console.log("ALL_TS_GENERICS_INTERFACES_OK");
+}
+
+runGenericsAndInterfacesTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+
+#[test]
+fn bridge3_ts_generics_and_interfaces_e2e() {
+    let Some(node_modules) = find_node_modules() else {
+        eprintln!(
+            "skipped: set BAML_NATIVE_E2E_NODE_MODULES to a node_modules with koffi, typescript, tsx"
+        );
+        return;
+    };
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    fs::create_dir_all(root.join("baml_src")).unwrap();
+    fs::write(
+        root.join("baml.toml"),
+        r#"[package]
+name = "bridge3_ts_gen_iface_test"
+version = "0.1.0"
+
+[bridge.ts]
+language = "typescript"
+backend = "native"
+naming_convention = "preserve-case"
+client_mode = "async"
+destination = "gen/ts"
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("baml_src/main.baml"), GENERICS_INTERFACES_BAML).unwrap();
+
+    let out = cli(&["bridge", "build"], root);
+    assert!(
+        out.status.success(),
+        "baml bridge build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"bridge3-ts-gen-iface-e2e","type":"module"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM", "ESNext.Disposable"],
+    "types": ["node"]
+  },
+  "include": ["run_gi.ts", "gen/ts/**/*.ts"]
+}"#,
+    )
+    .unwrap();
+    fs::write(root.join("run_gi.ts"), GENERICS_INTERFACES_TS_HARNESS).unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&node_modules, root.join("node_modules")).unwrap();
+
+    // 1. Static typecheck (`tsc --noEmit`)
+    let tsc = node_modules.join(".bin/tsc");
+    let tc = Command::new(&tsc)
+        .current_dir(root)
+        .arg("--noEmit")
+        .output()
+        .expect("run tsc");
+    assert!(
+        tc.status.success(),
+        "tsc --noEmit failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&tc.stdout),
+        String::from_utf8_lossy(&tc.stderr)
+    );
+
+    // 2. Run generics & interfaces E2E harness
+    let tsx = node_modules.join(".bin/tsx");
+    let run = Command::new(&tsx)
+        .current_dir(root)
+        .arg("run_gi.ts")
+        .output()
+        .expect("run tsx");
+    assert!(
+        run.status.success(),
+        "TypeScript generics & interfaces E2E failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("ALL_TS_GENERICS_INTERFACES_OK"),
+        "missing success marker: {stdout}"
+    );
+}

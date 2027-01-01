@@ -109,6 +109,16 @@ pub(crate) fn type_path(name: &Name, analysis: &Analysis) -> TokenStream {
     quote! { crate::#(#mods::)*#type_ident }
 }
 
+pub(crate) fn dyn_interface_path(name: &Name, analysis: &Analysis) -> TokenStream {
+    let mods = analysis
+        .names
+        .module_path(name)
+        .iter()
+        .map(|seg| idents::ident(seg));
+    let type_ident = idents::ident(analysis.names.dyn_interface_name(name));
+    quote! { crate::#(#mods::)*#type_ident }
+}
+
 fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenStream, Unsupported> {
     match ty {
         Ty::Int => Ok(quote! { ::core::primitive::i64 }),

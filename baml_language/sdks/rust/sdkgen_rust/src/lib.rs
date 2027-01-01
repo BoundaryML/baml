@@ -121,7 +121,7 @@ pub fn to_source_code_for_backend(
     backend: Backend,
 ) -> Generated {
     let native_backend = backend == Backend::Native;
-    let mut view = projections::rust_view(pool);
+    let mut view = projections::rust_view_for(pool, native_backend);
     let interface_methods = if native_backend {
         projections::add_interface_methods(&mut view, pool)
     } else {

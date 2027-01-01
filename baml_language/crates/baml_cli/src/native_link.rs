@@ -98,6 +98,7 @@ pub const BOUNDARY_EXPORTS: &[&str] = &[
     "baml_lib_handle_type_id",
     "baml_lib_handle_type",
     "baml_lib_realized_type",
+    "baml_lib_handle_is_type",
     "baml_lib_handle_same",
     "baml_lib_handle_downgrade",
     "baml_lib_handle_upgrade",

@@ -214,9 +214,19 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
                 )
             }
         }
+        Ty::Interface(name, args, _) => {
+            if ctx.native {
+                let arg_strs: Vec<String> = args
+                    .iter()
+                    .map(|a| translate_ty_from(a, ctx, side))
+                    .collect();
+                render_name_ref_or_self_ref(name, ctx, &arg_strs.join(", "))
+            } else {
+                "typing.Any".to_string()
+            }
+        }
         Ty::Unknown
         | Ty::AssociatedTypeProjection { .. }
-        | Ty::Interface(..)
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst => "typing.Any".to_string(),

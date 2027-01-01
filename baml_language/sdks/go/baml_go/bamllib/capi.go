@@ -287,6 +287,7 @@ type capi interface {
 	handleKind(handle uint64, b *opBuf) int32
 	handleTypeID(handle uint64, b *opBuf) int32
 	handleType(handle uint64, b *opBuf) int32
+	handleIsType(handle uint64, b *opBuf) int32
 	realizedType(realizedTypeID uint32, b *opBuf) int32
 	handleSame(a, bHandle uint64, b *opBuf) int32
 	handleDowngrade(handle uint64, b *opBuf) int32
@@ -358,6 +359,7 @@ var bridge3SymbolNames = [...]string{
 	"baml_lib_handle_kind",
 	"baml_lib_handle_type_id",
 	"baml_lib_handle_type",
+	"baml_lib_handle_is_type",
 	"baml_lib_realized_type",
 	"baml_lib_handle_same",
 	"baml_lib_handle_downgrade",
@@ -398,6 +400,7 @@ const (
 	b3HandleKind
 	b3HandleTypeID
 	b3HandleType
+	b3HandleIsType
 	b3RealizedType
 	b3HandleSame
 	b3HandleDowngrade

@@ -85,6 +85,7 @@ export interface NativeLib {
   handleKind?: (handle: bigint, outKind: Buffer) => number;
   handleTypeId?: (handle: bigint, outTypeId: Buffer) => number;
   handleType?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
+  handleIsType?: (handle: bigint, typeJson: Uint8Array, typeJsonLen: number, outMatch: Buffer) => number;
   realizedType?: (realizedTypeId: number, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   handleSame?: (a: bigint, b: bigint, outSame: Buffer) => number;
   handleDowngrade?: (handle: bigint, outWeak: Buffer) => number;
@@ -201,6 +202,7 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   const handleKind = opt("int32 baml_lib_handle_kind(uint64 handle, void *outKind)");
   const handleTypeId = opt("int32 baml_lib_handle_type_id(uint64 handle, void *outTypeId)");
   const handleType = opt("int32 baml_lib_handle_type(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
+  const handleIsType = opt("int32 baml_lib_handle_is_type(uint64 handle, void *typeJson, size_t typeJsonLen, void *outMatch)");
   const realizedType = opt("int32 baml_lib_realized_type(uint32 realizedTypeId, void *out, size_t cap, void *outLen, void *outTakeId)");
   const handleSame = opt("int32 baml_lib_handle_same(uint64 a, uint64 b, void *outSame)");
   const handleDowngrade = opt("int32 baml_lib_handle_downgrade(uint64 handle, void *outWeak)");
@@ -316,6 +318,7 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     handleKind,
     handleTypeId,
     handleType,
+    handleIsType,
     realizedType,
     handleSame,
     handleDowngrade,
