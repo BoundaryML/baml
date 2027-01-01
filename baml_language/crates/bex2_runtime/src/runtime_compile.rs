@@ -49,6 +49,7 @@ use crate::{
         package::{alloc_package_val, read_package_ptr},
         program_of, throw_compilation_errors, throw_invalid_argument, throw_user_panic,
     },
+    thread_stack::on_thread_stack,
 };
 
 #[derive(Debug, Default)]
@@ -859,19 +860,9 @@ fn pkg_ptr_id(pkg: ThinPtr<PackageObject>) -> u64 {
     pkg.addr().as_ptr().addr() as u64
 }
 
-struct CompileCall {
-    compile: fn(&CompilerRequest) -> ScionCompileResponse,
-    request: *const CompilerRequest,
-    response: Option<ScionCompileResponse>,
-}
-
-unsafe extern "C" fn run_compile_on_thread_stack(data: *mut c_void) {
-    let call = unsafe { &mut *data.cast::<CompileCall>() };
-    let req = unsafe { &*call.request };
-    let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (call.compile)(req)))
-    {
-        Ok(resp) => resp,
-        Err(payload) => {
+fn run_compiler(hooks: CompilerHooks, request: &CompilerRequest) -> ScionCompileResponse {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (hooks.compile)(request)))
+        .unwrap_or_else(|payload| {
             let msg = payload
                 .downcast_ref::<&str>()
                 .map(|s| (*s).to_owned())
@@ -880,9 +871,7 @@ unsafe extern "C" fn run_compile_on_thread_stack(data: *mut c_void) {
             let mut diag = bex2_abi::UnitDiagnostic::error("E_RUNTIME_COMPILER_PANIC", msg);
             diag.phase = Some("compile".to_owned());
             ScionCompileResponse::Err(vec![diag])
-        }
-    };
-    call.response = Some(resp);
+        })
 }
 
 fn compile_job(
@@ -997,26 +986,8 @@ fn ask_compiler(
     // Compilation touches no GC heap values; enter `IN_NATIVE` so peer workers
     // can run STW GC freely, and switch onto the worker's 8 MiB thread/scheduler
     // stack so deep compiler recursion cannot overflow the smaller task stack.
-    let worker_ptr: *mut OSWorker = ptr::from_mut(w);
-    let mut call = CompileCall {
-        compile: hooks.compile,
-        request: ptr::from_ref(request),
-        response: None,
-    };
-    w.in_native(|| {
-        // SAFETY: `worker_ptr` is the currently running worker, `call` outlives
-        // the call, and `run_compile_on_thread_stack` catches panics so it never
-        // unwinds across the stack-switch boundary.
-        unsafe {
-            bex2_scheduler::call_on_thread_stack(
-                worker_ptr,
-                run_compile_on_thread_stack,
-                (&raw mut call).cast(),
-            );
-        }
-    });
-    call.response
-        .expect("run_compile_on_thread_stack populates response")
+    let worker = ptr::from_ref(w);
+    w.in_native(|| on_thread_stack(worker, || run_compiler(hooks, request)))
 }
 
 /// `reflect.Package._macro_step(artifact) -> string[]? throws never`.

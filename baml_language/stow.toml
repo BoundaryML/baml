@@ -31,6 +31,7 @@ names = [
     "bex2_*",
     "bex2_async_io",
     "bex2_heap_types_macros",
+    "bex2_runtime_macros",
     "bex2_tokio_compat",
     # The telemetry pipeline.
     "btel_*",

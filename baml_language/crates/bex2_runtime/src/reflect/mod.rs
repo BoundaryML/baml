@@ -27,6 +27,7 @@ use crate::{
     },
     reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
+    thread_stack::on_thread_stack,
 };
 
 #[inline]
@@ -602,6 +603,7 @@ pub fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeH
 
 /// Allocates a `TypeObject` holding `RealizedTy::Future(ret, throws)` derived
 /// from `callable`'s realized function type, if available.
+#[on_thread_stack]
 pub fn callable_future_ty_ptr(w: &mut OSWorker, callable: Value) -> Option<ThinPtr<TypeObject>> {
     let RealizedTy::Function { ret, throws, .. } = callable_realized_ty(w, callable)? else {
         return None;
@@ -809,6 +811,7 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
     value_concrete_ty(w, val)
 }
 
+#[on_thread_stack(unless(matches!(expected, RealizedTy::Unknown)))]
 pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<TypeHead>) -> bool {
     if matches!(expected, RealizedTy::Unknown) {
         return true;

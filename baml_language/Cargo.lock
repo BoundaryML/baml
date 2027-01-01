@@ -1155,6 +1155,7 @@ dependencies = [
  "bex2_abi",
  "bex2_heap",
  "bex2_heap_types",
+ "bex2_runtime_macros",
  "bex2_scheduler",
  "borsh",
  "libc",
@@ -1162,6 +1163,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "bex2_runtime_macros"
+version = "0.0.0-beta"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]

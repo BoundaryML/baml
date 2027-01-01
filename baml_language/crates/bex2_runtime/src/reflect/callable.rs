@@ -128,7 +128,10 @@ use super::{
     read_type_ty, throw_compilation_error, throw_user_panic, type_context::RuntimeTypeContext,
     value_concrete_ty, value_fits_ty,
 };
-use crate::ops::{array_push, map_set};
+use crate::{
+    ops::{array_push, map_set},
+    thread_stack::on_thread_stack,
+};
 
 struct ReconstructedCallable {
     name: Option<String>,
@@ -433,6 +436,7 @@ fn prepare_call_any_argument(
 }
 
 #[unsafe(export_name = "__baml_rust_F_7_reflect_0_9_signature")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_signature(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -551,6 +555,7 @@ pub unsafe extern "C" fn reflect_signature(
 /// type arguments into `*out`, and returns the trampoline entry pointer for Cranelift's
 /// direct `call_indirect` (or null, with `*out` untouched, when it throws).
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_call_any_prepare(
     worker: *mut OSWorker,
     f_hdr: u64,
@@ -686,6 +691,7 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_call_any_check_ret(
     worker: *mut OSWorker,
     ret_hdr: u64,
@@ -931,6 +937,7 @@ pub(crate) unsafe fn prepare_call_value(
 /// `TrampolineFn` pointer (or null on exception).
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_virtual_call_prepare(
     worker: *mut OSWorker,
     iface_ptr_raw: *const std::ffi::c_void,
@@ -1100,6 +1107,7 @@ pub unsafe extern "C" fn baml_rt_callable_type_args(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_make_virtual_func(
     worker: *mut OSWorker,
     self_ty_hdr: u64,
@@ -1214,6 +1222,7 @@ fn receiver_type_args(w: &OSWorker, receiver: Value) -> Vec<RealizedTy<TypeHead>
 /// canonical form) that implements interface `bound_val` (with its generic args
 /// and pinned associated types). Zero allocations.
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_satisfies_bound(
     worker: *mut OSWorker,
     ty_hdr: u64,
@@ -1239,6 +1248,7 @@ pub unsafe extern "C" fn baml_rt_satisfies_bound(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(use_receiver_tas == 0))]
 pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     worker: *mut OSWorker,
     raw_fn_ptr: *const RawFunctionObject,
@@ -1309,6 +1319,7 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
 }
 
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     worker: *mut OSWorker,
     recv_hdr: u64,

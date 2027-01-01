@@ -1115,7 +1115,7 @@ pub unsafe extern "C" fn baml_native_rt_on_thread_stack(
     run: unsafe extern "C" fn(*mut c_void),
     data: *mut c_void,
 ) {
-    unsafe { bex2_scheduler::call_on_thread_stack(worker, run, data) };
+    crate::thread_stack::on_thread_stack(worker, || unsafe { run(data) });
 }
 
 /// Lets the collector run now if it is waiting. May move every heap object.

@@ -40,8 +40,11 @@ use bex2_heap_types::{
 };
 use num_bigint::{BigInt, Sign};
 
-use crate::reflect::type_context::RuntimeTypeContext;
 pub(crate) use crate::static_materialize::HookKind;
+use crate::{
+    reflect::type_context::RuntimeTypeContext,
+    thread_stack::{is_flat_parts, on_thread_stack},
+};
 
 /// O(1) lookup of a compiled C-ABI class hook via [`crate::static_materialize::MaterializedProgram`],
 /// with an immediate empty-methods exit for plain DTO classes and dynamic `reflect.Class`es,
@@ -5239,6 +5242,7 @@ pub unsafe fn resolve_virtual_trampoline(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
+#[on_thread_stack]
 unsafe fn resolve_virtual_miss(
     w: &mut OSWorker,
     receiver: Value,
@@ -5575,6 +5579,7 @@ pub unsafe fn resolve_virtual_field_slot_index(
 }
 
 /// Reads an interface field from `receiver` via `iface`'s rule `field_links`.
+#[on_thread_stack]
 unsafe fn resolve_virtual_field_slot(
     w: &mut OSWorker,
     receiver: Value,
@@ -8986,6 +8991,7 @@ pub unsafe extern "C" fn baml_rt_map_set_prim(
 
 /// Writes a flat `[key0, val0, key1, val1, ...]` array snapshot of `map` to `out`.
 #[unsafe(no_mangle)]
+#[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_map_entries(
     worker: *mut OSWorker,
     map_hdr: u64,
@@ -9017,6 +9023,7 @@ pub unsafe extern "C" fn baml_rt_bytes_sort(worker: *mut OSWorker, bytes_hdr: u6
 
 /// Deep-copies `val` (preserving sharing and cycles) into `out`.
 #[unsafe(no_mangle)]
+#[on_thread_stack(unless(is_flat_parts(val_hdr, val_pay)))]
 pub unsafe extern "C" fn baml_rt_deep_copy(
     worker: *mut OSWorker,
     val_hdr: u64,
@@ -10359,6 +10366,36 @@ const CACHED_TYPE_ARGS: usize = 8;
 /// The most results a worker caches; past it the cache starts over.
 const TYPE_TEMPLATE_CACHE_LIMIT: usize = 4096;
 
+/// [`baml_rt_eval_type_template`] when the cache has no answer.
+#[cold]
+#[on_thread_stack]
+unsafe fn eval_type_template(
+    w: &mut OSWorker,
+    ty_idx: usize,
+    type_args_ptr: *const Value,
+    ntypeargs: usize,
+) -> ThinPtr<TypeObject> {
+    let mut bound = Vec::with_capacity(ntypeargs);
+    if !type_args_ptr.is_null() {
+        for i in 0..ntypeargs {
+            let tv = unsafe { *type_args_ptr.add(i) };
+            bound.push(crate::reflect::read_type_ty(tv).unwrap_or(RealizedTy::Unknown));
+        }
+    }
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    let realized = ctx
+        .program()
+        .and_then(|p| p.type_template(ty_idx))
+        .and_then(|tmpl| tmpl.substitute(&bound, &ctx).ok())
+        .or_else(|| {
+            ctx.program()
+                .and_then(|p| p.type_object(ty_idx))
+                .map(|p| unsafe { p.as_ref().ty.clone() })
+        })
+        .unwrap_or(RealizedTy::Unknown);
+    w.alloc_type(None, realized)
+}
+
 /// Evaluates a compound parametric `TyTemplate<TypeHead>` (containing `TypeArgRef`
 /// or `AssociatedTypeProjection`) at `ty_idx` against the caller frame's
 /// `type_args[0..ntypeargs]` using `baml_type::TyTemplate::substitute`, interning
@@ -10398,25 +10435,7 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
         }
         return;
     }
-    let mut bound = Vec::with_capacity(ntypeargs);
-    if !type_args_ptr.is_null() {
-        for i in 0..ntypeargs {
-            let tv = unsafe { *type_args_ptr.add(i) };
-            bound.push(crate::reflect::read_type_ty(tv).unwrap_or(RealizedTy::Unknown));
-        }
-    }
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    let realized = ctx
-        .program()
-        .and_then(|p| p.type_template(ty_idx))
-        .and_then(|tmpl| tmpl.substitute(&bound, &ctx).ok())
-        .or_else(|| {
-            ctx.program()
-                .and_then(|p| p.type_object(ty_idx))
-                .map(|p| unsafe { p.as_ref().ty.clone() })
-        })
-        .unwrap_or(RealizedTy::Unknown);
-    let ty = w.alloc_type(None, realized);
+    let ty = unsafe { eval_type_template(w, ty_idx, type_args_ptr, ntypeargs) };
     if let Some(key) = key {
         let cache = &mut w.ext.type_template_cache;
         if cache.len() >= TYPE_TEMPLATE_CACHE_LIMIT {

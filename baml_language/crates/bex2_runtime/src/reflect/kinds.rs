@@ -26,6 +26,7 @@ use crate::{
         },
         type_val_to_ptr, value_concrete_ty, value_fits_ty, view_type_val,
     },
+    thread_stack::on_thread_stack,
 };
 
 #[inline]
@@ -108,6 +109,7 @@ fn same_kind_containers(
 macro_rules! export_as_type {
     ($fn_name:ident, $export:literal, $kind:ident) => {
         #[unsafe(export_name = $export)]
+        #[on_thread_stack]
         pub unsafe extern "C" fn $fn_name(
             worker: *mut OSWorker,
             argv: *const Value,
@@ -240,6 +242,7 @@ struct FieldSpec {
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_6_fields")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_fields(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -310,6 +313,7 @@ pub unsafe extern "C" fn reflect_class_fields(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_11_class_ukind")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_class_kind(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -345,6 +349,7 @@ pub unsafe extern "C" fn reflect_class_class_kind(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_10_type_uargs")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_type_args(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -376,6 +381,7 @@ pub unsafe extern "C" fn reflect_class_type_args(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_17_same_udeclaration")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_same_declaration(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -400,6 +406,7 @@ pub unsafe extern "C" fn reflect_class_same_declaration(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_17_declaration_uname")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_declaration_name(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -420,6 +427,7 @@ pub unsafe extern "C" fn reflect_class_declaration_name(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_10_get_ufield")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_get_field(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -494,6 +502,7 @@ pub unsafe extern "C" fn reflect_class_get_field(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_11_instantiate")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_instantiate(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -644,6 +653,7 @@ pub unsafe extern "C" fn reflect_class_instantiate(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_17_declaration_uname")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_declaration_name(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -664,6 +674,7 @@ pub unsafe extern "C" fn reflect_generic_class_declaration_name(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_18_type_uparam_ucount")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_type_param_count(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -686,6 +697,7 @@ pub unsafe extern "C" fn reflect_generic_class_type_param_count(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_11_class_ukind")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_class_kind(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -721,6 +733,7 @@ pub unsafe extern "C" fn reflect_generic_class_class_kind(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_9_docstring")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_docstring(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -740,6 +753,7 @@ pub unsafe extern "C" fn reflect_generic_class_docstring(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_8_has_utag")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_has_tag(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -761,6 +775,7 @@ pub unsafe extern "C" fn reflect_generic_class_has_tag(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_14__utag_ubuilder")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_tag_builder(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -782,6 +797,7 @@ pub unsafe extern "C" fn reflect_generic_class_tag_builder(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_15__utag_ubuilders")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_tag_builders(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -801,6 +817,7 @@ pub unsafe extern "C" fn reflect_generic_class_tag_builders(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_17_same_udeclaration")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_class_same_declaration(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -831,6 +848,7 @@ export_dynamic_panic_stub!(
 );
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_10_get_uvalue")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_get_value(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -854,6 +872,7 @@ pub unsafe extern "C" fn reflect_enum_get_value(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_9_value_uof")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_value_of(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -910,6 +929,7 @@ pub unsafe extern "C" fn reflect_enum_value_of(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_6_values")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_values(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -974,6 +994,7 @@ pub unsafe extern "C" fn reflect_enum_values(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_11_EnumVariant_10_enum_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_variant_enum_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -997,6 +1018,7 @@ pub unsafe extern "C" fn reflect_enum_variant_enum_type(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_11_EnumVariant_5_value")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_variant_value(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1042,6 +1064,7 @@ pub unsafe extern "C" fn reflect_enum_variant_value(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_11_EnumVariant_4_name")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_variant_name(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1061,6 +1084,7 @@ pub unsafe extern "C" fn reflect_enum_variant_name(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_11_EnumVariant_14_variant_uvalue")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_variant_variant_value(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1191,6 +1215,7 @@ fn read_variant_owner(variant_val: Value) -> Option<ThinPtr<EnumVariantObject>> 
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_9_docstring")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_docstring(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1210,6 +1235,7 @@ pub unsafe extern "C" fn reflect_class_docstring(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_8_has_utag")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_has_tag(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1231,6 +1257,7 @@ pub unsafe extern "C" fn reflect_class_has_tag(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_14__utag_ubuilder")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_tag_builder(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1252,6 +1279,7 @@ pub unsafe extern "C" fn reflect_class_tag_builder(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_15__utag_ubuilders")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_class_tag_builders(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1332,8 +1360,9 @@ unsafe fn func_tags<'a>(func: ThinPtr<RawFunctionObject>) -> &'a [TagEntry] {
 
 /// `reflect.Signature.has_tag<T extends reflect.FunctionTag>(self) -> bool throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Signature_8_has_utag")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_signature_has_tag(
-    _worker: *mut OSWorker,
+    worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
@@ -1346,6 +1375,7 @@ pub unsafe extern "C" fn reflect_signature_has_tag(
 
 /// `reflect.Signature._tag_builder<T extends reflect.FunctionTag>(self) -> (() -> T throws never)? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Signature_14__utag_ubuilder")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_signature_tag_builder(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1365,6 +1395,7 @@ pub unsafe extern "C" fn reflect_signature_tag_builder(
 
 /// `reflect.Signature._tag_builders(self) -> (() -> reflect.FunctionTag throws never)[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Signature_15__utag_ubuilders")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_signature_tag_builders(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1380,6 +1411,7 @@ pub unsafe extern "C" fn reflect_signature_tag_builders(
 
 /// `reflect.class.Field.docstring(self) -> string? throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_9_docstring")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_field_docstring(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1401,8 +1433,9 @@ pub unsafe extern "C" fn reflect_field_docstring(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_8_has_utag")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_field_has_tag(
-    _worker: *mut OSWorker,
+    worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
@@ -1416,6 +1449,7 @@ pub unsafe extern "C" fn reflect_field_has_tag(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_14__utag_ubuilder")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_field_tag_builder(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1434,6 +1468,7 @@ pub unsafe extern "C" fn reflect_field_tag_builder(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_15__utag_ubuilders")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_field_tag_builders(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1448,6 +1483,7 @@ pub unsafe extern "C" fn reflect_field_tag_builders(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_9_docstring")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_docstring(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1467,6 +1503,7 @@ pub unsafe extern "C" fn reflect_enum_docstring(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_8_has_utag")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_has_tag(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1488,6 +1525,7 @@ pub unsafe extern "C" fn reflect_enum_has_tag(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_14__utag_ubuilder")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_tag_builder(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1509,6 +1547,7 @@ pub unsafe extern "C" fn reflect_enum_tag_builder(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_15__utag_ubuilders")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_enum_tag_builders(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1528,6 +1567,7 @@ pub unsafe extern "C" fn reflect_enum_tag_builders(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_9_docstring")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_variant_docstring(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1544,8 +1584,9 @@ pub unsafe extern "C" fn reflect_variant_docstring(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_8_has_utag")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_variant_has_tag(
-    _worker: *mut OSWorker,
+    worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
@@ -1560,6 +1601,7 @@ pub unsafe extern "C" fn reflect_variant_has_tag(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_14__utag_ubuilder")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_variant_tag_builder(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1579,6 +1621,7 @@ pub unsafe extern "C" fn reflect_variant_tag_builder(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_15__utag_ubuilders")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_variant_tag_builders(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1596,6 +1639,7 @@ pub unsafe extern "C" fn reflect_variant_tag_builders(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Union_5__unew")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_union_new(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1625,6 +1669,7 @@ pub unsafe extern "C" fn reflect_union_new(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Union_13_member_utypes")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_union_member_types(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1656,6 +1701,7 @@ pub unsafe extern "C" fn reflect_union_member_types(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Literal_3_new")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_literal_new(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1684,6 +1730,7 @@ pub unsafe extern "C" fn reflect_literal_new(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Literal_5_value")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_literal_value(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1715,6 +1762,7 @@ pub unsafe extern "C" fn reflect_literal_value(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Array_13_element_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_array_element_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1734,6 +1782,7 @@ pub unsafe extern "C" fn reflect_array_element_type(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_3_Map_5__unew")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_map_new(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1760,6 +1809,7 @@ pub unsafe extern "C" fn reflect_map_new(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_3_Map_9_key_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_map_key_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1779,6 +1829,7 @@ pub unsafe extern "C" fn reflect_map_key_type(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_3_Map_11_value_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_map_value_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1804,6 +1855,7 @@ export_dynamic_panic_stub!(
 );
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Interface_17_declaration_uname")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_interface_declaration_name(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1824,6 +1876,7 @@ pub unsafe extern "C" fn reflect_interface_declaration_name(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Interface_10_type_uargs")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_interface_type_args(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1855,6 +1908,7 @@ pub unsafe extern "C" fn reflect_interface_type_args(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Interface_17_same_udeclaration")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_interface_same_declaration(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1881,6 +1935,7 @@ pub unsafe extern "C" fn reflect_interface_same_declaration(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_16_GenericInterface_17_declaration_uname")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_interface_declaration_name(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1901,6 +1956,7 @@ pub unsafe extern "C" fn reflect_generic_interface_declaration_name(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_16_GenericInterface_18_type_uparam_ucount")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_interface_type_param_count(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1924,6 +1980,7 @@ pub unsafe extern "C" fn reflect_generic_interface_type_param_count(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_16_GenericInterface_17_same_udeclaration")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_generic_interface_same_declaration(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1950,6 +2007,7 @@ pub unsafe extern "C" fn reflect_generic_interface_same_declaration(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Primitive_4_kind")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_primitive_kind(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -1995,6 +2053,7 @@ pub unsafe extern "C" fn reflect_primitive_kind(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_6_params")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_function_params(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2049,6 +2108,7 @@ pub unsafe extern "C" fn reflect_function_params(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_12_return_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_function_return_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2068,6 +2128,7 @@ pub unsafe extern "C" fn reflect_function_return_type(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_12_throws_utype")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_function_throws_type(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2087,6 +2148,7 @@ pub unsafe extern "C" fn reflect_function_throws_type(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_5__unew")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_tuple_new(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2109,6 +2171,7 @@ pub unsafe extern "C" fn reflect_tuple_new(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_11_instantiate")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_tuple_instantiate(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2189,6 +2252,7 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_12_get_uelement")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_tuple_get_element(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2233,6 +2297,7 @@ pub unsafe extern "C" fn reflect_tuple_get_element(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_14_element_utypes")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_tuple_element_types(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2264,6 +2329,7 @@ pub unsafe extern "C" fn reflect_tuple_element_types(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_TypeAlias_6_target")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_alias_target(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2285,6 +2351,7 @@ pub unsafe extern "C" fn reflect_type_alias_target(
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_TypeAlias_17_same_udeclaration")]
+#[on_thread_stack]
 pub unsafe extern "C" fn reflect_type_alias_same_declaration(
     worker: *mut OSWorker,
     argv: *const Value,
