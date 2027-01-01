@@ -12,8 +12,9 @@ use crate::bindings::{
     OwnedPanic, OwnedThrow,
     errors::{InvalidArgument, Io, ParseError},
     fs::{
-        ChmodError, DirEntry, File::SeekFromError, MakeTempDirError, Metadata, MkdirOptions, Mode,
-        OpenError, ReadError, Whence,
+        ChmodError, DirEntry,
+        File::{SeekFromError, TruncateError},
+        MakeTempDirError, Metadata, MkdirOptions, Mode, OpenError, ReadError, Whence,
     },
 };
 
@@ -52,7 +53,8 @@ from_raw_error!(
     ReadError,
     ChmodError,
     MakeTempDirError,
-    SeekFromError
+    SeekFromError,
+    TruncateError
 );
 
 type IoResult<T> = Result<T, OwnedThrow<Io::Owned>>;
@@ -86,6 +88,8 @@ impl crate::bindings::fs::Rust for Natives {
             Mode::WPlus => (true, true, false),
             Mode::A => (false, false, true),
             Mode::APlus => (true, false, true),
+            Mode::X => (false, true, false),
+            Mode::XPlus => (true, true, false),
         };
         let truncate = matches!(mode, Mode::W | Mode::WPlus);
         let how = Open {
@@ -94,11 +98,11 @@ impl crate::bindings::fs::Rust for Natives {
             append,
             truncate,
             create: truncate || append,
-            create_new: false,
+            create_new: matches!(mode, Mode::X | Mode::XPlus),
         };
         let raw = Fs::run("baml.fs.open", move |fs| async move {
             let file = Path::new(&path);
-            if how.create {
+            if how.create || how.create_new {
                 creating_parents!(
                     fs,
                     &path,
@@ -500,6 +504,39 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                 .map_err(|e| e.context("Failed to seek file"))
         });
         Ok(i64::try_from(seek.await?).unwrap_or(i64::MAX))
+    }
+
+    async fn sync_data(&self) -> IoResult<()> {
+        let sync = self.raw.run(|file| async move {
+            file.sync(true)
+                .await
+                .map_err(|e| e.context("Failed to sync file data"))
+        });
+        Ok(sync.await?)
+    }
+
+    async fn sync_all(&self) -> IoResult<()> {
+        let sync = self.raw.run(|file| async move {
+            file.sync(false)
+                .await
+                .map_err(|e| e.context("Failed to sync file"))
+        });
+        Ok(sync.await?)
+    }
+
+    async fn truncate(&self, len: i64) -> Result<(), TruncateError> {
+        let len = u64::try_from(len).map_err(|_| {
+            TruncateError::InvalidArgument(invalid_argument(
+                "baml.fs.File.truncate: len cannot be negative".to_string(),
+            ))
+        })?;
+        self.check(self.can_write, "writing")?;
+        let truncate = self.raw.run(move |file| async move {
+            file.set_len(len)
+                .await
+                .map_err(|e| e.context("Failed to truncate file"))
+        });
+        Ok(truncate.await?)
     }
 
     async fn _write_some(&self, data: Vec<u8>) -> IoResult<i64> {

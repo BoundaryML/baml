@@ -31,10 +31,11 @@ test "fs_same_writers_create_parent_directories" {
         baml.fs.open(`${dir}/open w+/a/f`, "w+").close();
         baml.fs.open(`${dir}/open a/a/f`, "a").close();
         baml.fs.open(`${dir}/open a+/a/f`, "a+").close();
+        baml.fs.open(`${dir}/open x/a/f`, "x").close();
         let rows = baml.csv.write<SameRow>(`${dir}/csv/a/f`, [SameRow { a: 1 }]);
         baml.glob.new("**").scan(dir).join(",") + ` ${rows > 0}`
     });
-    assert.equal(found, "1/a/f,2/a/f,csv/a/f,open a/a/f,open a+/a/f,open w/a/f,open w+/a/f true")
+    assert.equal(found, "1/a/f,2/a/f,csv/a/f,open a/a/f,open a+/a/f,open w/a/f,open w+/a/f,open x/a/f true")
 }
 
 test "fs_same_parent_that_is_a_file" {

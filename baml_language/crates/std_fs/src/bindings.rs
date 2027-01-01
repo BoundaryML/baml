@@ -230,6 +230,20 @@ pub mod fs {
                 Io as crate::bindings::errors::Io::Owned
             ]
         );
+        #[derive(Debug)]
+        pub enum TruncateError {
+            Panic(crate::bindings::OwnedPanic),
+            InvalidArgument(crate::bindings::errors::InvalidArgument::Owned),
+            Io(crate::bindings::errors::Io::Owned),
+        }
+        ::baml_native_rt::__std_errors!(
+            TruncateError,
+            [
+                Panic as crate::bindings::OwnedPanic,
+                InvalidArgument as crate::bindings::errors::InvalidArgument::Owned,
+                Io as crate::bindings::errors::Io::Owned
+            ]
+        );
         pub trait Rust:
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
@@ -264,6 +278,28 @@ pub mod fs {
                 offset: i64,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<i64, SeekFromError>,
+            > + ::core::marker::Send;
+            fn sync_data(
+                &self,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    (),
+                    crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
+                >,
+            > + ::core::marker::Send;
+            fn sync_all(
+                &self,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    (),
+                    crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
+                >,
+            > + ::core::marker::Send;
+            fn truncate(
+                &self,
+                len: i64,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<(), TruncateError>,
             > + ::core::marker::Send;
             fn _write_some(
                 &self,

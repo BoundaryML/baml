@@ -302,6 +302,20 @@ impl File {
         })
     }
 
+    pub(crate) fn sync(&self, data_only: bool) -> Result<()> {
+        self.with(|file| {
+            if data_only {
+                file.sync_data()
+            } else {
+                file.sync_all()
+            }
+        })
+    }
+
+    pub(crate) fn set_len(&self, len: u64) -> Result<()> {
+        self.with(|file| file.set_len(len))
+    }
+
     pub(crate) fn set_attributes(&self, attributes: Attributes) -> Result<()> {
         self.with(|file| {
             // Times first: a read-only file may refuse them on Windows.

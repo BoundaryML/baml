@@ -575,6 +575,12 @@ pub mod fs_proto {
     /// request is a handle, then `has_mode: u8`, `mode: u32`, `has_mtime: u8`,
     /// and `mtime_ms: i64`.
     pub const FILE_SET_ATTRIBUTES: u32 = 23;
+    /// Waits until an open file is on disk. The request is a handle, then
+    /// `data_only: u8`.
+    pub const FILE_SYNC: u32 = 24;
+    /// Sets the length of an open file. The request is a handle, then
+    /// `len: u64`.
+    pub const FILE_TRUNCATE: u32 = 25;
 
     /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;
@@ -1461,7 +1467,9 @@ mod imp {
             | super::fs_proto::FILE_WRITE
             | super::fs_proto::FILE_SEEK
             | super::fs_proto::FILE_CLOSE
-            | super::fs_proto::FILE_SET_ATTRIBUTES => request
+            | super::fs_proto::FILE_SET_ATTRIBUTES
+            | super::fs_proto::FILE_SYNC
+            | super::fs_proto::FILE_TRUNCATE => request
                 .get(..4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .map_or_else(host, fs_host),

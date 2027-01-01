@@ -123,7 +123,7 @@ namespace baml.errors:
   class Unsupported { methods: [] }
 namespace baml.fs:
   class DirEntry { methods: [] }
-  class File { methods: [text, bytes, _read, _bytes, close, seek_from, _write_some, _flush, write] }
+  class File { methods: [text, bytes, _read, _bytes, close, seek_from, sync_data, sync_all, truncate, _write_some, _flush, write] }
   class Lock { methods: [close] }
   class Metadata { methods: [] }
   class MkdirOptions { methods: [] }

@@ -884,6 +884,8 @@ pub mod fs {
         WPlus,
         A,
         APlus,
+        X,
+        XPlus,
     }
     ::baml_native_rt::__std_literals!(
         Mode,
@@ -894,7 +896,9 @@ pub mod fs {
             W = "w",
             WPlus = "w+",
             A = "a",
-            APlus = "a+"
+            APlus = "a+",
+            X = "x",
+            XPlus = "x+"
         ]
     );
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

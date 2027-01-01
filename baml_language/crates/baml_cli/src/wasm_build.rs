@@ -1040,6 +1040,8 @@ export declare const FsOp: Readonly<{
   LOCK: 21;
   FILE_CLOSE: 22;
   FILE_SET_ATTRIBUTES: 23;
+  FILE_SYNC: 24;
+  FILE_TRUNCATE: 25;
 }>;
 
 export declare const FsErr: Readonly<{

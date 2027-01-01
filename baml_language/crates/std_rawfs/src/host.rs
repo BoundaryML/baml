@@ -462,6 +462,16 @@ impl File {
         field(fs_proto::read_u64(&mut reply.as_slice()))
     }
 
+    pub(crate) async fn sync(&self, data_only: bool) -> Result<()> {
+        let request = self.request()?.and(&[u8::from(data_only)]);
+        call(fs_proto::FILE_SYNC, request).await.map(drop)
+    }
+
+    pub(crate) async fn set_len(&self, len: u64) -> Result<()> {
+        let request = self.request()?.and(&len.to_le_bytes());
+        call(fs_proto::FILE_TRUNCATE, request).await.map(drop)
+    }
+
     pub(crate) async fn set_attributes(&self, attributes: Attributes) -> Result<()> {
         let Attributes { mode, modified_ms } = attributes;
         let request = self

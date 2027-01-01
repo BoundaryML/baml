@@ -198,6 +198,8 @@ export const FsOp = Object.freeze({
   LOCK: 21,
   FILE_CLOSE: 22,
   FILE_SET_ATTRIBUTES: 23,
+  FILE_SYNC: 24,
+  FILE_TRUNCATE: 25,
 });
 
 export const FsErr = Object.freeze({
@@ -511,6 +513,12 @@ function fsProvider(host, closeHandle) {
         await call("setAttributes", handle, hasMode ? mode : null, hasMtime ? Number(mtime) : null);
         break;
       }
+      case FsOp.FILE_SYNC:
+        await call("sync", u32(), flag());
+        break;
+      case FsOp.FILE_TRUNCATE:
+        await call("truncate", u32(), Number(i64()));
+        break;
       case FsOp.FILE_CLOSE:
         await call("close", u32());
         break;
@@ -716,6 +724,13 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
         rec.pos = pos;
         return pos;
       },
+      sync: (h) => void handle(h),
+      truncate(h, len) {
+        const { file } = handle(h);
+        const data = new Uint8Array(len);
+        data.set(file.data.subarray(0, Math.min(len, file.size)));
+        setData(file, data);
+      },
       setAttributes(h, mode, mtimeMs) {
         const { file } = handle(h);
         file.mode = mode ?? file.mode;
@@ -907,6 +922,8 @@ export function nodeFsProvider({ fs, constants: c, os, path: { sep } }) {
           file.seeked = true;
           return pos;
         }),
+      sync: (h, dataOnly) => onHandle(h, ({ fh }) => (dataOnly ? fh.datasync() : fh.sync())),
+      truncate: (h, len) => onHandle(h, ({ fh }) => fh.truncate(len)),
       setAttributes: (h, mode, mtimeMs) =>
         onHandle(h, async ({ fh }) => {
           if (mtimeMs !== null) await fh.utimes(mtimeMs / 1000, mtimeMs / 1000);

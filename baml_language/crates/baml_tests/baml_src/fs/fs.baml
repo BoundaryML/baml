@@ -893,3 +893,70 @@ function fs_make_temp_dir_rejects_a_separator_fn() -> string {
 test "fs_make_temp_dir_rejects_a_separator" {
     assert.contains(fs_make_temp_dir_rejects_a_separator_fn(), "InvalidArgument: ")
 }
+
+// ============================================================================
+// sync_data, sync_all, truncate, and exclusive create
+// ============================================================================
+
+function fs_truncate_drops_torn_line_fn() -> string {
+    let path = fs_tmp("truncate.txt");
+    baml.fs.write(path, "line1\nli");
+    let f = baml.fs.open(path, "r+");
+    f.truncate(6);
+    f.sync_data();
+    f.sync_all();
+    f.close();
+    let result = baml.fs.read(path);
+    baml.fs.remove(path);
+    result
+}
+
+test "fs_truncate_drops_torn_line" {
+    assert.equal(fs_truncate_drops_torn_line_fn(), "line1\n")
+}
+
+function fs_truncate_rejects_negative(f: baml.fs.File) -> bool {
+    {
+        f.truncate(0 - 1);
+        false
+    } catch (e) {
+        baml.errors.InvalidArgument => true
+    }
+}
+
+function fs_truncate_rejects_negative_fn() -> bool {
+    let path = fs_tmp("truncate_negative.txt");
+    let f = baml.fs.open(path, "w");
+    let threw = fs_truncate_rejects_negative(f);
+    f.close();
+    baml.fs.remove(path);
+    threw
+}
+
+test "fs_truncate_rejects_negative" {
+    assert.is_true(fs_truncate_rejects_negative_fn())
+}
+
+function fs_open_x_is_refused(path: string) -> bool {
+    {
+        baml.fs.open(path, "x");
+        false
+    } catch (e) {
+        baml.errors.Io => true
+    }
+}
+
+function fs_open_x_creates_once_fn() -> bool {
+    let path = fs_tmp("exclusive.txt");
+    let f = baml.fs.open(path, "x+");
+    f.write("mine");
+    f.close();
+    let refused = fs_open_x_is_refused(path);
+    let content = baml.fs.read(path);
+    baml.fs.remove(path);
+    refused && (content == "mine")
+}
+
+test "fs_open_x_creates_once" {
+    assert.is_true(fs_open_x_creates_once_fn())
+}

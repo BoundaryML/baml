@@ -406,6 +406,17 @@ impl File {
         dispatch_file!(self, seek(to))
     }
 
+    /// Waits until the file's content is on disk, and its metadata too unless
+    /// `data_only`.
+    pub async fn sync(&self, data_only: bool) -> Result<()> {
+        dispatch_file!(self, sync(data_only))
+    }
+
+    /// Cuts the file to `len` bytes, or pads it with zeros. Does not seek.
+    pub async fn set_len(&self, len: u64) -> Result<()> {
+        dispatch_file!(self, set_len(len))
+    }
+
     pub async fn set_attributes(&self, attributes: Attributes) -> Result<()> {
         dispatch_file!(self, set_attributes(attributes))
     }
