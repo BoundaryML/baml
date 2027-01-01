@@ -29,7 +29,7 @@ use baml_compiler2_hir::{contributions::Definition, package::package_items};
 use baml_db::ProjectDatabase;
 
 fn make_db() -> ProjectDatabase {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("."));
     db
 }

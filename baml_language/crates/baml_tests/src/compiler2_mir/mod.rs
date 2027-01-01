@@ -17,7 +17,7 @@ use crate::engine::TestDbExt;
 const SNAPSHOT_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/snapshots/compiler2_mir");
 
 fn make_db() -> ProjectDatabase {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("."));
     db
 }

@@ -20,6 +20,14 @@ pub fn prefix() -> &'static StdlibPrefix {
     &PREFIX
 }
 
+/// Create a fresh [`ProjectDatabase`] with precomputed stdlib typed interfaces
+/// seeded so tests skip re-deriving the embedded stdlib from source.
+pub fn new_db() -> ProjectDatabase {
+    let mut db = ProjectDatabase::new();
+    db.set_seeded_stdlib_interface(prefix().interfaces.clone());
+    db
+}
+
 pub fn setup_test_db(source: &str) -> ProjectDatabase {
     testing::setup_test_db_with_prefix(prefix(), source)
 }

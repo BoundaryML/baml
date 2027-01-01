@@ -102,7 +102,7 @@ pub fn corpus_suite(
     entry_fn: &str,
 ) -> SerializedProgram {
     let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root_dir);
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let app = db.workspace(Path::new("/baml-suite"));
     for &rel in rel_files {
         let full = baml_src_root.join(rel);
@@ -116,7 +116,7 @@ pub fn corpus_suite(
 
 /// BEP-104 world: `validate`, `lint`, `audit`, `orders`, `billing` and `app`.
 pub fn default_impls_multipackage() -> SerializedProgram {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
 
     let validate = add_pkg(
@@ -270,7 +270,7 @@ pub fn inline_functions_multipackage(lib_comments: bool) -> SerializedProgram {
             .collect::<String>()
             .replace("lib_a.baml:4:", "lib_a.baml:3:")
     };
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
 
     let lib_a = add_pkg(
@@ -352,7 +352,7 @@ function main_test() -> string throws never {
 /// BEP-105 world: `app -> lib_b -> lib_a`, where `app` does not depend on
 /// `lib_a` directly.
 pub fn inline_functions_three_hop() -> SerializedProgram {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
 
     let lib_a = add_pkg(

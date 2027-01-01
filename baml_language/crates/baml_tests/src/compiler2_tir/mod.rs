@@ -2236,7 +2236,7 @@ pub(crate) mod support {
     }
 
     pub fn make_db() -> ProjectDatabase {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("."));
         db
     }

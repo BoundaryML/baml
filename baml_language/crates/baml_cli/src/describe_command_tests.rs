@@ -13,7 +13,7 @@ fn plain() -> crate::paint::Painter {
 
 fn make_db(files: &[(&str, &str)]) -> ProjectDatabase {
     let root = Path::new("/test");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let workspace = db
         .add_source_root(baml_db::SourceRootSpec::new(

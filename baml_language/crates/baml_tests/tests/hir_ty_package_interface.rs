@@ -111,7 +111,7 @@ fn library_db() -> ProjectDatabase {
 }
 
 fn library_db_and_file() -> (ProjectDatabase, baml_base::SourceFile) {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-library"));
     db.dependency("app");
     let file = db.file("<builtin>/app/lib.baml", LIBRARY);
@@ -134,7 +134,7 @@ fn library_blob_with_format(artifact_format: u32) -> Vec<u8> {
 }
 
 fn mounted_assoc_blob() -> Vec<u8> {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-mounted-associated-library"));
     db.dependency("app");
     db.file(
@@ -163,7 +163,7 @@ interface QualifiedBatch {
 fn mounted_interface_skew_is_rejected_before_installation() {
     let blob = library_blob_with_format(baml_artifact::FORMAT_VERSION + 1);
 
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-skew"));
     let error = match db.try_mount("app", blob) {
         Err(baml_db::SourceRootError::InvalidInterface { message }) => message,
@@ -278,7 +278,7 @@ fn slotted(own: &str, mut table: Dependencies, rows: PackageInterface<TypeName>)
 }
 
 fn mount_refusal(blob: Vec<u8>) -> String {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-forged"));
     match db.try_mount("app", blob) {
         Err(SourceRootError::InvalidInterface { message }) => message,
@@ -567,7 +567,7 @@ fn an_impl_row_disagreeing_with_its_interface_is_refused() {
 /// declaration; its rows are accepted, pinned in the runtime corpus.)
 #[test]
 fn an_impl_row_of_a_visible_dependency_interface_is_judged_against_it() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new(
         "/hir-ty-package-interface-dependency-impl",
     ));
@@ -589,7 +589,7 @@ class Widget {
     assert_no_diagnostic_errors(&db);
     let faithful = export_interface(&db, app_root(&db));
 
-    let mut consumer = ProjectDatabase::new();
+    let mut consumer = baml_test_support::new_db();
     consumer.workspace(std::path::Path::new(
         "/hir-ty-package-interface-dependency-impl-consumer",
     ));
@@ -654,7 +654,7 @@ implement Marker for Entry {
     }
 }
 "#;
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-incoherent"));
     db.dependency("app");
     db.file("<builtin>/app/lib.baml", INCOHERENT);
@@ -715,7 +715,7 @@ implement Marker for Bar<string | int> {
     }
 }
 "#;
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-reordered"));
     db.dependency("app");
     db.file("<builtin>/app/lib.baml", REORDERED);
@@ -751,7 +751,7 @@ implement Marker for Bar<string | int> {
         &export_interface(&db, app),
     )
     .expect("package interface serializes");
-    let mut consumer = ProjectDatabase::new();
+    let mut consumer = baml_test_support::new_db();
     consumer.workspace(std::path::Path::new(
         "/hir-ty-package-interface-reordered-consumer",
     ));
@@ -869,7 +869,7 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
 
 #[test]
 fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-consumer"));
     db.mount("app", library_blob());
     let file = db.file("main.baml", "function main() -> int throws never { 0 }");
@@ -948,7 +948,7 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
 }
 
 fn assert_mounted_blanket_impl_resolves_self_associated_binding_symbolically() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new(
         "/hir-ty-mounted-blanket-associated-consumer",
     ));
@@ -1027,7 +1027,7 @@ class ConcreteBatch {
 }
 
 fn error_messages(source: &str) -> Vec<String> {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-errors"));
     db.mount("app", library_blob());
     db.file("app/local.baml", "class Type<T> { value: T }");
@@ -1055,7 +1055,7 @@ fn rendered_errors(db: &ProjectDatabase) -> Vec<String> {
 
 #[test]
 fn reflect_resolves_as_an_ordinary_builtin_package() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new(
         "/hir-ty-reflect-shorthand-package-access",
     ));
@@ -1104,6 +1104,8 @@ fn reflect_resolves_as_an_ordinary_builtin_package() {
 
 #[test]
 fn reflect_package_resolution_uses_ordinary_builtin_items() {
+    // Mutates `<builtin>/reflect` directly and asserts live `package_interface`
+    // derivation, so it must not use the precomputed stdlib prefix.
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new(
         "/hir-ty-reflect-package-export-surface",
@@ -1171,7 +1173,7 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
     let errors = error_messages(WITNESS_CONSUMER);
     assert!(errors.is_empty(), "{errors:#?}");
 
-    let mut mounted = ProjectDatabase::new();
+    let mut mounted = baml_test_support::new_db();
     mounted.workspace(std::path::Path::new(
         "/hir-ty-package-interface-parity-mounted",
     ));
@@ -1274,7 +1276,7 @@ function selected() -> int? throws never {
     source.file("main.baml", consumer);
     assert_no_diagnostic_errors(&source);
 
-    let mut mounted = ProjectDatabase::new();
+    let mut mounted = baml_test_support::new_db();
     mounted.workspace(std::path::Path::new("/hir-ty-package-interface-open-goal"));
     mounted.mount("app", blob);
     mounted.file("main.baml", consumer);
@@ -1347,7 +1349,7 @@ default implements<T> app.Marker for T { function mark(self) -> int throws never
     )
     .expect("package interface serializes");
     source.file("main.baml", consumer);
-    let mut mounted = ProjectDatabase::new();
+    let mut mounted = baml_test_support::new_db();
     mounted.workspace(std::path::Path::new("/hir-ty-package-interface-impl-rules"));
     mounted.mount("app", blob);
     mounted.file("main.baml", consumer);
@@ -1372,7 +1374,7 @@ default implements<T> app.Marker for T { function mark(self) -> int throws never
 #[test]
 fn enum_type_arguments_report_the_same_from_source_and_from_a_mount() {
     let errors = |enum_path: &str| {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("/hir-ty-enum-type-arguments"));
         db.mount("app", library_blob());
         db.file(
@@ -1406,7 +1408,7 @@ function pin(s: {enum_path}<Item = int>) -> int throws never {{ 0 }}
 #[test]
 fn class_pins_report_the_same_from_source_and_from_a_mount() {
     let errors = |class_path: &str| {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("/hir-ty-class-pins"));
         db.mount("app", library_blob());
         db.file(
@@ -1441,7 +1443,7 @@ function pins(s: {class_path}<app.Entry, First = int, Second = int>) -> int thro
 #[test]
 fn associated_type_values_report_the_same_from_source_and_from_a_mount() {
     let errors = |interface: &str| {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("/hir-ty-associated-type-values"));
         db.mount("app", library_blob());
         db.file(
@@ -1532,7 +1534,7 @@ implements {interface} for OutOfBody {{
 #[test]
 fn an_associated_type_value_may_pin_the_implementing_class() {
     let errors = |interface: &str| {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("/hir-ty-associated-type-self-pin"));
         db.mount("app", library_blob());
         db.file(
@@ -1588,7 +1590,7 @@ class PinsWrongly {{
 
 #[test]
 fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
-    let mut library = ProjectDatabase::new();
+    let mut library = baml_test_support::new_db();
     library.workspace(std::path::Path::new("/hir-ty-package-interface-native"));
     library.dependency("native");
     library.file(
@@ -1604,7 +1606,7 @@ rust function value() -> int throws never
     )
     .expect("native package interface serializes");
 
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new(
         "/hir-ty-package-interface-native-consumer",
     ));
@@ -1638,7 +1640,7 @@ function optional() -> int? throws never {
 
 #[test]
 fn served_interface_value_path_that_names_nothing_reports_as_the_source_lane_does() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new(
         "/hir-ty-package-interface-served-exports",
     ));
@@ -1703,7 +1705,7 @@ implement<L, R extends Marker<int>> Marker<int> for Pair<L, R> {
 "#;
 
 fn mounted_consumer() -> ProjectDatabase {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-extern"));
     db.mount("app", library_blob());
     db.file("main.baml", "function main() -> int throws never { 0 }");
@@ -1719,7 +1721,7 @@ fn named_type(db: &ProjectDatabase, file: SourceFile, path: &str) -> baml_type::
 }
 
 fn dependency_db(source: &str) -> ProjectDatabase {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-extern-dep"));
     db.dependency("app");
     db.file("<builtin>/app/lib.baml", source);
@@ -2218,7 +2220,7 @@ class Deck {
 /// A namespace holding nothing but an interface is exported.
 #[test]
 fn an_interface_only_namespace_is_exported() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/hir-ty-interface-only-namespace"));
     db.file("shapes/marker.baml", "interface Marker {}");
     let interface = package_interface(&db, db.workspace_root().unwrap());
@@ -2322,7 +2324,7 @@ fn callable_takes_self_agrees_across_lanes() {
 }
 
 fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabase, String> {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let workspace = db.workspace(std::path::Path::new("/hir-ty-package-interface-view"));
     let lib = db
         .add_source_root(
@@ -2495,7 +2497,7 @@ fn a_self_re_export_is_refused() {
 #[test]
 fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
     let refusal = |table: Dependencies| -> String {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("/hir-ty-package-interface-stale-view"));
         let lib = db
             .add_source_root(
@@ -2570,7 +2572,7 @@ fn a_package_beside_a_stale_mount_still_exports() {
     };
     let compiled = "class Token { value: int }\n";
     let blob = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.ensure_stdlib_sources();
         let base = base(&mut db, compiled);
         let spec = SourceRootSpec::new(at("mount"), SourceRootKind::Dependency)
@@ -2582,7 +2584,7 @@ fn a_package_beside_a_stale_mount_still_exports() {
         export_interface(&db, mount).encode_artifact().unwrap()
     };
 
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let base = base(&mut db, compiled);
     let spec = SourceRootSpec::new(at("mount"), SourceRootKind::Dependency)
@@ -2620,7 +2622,7 @@ fn a_dangling_re_export_is_refused() {
 
 #[test]
 fn generic_throws_type_var_is_preserved_in_bmeta_and_runtime_signature() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/generic-throws-bmeta"));
     let source = r#"
 function fail<T>(x: T) -> int throws T { throw x }
@@ -2663,7 +2665,7 @@ function apply(f: () -> int) -> int { f() }
 
 #[test]
 fn bmeta_carries_sdk_codegen_metadata() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(std::path::Path::new("/bmeta-sdk-metadata"));
     let source = r#"
 /// A documented record.
