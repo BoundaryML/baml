@@ -32,6 +32,7 @@ pub mod runtime_compile;
 pub mod runtime_symbols;
 pub mod static_materialize;
 pub mod trace;
+mod type_desc;
 mod value_walk;
 
 pub use bex2_abi::{OSWorker, Runtime};

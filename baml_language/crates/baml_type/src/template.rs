@@ -401,21 +401,6 @@ impl fmt::Display for SubstituteError {
 impl std::error::Error for SubstituteError {}
 
 impl<N: Clone> TyTemplate<N> {
-    pub fn list(inner: Self) -> Self {
-        TyTemplate::List(Box::new(inner))
-    }
-
-    pub fn map(key: Self, value: Self) -> Self {
-        TyTemplate::Map {
-            key: Box::new(key),
-            value: Box::new(value),
-        }
-    }
-
-    pub fn union(members: impl IntoIterator<Item = Self>) -> Self {
-        TyTemplate::Union(members.into_iter().collect())
-    }
-
     pub fn class(head: N, args: Box<[Self]>) -> Self {
         TyTemplate::Class(head, args)
     }

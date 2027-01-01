@@ -37,10 +37,10 @@ use bex2_heap_types::{
     ClassFieldAttributesRecipe, ClassFieldRecipe, ClassKind, ClassObject, ClassObjectRecipe,
     DeclarationSymbol, Definition, EdgeKind, EdgeRecipe, EnumObject, EnumObjectRecipe,
     EnumVariantAttributesRecipe, EnumVariantObject, EnumVariantObjectRecipe, FixupValue,
-    FunctionIdentityRecipe, FunctionParamDesc, FunctionSignatureMeta, FunctionSignatureMetaRecipe,
-    IdIn, ImageTypeId, ImplRuleObject, ImplRuleObjectRecipe, InterfaceBoundRecipe,
-    InterfaceMethodRecipe, InterfaceObject, InterfaceObjectRecipe, LangPackage as HeapLangPackage,
-    LocalNameRecipe, MapEntryRecipe, MethodImplRecipe, OwnArena, PackageKindRecipe, PackageObject,
+    FunctionIdentityRecipe, FunctionSignatureMeta, FunctionSignatureMetaRecipe, IdIn, ImageTypeId,
+    ImplRuleObject, ImplRuleObjectRecipe, InterfaceBoundRecipe, InterfaceMethodRecipe,
+    InterfaceObject, InterfaceObjectRecipe, LangPackage as HeapLangPackage, LocalNameRecipe,
+    MapEntryRecipe, MethodImplRecipe, OwnArena, PackageKindRecipe, PackageObject,
     PackageObjectRecipe, Place, Pointer, RawFunctionObject, RawFunctionObjectRecipe,
     RawFunctionTypeParamRecipe, RawFunctionValueParamRecipe, RustPayloadKind, SlotIndex,
     StringObject, StringObjectRecipe, Symbol, TagEntryRecipe, TypeAliasObject,
@@ -1715,122 +1715,11 @@ fn intern_type_key<C>(
         TypeDefId,
     ) -> DeclarationSymbol<HostSymbol>,
 ) -> ImageTypeId {
-    let desc = match key {
-        TypeKey::Null => TypeDesc::Null,
-        TypeKey::Bool => TypeDesc::Bool,
-        TypeKey::Int => TypeDesc::Int,
-        TypeKey::Float => TypeDesc::Float,
-        TypeKey::String => TypeDesc::String,
-        TypeKey::Bytes => TypeDesc::Bytes,
-        TypeKey::Bigint => TypeDesc::BigInt,
-        TypeKey::Resource => TypeDesc::Resource,
-        TypeKey::PromptAst => TypeDesc::PromptAst,
-        TypeKey::Unknown => TypeDesc::Unknown,
-        TypeKey::Never => TypeDesc::Never,
-        TypeKey::Type => TypeDesc::Type,
-        TypeKey::Class(tid, args) => {
-            let class = resolve_head(arena, *tid);
-            let type_args = args
-                .iter()
-                .map(|a| intern_type_key(arena, a, resolve_head))
-                .collect();
-            TypeDesc::Class { class, type_args }
-        }
-        TypeKey::Enum(tid) => TypeDesc::Enum(resolve_head(arena, *tid)),
-        TypeKey::EnumVariant(tid, vname) => TypeDesc::EnumVariant {
-            of: resolve_head(arena, *tid),
-            name: vname.clone(),
-        },
-        TypeKey::Interface(tid, args, assoc) => {
-            let interface = resolve_head(arena, *tid);
-            let type_args = args
-                .iter()
-                .map(|a| intern_type_key(arena, a, resolve_head))
-                .collect();
-            let assoc_bindings = assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), intern_type_key(arena, t, resolve_head)))
-                .collect();
-            TypeDesc::Interface {
-                interface,
-                type_args,
-                assoc_bindings,
-            }
-        }
-        TypeKey::TypeAlias(tid) => TypeDesc::TypeAlias(resolve_head(arena, *tid)),
-        TypeKey::Array(elem) => TypeDesc::Array(intern_type_key(arena, elem, resolve_head)),
-        TypeKey::Map(k, v) => {
-            let key = intern_type_key(arena, k, resolve_head);
-            let value = intern_type_key(arena, v, resolve_head);
-            TypeDesc::Map { key, value }
-        }
-        TypeKey::Tuple(elems) => TypeDesc::Tuple(
-            elems
-                .iter()
-                .map(|e| intern_type_key(arena, e, resolve_head))
-                .collect(),
-        ),
-        TypeKey::Optional(inner) => TypeDesc::Optional(intern_type_key(arena, inner, resolve_head)),
-        TypeKey::Union(members) => TypeDesc::Union(
-            members
-                .iter()
-                .map(|m| intern_type_key(arena, m, resolve_head))
-                .collect(),
-        ),
-        TypeKey::LiteralInt(v) => TypeDesc::LiteralInt(*v),
-        TypeKey::LiteralBool(v) => TypeDesc::LiteralBool(*v),
-        TypeKey::LiteralString(s) => TypeDesc::LiteralString(s.clone()),
-        TypeKey::LiteralFloat(bits) => TypeDesc::LiteralFloat(*bits),
-        TypeKey::LiteralBigint(s) => TypeDesc::LiteralBigInt(s.clone()),
-        TypeKey::Function(params, ret, throws) => {
-            let params = params
-                .iter()
-                .map(|(name, ty, mode)| FunctionParamDesc {
-                    name: name.clone(),
-                    ty: intern_type_key(arena, ty, resolve_head),
-                    mode: *mode,
-                })
-                .collect();
-            let ret = intern_type_key(arena, ret, resolve_head);
-            let throws = intern_type_key(arena, throws, resolve_head);
-            TypeDesc::Function {
-                params,
-                ret,
-                throws,
-            }
-        }
-        TypeKey::Future(ok, throws) => {
-            let ok = intern_type_key(arena, ok, resolve_head);
-            let throws = intern_type_key(arena, throws, resolve_head);
-            TypeDesc::Future { ok, throws }
-        }
-        TypeKey::TypeArgRef(slot) => TypeDesc::TypeArgRef(*slot),
-        TypeKey::AssociatedTypeProjection {
-            base,
-            iface,
-            iface_args,
-            iface_assoc,
-            member,
-        } => {
-            let base = intern_type_key(arena, base, resolve_head);
-            let interface = resolve_head(arena, *iface);
-            let interface_args = iface_args
-                .iter()
-                .map(|a| intern_type_key(arena, a, resolve_head))
-                .collect();
-            let interface_assoc = iface_assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), intern_type_key(arena, t, resolve_head)))
-                .collect();
-            TypeDesc::AssociatedTypeProjection {
-                base,
-                interface,
-                interface_args,
-                interface_assoc,
-                member: member.clone(),
-            }
-        }
-    };
+    let desc = key.describe(
+        arena,
+        |arena, _, tid| Some(resolve_head(arena, tid)),
+        |arena, key| intern_type_key(arena, key, resolve_head),
+    );
     arena.type_desc(desc)
 }
 

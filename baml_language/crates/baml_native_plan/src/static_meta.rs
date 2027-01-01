@@ -9,12 +9,12 @@ use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageKind};
 use baml_type::typetag;
 use bex2_abi::{
     PANIC_BIT, STATIC_WELL_KNOWN_NONE, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc,
-    StaticFieldDesc, StaticFnParamTypeDesc, StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc,
+    StaticFieldDesc, StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc,
     StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
     StaticPackageKind, StaticParamDesc, StaticProgramMetadata, StaticTagDesc, StaticTypeAliasDesc,
     StaticTypeDesc, StaticWellKnown, WellKnownClass, truncate_class_tag,
 };
-use bex2_heap_types::{SmallStringObject, TypeTag};
+use bex2_heap_types::{HeadKind, ImageTypeId, SmallStringObject, TypeTag};
 use rustc_hash::FxHashMap;
 
 use crate::reach::{
@@ -827,97 +827,20 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
     let types: Vec<StaticTypeDesc> = reach
         .static_types
         .iter()
-        .map(|key| match key {
-            TypeKey::Null => StaticTypeDesc::Null,
-            TypeKey::Bool => StaticTypeDesc::Bool,
-            TypeKey::Int => StaticTypeDesc::Int,
-            TypeKey::Float => StaticTypeDesc::Float,
-            TypeKey::String => StaticTypeDesc::String,
-            TypeKey::Bytes => StaticTypeDesc::Bytes,
-            TypeKey::Bigint => StaticTypeDesc::BigInt,
-            TypeKey::Class(tid, args) => match class_idx.get(tid) {
-                Some(&ci) => {
-                    StaticTypeDesc::Class(ci, args.iter().map(|a| type_idx(reach, a)).collect())
-                }
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::Enum(tid) => match enum_idx.get(tid) {
-                Some(&ei) => StaticTypeDesc::Enum(ei),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::EnumVariant(tid, vname) => match enum_idx.get(tid) {
-                Some(&ei) => StaticTypeDesc::EnumVariant(ei, vname.clone()),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::Interface(tid, args, assoc) => match interface_idx.get(tid) {
-                Some(&ii) => StaticTypeDesc::Interface(
-                    ii,
-                    args.iter().map(|a| type_idx(reach, a)).collect(),
-                    assoc
-                        .iter()
-                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
-                        .collect(),
-                ),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::TypeAlias(tid) => match type_alias_idx.get(tid) {
-                Some(&ai) => StaticTypeDesc::TypeAlias(ai),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::Array(inner) => StaticTypeDesc::Array(type_idx(reach, inner)),
-            TypeKey::Map(k, v) => StaticTypeDesc::Map(type_idx(reach, k), type_idx(reach, v)),
-            TypeKey::Tuple(elems) => {
-                StaticTypeDesc::Tuple(elems.iter().map(|e| type_idx(reach, e)).collect())
-            }
-            TypeKey::Optional(inner) => StaticTypeDesc::Optional(type_idx(reach, inner)),
-            TypeKey::Union(members) => {
-                StaticTypeDesc::Union(members.iter().map(|m| type_idx(reach, m)).collect())
-            }
-            TypeKey::LiteralInt(n) => StaticTypeDesc::LiteralInt(*n),
-            TypeKey::LiteralBool(b) => StaticTypeDesc::LiteralBool(*b),
-            TypeKey::LiteralString(s) => StaticTypeDesc::LiteralString(s.clone()),
-            TypeKey::LiteralFloat(bits) => StaticTypeDesc::LiteralFloat(*bits),
-            TypeKey::LiteralBigint(s) => StaticTypeDesc::LiteralBigInt(s.clone()),
-            TypeKey::Function(params, ret, throws) => StaticTypeDesc::Function {
-                params: params
-                    .iter()
-                    .map(|(name, pty, mode)| StaticFnParamTypeDesc {
-                        name: name.clone(),
-                        ty_idx: type_idx(reach, pty),
-                        mode: *mode,
-                    })
-                    .collect(),
-                ret: type_idx(reach, ret),
-                throws: type_idx(reach, throws),
-            },
-            TypeKey::Future(ok, err) => {
-                StaticTypeDesc::Future(type_idx(reach, ok), type_idx(reach, err))
-            }
-            TypeKey::Resource => StaticTypeDesc::Resource,
-            TypeKey::PromptAst => StaticTypeDesc::PromptAst,
-            TypeKey::Unknown => StaticTypeDesc::Unknown,
-            TypeKey::Never => StaticTypeDesc::Never,
-            TypeKey::Type => StaticTypeDesc::Type,
-            TypeKey::TypeArgRef(slot) => StaticTypeDesc::TypeArgRef(*slot),
-            TypeKey::AssociatedTypeProjection {
-                base,
-                iface,
-                iface_args,
-                iface_assoc,
-                member,
-            } => match interface_idx.get(iface) {
-                Some(&ii) => StaticTypeDesc::AssociatedTypeProjection {
-                    base: type_idx(reach, base),
-                    iface_idx: ii,
-                    iface_args: iface_args.iter().map(|a| type_idx(reach, a)).collect(),
-                    iface_assoc: iface_assoc
-                        .iter()
-                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
-                        .collect(),
-                    member: member.clone(),
+        .map(|key| {
+            key.describe(
+                &mut (),
+                |(), kind, tid| {
+                    let indices = match kind {
+                        HeadKind::Class => &class_idx,
+                        HeadKind::Enum => &enum_idx,
+                        HeadKind::Interface => &interface_idx,
+                        HeadKind::TypeAlias => &type_alias_idx,
+                    };
+                    indices.get(&tid).copied()
                 },
-                None => StaticTypeDesc::Unknown,
-            },
+                |(), key| ImageTypeId(type_idx(reach, key)),
+            )
         })
         .collect();
 

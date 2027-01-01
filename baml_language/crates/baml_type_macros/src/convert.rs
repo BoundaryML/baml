@@ -1,26 +1,18 @@
 //! Conversion-matrix code generation for `ty_family!`.
 //!
-//! For every pair of members `Sub ≤ Super` in the family's product order, this
+//! For every pair of members `Sub ≤ Super` in the family's order, this
 //! emits an infallible widening (`From<Sub>`/`From<&Sub>` for `Super`) and a
 //! fallible narrowing (`TryFrom<Super>`/`TryFrom<&Super>` for `Sub`), plus one
 //! `Not<Member>` error type per narrowing target.
 //!
-//! `Sub ≤ Super` iff `includes(Sub) ⊆ includes(Super)` **and**
-//! `includes(child(Sub)) ⊆ includes(child(Super))` — a product order over the
-//! top-level variant set and the (deep) child type.
+//! `Sub ≤ Super` iff `includes(Sub) ⊆ includes(Super)`: every member nests
+//! itself, so the order on the variant sets is the order on whole trees.
 //!
-//! **Deep, equal-size pairs** additionally get zero-cost borrow conversions and
-//! convert by reinterpreting the bytes in place: widening is
+//! The conversions reinterpret the bytes in place: widening is
 //! `Sub::as_<super>(&self) -> &Super` and a pure-move `From`; narrowing adds
 //! `TryFrom<&Super> for &Sub` (validate once, reinterpret the borrow) alongside
 //! the owned/clone `TryFrom`s. See
 //! [`gen_widen_reinterpret`], [`gen_as_upcast`], and [`gen_narrow_reinterpret`].
-//!
-//! **Shallow-involved pairs** (different-sized members) keep the structural
-//! walk. Its owned form is a genuine move — when the two sides share a child
-//! type every field is moved wholesale (zero allocation), otherwise only the
-//! recursive spine is rebuilt while leaf payloads are moved; the by-reference
-//! form clones.
 //!
 //! ## Reinterpreting under a generic parameter
 //!
@@ -34,11 +26,9 @@
 //! `mem::transmute`.
 //!
 //! The reinterpreting conversions move no child, so they are written over
-//! every family of indirections (`TyIn<N, P>`): a tree stored behind an
-//! arena's pointers widens and narrows as the boxed one does. They rest on
-//! what `RefLike` asks of every family, that an indirection is laid out alike
-//! whichever member it points at, and the validating ones ask that it can be
-//! read. The structural conversions build boxes and stay at `Boxed`.
+//! every family of indirections (`TyIn<N, P>`). They rest on what `RefLike`
+//! asks of every family, that an indirection is laid out alike whichever member
+//! it points at, and the validating ones ask that it can be read. The conversions of a satellite build boxes and stay at `Boxed`.
 //!
 //! ## Layout reliance (the residual `unsafe` assumption)
 //!
@@ -70,7 +60,7 @@ use crate::{
         Needs, generic_args, impl_generics, node_ident, node_ty, node_type, ptr_param, read_many,
         read_one,
     },
-    parse::{Child, Family, MVariant, Member, Satellite},
+    parse::{Family, MVariant, Member, Satellite},
 };
 
 pub(crate) fn emit_conversions(family: &Family) -> TokenStream {
@@ -80,40 +70,19 @@ pub(crate) fn emit_conversions(family: &Family) -> TokenStream {
         if (0..family.members.len()).any(|j| j != i && is_le(family, i, j)) {
             out.extend(gen_error(&member.name));
         }
-        if let Child::Member(child_idx) = member.child
-            && child_idx != i
-        {
-            out.extend(gen_error_bridge(family, child_idx, i));
-        }
     }
 
     for (sub, sup) in comparable_pairs(family) {
-        if family.members[sub].deep && family.members[sup].deep {
-            out.extend(gen_layout_check(family, sub, sup));
-            out.extend(gen_widen_reinterpret(family, sub, sup));
-            out.extend(gen_as_upcast(family, sub, sup));
-            out.extend(gen_narrow_reinterpret(family, sub, sup));
-        } else {
-            out.extend(gen_widen(family, sub, sup));
-            out.extend(gen_narrow(family, sub, sup));
-        }
-    }
-
-    for (sub, sup) in comparable_pairs(family) {
-        if family.members[sub].deep && family.members[sup].deep {
-            for sat in &family.satellites {
-                out.extend(gen_sat(family, sub, sup, sat));
-            }
+        out.extend(gen_layout_check(family, sub, sup));
+        out.extend(gen_widen_reinterpret(family, sub, sup));
+        out.extend(gen_as_upcast(family, sub, sup));
+        out.extend(gen_narrow_reinterpret(family, sub, sup));
+        for sat in &family.satellites {
+            out.extend(gen_sat(family, sub, sup, sat));
         }
     }
 
     out
-}
-
-fn member_ty(family: &Family, idx: usize) -> TokenStream {
-    let name = &family.members[idx].name;
-    let (_, ty_g, _) = family.generics.split_for_impl();
-    quote!(#name #ty_g)
 }
 
 fn member_node(family: &Family, idx: usize) -> TokenStream {
@@ -650,28 +619,17 @@ fn sat_validator_name(family: &Family, sub: usize, sup: usize, sat: &Satellite) 
     )
 }
 
-fn plain_child(member: &Member) -> usize {
-    member
-        .child_member()
-        .unwrap_or_else(|| unreachable!("comparable pairs exist only between plain members"))
-}
-
 fn subset(a: &[usize], b: &[usize]) -> bool {
     a.iter().all(|x| b.contains(x))
 }
 
-/// `a ≤ b` (a is a sub-member of b): top-level include-sets and child
-/// include-sets are both subsets. Interned members are incomparable to
+/// `a ≤ b` (a is a sub-member of b): the include-set is a subset. Interned members are incomparable to
 /// everything — their nested positions hold handles, not member trees, so no
 /// structural widening/narrowing exists; their boundary conversions are
 /// hand-written semantic ones (interning / finalization).
 fn is_le(family: &Family, a: usize, b: usize) -> bool {
     let (ma, mb) = (&family.members[a], &family.members[b]);
-    let (Some(ca), Some(cb)) = (ma.child_member(), mb.child_member()) else {
-        return false;
-    };
-    subset(&ma.includes, &mb.includes)
-        && subset(&family.members[ca].includes, &family.members[cb].includes)
+    !ma.is_interned() && !mb.is_interned() && subset(&ma.includes, &mb.includes)
 }
 
 fn comparable_pairs(family: &Family) -> Vec<(usize, usize)> {
@@ -695,169 +653,12 @@ enum Own {
 
 struct Cx<'a> {
     family: &'a Family,
-    sub_child: usize,
-    sup_child: usize,
+    sub: usize,
     own: Own,
 }
 
-impl Cx<'_> {
-    fn shallow(&self) -> bool {
-        self.sub_child == self.sup_child
-    }
-}
-
-fn gen_widen(family: &Family, sub: usize, sup: usize) -> TokenStream {
-    let sub_ty = member_ty(family, sub);
-    let sup_ty = member_ty(family, sup);
-    let by_ref = widen_body(family, sub, sup, Own::Ref);
-    let owned = widen_body(family, sub, sup, Own::Owned);
-    let (impl_g, _, where_c) = family.generics.split_for_impl();
-    let cloneable = with_clone_bounds(&family.generics);
-    let (clone_impl_g, _, clone_where_c) = cloneable.split_for_impl();
-    quote! {
-        impl #clone_impl_g ::core::convert::From<&#sub_ty> for #sup_ty #clone_where_c {
-            fn from(value: &#sub_ty) -> Self { #by_ref }
-        }
-        impl #impl_g ::core::convert::From<#sub_ty> for #sup_ty #where_c {
-            fn from(value: #sub_ty) -> Self { #owned }
-        }
-    }
-}
-
-fn widen_body(family: &Family, sub: usize, sup: usize, own: Own) -> TokenStream {
-    let sub_name = &family.members[sub].name;
-    let sup_name = &family.members[sup].name;
-    let cx = Cx {
-        family,
-        sub_child: plain_child(&family.members[sub]),
-        sup_child: plain_child(&family.members[sup]),
-        own,
-    };
-    let arms = member_variants(family, &family.members[sub])
-        .map(|v| widen_arm(&cx, sub_name, sup_name, v));
-    quote! { match value { #(#arms),* } }
-}
-
-fn gen_narrow(family: &Family, sub: usize, sup: usize) -> TokenStream {
-    let sub_ty = member_ty(family, sub);
-    let sup_ty = member_ty(family, sup);
-    let err = format_ident!("Not{}", &family.members[sub].name);
-    let by_ref = narrow_body(family, sub, sup, Own::Ref);
-    let owned = narrow_body(family, sub, sup, Own::Owned);
-    let (impl_g, _, where_c) = family.generics.split_for_impl();
-    let cloneable = with_clone_bounds(&family.generics);
-    let (clone_impl_g, _, clone_where_c) = cloneable.split_for_impl();
-    quote! {
-        impl #clone_impl_g ::core::convert::TryFrom<&#sup_ty> for #sub_ty #clone_where_c {
-            type Error = #err;
-            fn try_from(value: &#sup_ty) -> ::core::result::Result<Self, #err> { #by_ref }
-        }
-        impl #impl_g ::core::convert::TryFrom<#sup_ty> for #sub_ty #where_c {
-            type Error = #err;
-            fn try_from(value: #sup_ty) -> ::core::result::Result<Self, #err> { #owned }
-        }
-    }
-}
-
-fn narrow_body(family: &Family, sub: usize, sup: usize, own: Own) -> TokenStream {
-    let sub_name = &family.members[sub].name;
-    let sup_name = &family.members[sup].name;
-    let err = format_ident!("Not{}", sub_name);
-    let sub_includes = &family.members[sub].includes;
-    let cx = Cx {
-        family,
-        sub_child: plain_child(&family.members[sub]),
-        sup_child: plain_child(&family.members[sup]),
-        own,
-    };
-    let arms = member_variants(family, &family.members[sup]).map(|v| {
-        narrow_arm(
-            &cx,
-            sub_name,
-            sup_name,
-            &err,
-            v,
-            sub_includes.contains(&v.axis),
-        )
-    });
-    quote! { match value { #(#arms),* } }
-}
-
-fn widen_arm(cx: &Cx, sub: &Ident, sup: &Ident, v: &MVariant) -> TokenStream {
-    let id = &v.ident;
-    let (pat, body) = arm_fields(v, |fty, bind| field_widen(cx, fty, bind));
-    quote! { #sub::#id #pat => #sup::#id #body }
-}
-
-fn narrow_arm(
-    cx: &Cx,
-    sub: &Ident,
-    sup: &Ident,
-    err: &Ident,
-    v: &MVariant,
-    in_sub: bool,
-) -> TokenStream {
-    let id = &v.ident;
-    if !in_sub {
-        let name = id.to_string();
-        let skip = match &v.fields {
-            Fields::Unit => quote!(),
-            Fields::Unnamed(_) => quote!((..)),
-            Fields::Named(_) => quote!({ .. }),
-        };
-        return quote! {
-            #sup::#id #skip => ::core::result::Result::Err(#err { variant: #name })
-        };
-    }
-    let (pat, body) = arm_fields(v, |fty, bind| field_narrow(cx, fty, bind));
-    quote! { #sup::#id #pat => ::core::result::Result::Ok(#sub::#id #body) }
-}
-
-fn arm_fields(
-    v: &MVariant,
-    mut conv: impl FnMut(&Type, TokenStream) -> TokenStream,
-) -> (TokenStream, TokenStream) {
-    match &v.fields {
-        Fields::Unit => (quote!(), quote!()),
-        Fields::Unnamed(u) => {
-            let binds: Vec<Ident> = (0..u.unnamed.len())
-                .map(|i| format_ident!("f{}", i))
-                .collect();
-            let convs: Vec<TokenStream> = u
-                .unnamed
-                .iter()
-                .zip(&binds)
-                .map(|(f, b)| conv(&f.ty, quote!(#b)))
-                .collect();
-            (quote!( ( #(#binds),* ) ), quote!( ( #(#convs),* ) ))
-        }
-        Fields::Named(n) => {
-            let names: Vec<&Ident> = n.named.iter().filter_map(|f| f.ident.as_ref()).collect();
-            let binds: Vec<Ident> = (0..names.len()).map(|i| format_ident!("f{}", i)).collect();
-            let convs: Vec<TokenStream> = n
-                .named
-                .iter()
-                .zip(&binds)
-                .map(|(f, b)| conv(&f.ty, quote!(#b)))
-                .collect();
-            (
-                quote!( { #(#names: #binds),* } ),
-                quote!( { #(#names: #convs),* } ),
-            )
-        }
-    }
-}
-
-fn field_widen(cx: &Cx, ty: &Type, binding: TokenStream) -> TokenStream {
-    if cx.shallow() || !contains_recursion(cx.family, ty) {
-        keep(cx.own, binding)
-    } else {
-        widen_expr(cx, ty, binding)
-    }
-}
-
 fn field_narrow(cx: &Cx, ty: &Type, binding: TokenStream) -> TokenStream {
-    if cx.shallow() || !contains_recursion(cx.family, ty) {
+    if !contains_recursion(cx.family, ty) {
         keep(cx.own, binding)
     } else {
         let e = narrow_expr(cx, ty, binding);
@@ -872,48 +673,12 @@ fn keep(own: Own, binding: TokenStream) -> TokenStream {
     }
 }
 
-fn widen_expr(cx: &Cx, ty: &Type, binding: TokenStream) -> TokenStream {
-    if !contains_recursion(cx.family, ty) {
-        return keep(cx.own, binding);
-    }
-    if let Some(target) = terminal_target(cx, ty, cx.sup_child) {
-        return quote! { #target::from(#binding) };
-    }
-    if let Some(inner) = boxed_slice_arg(ty) {
-        let iter = iter(cx.own);
-        let e = widen_expr(cx, inner, quote!(__v));
-        return quote! { #binding.#iter().map(|__v| #e).collect() };
-    }
-    if let Some(inner) = wrapper_arg(ty, "Box") {
-        let e = widen_expr(cx, inner, deref(cx.own, &binding));
-        return quote! { ::std::boxed::Box::new(#e) };
-    }
-    if let Some(inner) = wrapper_arg(ty, "Option") {
-        let opt = opt_map(cx.own);
-        let e = widen_expr(cx, inner, quote!(__v));
-        return quote! { #binding #opt.map(|__v| #e) };
-    }
-    if let Type::Tuple(t) = ty {
-        let binds = tuple_binds(t);
-        let parts = t
-            .elems
-            .iter()
-            .zip(&binds)
-            .map(|(et, b)| widen_expr(cx, et, quote!(#b)));
-        return quote! {{
-            let ( #(#binds,)* ) = #binding;
-            ( #(#parts,)* )
-        }};
-    }
-    unsupported(ty)
-}
-
 fn narrow_expr(cx: &Cx, ty: &Type, binding: TokenStream) -> TokenStream {
     if !contains_recursion(cx.family, ty) {
         let kept = keep(cx.own, binding);
         return quote! { ::core::result::Result::Ok(#kept) };
     }
-    if let Some(target) = terminal_target(cx, ty, cx.sub_child) {
+    if let Some(target) = terminal_target(cx, ty) {
         return quote! { #target::try_from(#binding) };
     }
     if let Some(inner) = boxed_slice_arg(ty) {
@@ -997,14 +762,14 @@ fn opt_map(own: Own) -> TokenStream {
     }
 }
 
-fn terminal_target(cx: &Cx, ty: &Type, child: usize) -> Option<Ident> {
+fn terminal_target(cx: &Cx, ty: &Type) -> Option<Ident> {
     let id = path_head(ty)?;
-    let child_name = &cx.family.members[child].name;
+    let sub_name = &cx.family.members[cx.sub].name;
     if *id == cx.family.master_ident {
-        Some(child_name.clone())
+        Some(sub_name.clone())
     } else {
         let sat = cx.family.satellites.iter().find(|s| s.name == *id)?;
-        Some(satellite_name_for(child_name, &sat.name))
+        Some(satellite_name_for(sub_name, &sat.name))
     }
 }
 
@@ -1022,8 +787,8 @@ fn gen_sat(family: &Family, sub: usize, sup: usize, sat: &Satellite) -> TokenStr
         .any(|f| contains_recursion(family, &f.ty))
         .then(|| layout_check(family, sub, sup, &quote!(#refs::Boxed)));
     let check = quote!(const { #sizes } #trees);
-    let narrow_ref = sat_narrow_body(family, sub, sup, sat, Own::Ref);
-    let narrow_owned = sat_narrow_body(family, sub, sup, sat, Own::Owned);
+    let narrow_ref = sat_narrow_body(family, sub, sat, Own::Ref);
+    let narrow_owned = sat_narrow_body(family, sub, sat, Own::Owned);
     let (impl_g, _, where_c) = sat.generics.split_for_impl();
     let cloneable = with_clone_bounds(&sat.generics);
     let (clone_impl_g, _, clone_where_c) = cloneable.split_for_impl();
@@ -1057,20 +822,9 @@ fn gen_sat(family: &Family, sub: usize, sup: usize, sat: &Satellite) -> TokenStr
     }
 }
 
-fn sat_narrow_body(
-    family: &Family,
-    sub: usize,
-    sup: usize,
-    sat: &Satellite,
-    own: Own,
-) -> TokenStream {
+fn sat_narrow_body(family: &Family, sub: usize, sat: &Satellite, own: Own) -> TokenStream {
     let sub_sat = satellite_name_for(&family.members[sub].name, &sat.name);
-    let cx = Cx {
-        family,
-        sub_child: sub,
-        sup_child: sup,
-        own,
-    };
+    let cx = Cx { family, sub, own };
     let fields = sat.fields.iter().map(|f| {
         let fid = f.ident.as_ref().unwrap();
         let e = field_narrow(&cx, &f.ty, value_field(own, fid));
@@ -1111,18 +865,6 @@ fn gen_error(member: &Ident) -> TokenStream {
         }
 
         impl ::std::error::Error for #err {}
-    }
-}
-
-fn gen_error_bridge(family: &Family, child: usize, member: usize) -> TokenStream {
-    let from = format_ident!("Not{}", &family.members[child].name);
-    let to = format_ident!("Not{}", &family.members[member].name);
-    quote! {
-        impl ::core::convert::From<#from> for #to {
-            fn from(e: #from) -> Self {
-                #to { variant: e.variant }
-            }
-        }
     }
 }
 

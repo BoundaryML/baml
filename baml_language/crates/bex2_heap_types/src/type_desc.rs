@@ -85,6 +85,15 @@ pub enum TypeDesc<Head> {
     },
 }
 
+/// Which kind of declaration a [`TypeDesc`]'s head names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadKind {
+    Class,
+    Enum,
+    Interface,
+    TypeAlias,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct FunctionParamDesc {
     pub name: Option<String>,

@@ -23,9 +23,7 @@
 /// A choice of indirections for a type tree.
 ///
 /// This only names the pointers. What can be done with them is said by the
-/// traits below, and a family implements the ones it can keep: a tree stored
-/// behind raw pointers names its indirections and offers nothing more, and
-/// is read as a second family with the same layout (see [`SameRepr`]).
+/// traits below, and a family implements the ones it can keep.
 ///
 /// # Safety
 ///
@@ -161,19 +159,3 @@ unsafe impl ReadRef for Boxed {
         many
     }
 }
-
-/// Says that `Self` and `Q` are two readings of the same pointers: a tree at
-/// one family is, byte for byte, a tree at the other.
-///
-/// This is what lets a tree be stored at a family whose pointers say nothing
-/// about how long they are good for, and read at one that does, without
-/// rebuilding it (the generated `with_refs`).
-///
-/// # Safety
-///
-/// For every `T` and every `U` with the layout of `T`, `Self::One<T>` has the
-/// size, the alignment, the valid values and the niches (see [`RefLike`]) of
-/// `Q::One<U>`, and what one points at is what the other points at. The same
-/// holds of `Self::Many<T>` and `Q::Many<U>`.
-#[expect(unsafe_code)]
-pub unsafe trait SameRepr<Q: RefLike>: RefLike {}

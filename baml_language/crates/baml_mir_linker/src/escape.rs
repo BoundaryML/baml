@@ -22,6 +22,7 @@
 
 use std::{convert::Infallible, ops::ControlFlow};
 
+use baml_base::graph::strongly_connected_components;
 use baml_bcu::{
     FuncId, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
@@ -178,7 +179,7 @@ impl ProgramEscape {
     ) {
         self.summaries = vec![None; funcs.len()];
         let graph = CallGraph::new(funcs);
-        for mut component in graph.components() {
+        for mut component in strongly_connected_components(&graph.edges) {
             // A function that never calls itself reads only settled summaries.
             let recursive = match component[..] {
                 [only] => graph.edges[only].contains(&only),
@@ -741,60 +742,6 @@ impl CallGraph {
             })
             .collect();
         Self { edges }
-    }
-
-    fn components(&self) -> Vec<Vec<usize>> {
-        const UNVISITED: usize = usize::MAX;
-        let n = self.edges.len();
-        let mut index = vec![UNVISITED; n];
-        let mut low = vec![0; n];
-        let mut on_stack = vec![false; n];
-        let mut stack = Vec::new();
-        let mut components = Vec::new();
-        let mut next_index = 0;
-        let mut work: Vec<(usize, usize)> = Vec::new();
-
-        for root in 0..n {
-            if index[root] != UNVISITED {
-                continue;
-            }
-            work.push((root, 0));
-            while let Some(&mut (node, ref mut edge)) = work.last_mut() {
-                if *edge == 0 && index[node] == UNVISITED {
-                    index[node] = next_index;
-                    low[node] = next_index;
-                    next_index += 1;
-                    stack.push(node);
-                    on_stack[node] = true;
-                }
-                if let Some(&callee) = self.edges[node].get(*edge) {
-                    *edge += 1;
-                    if index[callee] == UNVISITED {
-                        work.push((callee, 0));
-                    } else if on_stack[callee] {
-                        low[node] = low[node].min(index[callee]);
-                    }
-                    continue;
-                }
-                work.pop();
-                if let Some(&(caller, _)) = work.last() {
-                    low[caller] = low[caller].min(low[node]);
-                }
-                if low[node] == index[node] {
-                    let mut component = Vec::new();
-                    loop {
-                        let member = stack.pop().expect("node is on the stack");
-                        on_stack[member] = false;
-                        component.push(member);
-                        if member == node {
-                            break;
-                        }
-                    }
-                    components.push(component);
-                }
-            }
-        }
-        components
     }
 }
 

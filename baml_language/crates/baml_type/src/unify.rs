@@ -1046,7 +1046,7 @@ fn bind_unify_var(
     // A type is its value set, so `n` may occur in how `t` is written but not
     // in what it denotes: with `W` bound to `unknown`, `(n | W)[]` is
     // `unknown[]`.
-    let denoted = crate::normalize::normalize(&substitute_chased(t, vars, bindings), env);
+    let denoted = env.normalize(&substitute_chased(t, vars, bindings));
     if let Ty::TypeVar(tn) = &denoted
         && tn == n
     {

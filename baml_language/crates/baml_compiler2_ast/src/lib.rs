@@ -220,6 +220,13 @@ mod tests {
         (items, diags)
     }
 
+    fn reported<'d, T>(
+        diags: &'d [crate::LoweringDiagnostic],
+        pick: impl Fn(&'d crate::LoweringDiagnostic) -> Option<T>,
+    ) -> Vec<T> {
+        diags.iter().filter_map(pick).collect()
+    }
+
     fn rendered_generic_params(params: &[crate::ast::GenericParam]) -> Vec<String> {
         params
             .iter()
@@ -251,6 +258,48 @@ mod tests {
         item!(items, Function).clone()
     }
 
+    pub(super) fn fn_body(function: &crate::ast::FunctionDef) -> &crate::ast::ExprBody {
+        expr_body(function).0
+    }
+
+    fn root_block(
+        body: &crate::ast::ExprBody,
+    ) -> (&[crate::ast::StmtId], Option<crate::ast::ExprId>) {
+        let root = body.root_expr.expect("expected body root expression");
+        match &body.exprs[root] {
+            Expr::Block { stmts, tail_expr } => (stmts, *tail_expr),
+            other => panic!("expected block root, got {other:?}"),
+        }
+    }
+
+    fn tail(body: &crate::ast::ExprBody) -> crate::ast::ExprId {
+        root_block(body).1.expect("expected tail expression")
+    }
+
+    fn first_return(body: &crate::ast::ExprBody) -> crate::ast::ExprId {
+        match &body.stmts[root_block(body).0[0]] {
+            Stmt::Return(Some(expr)) => *expr,
+            other => panic!("expected return statement, got {other:?}"),
+        }
+    }
+
+    fn assert_throws_io(throws: Option<&crate::ast::TypeExpr>) {
+        assert_eq!(
+            throws.expect("expected throws contract").kind,
+            TypeExprKind::named(baml_base::Path::new(vec![
+                baml_base::Name::new("baml"),
+                baml_base::Name::new("errors"),
+                baml_base::Name::new("Io"),
+            ]))
+        );
+    }
+
+    fn assert_tail(source: &str, expected: &Expr) {
+        let function = first_function(&parse_and_lower(source));
+        let body = fn_body(&function);
+        assert_eq!(&body.exprs[tail(body)], expected);
+    }
+
     fn only_type_binding(body: &crate::ast::ExprBody) -> &Stmt {
         let mut bindings = body
             .stmts
@@ -266,15 +315,13 @@ mod tests {
         let function = first_function(&parse_and_lower(
             "function main(t: reflect.Type) -> int { let type T extends A & B = t else { return 0 }; 1 }",
         ));
-        let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = function.body else {
-            panic!("expected expression body")
-        };
+        let body = fn_body(&function);
         let Stmt::TypeBinding {
             name,
             operand,
             bounds,
             else_branch,
-        } = only_type_binding(&body)
+        } = only_type_binding(body)
         else {
             unreachable!()
         };
@@ -327,15 +374,9 @@ function Search(query: string, max_results: int = 10) -> int {
             Expr::Literal(_)
         ));
 
-        let (body, _source_map, call_id) = expr_body(&function);
-        let Expr::Block {
-            tail_expr: Some(tail),
-            ..
-        } = &body.exprs[call_id]
-        else {
-            panic!("expected block root");
-        };
-        let Expr::Call { args, .. } = &body.exprs[*tail] else {
+        let body = fn_body(&function);
+        let tail = tail(body);
+        let Expr::Call { args, .. } = &body.exprs[tail] else {
             panic!("expected call tail expression");
         };
 
@@ -358,18 +399,12 @@ function Demo(items: string[]) -> string {
 }
 "#;
         let function = first_function(&parse_and_lower(source));
-        let (body, source_map, root) = expr_body(&function);
-        let Expr::Block {
-            tail_expr: Some(tail),
-            ..
-        } = &body.exprs[root]
-        else {
-            panic!("expected block root");
-        };
+        let (body, source_map, _) = expr_body(&function);
+        let tail = tail(body);
         let Expr::Template {
             tag: TemplateTag::Custom { tag, body: tbody },
             segments,
-        } = &body.exprs[*tail]
+        } = &body.exprs[tail]
         else {
             panic!("expected Custom Template tail");
         };
@@ -412,16 +447,10 @@ function Demo(items: string[]) -> string {
 }
 "#;
         let function = first_function(&parse_and_lower(source));
-        let (body, _source_map, root) = expr_body(&function);
-        let Expr::Block {
-            tail_expr: Some(tail),
-            ..
-        } = &body.exprs[root]
-        else {
-            panic!("expected block root, got {:?}", body.exprs[root]);
-        };
-        let Expr::Template { tag, segments } = &body.exprs[*tail] else {
-            panic!("expected Template tail, got {:?}", body.exprs[*tail]);
+        let body = fn_body(&function);
+        let tail = tail(body);
+        let Expr::Template { tag, segments } = &body.exprs[tail] else {
+            panic!("expected Template tail, got {:?}", body.exprs[tail]);
         };
 
         let TemplateTag::Custom { tag, .. } = tag else {
@@ -490,14 +519,8 @@ function main(m: MultiFormat) -> string {
 }
 "#;
         let function = first_function(&parse_and_lower(source));
-        let (body, _source_map, root) = expr_body(&function);
-        let Expr::Block { stmts, .. } = &body.exprs[root] else {
-            panic!("expected block root expression");
-        };
-        let return_expr = match &body.stmts[stmts[0]] {
-            Stmt::Return(Some(expr_id)) => *expr_id,
-            other => panic!("expected return statement, got {other:?}"),
-        };
+        let body = fn_body(&function);
+        let return_expr = first_return(body);
         let Expr::Call {
             callee, type_args, ..
         } = &body.exprs[return_expr]
@@ -712,9 +735,7 @@ function Broken() -> int {
 "#;
         let (items, diags, _env_var_refs) = lower_file(&parse_lenient(source), None, None);
         let function = first_function(&items);
-        let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = function.body else {
-            panic!("expected expression body")
-        };
+        let body = fn_body(&function);
 
         assert!(
             body.exprs
@@ -786,19 +807,7 @@ class Response {
             &Expr::Path(baml_base::Path::bare(baml_base::Name::new("engine_ctx")))
         );
         let method = class.methods.first().expect("expected method");
-        let throws = method.throws.as_ref().expect("expected throws contract");
-        assert_eq!(
-            throws.kind,
-            TypeExprKind::Path {
-                path: baml_base::Path::new(vec![
-                    baml_base::Name::new("baml"),
-                    baml_base::Name::new("errors"),
-                    baml_base::Name::new("Io"),
-                ]),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
-        );
+        assert_throws_io(method.throws.as_ref());
     }
 
     #[test]
@@ -838,12 +847,8 @@ function Foo(t: TypeValue) -> string {
         assert_eq!(class.methods[0].name.as_str(), "implements");
 
         let function = item!(items, Function);
-        let (body, _source_map, root) = expr_body(function);
-        let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
-            panic!("expected block root expression");
-        };
-        let tail_expr = tail_expr.expect("expected tail expression");
-        let Expr::Call { callee, .. } = &body.exprs[tail_expr] else {
+        let body = fn_body(function);
+        let Expr::Call { callee, .. } = &body.exprs[tail(body)] else {
             panic!("expected call expression");
         };
         // `implements` is an ordinary name, so this is a path like `t.name`.
@@ -864,19 +869,7 @@ interface Response {
         let interface = item!(items, Interface);
         let method = interface.methods.first().expect("expected required method");
 
-        let throws = method.throws.as_ref().expect("expected throws contract");
-        assert_eq!(
-            throws.kind,
-            TypeExprKind::Path {
-                path: baml_base::Path::new(vec![
-                    baml_base::Name::new("baml"),
-                    baml_base::Name::new("errors"),
-                    baml_base::Name::new("Io"),
-                ]),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
-        );
+        assert_throws_io(method.throws.as_ref());
     }
 
     #[test]
@@ -1062,13 +1055,10 @@ rust class BareClass {}
         let (_, diags) = parse_and_lower_with_diagnostics(
             "rust function f() -> int {\n  1\n}\nbuiltin function g() -> int {\n  1\n}\n",
         );
-        let keywords: Vec<&str> = diags
-            .iter()
-            .filter_map(|diag| match diag {
-                crate::LoweringDiagnostic::BodyOnBodilessFunction { keyword, .. } => Some(*keyword),
-                _ => None,
-            })
-            .collect();
+        let keywords = reported(&diags, |diag| match diag {
+            crate::LoweringDiagnostic::BodyOnBodilessFunction { keyword, .. } => Some(*keyword),
+            _ => None,
+        });
         assert_eq!(keywords, ["rust", "builtin"], "{diags:#?}");
     }
 
@@ -1077,15 +1067,12 @@ rust class BareClass {}
         let (_, diags) = parse_and_lower_with_diagnostics(
             "//rust:async\nfunction f() -> int {\n  1\n}\n//rust:allow_object_writes\nbuiltin function g() -> int\n",
         );
-        let directives: Vec<&str> = diags
-            .iter()
-            .filter_map(|diag| match diag {
-                crate::LoweringDiagnostic::RustDirectiveWithoutRustFunction {
-                    directive, ..
-                } => Some(directive.as_str()),
-                _ => None,
-            })
-            .collect();
+        let directives = reported(&diags, |diag| match diag {
+            crate::LoweringDiagnostic::RustDirectiveWithoutRustFunction { directive, .. } => {
+                Some(directive.as_str())
+            }
+            _ => None,
+        });
         assert_eq!(
             directives,
             ["//rust:async", "//rust:allow_object_writes"],
@@ -1098,13 +1085,10 @@ rust class BareClass {}
         let (_, diags) = parse_and_lower_with_diagnostics(
             "interface I {\n  rust function f(self) -> int\n}\nclass C {\n  implements I {\n    rust function f(self) -> int\n  }\n}\n",
         );
-        let blocks: Vec<&str> = diags
-            .iter()
-            .filter_map(|diag| match diag {
-                crate::LoweringDiagnostic::BodilessFunctionInBlock { block, .. } => Some(*block),
-                _ => None,
-            })
-            .collect();
+        let blocks = reported(&diags, |diag| match diag {
+            crate::LoweringDiagnostic::BodilessFunctionInBlock { block, .. } => Some(*block),
+            _ => None,
+        });
         assert_eq!(blocks.len(), 2, "{diags:#?}");
     }
 
@@ -1113,15 +1097,12 @@ rust class BareClass {}
         let (_, diags) = parse_and_lower_with_diagnostics(
             "rust function f() -> int throws _\nbuiltin function g() -> int throws _\n",
         );
-        let keywords: Vec<&str> = diags
-            .iter()
-            .filter_map(|diag| match diag {
-                crate::LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, .. } => {
-                    Some(*keyword)
-                }
-                _ => None,
-            })
-            .collect();
+        let keywords = reported(&diags, |diag| match diag {
+            crate::LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, .. } => {
+                Some(*keyword)
+            }
+            _ => None,
+        });
         assert_eq!(keywords, ["rust", "builtin"], "{diags:#?}");
     }
 
@@ -1252,47 +1233,20 @@ function g() -> int {
 }
 "#;
         let items = parse_and_lower(source);
-        let mut funcs = items.into_iter().filter_map(|item| {
-            if let Item::Function(f) = item {
-                Some(f)
-            } else {
-                None
-            }
-        });
 
-        let f = funcs.next().expect("expected first function");
-        if let Some(FunctionBodyDef::Expr(body, _)) = &f.body {
-            let root = body.root_expr.expect("expected root expr");
-            let Expr::Block { stmts, .. } = &body.exprs[root] else {
-                panic!("expected block root expression");
-            };
-            let first_stmt = &body.stmts[stmts[0]];
-            assert!(
-                matches!(first_stmt, Stmt::Throw { .. }),
-                "expected first statement to be Stmt::Throw, got {first_stmt:?}"
-            );
-        } else {
-            panic!("expected expression body for f");
-        }
+        let body = fn_body(item!(items, Function, "f"));
+        let first_stmt = &body.stmts[root_block(body).0[0]];
+        assert!(
+            matches!(first_stmt, Stmt::Throw { .. }),
+            "expected first statement to be Stmt::Throw, got {first_stmt:?}"
+        );
 
-        let g = funcs.next().expect("expected second function");
-        if let Some(FunctionBodyDef::Expr(body, _)) = &g.body {
-            let root = body.root_expr.expect("expected root expr");
-            let Expr::Block { stmts, .. } = &body.exprs[root] else {
-                panic!("expected block root expression");
-            };
-            let first_stmt = &body.stmts[stmts[0]];
-            let Stmt::Return(Some(ret_expr)) = first_stmt else {
-                panic!("expected `return throw ...` statement");
-            };
-            assert!(
-                matches!(&body.exprs[*ret_expr], Expr::Throw { .. }),
-                "expected return expression to be Expr::Throw, got {:?}",
-                body.exprs[*ret_expr]
-            );
-        } else {
-            panic!("expected expression body for g");
-        }
+        let body = fn_body(item!(items, Function, "g"));
+        let ret_expr = &body.exprs[first_return(body)];
+        assert!(
+            matches!(ret_expr, Expr::Throw { .. }),
+            "expected return expression to be Expr::Throw, got {ret_expr:?}"
+        );
     }
 
     #[test]
@@ -1309,51 +1263,25 @@ function f() -> int {
 }
 "#;
         let items = parse_and_lower(source);
-        let f = items
-            .into_iter()
-            .filter_map(|item| {
-                if let Item::Function(func) = item {
-                    Some(func)
-                } else {
-                    None
-                }
-            })
-            .find(|func| func.name.as_str() == "f")
-            .expect("expected function f");
+        let (body, sm, _) = expr_body(item!(items, Function, "f"));
 
-        if let Some(FunctionBodyDef::Expr(body, sm)) = &f.body {
-            let root = body.root_expr.expect("expected root expr");
-            let Expr::Block { stmts, .. } = &body.exprs[root] else {
-                panic!("expected block root expression");
-            };
-            let ret_expr = match &body.stmts[stmts[0]] {
-                Stmt::Return(Some(expr_id)) => *expr_id,
-                other => panic!("expected return statement, got {other:?}"),
-            };
+        let (catch_base, catch_clause) = match &body.exprs[first_return(body)] {
+            Expr::Catch { base, clause } => (*base, clause),
+            other => panic!("expected return expression to be Expr::Catch, got {other:?}"),
+        };
 
-            let (catch_base, catch_clause) = match &body.exprs[ret_expr] {
-                Expr::Catch { base, clause } => (*base, clause),
-                other => panic!("expected return expression to be Expr::Catch, got {other:?}"),
-            };
-
-            let thrown_value = match &body.exprs[catch_base] {
-                Expr::Throw { value } => *value,
-                other => panic!("expected catch base to be Expr::Throw, got {other:?}"),
-            };
-            assert!(
-                matches!(&body.exprs[thrown_value], Expr::Call { .. }),
-                "expected throw payload to be call expression"
-            );
-
-            let first_arm = catch_clause.arms[0];
-            let arm_span = sm.catch_arm_span(first_arm);
-            assert!(
-                !arm_span.is_empty(),
-                "expected non-empty catch arm span in source map"
-            );
-        } else {
-            panic!("expected expression body for f");
-        }
+        let thrown_value = match &body.exprs[catch_base] {
+            Expr::Throw { value } => *value,
+            other => panic!("expected catch base to be Expr::Throw, got {other:?}"),
+        };
+        assert!(
+            matches!(&body.exprs[thrown_value], Expr::Call { .. }),
+            "expected throw payload to be call expression"
+        );
+        assert!(
+            !sm.catch_arm_span(catch_clause.arms[0]).is_empty(),
+            "expected non-empty catch arm span in source map"
+        );
     }
 
     fn first_type_alias(items: &[Item]) -> crate::ast::TypeAliasDef {
@@ -1505,17 +1433,9 @@ function main() -> string {
   r"\d+\"\u{41}"
 }
 "#;
-
-        let function = first_function(&parse_and_lower(source));
-        let (body, _, root) = expr_body(&function);
-        let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
-            panic!("expected block root expression");
-        };
-        let tail = tail_expr.expect("expected tail expression");
-
-        assert_eq!(
-            &body.exprs[tail],
-            &Expr::Literal(crate::ast::Literal::String(r#"\d+\"\u{41}"#.to_string()))
+        assert_tail(
+            source,
+            &Expr::Literal(crate::ast::Literal::String(r#"\d+\"\u{41}"#.to_string())),
         );
     }
 
@@ -1526,18 +1446,7 @@ function main() -> uint8array {
   b"\xFF\'\/"
 }
 "#;
-
-        let function = first_function(&parse_and_lower(source));
-        let (body, _, root) = expr_body(&function);
-        let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
-            panic!("expected block root expression");
-        };
-        let tail = tail_expr.expect("expected tail expression");
-
-        assert_eq!(
-            &body.exprs[tail],
-            &Expr::ByteStringLiteral(vec![0xFF, b'\'', b'/'])
-        );
+        assert_tail(source, &Expr::ByteStringLiteral(vec![0xFF, b'\'', b'/']));
     }
 
     #[test]
@@ -1547,17 +1456,9 @@ function main() -> string {
   "\n"
 }
 "#;
-
-        let function = first_function(&parse_and_lower(source));
-        let (body, _, root) = expr_body(&function);
-        let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
-            panic!("expected block root expression");
-        };
-        let tail = tail_expr.expect("expected tail expression");
-
-        assert_eq!(
-            &body.exprs[tail],
-            &Expr::Literal(crate::ast::Literal::String("\n".to_string()))
+        assert_tail(
+            source,
+            &Expr::Literal(crate::ast::Literal::String("\n".to_string())),
         );
     }
 
@@ -1650,8 +1551,8 @@ function helper() -> int { 1 }
         );
     }
 
-    fn extract_first_string_literal(items: &[Item]) -> String {
-        let function = first_function(items);
+    fn first_string_literal(source: &str) -> String {
+        let function = first_function(&parse_and_lower(source));
         let (body, _sm, root) = expr_body(&function);
         let candidate = match &body.exprs[root] {
             Expr::Block {
@@ -1688,8 +1589,7 @@ function Demo() -> string {
     `hello world`
 }
 ";
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "hello world");
+        assert_eq!(first_string_literal(source), "hello world");
     }
 
     #[test]
@@ -1699,8 +1599,7 @@ function Demo() -> string {
     `line\nbreak`
 }
 "#;
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "line\nbreak");
+        assert_eq!(first_string_literal(source), "line\nbreak");
     }
 
     #[test]
@@ -1710,8 +1609,7 @@ function Demo() -> string {
     `hostname\n`
 }
 "#;
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "hostname\n");
+        assert_eq!(first_string_literal(source), "hostname\n");
     }
 
     #[test]
@@ -1721,8 +1619,7 @@ function Demo() -> string {
     `a\`b\${name}c`
 }
 "#;
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "a`b${name}c");
+        assert_eq!(first_string_literal(source), "a`b${name}c");
     }
 
     #[test]
@@ -1735,8 +1632,7 @@ function Demo() -> string {
     `
 }
 ";
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "line one\nline two");
+        assert_eq!(first_string_literal(source), "line one\nline two");
     }
 
     #[test]
@@ -1746,8 +1642,7 @@ function Demo() -> string {
     `  padded content  `
 }
 "#;
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "  padded content  ");
+        assert_eq!(first_string_literal(source), "  padded content  ");
     }
 
     #[test]
@@ -1764,8 +1659,7 @@ function Demo() -> string {
             "}",
         ]
         .join("\n");
-        let items = parse_and_lower(&source);
-        assert_eq!(extract_first_string_literal(&items), "line one\n\nline two");
+        assert_eq!(first_string_literal(&source), "line one\n\nline two");
     }
 
     #[test]
@@ -1775,8 +1669,7 @@ function Demo() -> string {
     ``inline `code` here``
 }
 ";
-        let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(&items), "inline `code` here");
+        assert_eq!(first_string_literal(source), "inline `code` here");
     }
 
     #[test]
@@ -1788,22 +1681,16 @@ function Demo(name: string) -> string {
 ";
         let items = parse_and_lower(source);
         let function = first_function(&items);
-        let (body, _, root) = expr_body(&function);
-        let Expr::Block {
-            tail_expr: Some(tail),
-            ..
-        } = &body.exprs[root]
-        else {
-            panic!("expected Block at root, got {:?}", body.exprs[root]);
-        };
+        let body = fn_body(&function);
+        let tail = tail(body);
         let Expr::Template {
             tag: crate::ast::TemplateTag::Default { elaborated },
             ..
-        } = &body.exprs[*tail]
+        } = &body.exprs[tail]
         else {
             panic!(
                 "expected untagged Template at tail, got {:?}",
-                body.exprs[*tail]
+                body.exprs[tail]
             );
         };
         let Expr::Binary { op, lhs, rhs } = &body.exprs[*elaborated] else {
@@ -1843,9 +1730,7 @@ function build(name: string) -> unknown {
 "#,
         );
         let function = first_function(&items);
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
+        let body = fn_body(&function);
 
         let object_syntax: Vec<_> = body
             .exprs
@@ -1876,9 +1761,7 @@ function build(name: string) -> unknown {
 }
 "#,
         ));
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
+        let body = fn_body(&function);
         let entries: Vec<_> = body
             .exprs
             .iter()
@@ -1920,9 +1803,7 @@ function build(xs: int[], m: map<string, int>) -> unknown {
 }
 "#,
         ));
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
+        let body = fn_body(&function);
         let elements = body
             .exprs
             .iter()
@@ -2083,9 +1964,7 @@ function main() -> int {
         let Item::Function(f) = &items[0] else {
             panic!("expected function item");
         };
-        let Some(FunctionBodyDef::Expr(body, _)) = &f.body else {
-            panic!("expected expr body");
-        };
+        let body = super::tests::fn_body(f);
         let while_cond = body
             .stmts
             .iter()
@@ -2108,7 +1987,7 @@ function main() -> int {
 
 #[cfg(test)]
 mod testset_nesting_tests {
-    use crate::ast::{Expr, FunctionBodyDef, Item, Stmt};
+    use crate::ast::{Expr, Item, Stmt};
 
     fn count_registrations(body: &crate::ast::ExprBody) -> usize {
         let mut n = 0;
@@ -2167,9 +2046,7 @@ mod testset_nesting_tests {
                 _ => None,
             })
             .expect("expected a synthesized $init_test function");
-        let Some(FunctionBodyDef::Expr(body, _)) = &init.body else {
-            panic!("expected an expression body for $init_test");
-        };
+        let body = super::tests::fn_body(init);
 
         assert_eq!(
             count_registrations(body),
@@ -2185,7 +2062,7 @@ mod testset_nesting_tests {
 
 #[cfg(test)]
 mod lambda_arena_tests {
-    use crate::ast::{Expr, FunctionBodyDef, Item, Stmt};
+    use crate::ast::{Expr, Item, Stmt};
 
     #[test]
     fn a_lambdas_throw_is_in_the_enclosing_arena_but_not_reachable_from_its_root() {
@@ -2200,9 +2077,7 @@ mod lambda_arena_tests {
         let Some(Item::Function(f)) = items.into_iter().next() else {
             panic!("expected a function item");
         };
-        let Some(FunctionBodyDef::Expr(body, _)) = &f.body else {
-            panic!("expected an expression body");
-        };
+        let body = super::tests::fn_body(&f);
 
         let throw_stmts: Vec<_> = body
             .stmts

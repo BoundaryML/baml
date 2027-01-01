@@ -706,6 +706,18 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         j += 1;
     }
 
+    let model = _ParseModel {
+        target: target,
+        has_shapes: builder.shapes.length() > 0,
+        shapes: builder.shapes,
+        classes: builder.classes,
+        enums: builder.enums,
+        def_status: def_status,
+        alias_decls: builder.seen_aliases,
+        alias_status: alias_status,
+        from_llm_output_iface: iface,
+    };
+
     // 2. Alternate greatest fixpoint of Json and least fixpoint of finite JSON value.
     let outer_changed = true;
     while (outer_changed) {
@@ -717,7 +729,7 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             while (i < def_count) {
                 let d = builder.def_order[i];
                 if (_status_is_json(def_status.get(d))) {
-                    let body_st = _def_body_status(d, builder, def_status, alias_status);
+                    let body_st = _def_body_status(d, model);
                     if (_status_is_no_json(body_st)) {
                         let _ = def_status.set(d, _JsonStatus.NoJson);
                         inner_changed = true;
@@ -728,8 +740,7 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             let k = 0;
             while (k < alias_count) {
                 if (_status_is_json(alias_status[k])) {
-                    let body_st =
-                        _ty_status(builder.alias_targets[k], builder, def_status, alias_status);
+                    let body_st = _model_status(model, builder.alias_targets[k]);
                     if (_status_is_no_json(body_st)) {
                         alias_status[k] = _JsonStatus.NoJson;
                         inner_changed = true;
@@ -751,16 +762,7 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             while (i < def_count) {
                 let d = builder.def_order[i];
                 if (_status_is_json(def_status.get(d)) && def_finite.get(d) != true) {
-                    if (
-                        _def_body_finite(
-                            d,
-                            builder,
-                            def_status,
-                            alias_status,
-                            def_finite,
-                            alias_finite,
-                        )
-                    ) {
+                    if (_def_body_finite(d, model, def_finite, alias_finite)) {
                         let _ = def_finite.set(d, true);
                         fin_changed = true;
                     }
@@ -770,16 +772,7 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             let k = 0;
             while (k < alias_count) {
                 if (_status_is_json(alias_status[k]) && !alias_finite[k]) {
-                    if (
-                        _ty_finite(
-                            builder.alias_targets[k],
-                            builder,
-                            def_status,
-                            alias_status,
-                            def_finite,
-                            alias_finite,
-                        )
-                    ) {
+                    if (_ty_finite(builder.alias_targets[k], model, def_finite, alias_finite)) {
                         alias_finite[k] = true;
                         fin_changed = true;
                     }
@@ -807,18 +800,6 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             k += 1;
         }
     }
-
-    let model = _ParseModel {
-        target: target,
-        has_shapes: builder.shapes.length() > 0,
-        shapes: builder.shapes,
-        classes: builder.classes,
-        enums: builder.enums,
-        def_status: def_status,
-        alias_decls: builder.seen_aliases,
-        alias_status: alias_status,
-        from_llm_output_iface: iface,
-    };
 
     let root_status = _model_status(model, target);
     match (root_status) {
@@ -934,117 +915,16 @@ function _ty_inhabited(
     }
 }
 
-function _ty_status(
-    ty: reflect.Type,
-    builder: _ModelBuilder,
-    def_status: map<reflect.Type, _JsonStatus>,
-    alias_status: _JsonStatus[],
-) -> _JsonStatus throws never {
-    match (ty.kind()) {
-        let p: reflect.Primitive => {
-            match (p.kind()) {
-                reflect.primitive.Kind.Int
-                | reflect.primitive.Kind.Bigint
-                | reflect.primitive.Kind.Float
-                | reflect.primitive.Kind.String
-                | reflect.primitive.Kind.Bool
-                | reflect.primitive.Kind.Null => _JsonStatus.Json,
-                reflect.primitive.Kind.Never => _JsonStatus.Empty,
-                _ => _JsonStatus.NoJson,
-            }
-        },
-        let _: reflect.Literal => _JsonStatus.Json,
-        let _: reflect.Function => _JsonStatus.NoJson,
-        let _: reflect.Interface => _JsonStatus.Empty,
-        let _: reflect.GenericInterface => _JsonStatus.Empty,
-        let _: reflect.GenericClass => _JsonStatus.NoJson,
-        let a: reflect.Array => {
-            match (_ty_status(a.element_type(), builder, def_status, alias_status)) {
-                _JsonStatus.NoJson => _JsonStatus.NoJson,
-                _ => _JsonStatus.Json,
-            }
-        },
-        let m: reflect.Map => {
-            match (_ty_status(m.value_type(), builder, def_status, alias_status)) {
-                _JsonStatus.NoJson => _JsonStatus.NoJson,
-                _ => _JsonStatus.Json,
-            }
-        },
-        let tup: reflect.Tuple => {
-            let has_no_json = false;
-            for (let elem in tup.element_types()) {
-                match (_ty_status(elem, builder, def_status, alias_status)) {
-                    _JsonStatus.Empty => {
-                        return _JsonStatus.Empty;
-                    },
-                    _JsonStatus.NoJson => {
-                        has_no_json = true;
-                    },
-                    _JsonStatus.Json => {},
-                }
-            }
-            if (has_no_json) {
-                _JsonStatus.NoJson
-            } else {
-                _JsonStatus.Json
-            }
-        },
-        let u: reflect.Union => {
-            let all_empty = true;
-            for (let mem in u.member_types()) {
-                match (_ty_status(mem, builder, def_status, alias_status)) {
-                    _JsonStatus.Json => {
-                        return _JsonStatus.Json;
-                    },
-                    _JsonStatus.NoJson => {
-                        all_empty = false;
-                    },
-                    _JsonStatus.Empty => {},
-                }
-            }
-            if (all_empty) {
-                _JsonStatus.Empty
-            } else {
-                _JsonStatus.NoJson
-            }
-        },
-        let en: reflect.Enum => {
-            if (builder.shapes.has(ty)) {
-                return def_status.get(ty) ?? _JsonStatus.Json;
-            }
-            _enum_status(en, builder.enums)
-        },
-        let ev: reflect.EnumVariant => _enum_variant_status(ev),
-        let _: reflect.Class => {
-            if (_builtin_media_kind(ty) != null) {
-                return _JsonStatus.Json;
-            }
-            def_status.get(ty) ?? _JsonStatus.Json
-        },
-        let ta: reflect.TypeAlias => {
-            if let idx: int = builder._find_alias_index(ta) {
-                return alias_status[idx];
-            }
-            _JsonStatus.Json
-        },
+function _def_body_status(d: reflect.Type, model: _ParseModel) -> _JsonStatus throws never {
+    if let shape: reflect.Type = model.shapes.get(d) {
+        return _model_status(model, shape);
     }
-}
-
-function _def_body_status(
-    d: reflect.Type,
-    builder: _ModelBuilder,
-    def_status: map<reflect.Type, _JsonStatus>,
-    alias_status: _JsonStatus[],
-) -> _JsonStatus throws never {
-    if let shape: reflect.Type = builder.shapes.get(d) {
-        return _ty_status(shape, builder, def_status, alias_status);
-    }
-    if let info: _ClassInfo = builder.classes.get(d) {
+    if let info: _ClassInfo = model.classes.get(d) {
         if (info.runtime_owned || info.unfillable_field != null) {
             return _JsonStatus.NoJson;
         }
         for (let f in info.fields) {
-            if (!_status_is_json(_ty_status(f.ty, builder, def_status, alias_status))) {
+            if (!_status_is_json(_model_status(model, f.ty))) {
                 return _JsonStatus.NoJson;
             }
         }
@@ -1055,9 +935,7 @@ function _def_body_status(
 
 function _ty_finite(
     ty: reflect.Type,
-    builder: _ModelBuilder,
-    def_status: map<reflect.Type, _JsonStatus>,
-    alias_status: _JsonStatus[],
+    model: _ParseModel,
     def_finite: map<reflect.Type, bool>,
     alias_finite: bool[],
 ) -> bool throws never {
@@ -1078,16 +956,7 @@ function _ty_finite(
         let _: reflect.Map => true,
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (
-                    !_ty_finite(
-                        elem,
-                        builder,
-                        def_status,
-                        alias_status,
-                        def_finite,
-                        alias_finite,
-                    )
-                ) {
+                if (!_ty_finite(elem, model, def_finite, alias_finite)) {
                     return false;
                 }
             }
@@ -1096,15 +965,8 @@ function _ty_finite(
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
                 if (
-                    _status_is_json(_ty_status(mem, builder, def_status, alias_status))
-                        && _ty_finite(
-                            mem,
-                            builder,
-                            def_status,
-                            alias_status,
-                            def_finite,
-                            alias_finite,
-                        )
+                    _status_is_json(_model_status(model, mem))
+                        && _ty_finite(mem, model, def_finite, alias_finite)
                 ) {
                     return true;
                 }
@@ -1112,10 +974,10 @@ function _ty_finite(
             false
         },
         let en: reflect.Enum => {
-            if (builder.shapes.has(ty)) {
+            if (model.shapes.has(ty)) {
                 return def_finite.get(ty) ?? true;
             }
-            _status_is_json(_enum_status(en, builder.enums))
+            _status_is_json(_enum_status(en, model.enums))
         },
         let ev: reflect.EnumVariant => _status_is_json(_enum_variant_status(ev)),
         let _: reflect.Class => {
@@ -1125,7 +987,7 @@ function _ty_finite(
             def_finite.get(ty) ?? true
         },
         let ta: reflect.TypeAlias => {
-            if let idx: int = builder._find_alias_index(ta) {
+            if let idx: int = _model_alias_index(model, ta) {
                 return alias_finite[idx];
             }
             true
@@ -1136,43 +998,36 @@ function _ty_finite(
 
 function _def_body_finite(
     d: reflect.Type,
-    builder: _ModelBuilder,
-    def_status: map<reflect.Type, _JsonStatus>,
-    alias_status: _JsonStatus[],
+    model: _ParseModel,
     def_finite: map<reflect.Type, bool>,
     alias_finite: bool[],
 ) -> bool throws never {
-    if let shape: reflect.Type = builder.shapes.get(d) {
-        return _ty_finite(
-            shape,
-            builder,
-            def_status,
-            alias_status,
-            def_finite,
-            alias_finite,
-        );
+    if let shape: reflect.Type = model.shapes.get(d) {
+        return _ty_finite(shape, model, def_finite, alias_finite);
     }
-    if let info: _ClassInfo = builder.classes.get(d) {
+    if let info: _ClassInfo = model.classes.get(d) {
         if (info.runtime_owned || info.unfillable_field != null) {
             return false;
         }
         for (let f in info.fields) {
-            if (
-                !_ty_finite(
-                    f.ty,
-                    builder,
-                    def_status,
-                    alias_status,
-                    def_finite,
-                    alias_finite,
-                )
-            ) {
+            if (!_ty_finite(f.ty, model, def_finite, alias_finite)) {
                 return false;
             }
         }
         return true;
     }
     true
+}
+
+function _model_alias_index(model: _ParseModel, ta: reflect.TypeAlias) -> int? throws never {
+    let i = 0;
+    while (i < model.alias_decls.length()) {
+        if (model.alias_decls[i].same_declaration(ta)) {
+            return i;
+        }
+        i += 1;
+    }
+    null
 }
 
 function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus throws never {
@@ -1258,12 +1113,8 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
             model.def_status.get(ty) ?? _JsonStatus.Json
         },
         let ta: reflect.TypeAlias => {
-            let i = 0;
-            while (i < model.alias_decls.length()) {
-                if (model.alias_decls[i].same_declaration(ta)) {
-                    return model.alias_status[i];
-                }
-                i += 1;
+            if let idx: int = _model_alias_index(model, ta) {
+                return model.alias_status[idx];
             }
             _JsonStatus.Json
         },

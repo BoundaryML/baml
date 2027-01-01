@@ -249,7 +249,7 @@ impl TypeContext for Facts<'_> {
                         &interface.generics,
                         &interface.associated_types,
                     );
-                    baml_type::normalize::normalize(&collapsed, self)
+                    self.normalize(&collapsed)
                 };
                 bound.map_tys(collapse)
             })

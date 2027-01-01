@@ -125,7 +125,7 @@ pub(crate) fn link<'db>(functions: &[(FunctionLoc<'db>, &Callees<'db>)]) -> Vec<
             }
         }
     }
-    for component in baml_compiler2_hir_ty::globals::strongly_connected_components(&edges) {
+    for component in baml_base::graph::strongly_connected_components(&edges) {
         if component.len() > 1 {
             for member in component {
                 links[member].recursive = true;

@@ -1,9 +1,8 @@
 use core::mem::{offset_of, size_of};
 
-use baml_type::FunctionParamMode;
 use bex2_heap_types::{
     AbiSlot, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage, PackageKind,
-    RawFunctionObject, StringObject, ThinPtr, TypeObject,
+    RawFunctionObject, StringObject, ThinPtr, TypeDesc, TypeObject,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -311,57 +310,10 @@ pub struct StaticImplRuleDesc {
     pub field_links: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct StaticFnParamTypeDesc {
-    pub name: Option<String>,
-    pub ty_idx: u32,
-    pub mode: FunctionParamMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub enum StaticTypeDesc {
-    Null,
-    Bool,
-    Int,
-    Float,
-    String,
-    Bytes,
-    BigInt,
-    Class(u32, Vec<u32>),
-    Enum(u32),
-    EnumVariant(u32, String),
-    Interface(u32, Vec<u32>, Vec<(String, u32)>),
-    TypeAlias(u32),
-    Array(u32),
-    Map(u32, u32),
-    Tuple(Vec<u32>),
-    Optional(u32),
-    Union(Vec<u32>),
-    LiteralInt(i64),
-    LiteralBool(bool),
-    LiteralString(String),
-    LiteralFloat(u64),
-    LiteralBigInt(String),
-    Function {
-        params: Vec<StaticFnParamTypeDesc>,
-        ret: u32,
-        throws: u32,
-    },
-    Future(u32, u32),
-    Resource,
-    PromptAst,
-    Unknown,
-    Never,
-    Type,
-    TypeArgRef(u32),
-    AssociatedTypeProjection {
-        base: u32,
-        iface_idx: u32,
-        iface_args: Vec<u32>,
-        iface_assoc: Vec<(String, u32)>,
-        member: String,
-    },
-}
+/// A type whose heads are indices into the program's table for that
+/// [`HeadKind`](bex2_heap_types::HeadKind), and whose type ids are indices into
+/// [`StaticProgramMetadata::types`].
+pub type StaticTypeDesc = TypeDesc<u32>;
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticParamDesc {

@@ -28,8 +28,8 @@ use bex2_abi::{
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
     AbiSlot, ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject, EntryPoint,
-    EnumObject, EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject, Object,
-    ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject,
+    EnumObject, EnumVariantObject, ImageTypeId, InstanceObject, InterfaceObject, MapIndexObject,
+    Object, ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject,
     RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
 };
 use bex2_runtime::{
@@ -65,6 +65,13 @@ use bex2_runtime::{
         baml_rt_map_set_start, baml_rt_value_to_string_start,
     },
 };
+
+fn class_type(class: u32) -> StaticTypeDesc {
+    StaticTypeDesc::Class {
+        class,
+        type_args: Vec::new(),
+    }
+}
 
 unsafe fn drive_resumable_test(
     w: &mut OSWorker,
@@ -543,33 +550,46 @@ fn meta() -> &'static TestMeta {
             ],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,                                   // 0
-                StaticTypeDesc::Bool,                                   // 1
-                StaticTypeDesc::Int,                                    // 2
-                StaticTypeDesc::Float,                                  // 3
-                StaticTypeDesc::String,                                 // 4
-                StaticTypeDesc::Unknown,                                // 5
-                StaticTypeDesc::Array(TY_INT),                          // 6
-                StaticTypeDesc::Optional(TY_STRING),                    // 7
-                StaticTypeDesc::Optional(TY_BOOL),                      // 8
-                StaticTypeDesc::Class(CLS_NODE, vec![]),                // 9
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),              // 10
-                StaticTypeDesc::Array(TY_CUSTOM),                       // 11
-                StaticTypeDesc::Enum(0),                                // 12
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),                   // 13
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),        // 14
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),   // 15
-                StaticTypeDesc::Interface(0, vec![], vec![]),           // 16
-                StaticTypeDesc::LiteralString("fast".to_owned()),       // 17
-                StaticTypeDesc::BigInt,                                 // 18
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),              // 19
-                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),             // 20
-                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),         // 21
-                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]),  // 22
-                StaticTypeDesc::Class(CLS_WITH_MARKER, vec![]),         // 23
-                StaticTypeDesc::Class(CLS_NON_MARKER, vec![]),          // 24
-                StaticTypeDesc::TypeArgRef(0),                          // 25
-                StaticTypeDesc::Class(CLS_BOUND_BOX, vec![TY_PARAM_0]), // 26
+                StaticTypeDesc::Null,                             // 0
+                StaticTypeDesc::Bool,                             // 1
+                StaticTypeDesc::Int,                              // 2
+                StaticTypeDesc::Float,                            // 3
+                StaticTypeDesc::String,                           // 4
+                StaticTypeDesc::Unknown,                          // 5
+                StaticTypeDesc::Array(ImageTypeId(TY_INT)),       // 6
+                StaticTypeDesc::Optional(ImageTypeId(TY_STRING)), // 7
+                StaticTypeDesc::Optional(ImageTypeId(TY_BOOL)),   // 8
+                class_type(CLS_NODE),                             // 9
+                class_type(CLS_CUSTOM),                           // 10
+                StaticTypeDesc::Array(ImageTypeId(TY_CUSTOM)),    // 11
+                StaticTypeDesc::Enum(0),                          // 12
+                StaticTypeDesc::Map {
+                    key: ImageTypeId(TY_ENUM),
+                    value: ImageTypeId(TY_INT),
+                }, // 13
+                class_type(CLS_THROWING_ERR),                     // 14
+                StaticTypeDesc::Union(vec![ImageTypeId(TY_THROWING_ERR), ImageTypeId(TY_INT)]), // 15
+                StaticTypeDesc::Interface {
+                    interface: 0,
+                    type_args: vec![],
+                    assoc_bindings: vec![],
+                }, // 16
+                StaticTypeDesc::LiteralString("fast".to_owned()), // 17
+                StaticTypeDesc::BigInt,                           // 18
+                class_type(CLS_TIMING),                           // 19
+                StaticTypeDesc::Map {
+                    key: ImageTypeId(TY_STRING),
+                    value: ImageTypeId(TY_UNKNOWN),
+                }, // 20
+                class_type(CLS_SHARED_KEYS),                      // 21
+                class_type(CLS_SHARED_KEYS_HOOKED),               // 22
+                class_type(CLS_WITH_MARKER),                      // 23
+                class_type(CLS_NON_MARKER),                       // 24
+                StaticTypeDesc::TypeArgRef(0),                    // 25
+                StaticTypeDesc::Class {
+                    class: CLS_BOUND_BOX,
+                    type_args: vec![ImageTypeId(TY_PARAM_0)],
+                }, // 26
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -4440,7 +4460,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
+        types: vec![class_type(0)],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
@@ -4891,7 +4911,7 @@ fn make_hooked_class(
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
+        types: vec![class_type(0)],
         functions: vec![StaticFuncDesc {
             pkg_idx: 0,
             name: format!("{name}.{hook}"),
@@ -5383,9 +5403,15 @@ fn callable_realized_ty_covers_all_callable_kinds() {
             StaticTypeDesc::Never,
             StaticTypeDesc::TypeArgRef(0),
             StaticTypeDesc::TypeArgRef(1),
-            StaticTypeDesc::Array(5),
-            StaticTypeDesc::Class(0, vec![5]),
-            StaticTypeDesc::Class(0, vec![6]),
+            StaticTypeDesc::Array(ImageTypeId(5)),
+            StaticTypeDesc::Class {
+                class: 0,
+                type_args: vec![ImageTypeId(5)],
+            },
+            StaticTypeDesc::Class {
+                class: 0,
+                type_args: vec![ImageTypeId(6)],
+            },
         ],
         functions: vec![
             // 0: Raw concrete fn(x: int, opt?: string) -> bool throws float

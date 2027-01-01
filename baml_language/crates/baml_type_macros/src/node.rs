@@ -29,9 +29,6 @@
 //!
 //! One thing a derive gives cannot be written out: a constant of a type whose
 //! `PartialEq` is derived can be a pattern, and a constant of a node cannot.
-//!
-//! Each node also gets `with_refs`, which reads it as the same node at a
-//! family of indirections with the same representation (`SameRepr`).
 
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -478,52 +475,6 @@ pub(crate) fn read_many(family: &Family, place: &TokenStream) -> TokenStream {
     quote!((<#p as #refs::ReadRef>::many(#place)))
 }
 
-fn gen_with_refs(generics: &NodeGenerics, node: &Ident) -> TokenStream {
-    let (impl_g, self_ty) = generics.at_any(node, None, &[]);
-    let where_c = &generics.generics.where_clause;
-    let args = generics.args();
-    let refs = generics.refs;
-    let p = ptr_param();
-    let target = quote!(#node<#(#args,)* __Q>);
-    quote! {
-        impl #impl_g #self_ty #where_c {
-            /// This node, read through the indirections of `__Q`.
-            ///
-            /// What a tree stored behind raw pointers becomes while what it
-            /// points at is known to be there: the same bytes, at a family
-            /// whose indirections can be read.
-            ///
-            /// # Safety
-            ///
-            /// Every indirection reachable from this node, read as the `__Q`
-            /// indirection it has the representation of, is one that `__Q`
-            /// allows: for a family that reads through its indirections,
-            /// what each points at is a built value that nothing writes for
-            /// as long as the family says it can be read.
-            pub unsafe fn with_refs<__Q>(&self) -> &#target
-            where
-                #p: #refs::SameRepr<__Q>,
-                __Q: #refs::RefLike,
-            {
-                const {
-                    ::core::assert!(
-                        ::core::mem::size_of::<Self>() == ::core::mem::size_of::<#target>()
-                            && ::core::mem::align_of::<Self>() == ::core::mem::align_of::<#target>(),
-                        "ty_family: two families with the same representation \
-                         must give a node the same size and alignment",
-                    );
-                };
-                // SAFETY: `SameRepr` says each indirection of the two
-                // families is laid out alike, the node is `repr(C)` around
-                // them, and the caller says each is valid as read. The fields of
-                // a tuple in it are ordered by their sizes, alignments and
-                // niches, which `SameRepr` makes the same.
-                unsafe { &*::core::ptr::from_ref(self).cast::<#target>() }
-            }
-        }
-    }
-}
-
 struct Shape<'a> {
     path: TokenStream,
     label: String,
@@ -608,14 +559,13 @@ impl<'a> Shape<'a> {
 pub(crate) fn gen_member_node(
     family: &Family,
     name: &Ident,
-    child: &Ident,
     variants: &[&MVariant],
     docs: &[TokenStream],
     alias_generics: &Generics,
 ) -> TokenStream {
     let cx = Cx {
         family,
-        target: child,
+        target: name,
     };
     let node = node_ident(name);
     let generics = NodeGenerics {
@@ -657,7 +607,6 @@ pub(crate) fn gen_member_node(
     let alias = generics.alias(docs, name, &node, alias_generics);
     let shapes: Vec<Shape> = variants.iter().map(|v| Shape::of_variant(v)).collect();
     let impls = gen_impls(family, &cx, &generics, &node, &shapes);
-    let with_refs = gen_with_refs(&generics, &node);
     quote! {
         #[doc = #node_doc]
         // `repr(C, u8)`: a layout-stable `{ u8 tag, C-union payload }` shared
@@ -669,7 +618,6 @@ pub(crate) fn gen_member_node(
         }
         #alias
         #impls
-        #with_refs
     }
 }
 
@@ -706,7 +654,6 @@ pub(crate) fn gen_satellite_node(
     let alias = generics.alias(docs, sat_name, &node, alias_generics);
     let shapes = [Shape::of_struct(sat_name, fields)];
     let impls = gen_impls(family, &cx, &generics, &node, &shapes);
-    let with_refs = gen_with_refs(&generics, &node);
     quote! {
         #[doc = #node_doc]
         // `repr(C)`: a fixed field order shared across the family so a satellite
@@ -719,7 +666,6 @@ pub(crate) fn gen_satellite_node(
         }
         #alias
         #impls
-        #with_refs
     }
 }
 
@@ -763,7 +709,7 @@ pub(crate) fn check(family: &Family) -> syn::Result<()> {
         let nests = member_variants(family, member)
             .flat_map(|variant| &variant.fields)
             .any(|field| takes_ptr(family, field));
-        if member.child_member().is_some() && !nests {
+        if !member.is_interned() && !nests {
             return Err(syn::Error::new_spanned(
                 &member.name,
                 format!(

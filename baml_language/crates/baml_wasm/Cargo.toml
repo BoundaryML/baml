@@ -15,6 +15,7 @@ description = "WebAssembly backend: typed IR, GC verifier, local allocator, spil
 workspace = true
 
 [dependencies]
+baml_base = { workspace = true }
 baml_bcu = { workspace = true }
 baml_mir_linker = { workspace = true }
 baml_native_plan = { workspace = true }

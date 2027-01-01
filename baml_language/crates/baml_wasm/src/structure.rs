@@ -18,6 +18,7 @@
 //! 4. A peephole pass removes `br 0` immediately before the `end` (or
 //!    `else`) of a `block` or `if`, where falling through has the same effect.
 
+use baml_base::graph::cyclic_components;
 use rustc_hash::FxHashMap;
 use wasm_encoder::{BlockType, Instruction, ValType};
 
@@ -115,75 +116,20 @@ fn predecessors(blocks: &[PBlock]) -> Vec<Vec<usize>> {
     preds
 }
 
-fn sccs(blocks: &[PBlock], region: &[bool]) -> Vec<Vec<usize>> {
-    let n = blocks.len();
-    let mut index = vec![usize::MAX; n];
-    let mut low = vec![0; n];
-    let mut on_stack = vec![false; n];
-    let mut stack = Vec::new();
-    let mut next = 0;
-    let mut out = Vec::new();
-    let succ: Vec<Vec<usize>> = blocks
+/// The cycles of the graph over the blocks of `region`.
+fn cycles(blocks: &[PBlock], region: &[bool]) -> Vec<Vec<usize>> {
+    let edges: Vec<Vec<usize>> = blocks
         .iter()
-        .enumerate()
-        .map(|(i, b)| {
-            if region[i] {
-                distinct_successors(&b.term)
-                    .into_iter()
-                    .filter(|&s| region[s])
-                    .collect()
-            } else {
-                Vec::new()
-            }
+        .zip(region)
+        .map(|(block, &inside)| {
+            let mut targets = distinct_successors(&block.term);
+            targets.retain(|&target| inside && region[target]);
+            targets
         })
         .collect();
-    for root in 0..n {
-        if !region[root] || index[root] != usize::MAX {
-            continue;
-        }
-        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
-        index[root] = next;
-        low[root] = next;
-        next += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        while let Some(&mut (v, ref mut pos)) = call.last_mut() {
-            if *pos < succ[v].len() {
-                let s = succ[v][*pos];
-                *pos += 1;
-                if index[s] == usize::MAX {
-                    index[s] = next;
-                    low[s] = next;
-                    next += 1;
-                    stack.push(s);
-                    on_stack[s] = true;
-                    call.push((s, 0));
-                } else if on_stack[s] {
-                    low[v] = low[v].min(index[s]);
-                }
-            } else {
-                call.pop();
-                if let Some(&(parent, _)) = call.last() {
-                    low[parent] = low[parent].min(low[v]);
-                }
-                if low[v] == index[v] {
-                    let mut comp = Vec::new();
-                    loop {
-                        let x = stack.pop().expect("tarjan stack");
-                        on_stack[x] = false;
-                        comp.push(x);
-                        if x == v {
-                            break;
-                        }
-                    }
-                    comp.sort_unstable();
-                    out.push(comp);
-                }
-            }
-        }
-    }
-    out.sort();
-    out
+    let mut cycles = cyclic_components(&edges);
+    cycles.sort();
+    cycles
 }
 
 fn fix_irreducible(
@@ -197,12 +143,7 @@ fn fix_irreducible(
     while let Some(mut region) = work.pop() {
         region.resize(blocks.len(), false);
         let preds = predecessors(blocks);
-        for comp in sccs(blocks, &region) {
-            let is_cycle =
-                comp.len() > 1 || distinct_successors(&blocks[comp[0]].term).contains(&comp[0]);
-            if !is_cycle {
-                continue;
-            }
+        for comp in cycles(blocks, &region) {
             let n = blocks.len();
             let mut in_comp = vec![false; n];
             for &c in &comp {

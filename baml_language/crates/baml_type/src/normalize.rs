@@ -12,8 +12,7 @@
 //! # Representation
 //!
 //! Everything operates on [`Ty`] — the widest representation. The runtime
-//! subenum layers ([`crate::RuntimeTy`], [`crate::RealizedTy`],
-//! [`crate::ConcreteTy`]) are subsets of `Ty`, so a runtime caller widens up via
+//! subenum layers ([`crate::RuntimeTy`], [`crate::RealizedTy`]) are subsets of `Ty`, so a runtime caller widens up via
 //! the infallible `Ty::from(..)` and calls the same checker. The compiler-only
 //! variant `Error` is handled here
 //! because inference asks subtype questions while those variants are live; a
@@ -642,10 +641,6 @@ impl<H: Head, C: TypeContext<H>> TypeContext<H> for Unaliased<'_, C> {
     }
 }
 
-pub fn normalize<H: Head, C: TypeContext<H>>(ty: &Ty<H>, ctx: &C) -> Ty<H> {
-    ctx.normalize(ty)
-}
-
 /// `members` in the order `ctx` writes the members of a union in, each left
 /// as it is.
 ///
@@ -691,14 +686,6 @@ pub fn in_written_order<H: Head, C: TypeContext<H>>(
             .then_with(|| a_spelled.cmp(b_spelled))
     });
     keyed.into_iter().map(|(_, _, member)| member).collect()
-}
-
-pub fn equivalent<H: Head, C: TypeContext<H>>(a: &Ty<H>, b: &Ty<H>, ctx: &C) -> bool {
-    ctx.equivalent(a, b)
-}
-
-pub fn is_subtype<H: Head, C: TypeContext<H>>(sub: &Ty<H>, sup: &Ty<H>, ctx: &C) -> bool {
-    ctx.is_subtype(sub, sup)
 }
 
 /// True when `ty` can normalize to `Unknown` (and thus must NOT take the
@@ -786,14 +773,6 @@ fn heads_definitely_differ<H: Head>(a: &Ty<H>, b: &Ty<H>) -> bool {
 
 fn categories_differ(a: Option<Category>, b: Option<Category>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a != b)
-}
-
-pub fn definitely_disjoint<H: Head, C: TypeContext<H>>(a: &Ty<H>, b: &Ty<H>, ctx: &C) -> bool {
-    ctx.definitely_disjoint(a, b)
-}
-
-pub fn definitely_equal<H: Head, C: TypeContext<H>>(a: &Ty<H>, b: &Ty<H>, ctx: &C) -> bool {
-    ctx.definitely_equal(a, b)
 }
 
 impl<H: Head> NormalTy<H> {

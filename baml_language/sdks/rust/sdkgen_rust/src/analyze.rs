@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use baml_base::graph::cyclic_components;
 use baml_sdkgen_types::{
     Class, ClassCrossing, ClassProperty, Name, NamingConvention, Symbol, SymbolPool, Ty, UnionNamer,
 };
@@ -870,81 +871,22 @@ fn non_heap_class_refs<'a>(
 }
 
 fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
-    struct NodeState {
-        index: usize,
-        lowlink: usize,
-        on_stack: bool,
-    }
-
-    let mut states: HashMap<&Name, NodeState> = HashMap::new();
-    let mut stack: Vec<&Name> = Vec::new();
-    let mut next_index = 0;
-    let mut next_scc = 0;
-    let mut sccs: HashMap<Name, usize> = HashMap::new();
-    let mut self_loops: HashSet<&Name> = HashSet::new();
-    for (name, targets) in edges {
-        if targets.contains(name) {
-            self_loops.insert(name);
-        }
-    }
-
-    for root in edges.keys() {
-        if states.contains_key(*root) {
-            continue;
-        }
-        let mut dfs: Vec<(&Name, usize)> = vec![(*root, 0)];
-        while let Some((node, child_idx)) = dfs.pop() {
-            if child_idx == 0 {
-                states.insert(
-                    node,
-                    NodeState {
-                        index: next_index,
-                        lowlink: next_index,
-                        on_stack: true,
-                    },
-                );
-                next_index += 1;
-                stack.push(node);
-            }
-            let children = edges.get(node).map(Vec::as_slice).unwrap_or_default();
-            if let Some(child) = children.get(child_idx) {
-                dfs.push((node, child_idx + 1));
-                match states.get(*child) {
-                    None => dfs.push((child, 0)),
-                    Some(child_state) if child_state.on_stack => {
-                        let child_index = child_state.index;
-                        let state = states.get_mut(node).unwrap();
-                        state.lowlink = state.lowlink.min(child_index);
-                    }
-                    Some(_) => {}
-                }
-            } else {
-                let state = &states[node];
-                let (index, lowlink) = (state.index, state.lowlink);
-                if let Some((parent, _)) = dfs.last() {
-                    let parent_state = states.get_mut(*parent).unwrap();
-                    parent_state.lowlink = parent_state.lowlink.min(lowlink);
-                }
-                if index == lowlink {
-                    let mut members = Vec::new();
-                    while let Some(member) = stack.pop() {
-                        states.get_mut(member).unwrap().on_stack = false;
-                        members.push(member);
-                        if member == node {
-                            break;
-                        }
-                    }
-                    if members.len() > 1 || self_loops.contains(node) {
-                        for member in members {
-                            sccs.insert(member.clone(), next_scc);
-                        }
-                        next_scc += 1;
-                    }
-                }
-            }
-        }
-    }
-    sccs
+    let names: Vec<&Name> = edges.keys().copied().collect();
+    let edges: Vec<Vec<usize>> = edges
+        .values()
+        .map(|targets| {
+            targets
+                .iter()
+                .filter_map(|target| names.binary_search(target).ok())
+                .collect()
+        })
+        .collect();
+    cyclic_components(&edges)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(id, members)| members.into_iter().map(move |at| (at, id)))
+        .map(|(at, id)| (names[at].clone(), id))
+        .collect()
 }
 
 fn is_json_member(ty: &Ty, namer: &UnionNamer<'_>) -> bool {

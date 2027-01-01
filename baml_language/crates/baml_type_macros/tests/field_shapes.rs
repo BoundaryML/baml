@@ -19,7 +19,6 @@ ty_family! {
     type Ty { includes: [core, extra, more], child: Self }
     type MidTy { includes: [core, extra], child: Self }
     type CoreTy { includes: [core], child: Self }
-    type ShallowTy { includes: [core], child: MidTy }
     type InternTy { includes: [core], child: interned(Handle) }
 
     satellite Args<N: Clone = Head> {
@@ -335,14 +334,14 @@ fn every_conversion_keeps_the_tree() {
         assert_eq!(Ty::from(&core), tree);
         assert_eq!(Ty::from(core.clone()), tree);
 
-        let shallow = ShallowTy::try_from(&tree).unwrap();
-        assert_eq!(ShallowTy::try_from(tree.clone()).unwrap(), shallow);
-        assert_eq!(ShallowTy::from(&core), shallow);
-        assert_eq!(ShallowTy::from(core.clone()), shallow);
-        assert_eq!(CoreTy::try_from(&shallow).unwrap(), core);
-        assert_eq!(CoreTy::try_from(shallow.clone()).unwrap(), core);
-        assert_eq!(Ty::from(&shallow), tree);
-        assert_eq!(Ty::from(shallow), tree);
+        let mid = MidTy::try_from(&tree).unwrap();
+        assert_eq!(MidTy::try_from(tree.clone()).unwrap(), mid);
+        assert_eq!(MidTy::from(&core), mid);
+        assert_eq!(MidTy::from(core.clone()), mid);
+        assert_eq!(CoreTy::try_from(&mid).unwrap(), core);
+        assert_eq!(CoreTy::try_from(mid.clone()).unwrap(), core);
+        assert_eq!(Ty::from(&mid), tree);
+        assert_eq!(Ty::from(mid), tree);
     }
 }
 
@@ -361,9 +360,9 @@ fn narrowing_finds_a_wider_child_anywhere() {
             });
             assert!(CoreTy::try_from(&tree).is_err(), "{tree:?}");
             assert!(<&CoreTy>::try_from(&tree).is_err());
-            let shallow = ShallowTy::try_from(&tree).unwrap();
-            assert!(CoreTy::try_from(&shallow).is_err());
-            assert!(CoreTy::try_from(shallow).is_err());
+            let mid = MidTy::try_from(&tree).unwrap();
+            assert!(CoreTy::try_from(&mid).is_err());
+            assert!(CoreTy::try_from(mid).is_err());
             assert!(CoreTy::try_from(tree).is_err());
         }
     }

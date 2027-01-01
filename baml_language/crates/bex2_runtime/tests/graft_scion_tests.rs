@@ -36,6 +36,13 @@ use bex2_runtime::{
     static_materialize::{MaterializedProgram, materialize_static_metadata},
 };
 
+fn class_type(class: u32) -> StaticTypeDesc {
+    StaticTypeDesc::Class {
+        class,
+        type_args: Vec::new(),
+    }
+}
+
 unsafe extern "C" fn dummy_host_fn(
     _worker: *mut c_void,
     _args: *const Value,
@@ -212,7 +219,7 @@ fn setup_host() -> TestHost {
             type_tag: 205,
             def_ty_idx: 0,
         }],
-        types: vec![StaticTypeDesc::Int, StaticTypeDesc::Class(0, vec![])],
+        types: vec![StaticTypeDesc::Int, class_type(0)],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 1,

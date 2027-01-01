@@ -2391,7 +2391,7 @@ fn bound_holds<'db>(
     {
         return Ok(crate::interfaces::normalized_arg_implements_bound(
             scope,
-            &baml_type::normalize::normalize(&rigid_actual.to_plain(), scope),
+            &scope.normalize(&rigid_actual.to_plain()),
             &bound,
         ));
     }

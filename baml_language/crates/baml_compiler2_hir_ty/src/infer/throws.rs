@@ -686,10 +686,7 @@ impl InferenceContext<'_> {
         // Equivalence, not mutual subtyping: an unresolved `throw []` is
         // compatible with every list type but covers none of them.
         let has_equivalent = |facts: &BTreeSet<baml_type::Ty>, leaf: &baml_type::Ty| {
-            facts.contains(leaf)
-                || facts
-                    .iter()
-                    .any(|fact| baml_type::normalize::equivalent(fact, leaf, &self.facts))
+            facts.contains(leaf) || facts.iter().any(|fact| self.facts.equivalent(fact, leaf))
         };
         let declared_facts: BTreeSet<baml_type::Ty> =
             crate::package_interface::flatten_ty_to_facts(&declared_for_coverage)
@@ -757,9 +754,7 @@ impl InferenceContext<'_> {
                     baml_type::Ty::Interface(..)
                         | baml_type::Ty::Enum(..)
                         | baml_type::Ty::Function { .. }
-                ) && thrown
-                    .iter()
-                    .any(|fact| baml_type::normalize::is_subtype(fact, leaf, &self.facts))
+                ) && thrown.iter().any(|fact| self.facts.is_subtype(fact, leaf))
         };
         // A meaningful `unknown` (including aliases) is not extraneous,
         // but uncovered named members of its union still are.
