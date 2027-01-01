@@ -2020,10 +2020,15 @@ scope {
 | a lock | the task holding it is stuck |
 | `await` | the task it awaits is stuck |
 | a scope's `}` | a task in that scope is stuck |
-| a message | every other task is stuck too |
+| a message, or a free place in a `Semaphore` | every other task is stuck too |
 | the network, a timer, a process, the host | never, we can't know |
 
-A stuck scope cancels its tasks and throws at the `}`. If a `defer` is what's stuck, its wait throws. This finds deadlocks and forgotten messages. It never fires for something that is only slow.
+A stuck scope cancels its tasks and throws `baml.panics.Stuck` at the `}`. Its message says where each task waits. If a `defer` is what's stuck, its wait throws. This finds deadlocks and forgotten messages. It never fires for something that is only slow.
+
+- **Only a circle throws.** If two tasks wait for each other and a third only waits for one of them, the third goes on once the circle is broken.
+- **The innermost scope around the circle throws, when it gets to its `}`.** While its body still works, nothing is thrown. If the circle keeps the body itself from going on, the body's wait throws.
+- **A cancel can still help.** A wait that a `CancelToken` can end isn't stuck while any other task can go on. So `with_timeout` around a lock you hold yourself throws `Timeout`, not `Stuck`.
+- **A program inside another one may get a message from outside.** When a host, like a Python program, can call into your code, a wait for a message is never stuck.
 
 **You want to stop a task that never waits.** **Not possible.** A loop that only computes doesn't notice a cancel, so its scope waits for it.
 
@@ -2399,6 +2404,7 @@ What was tried, what was found, and what isn't covered is in `verification/READM
 - **`spawn` needs a `scope`.** Background work belongs to the process scope, through `global_spawn`.
 - **One word for what the program owns: `global`.** It never goes away, and it may hold a `Mutex`.
 - **Stuck tasks are cancelled,** but only when we can prove they're stuck.
+- **No borrowed slices.** A range of a list can't be borrowed, only its elements. That would need a type for slices.
 - **Ending borrows early.** No. Every borrow lasts to `drop` or the end of the block, whether it is direct or lent by a function. Ending all of them after the last use would run cleanup early, so a lock you take but never mention again would open straight away. Direct borrows have no cleanup, so ending only those early can be added later without changing what any working program does.
 - **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default. To catch it, put the borrow in a block and catch on the block: `{ borrow x = f(); … } catch (e) { … }`.
 - **Showing that a loan has cleanup.** No. The signature lists what is locked, and doesn't say that code runs when the borrow ends.
