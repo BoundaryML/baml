@@ -796,6 +796,11 @@ impl Future for ReadyFuture<'_> {
                 .poll_ready(self.mode, self.registered_waker, cx)
         };
         self.registered_waker = waiter_id;
+        // The last event may be from before a read or write that did not block.
+        #[cfg(windows)]
+        if res.is_pending() && self.observed_gen.is_none() {
+            self.inner.handle.try_acquire()?.rearm();
+        }
         res
     }
 }

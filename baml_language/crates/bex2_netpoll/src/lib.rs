@@ -145,6 +145,12 @@ impl InFlightGuard<'_> {
         // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
         unsafe { &*self.desc }.clear_ready_if_gen(mode, expected_gen);
         #[cfg(windows)]
+        self.rearm();
+    }
+
+    /// Asks for the next readiness, for a wait that does not follow a `WouldBlock`.
+    #[cfg(windows)]
+    pub fn rearm(&self) {
         self.poller.sys.rearm(self.fd);
     }
 }

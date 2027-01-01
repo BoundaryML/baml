@@ -702,6 +702,45 @@ fn a_pending_connect_is_not_reported_as_connected() {
     assert_eq!(result, Err(std::io::ErrorKind::ConnectionRefused));
 }
 
+/// On Windows, some calls on a socket that is still connecting block the thread for up to
+/// a tick of the system clock, which is 15.6 ms.
+#[test]
+fn a_connect_does_not_block_its_thread() {
+    let mut took = run_on_scheduler(1, async {
+        let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut took = Vec::new();
+        for _ in 0..50 {
+            let start = Instant::now();
+            let stream = AsyncTcpStream::connect_addr(addr).await.unwrap();
+            took.push(start.elapsed());
+            listener.accept().await.unwrap();
+            drop(stream);
+        }
+        took
+    });
+    took.sort_unstable();
+    assert!(took[took.len() / 2] < Duration::from_millis(5), "{took:?}");
+}
+
+#[test]
+fn readable_reports_data_that_came_after_the_last_read() {
+    run_on_scheduler(1, async {
+        let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = AsyncTcpStream::connect_addr(addr).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        for _ in 0..3 {
+            client.write_all(b"a").await.unwrap();
+            timeout(Duration::from_secs(5), server.readable())
+                .await
+                .expect("the data was not reported")
+                .unwrap();
+            assert_eq!(server.read(&mut [0; 16]).await.unwrap(), 1);
+        }
+    });
+}
+
 #[test]
 fn keepalive_is_set_on_the_socket() {
     let (on, off) = run_on_scheduler(1, async {

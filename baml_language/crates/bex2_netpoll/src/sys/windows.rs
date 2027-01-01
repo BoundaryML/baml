@@ -3,7 +3,8 @@
 //!
 //! - AFD reports a direction once and then stays silent until it is asked again. So whoever
 //!   gets `WouldBlock` has to call [`SysPoller::rearm`], which
-//!   [`crate::InFlightGuard::clear_ready_if_gen`] does.
+//!   [`crate::InFlightGuard::clear_ready_if_gen`] does. Whoever waits without having tried
+//!   calls [`crate::InFlightGuard::rearm`].
 //! - One thread at a time waits for events, on behalf of all. The others wait on a condition
 //!   variable until they are woken or the first one leaves, and then one takes its place.
 //! - Child processes cannot be registered. `std_process` looks for their exit itself.

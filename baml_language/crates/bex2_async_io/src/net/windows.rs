@@ -12,7 +12,9 @@ use std::{
 use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 use socket2::{Domain, SockRef, Socket, Type};
 
-use super::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, ConnectFuture, SocketInner};
+use super::{
+    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, ConnectFuture, ReadyFuture, SocketInner,
+};
 
 pub(super) type RawFd = RawSocket;
 
@@ -121,6 +123,15 @@ impl AsyncTcpStream {
         };
         let inner = SocketInner::register(socket, Interest::ReadWrite)?;
         if in_progress {
+            // Until the connect is over, asking the socket for its error or its peer blocks
+            // the thread, often for a whole tick of the system clock.
+            ReadyFuture {
+                inner: &inner,
+                mode: PollMode::Write,
+                observed_gen: None,
+                registered_waker: 0,
+            }
+            .await?;
             ConnectFuture {
                 inner: &inner,
                 registered_waker: 0,
