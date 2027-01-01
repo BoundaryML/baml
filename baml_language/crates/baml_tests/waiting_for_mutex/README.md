@@ -1,2 +1,3 @@
 Tests of the removed `baml.sync.atomic`, kept word for word; nothing compiles this folder.
-They come back when `Mutex` lands: port each to it and move it to the file of the same name.
+What is left are the reports of a deadlock. They come back when a scope that is stuck throws: port
+each to `Mutex` and move it to the file of the same name.

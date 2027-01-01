@@ -487,22 +487,22 @@ test "cancelling parked senders and rendezvous offers leaves channel healthy" {
     )
 }
 
-function channel_gc_and_deep_copy_and_reflection() -> string {
+function channel_gc_and_sender_and_reflection() -> string {
     own ch: baml.sync.Channel<ChannelBox> = baml.sync.Channel.bounded(4);
-    own alias = baml.deep_copy(ch);
+    own tx = ch.sender();
 
-    // Push freshly allocated objects into buf via `ch`, trigger GC, read via `alias`!
-    ch.send(ChannelBox {
+    // Push freshly allocated objects into buf via `tx`, trigger GC, read via `ch`!
+    tx.send(ChannelBox {
         label: "heap-box-alpha-long-payload",
         seq: 1,
     });
-    ch.send(ChannelBox {
+    tx.send(ChannelBox {
         label: "heap-box-beta-long-payload",
         seq: 2,
     });
     baml.sys.collect_garbage();
-    own b1 = alias.recv();
-    own b2 = alias.recv();
+    own b1 = ch.recv();
+    own b2 = ch.recv();
 
     // Parked rendezvous sender holding a freshly allocated object across GC.
     own rch: baml.sync.Channel<ChannelBox> = baml.sync.Channel.bounded(0);
@@ -527,9 +527,9 @@ function channel_gc_and_deep_copy_and_reflection() -> string {
     `${b1.label}:${b1.seq}|${b2.label}:${b2.seq}|${b3.label}:${b3.seq}|${is_int_ch}/${is_str_ch}/${ty_eq}`
 }
 
-test "channel survives GC, shares handle on deep_copy, and preserves reified T" {
+test "channel survives GC, shares its queue with a sender, and preserves reified T" {
     assert.equal(
-        channel_gc_and_deep_copy_and_reflection(),
+        channel_gc_and_sender_and_reflection(),
         "heap-box-alpha-long-payload:1|heap-box-beta-long-payload:2|rendezvous-heap-box-gamma-payload:3|true/false/true",
     )
 }

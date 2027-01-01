@@ -121,6 +121,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "containers.baml"),
     builtin!("baml", "sortable.baml"),
     builtin!("baml", "clone.baml"),
+    builtin!("baml", "mutex.baml"),
     builtin!("baml", "conversions.baml"),
     builtin!("baml", "hashing.baml"),
     builtin!("baml", "core.baml"),

@@ -295,7 +295,7 @@ named_types! {
     OsThread = ["sys"] "OsThread",
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
-    Channel = ["sync"] "Channel",
+    Channel = ["sync"] "_Queue",
     ChannelClosed = ["sync"] "ChannelClosed",
     ChannelEmpty = ["sync"] "ChannelEmpty",
     Timeout = ["errors"] "Timeout",

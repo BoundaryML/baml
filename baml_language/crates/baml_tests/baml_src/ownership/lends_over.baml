@@ -17,7 +17,7 @@ function gauge(mut g: Gauge, n: int) -> int lends mut { mut g } {
 }
 
 /// Notes `n + 2`.
-function raise(mut g: Gauge, n: int) -> int {
+function lift(mut g: Gauge, n: int) -> int {
     note(n + 2);
     g.at += 100;
     1
@@ -37,7 +37,7 @@ function given(n: int) -> int {
 
 test "a loan that is only copied is over right away" {
     own g = Gauge { at: 1 };
-    own sum = gauge(mut g, 32000) + raise(mut g, 32000);
+    own sum = gauge(mut g, 32000) + lift(mut g, 32000);
     assert.equal(ended(32000), [1, 2]);
     assert.equal([sum, g.at], [2, 101]);
 }
@@ -173,7 +173,7 @@ test "a name in the function borrows something outside the clause" {
 }
 
 /// Notes the count after the loan.
-function counted(mut g: Gauge, n: int) -> Part lends mut { mut g } {
+function counts_on(mut g: Gauge, n: int) -> Part lends mut { mut g } {
     borrow mut at = g.at;
     defer { at += 1; }
     lend part(n)
@@ -189,7 +189,7 @@ function own_place(n: int) -> Part lends mut { } {
 
 test "a name that a `defer` still changes" {
     own g = Gauge { at: 1 };
-    { borrow x = counted(mut g, 33301); }
+    { borrow x = counts_on(mut g, 33301); }
     assert.equal(g.at, 2);
     { borrow x = own_place(33310); }
     assert.equal(ended(33310), [3, 1, 2]);

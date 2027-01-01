@@ -372,6 +372,18 @@ function _end(value: unknown) -> void throws never {
     _drop_from(_drops_in(value, -1, null), 0);
 }
 
+/// (internal) A second owner for `value`, which both share. Only for what has
+/// no `drop` in it and is safe to change from several tasks.
+//baml:trust_me_bro
+function _share<T>(value: T) -> T throws never {
+    `
+        bb0: {
+            _0 = copy _1;
+            return;
+        }
+    `
+}
+
 /// (internal) The `drop` of `object` has run: now what is inside it ends.
 function _end_inside(object: unknown) -> void throws never {
     _drop_from(_drops_in(object, -2, null), 0);
