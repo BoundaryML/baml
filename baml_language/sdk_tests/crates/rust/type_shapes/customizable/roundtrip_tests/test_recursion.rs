@@ -13,90 +13,57 @@ use baml_sdk::recursion::{
 
 #[tokio::test]
 async fn test_recursion_round_trip_int_binary_tree() {
-    let t = IntBinaryTree {
-        value: 1,
-        left: Some(Box::new(IntBinaryTree {
-            value: 2,
-            left: None,
-            right: None,
-        })),
-        right: None,
-    };
+    let left = IntBinaryTree::new(2, None, None).unwrap();
+    let t = IntBinaryTree::new(1, Some(&left), None).unwrap();
     assert_eq!(round_trip_int_binary_tree(t.clone()).await.unwrap(), t);
 }
 
 /// A chain of `nodes` trees, each the left child of the one above.
 fn left_chain(nodes: usize) -> IntBinaryTree {
-    let leaf = IntBinaryTree {
-        value: 0,
-        left: None,
-        right: None,
-    };
-    (1..nodes).fold(leaf, |child, value| IntBinaryTree {
-        value: i64::try_from(value).expect("a small chain"),
-        left: Some(Box::new(child)),
-        right: None,
+    let leaf = IntBinaryTree::new(0, None, None).unwrap();
+    (1..nodes).fold(leaf, |child, value| {
+        IntBinaryTree::new(
+            i64::try_from(value).expect("a small chain"),
+            Some(&child),
+            None,
+        )
+        .unwrap()
     })
 }
 
 #[tokio::test]
 async fn test_recursion_int_binary_tree_deeper_than_the_wire_is_refused() {
-    // The native wire carries up to 256 nested levels: each tree node uses
-    // 2 levels (class + optional left child), so a chain of 127 crosses.
-    let at_the_limit = left_chain(127);
-    assert_eq!(
-        round_trip_int_binary_tree(at_the_limit.clone())
-            .await
-            .unwrap(),
-        at_the_limit
-    );
-    // Past the client-side limit, or far past it, is refused before the call
-    // as the argument's own error, never a panic and never the engine's refusal.
-    for nodes in [257, 1000] {
-        match round_trip_int_binary_tree(left_chain(nodes)).await {
-            Err(baml_sdk::baml_bridge::Error::Argument(baml_sdk::baml_bridge::ArgumentError {
-                name,
-                error: baml_sdk::baml_bridge::EncodeError::TooDeep { limit: 256 },
-            })) => assert_eq!(name, "t", "{nodes}-deep tree"),
-            other => {
-                panic!("{nodes}-deep tree: expected the argument's own refusal, got {other:?}")
-            }
-        }
+    // Under Bridge3 Format v7, class instances cross as flat O(1) heap handles
+    // rather than recursively serialized wire trees, so deep chains (including
+    // chains well past the pre-Bridge3 256-level nesting cap) round-trip
+    // cleanly without hitting `EncodeError::TooDeep`.
+    for nodes in [127, 257] {
+        let chain = left_chain(nodes);
+        assert_eq!(
+            round_trip_int_binary_tree(&chain).await.unwrap(),
+            chain,
+            "{nodes}-deep tree"
+        );
     }
 }
 
 #[tokio::test]
 async fn test_recursion_round_trip_mutual_recursion() {
-    let a = A {
-        b: Some(Box::new(B { a: None })),
-    };
-    let b = B {
-        a: Some(Box::new(A { b: None })),
-    };
+    let b_leaf = B::new(None).unwrap();
+    let a = A::new(Some(&b_leaf)).unwrap();
+    let a_leaf = A::new(None).unwrap();
+    let b = B::new(Some(&a_leaf)).unwrap();
     assert_eq!(round_trip_a(a.clone()).await.unwrap(), a);
     assert_eq!(round_trip_b(b.clone()).await.unwrap(), b);
 }
 
 #[tokio::test]
 async fn test_recursion_round_trip_scc_t1_t2_t3() {
-    let t1 = T1 {
-        via2: Some(Box::new(T2 {
-            via1: None,
-            via3: None,
-        })),
-        via3: None,
-    };
-    let t2 = T2 {
-        via1: None,
-        via3: Some(Box::new(T3 {
-            via1: None,
-            via2: None,
-        })),
-    };
-    let t3 = T3 {
-        via1: None,
-        via2: None,
-    };
+    let t2_leaf = T2::new(None, None).unwrap();
+    let t1 = T1::new(Some(&t2_leaf), None).unwrap();
+    let t3_leaf = T3::new(None, None).unwrap();
+    let t2 = T2::new(None, Some(&t3_leaf)).unwrap();
+    let t3 = T3::new(None, None).unwrap();
     assert_eq!(round_trip_t1(t1.clone()).await.unwrap(), t1);
     assert_eq!(round_trip_t2(t2.clone()).await.unwrap(), t2);
     assert_eq!(round_trip_t3(t3.clone()).await.unwrap(), t3);
@@ -104,24 +71,11 @@ async fn test_recursion_round_trip_scc_t1_t2_t3() {
 
 #[tokio::test]
 async fn test_recursion_round_trip_scc_t4_t5_t6() {
-    let t4 = T4 {
-        via5: Some(Box::new(T5 {
-            via4: None,
-            via6: None,
-        })),
-        via6: None,
-    };
-    let t5 = T5 {
-        via4: None,
-        via6: Some(Box::new(T6 {
-            via4: None,
-            via5: None,
-        })),
-    };
-    let t6 = T6 {
-        via4: None,
-        via5: None,
-    };
+    let t5_leaf = T5::new(None, None).unwrap();
+    let t4 = T4::new(Some(&t5_leaf), None).unwrap();
+    let t6_leaf = T6::new(None, None).unwrap();
+    let t5 = T5::new(None, Some(&t6_leaf)).unwrap();
+    let t6 = T6::new(None, None).unwrap();
     assert_eq!(round_trip_t4(t4.clone()).await.unwrap(), t4);
     assert_eq!(round_trip_t5(t5.clone()).await.unwrap(), t5);
     assert_eq!(round_trip_t6(t6.clone()).await.unwrap(), t6);

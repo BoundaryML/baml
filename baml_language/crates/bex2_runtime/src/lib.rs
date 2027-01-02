@@ -6,16 +6,20 @@
 )]
 
 pub mod alloc_abi;
+pub mod call;
+pub mod cli_args;
 #[cfg(not(stackless))]
 pub mod cli_entry;
+pub(crate) mod display;
 pub mod dynamic;
 #[cfg(stackless)]
 pub mod embed;
-#[cfg(stackless)]
-pub mod embed_json;
 pub mod graft;
 pub mod json;
-pub(crate) mod json_stream;
+pub(crate) mod json_decode;
+pub(crate) mod json_decode_extras;
+pub mod json_encode;
+pub mod json_text;
 #[cfg(not(target_family = "wasm"))]
 mod macro_pipe;
 pub mod native_abi;
@@ -30,6 +34,7 @@ pub mod runtime_symbols;
 pub mod slot_ref;
 pub mod static_materialize;
 pub mod trace;
+mod value_walk;
 
 pub use bex2_abi::{OSWorker, Runtime};
 pub use bex2_heap::{
@@ -37,8 +42,8 @@ pub use bex2_heap::{
     OnGcCompleteHook, SafepointCoordinator, StackMaps, read_string_bytes, read_string_str,
 };
 pub use bex2_scheduler::{
-    BexScheduler, BexStackArenaPool, BexTask, BexTaskStack, CancelNode, ChannelInner,
-    ChannelWaitStatus, ChannelWaiter, ExternalPumpFn, IoPollerOps, NativeAsyncOps,
+    BexScheduler, BexStackArenaPool, BexTask, BexTaskStack, CallableFutureTyFn, CancelNode,
+    ChannelInner, ChannelWaitStatus, ChannelWaiter, ExternalPumpFn, IoPollerOps, NativeAsyncOps,
     NativeFutureHandle, NativeFutureTask, NetWaitOps, PackageInitState, PackageInitTable, RunItem,
     Scheduler, SwitchFrame, TaskIdInner, TelemetryHooks, WaiterNode, baml_rt_arm_native_timer,
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_cancel_native_future,
@@ -64,7 +69,7 @@ pub use bex2_scheduler::{
     baml_rt_spawn_closure, baml_rt_spawn_closure_typed, baml_rt_spawn_native_future,
     baml_rt_spawn_native_future_on_gate, baml_rt_spawn_plan_direct, baml_rt_task_id_current,
     baml_rt_task_id_eq, baml_rt_task_id_hash, baml_rt_task_id_to_string, baml_rt_wake_bex_task,
-    baml_rt_yield, register_external_pump,
+    baml_rt_yield, register_callable_future_ty_fn, register_external_pump,
 };
 #[cfg(not(stackless))]
 pub use bex2_scheduler::{

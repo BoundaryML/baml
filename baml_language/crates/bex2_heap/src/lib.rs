@@ -11,6 +11,7 @@ pub mod large_object_space;
 pub mod layout;
 pub mod package_arena;
 pub mod proofs;
+pub mod roots;
 pub mod safepoint;
 pub mod sentinels;
 pub mod space;
@@ -21,9 +22,10 @@ pub use addr::{AddrRange, HeapAddr};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use clock::{MonotonicClockFn, monotonic_ns, reset_monotonic_clock, set_monotonic_clock};
 pub use collector::{
-    CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
-    PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world_with_mode,
-    object_byte_size, verify_drops_enabled, walk_compiled_segment,
+    CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, ExtraWeakRootVisitorFn, GcMode,
+    MutatorRootSet, PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops,
+    collect_stop_the_world_with_mode, object_byte_size, verify_drops_enabled,
+    walk_compiled_segment,
 };
 pub use frames::{
     FRAME_ALIGN, FRAME_SITE_OFFSET, FrameSlot, INVALID_SITE_ID, MAX_FRAME_SIZE, RunningStack,
@@ -63,6 +65,7 @@ pub use package_arena::{
     PackageArenaSizer,
 };
 pub use proofs::{ImmediateValue, NoGc, StwGuard};
+pub use roots::{GcHandle, GcRootTable, GcWeakHandle, RootId, WeakRootId};
 pub use safepoint::{
     CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
     MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,

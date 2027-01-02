@@ -40,7 +40,7 @@ describe.runIf(isTestRuntime("node"))("docstrings_etc generated source", () => {
  *   title: Title shown in lists and search results.
  *   body: Free-form body text.
  */
-export class Doc {`);
+export class Doc extends _BamlRef {`);
 
     expect(src).toContain(`/**
  * A multi-line summary.
@@ -51,7 +51,7 @@ export class Doc {`);
  *   id: Stable identifier — surfaces in URLs.
  *   text
  */
-export class Note {`);
+export class Note extends _BamlRef {`);
   });
 
   it("main_enum_doc_summary_and_members_section", () => {

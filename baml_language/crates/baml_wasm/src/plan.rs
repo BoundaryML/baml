@@ -6,9 +6,10 @@
 //! - Lazy reload & **zero scalar reloads on normal call returns** (scalars are
 //!   reloaded only on resume landings; refs are reloaded on normal returns only
 //!   when `effects.may_collect`).
-//! - Overflow-safe prologue stack check: `(my <u stack_limit) | (my >u fp)`.
+//! - Overflow-safe prologue stack check: `(my <u limit) | (my >u fp)`, where the
+//!   limit is `stack_limit` if recursion can go through the function, else `stack_floor`.
 //! - Constant `FrameAddr` folding into `MemArg.offset`.
-//! - Runs `alloc::compact_locals` before finalizing `engine_frame_charge`.
+//! - Runs `alloc::compact_locals` before finalizing `engine_frame_minimum`.
 //! - Runs `gc_verify::verify_function` on every planned function.
 
 use bex2_heap_types::site_table::{FRAME_ALIGN, MAX_FRAME_SIZE};
@@ -119,8 +120,14 @@ pub(crate) struct PlanCtx<'a> {
     pub(crate) thunk_func: Option<FuncId>,
 }
 
-pub(crate) fn engine_frame_charge(num_locals: usize) -> u32 {
-    let bytes = 64usize.saturating_add(num_locals.saturating_mul(8));
+/// Smallest frame of a function with `num_locals` locals (16-byte aligned): a
+/// quarter of a conservative estimate of what the engine's own call stack uses
+/// for it. `ENGINE_STACK_BUDGET` bytes of frames therefore never stand for more
+/// than four times that much engine stack.
+/// Because `compact_locals` shrinks local counts dramatically, this rarely
+/// makes a frame larger.
+pub(crate) fn engine_frame_minimum(num_locals: usize) -> u32 {
+    let bytes = 64usize.saturating_add(num_locals.saturating_mul(8)) / 4;
     let rounded = bytes.next_multiple_of(FRAME_ALIGN);
     u32::try_from(rounded).unwrap_or(MAX_FRAME_SIZE)
 }
@@ -135,7 +142,9 @@ pub(crate) fn needs_resume_thunk(f: &Function) -> bool {
 fn reachable_blocks(f: &Function) -> Vec<usize> {
     let mut seen = vec![false; f.blocks.len()];
     let mut stack = vec![f.entry.index()];
-    if let Some(OverflowAction::Block(b)) = f.overflow {
+    if let Some(OverflowAction::Block(b) | OverflowAction::SuspendOrCall { suspend: b, .. }) =
+        f.overflow
+    {
         stack.push(b.index());
     }
     let mut out = Vec::new();
@@ -214,12 +223,17 @@ struct SiteInfo {
     landing: Option<usize>,
 }
 
+/// Placeholder constant for `frame_size` patched after `compact_locals` computes
+/// the final `engine_frame_minimum`.
 struct FramePatch {
     block: usize,
     inst: usize,
     is_add: bool,
 }
 
+/// Plans `f`: validates, analyzes liveness, allocates shared spill slots,
+/// computes clean-in-slot dirty sets, expands safepoints, compacts locals,
+/// computes final `engine_frame_minimum`, and runs the compile-time GC verifier.
 pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, EmitError> {
     let reachable_list = reachable_blocks(f);
     let mut reachable = vec![false; f.blocks.len()];
@@ -415,17 +429,13 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         site_debug_chains,
     };
 
+    // Compact non-parameter locals BEFORE computing `engine_frame_minimum`!
     compact_locals(&mut pf);
 
+    // Raise the frame to its engine stack minimum (based on compacted local count!) and
+    // patch frame_size.
     if has_frame && ctx.config.engine_stack_charge {
-        let charge = engine_frame_charge(pf.local_types.len());
-        let final_size = base_frame_size
-            .checked_add(charge)
-            .ok_or(EmitError::FrameTooLarge {
-                function: f.name.clone(),
-                size: u32::MAX,
-                limit: MAX_FRAME_SIZE,
-            })?;
+        let final_size = base_frame_size.max(engine_frame_minimum(pf.local_types.len()));
         if final_size > MAX_FRAME_SIZE {
             return Err(EmitError::FrameTooLarge {
                 function: f.name.clone(),
@@ -1137,6 +1147,23 @@ impl Expander<'_, '_> {
         ))));
     }
 
+    /// `c = (my <u worker[limit]) | (my >u fp)`: whether the new frame starts
+    /// below a limit or wrapped around the address space.
+    fn frame_below(&self, limit: u32, fp: u32, c: u32) -> Vec<Inst> {
+        let my = self.my();
+        vec![
+            w(Instruction::LocalGet(my)),
+            Inst::WorkerAddr,
+            w(Instruction::I32Load(mem(limit, 2))),
+            w(Instruction::I32LtU),
+            w(Instruction::LocalGet(my)),
+            w(Instruction::LocalGet(fp)),
+            w(Instruction::I32GtU),
+            w(Instruction::I32Or),
+            w(Instruction::LocalSet(c)),
+        ]
+    }
+
     fn load_status(&mut self, out: &mut Vec<Inst>) -> u32 {
         let st = self.status_local();
         out.extend([
@@ -1527,6 +1554,7 @@ impl Expander<'_, '_> {
             (FunctionAbi::Baml, true) => {
                 let fp = f.fp.expect("BAML functions have fp").0;
                 let c = self.cond_local();
+                let mut limit = self.ctx.config.layout.stack_floor;
                 let overflow_target = match f.overflow {
                     None => {
                         return Err(EmitError::InvalidIr {
@@ -1538,48 +1566,56 @@ impl Expander<'_, '_> {
                     Some(OverflowAction::Block(b)) => b.index(),
                     Some(
                         a @ (OverflowAction::CallAndReturn(imp)
-                        | OverflowAction::CallWithWorkerAndReturn(imp)),
+                        | OverflowAction::CallWithWorkerAndReturn(imp)
+                        | OverflowAction::SuspendOrCall { overflow: imp, .. }),
                     ) => {
+                        let with_worker = !matches!(a, OverflowAction::CallAndReturn(_));
                         let mut ov = vec![
                             Inst::WorkerAddr,
                             w(Instruction::LocalGet(fp)),
                             w(Instruction::I32Store(mem(self.ctx.config.layout.top_fp, 2))),
                         ];
-                        if let OverflowAction::CallWithWorkerAndReturn(_) = a {
+                        if with_worker {
                             ov.push(Inst::WorkerAddr);
                         }
                         ov.push(Inst::Call(imp));
-                        if let OverflowAction::CallWithWorkerAndReturn(_) = a
-                            && self.ctx.func_results[imp.0 as usize] == 1
-                        {
+                        if with_worker && self.ctx.func_results[imp.0 as usize] == 1 {
                             ov.push(w(Instruction::Drop));
                         }
                         for &t in &f.results {
                             Self::push_zero(&mut ov, t);
                         }
                         ov.push(w(Instruction::Return));
-                        self.new_block(ov, PTerm::Exit)
+                        let raise = self.new_block(ov, PTerm::Exit);
+                        if let OverflowAction::SuspendOrCall { suspend, .. } = a {
+                            limit = self.ctx.config.layout.stack_limit;
+                            let below_floor =
+                                self.frame_below(self.ctx.config.layout.stack_floor, fp, c);
+                            self.new_block(
+                                below_floor,
+                                PTerm::Branch {
+                                    cond: c,
+                                    then_block: raise,
+                                    else_block: suspend.index(),
+                                },
+                            )
+                        } else {
+                            raise
+                        }
                     }
                 };
 
+                // Overflow-safe stack check:
+                //   my = fp - frame_size;
+                //   overflow = (my <u limit) | (my >u fp);
                 let alloc_block_idx = if has_resume { self.blocks.len() } else { nb };
-                let alloc_insts = vec![
+                let mut alloc_insts = vec![
                     w(Instruction::LocalGet(fp)),
                     w(Instruction::I32Const(self.frame_size.cast_signed())),
                     w(Instruction::I32Sub),
-                    w(Instruction::LocalTee(my)),
-                    Inst::WorkerAddr,
-                    w(Instruction::I32Load(mem(
-                        self.ctx.config.layout.stack_limit,
-                        2,
-                    ))),
-                    w(Instruction::I32LtU),
-                    w(Instruction::LocalGet(my)),
-                    w(Instruction::LocalGet(fp)),
-                    w(Instruction::I32GtU),
-                    w(Instruction::I32Or),
-                    w(Instruction::LocalSet(c)),
+                    w(Instruction::LocalSet(my)),
                 ];
+                alloc_insts.extend(self.frame_below(limit, fp, c));
                 self.frame_patches.push(FramePatch {
                     block: alloc_block_idx,
                     inst: 1,

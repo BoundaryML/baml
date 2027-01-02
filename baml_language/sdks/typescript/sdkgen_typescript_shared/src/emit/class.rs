@@ -16,11 +16,18 @@ pub(crate) struct TypeScriptClass {
     pub(crate) views: Vec<TsView>,
 }
 
+pub(crate) struct TsViewField {
+    pub(crate) name: String,
+    pub(crate) iface_qn: String,
+    pub(crate) ty: Ty,
+}
+
 pub(crate) struct TsView {
     pub(crate) interface: Name,
     pub(crate) interface_key: String,
     pub(crate) args: Vec<String>,
     pub(crate) interface_text: String,
+    pub(crate) fields: Vec<TsViewField>,
     pub(crate) instance_methods: Vec<TypeScriptMethodBinding>,
 }
 

@@ -10,6 +10,28 @@
 /// let resp = baml.http.send(req);
 /// ```
 ///
+/// Up to 10 redirects are followed. One that leaves the origin takes no
+/// credentials along: `authorization`, `cookie` and any header with `auth`,
+/// `token`, `key`, `secret` or `cookie` as a word of its name are dropped.
+///
+/// WebAssembly programs send requests with the host's `fetch`, which sets
+/// limits of its own. A request over one of them fails with `Io`, except where
+/// noted:
+/// - `GET` and `HEAD` cannot have a body, and `TRACE` and `CONNECT` cannot be
+///   sent.
+/// - A `host` header other than the URL's, and in a browser any header a page
+///   may not set, cannot be sent.
+/// - `proxy-authorization` is left out, since the program cannot know whether
+///   a proxy would take it.
+/// - Some ports, such as 10080, are blocked, and a browser does not let a
+///   program follow redirects.
+/// - A compressed response arrives decompressed, with its `content-encoding`
+///   header still there. Elsewhere the body is the bytes that were sent.
+/// - Whether `HTTP_PROXY` applies is up to the host, and Node ignores it by
+///   default.
+/// - `connect_timeout` has no effect, since `fetch` does not say when it has
+///   connected.
+///
 /// An `http.Server` handler receives a `ServerRequest`, not this class.
 class Request {
     mut method: string,

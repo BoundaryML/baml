@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BamlAbortError,
+  ListRef,
   hello_world,
   optional_args_probe,
   OptBox,
@@ -16,17 +17,17 @@ const asyncCallback = (body: (value: number) => Promise<number>): ((value: numbe
 describe('invocation_options', async () => {
   it('four_call_forms', async () => {
     const options: BamlOptions = { timeoutMs: 1000 };
-    expect(await optional_args_probe(1)).toEqual([1, 5, 99]);
-    expect(await optional_args_probe(1, { opt1: 7 })).toEqual([1, 7, 99]);
-    expect(await optional_args_probe(1, { $baml: options })).toEqual([1, 5, 99]);
-    expect(await optional_args_probe(1, { opt1: 7, $baml: options })).toEqual([1, 7, 99]);
+    expect([...(await optional_args_probe(1))]).toEqual([1, 5, 99]);
+    expect([...(await optional_args_probe(1, { opt1: 7 }))]).toEqual([1, 7, 99]);
+    expect([...(await optional_args_probe(1, { $baml: options }))]).toEqual([1, 5, 99]);
+    expect([...(await optional_args_probe(1, { opt1: 7, $baml: options }))]).toEqual([1, 7, 99]);
   });
   it('four_call_forms_async', async () => {
     const options: BamlOptions = { timeoutMs: 1000 };
-    expect(await optional_args_probe(1)).toEqual([1, 5, 99]);
-    expect(await optional_args_probe(1, { opt1: 7 })).toEqual([1, 7, 99]);
-    expect(await optional_args_probe(1, { $baml: options })).toEqual([1, 5, 99]);
-    expect(await optional_args_probe(1, { opt1: 7, $baml: options })).toEqual([1, 7, 99]);
+    expect([...(await optional_args_probe(1))]).toEqual([1, 5, 99]);
+    expect([...(await optional_args_probe(1, { opt1: 7 }))]).toEqual([1, 7, 99]);
+    expect([...(await optional_args_probe(1, { $baml: options }))]).toEqual([1, 5, 99]);
+    expect([...(await optional_args_probe(1, { opt1: 7, $baml: options }))]).toEqual([1, 7, 99]);
   });
   it('empty_controls', async () => {
     for (const options of [undefined, {}, null, { trace: null, cancel: null, timeoutMs: null }]) {
@@ -34,8 +35,8 @@ describe('invocation_options', async () => {
     }
   });
   it('omitted_argument_is_not_null', async () => {
-    expect(await optional_args_probe(1, { $baml: {} })).toEqual([1, 5, 99]);
-    expect(await optional_args_probe(1, { opt1: null, $baml: {} })).toEqual([1, null, 99]);
+    expect([...(await optional_args_probe(1, { $baml: {} }))]).toEqual([1, 5, 99]);
+    expect([...(await optional_args_probe(1, { opt1: null, $baml: {} }))]).toEqual([1, null, 99]);
   });
   it('unknown_control_rejected', async () => {
     await expect(hello_world({ $baml: { unknown: true } as BamlOptions })).rejects.toThrow(/unknown/);
@@ -64,12 +65,12 @@ describe('invocation_surfaces', async () => {
   it('methods_accept_controls', async () => {
     const box = await OptBox.make(1, { $baml: {} });
     expect(box.base).toBe(8);
-    expect(await box.probe(2, { $baml: {} })).toEqual([8, 2, 5]);
-    expect(await box.probe(2, { opt1: null, $baml: {} })).toEqual([8, 2, null]);
+    expect([...(await box.probe(2, { $baml: {} }))]).toEqual([8, 2, 5]);
+    expect([...(await box.probe(2, { opt1: null, $baml: {} }))]).toEqual([8, 2, null]);
   });
   it('methods_accept_controls_async', async () => {
     const box = await OptBox.make(1, { $baml: {} });
-    expect(await box.probe(2, { $baml: {} })).toEqual([8, 2, 5]);
+    expect([...(await box.probe(2, { $baml: {} }))]).toEqual([8, 2, 5]);
   });
   it('returned_callable_accepts_controls', async () => {
     const add = await baml.make_adder(3);
@@ -98,7 +99,7 @@ describe('invocation_lifecycle', async () => {
   it('composite_token_observes_every_source', async () => {
     for (const index of [0, 1]) {
       const sources = [await CancelToken.new(), await CancelToken.new()];
-      const token = await CancelToken.any(sources);
+      const token = await CancelToken.any(new ListRef<CancelToken>(CancelToken, sources));
       await sources[index]!.cancel();
       expect(await token.is_cancelled()).toBe(true);
       await expect(hello_world({ $baml: { cancel: token } })).rejects.toBeInstanceOf(BamlAbortError);

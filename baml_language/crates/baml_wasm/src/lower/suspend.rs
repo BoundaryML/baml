@@ -12,7 +12,7 @@ use baml_bcu::mir::{
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
     heap_ops::{HeapLowering, Lowering},
-    patterns::{TailCallFrame, is_tail_position_call, pack_plan_slots, plan_layout},
+    patterns::{pack_plan_slots, plan_layout},
     reach::ReachableSet,
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
@@ -30,6 +30,11 @@ use crate::ir::Operand;
 
 pub(crate) struct SuspendAnalysis {
     pub(crate) may_suspend: Vec<bool>,
+    /// Functions that can be active more than once in a task: those on a cycle of
+    /// direct calls, and those that call a function the analysis cannot name. Every
+    /// unbounded call chain goes through them, so they are the ones that suspend
+    /// when the engine's stack budget is used up.
+    pub(crate) may_recurse: Vec<bool>,
     pub(crate) recursive_scc: Vec<u32>,
 }
 
@@ -204,6 +209,11 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
     false
 }
 
+/// Whether `op` runs BAML code that the call graph does not show.
+fn calls_unknown_baml(lowering: Lowering) -> bool {
+    matches!(lowering, Lowering::Rt { rt, .. } if rt.effects().calls_baml())
+}
+
 pub(crate) fn analyze_may_suspend(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -211,18 +221,14 @@ pub(crate) fn analyze_may_suspend(
 ) -> SuspendAnalysis {
     let n = reach.funcs.len();
     let mut may = vec![false; n];
+    let mut recurse = vec![false; n];
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut callees: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut tail_candidates: Vec<(usize, usize)> = Vec::new();
-    let any_frame = TailCallFrame {
-        has_unwind_handler: false,
-        tracks_shield_state: false,
-        saves_handling_context: false,
-    };
 
     for (i, spec) in reach.funcs.iter().enumerate() {
         let body = spec.mir_body(program);
         let mut local = body_has_map_place_index(body);
+        let mut unknown_callee = local;
         if polls
             && !analyze_safepoint_points(body)
                 .backedge_poll_edges
@@ -236,16 +242,21 @@ pub(crate) fn analyze_may_suspend(
                     && rvalue_may_suspend(value)
                 {
                     local = true;
+                    unknown_callee = true;
                 }
             }
             match &bb.terminator {
+                Some(MirTerminator::Await { .. }) => local = true,
                 Some(
-                    MirTerminator::Await { .. }
-                    | MirTerminator::CallValue { .. }
+                    MirTerminator::CallValue { .. }
                     | MirTerminator::CallDynamic { .. }
                     | MirTerminator::VirtualCall { .. },
-                ) => local = true,
+                ) => {
+                    local = true;
+                    unknown_callee = true;
+                }
                 Some(MirTerminator::HeapCall { op, .. }) => {
+                    unknown_callee |= calls_unknown_baml(op.lowering());
                     let susp = match op.lowering() {
                         Lowering::Rt { rt, .. } => {
                             rt.effects().may_suspend() || rt.effects().calls_baml()
@@ -262,12 +273,7 @@ pub(crate) fn analyze_may_suspend(
                         local = true;
                     }
                 }
-                Some(MirTerminator::Call {
-                    callee,
-                    destination,
-                    target,
-                    ..
-                }) => match callee {
+                Some(MirTerminator::Call { callee, .. }) => match callee {
                     MOp::Constant(
                         Constant::Function(fid)
                         | Constant::GlobalInitializer(fid)
@@ -278,35 +284,29 @@ pub(crate) fn analyze_may_suspend(
                                 let c = c.as_usize();
                                 callers[c].push(i);
                                 callees[i].push(c);
-                                if polls
-                                    && is_tail_position_call(
-                                        body,
-                                        spec,
-                                        &reach.funcs[c],
-                                        destination,
-                                        *target,
-                                        any_frame,
-                                    )
-                                {
-                                    tail_candidates.push((i, c));
-                                }
                             }
                         }
-                        MirFunctionKind::Builtin { .. } => local = true,
+                        MirFunctionKind::Builtin { .. } => {
+                            local = true;
+                            unknown_callee = true;
+                        }
                     },
-                    _ => local = true,
+                    _ => {
+                        local = true;
+                        unknown_callee = true;
+                    }
                 },
                 _ => {}
             }
         }
         may[i] = local;
+        recurse[i] = unknown_callee;
     }
 
     let recursive_scc = recursive_components(&callees);
-    for (i, c) in tail_candidates {
-        if recursive_scc[i] != u32::MAX && recursive_scc[i] == recursive_scc[c] {
-            may[i] = true;
-        }
+    for i in 0..n {
+        recurse[i] |= recursive_scc[i] != u32::MAX;
+        may[i] |= recurse[i];
     }
 
     let mut work: Vec<usize> = (0..n).filter(|&i| may[i]).collect();
@@ -320,6 +320,7 @@ pub(crate) fn analyze_may_suspend(
     }
     SuspendAnalysis {
         may_suspend: may,
+        may_recurse: recurse,
         recursive_scc,
     }
 }

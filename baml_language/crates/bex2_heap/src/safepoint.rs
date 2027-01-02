@@ -23,8 +23,8 @@ use bex2_heap_types::{
 
 use crate::{
     collector::{
-        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
-        RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
+        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, ExtraWeakRootVisitorFn,
+        GcMode, MutatorRootSet, RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
     heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
     large_object_space::LARGE_OBJECT_THRESHOLD,
@@ -35,6 +35,7 @@ use crate::{
         rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
     },
     proofs::{NoGc, StwGuard},
+    roots::{GcHandle, GcWeakHandle},
     sentinels::Sentinels,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, StackMaps},
 };
@@ -167,6 +168,7 @@ struct StwState {
     stack_maps: StackMaps,
     extra_visitors: Vec<(ExtraRootVisitorFn, usize)>,
     extra_stack_map_visitors: Vec<(ExtraStackMapRootVisitorFn, usize)>,
+    extra_weak_visitors: Vec<(ExtraWeakRootVisitorFn, usize)>,
     on_gc_complete: Option<OnGcCompleteHook>,
     on_finalizers_enqueued: Option<(OnFinalizersEnqueuedFn, usize)>,
 }
@@ -204,6 +206,7 @@ impl SafepointCoordinator {
                 stack_maps,
                 extra_visitors: Vec::new(),
                 extra_stack_map_visitors: Vec::new(),
+                extra_weak_visitors: Vec::new(),
                 on_gc_complete: None,
                 on_finalizers_enqueued: None,
             }),
@@ -357,6 +360,39 @@ impl SafepointCoordinator {
             .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
     }
 
+    /// Appends an extra weak root visitor invoked during every Stop-The-World GC
+    /// after strong tracing/evacuation completes.
+    ///
+    /// # Safety
+    /// `context` must remain valid until unregistered via
+    /// [`Self::remove_extra_weak_root_visitor`].
+    pub unsafe fn add_extra_weak_root_visitor(
+        &self,
+        visitor: ExtraWeakRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        guard.extra_weak_visitors.push((visitor, context as usize));
+    }
+
+    /// Removes a previously added weak root visitor matching `(visitor, context)`.
+    pub fn remove_extra_weak_root_visitor(
+        &self,
+        visitor: ExtraWeakRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        let target = context as usize;
+        guard
+            .extra_weak_visitors
+            .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
+    }
     /// Refreshes every registered mutator's cached `card_table_bias` after a
     /// dynamic card-table resize (no-op on fixed-VA native targets).
     #[inline]
@@ -569,6 +605,29 @@ impl SafepointCoordinator {
         op: impl FnOnce(&mut StwGuard<'_>) -> R,
     ) -> Option<R> {
         self.with_stop_the_world_raw(initiator, |stw, _mutators| op(stw))
+    }
+
+    /// Like [`Self::with_stop_the_world`], but returns `None` without running
+    /// `op` unless every other mutator is idle (`SAFEPOINT_IDLE`): none runs BAML
+    /// code, native code or a collection's leftover work.
+    pub fn with_peers_idle<Ext: MutatorExt, R>(
+        &self,
+        initiator: &mut Mutator<Ext>,
+        op: impl FnOnce(&mut StwGuard<'_>) -> R,
+    ) -> Option<R> {
+        let initiator_id = ptr::from_mut(initiator).cast::<u8>();
+        self.with_stop_the_world_raw(initiator, |stw, mutators| {
+            mutators
+                .iter()
+                .filter(|m| m.identity != initiator_id)
+                .all(|m| {
+                    // SAFETY: a registered mutator's state outlives its registration.
+                    let state = unsafe { &*m.safepoint_state }.load(Ordering::SeqCst);
+                    state & !SAFEPOINT_STW_HOLD == SAFEPOINT_IDLE
+                })
+                .then(|| op(stw))
+        })
+        .flatten()
     }
 
     /// Like [`Self::with_stop_the_world`], additionally exposing every registered
@@ -825,12 +884,18 @@ impl SafepointCoordinator {
             .iter()
             .map(|&(f, ctx)| (f, ctx as *const c_void))
             .collect();
+        let extra_weak_visitors: Vec<(ExtraWeakRootVisitorFn, *const c_void)> = guard
+            .extra_weak_visitors
+            .iter()
+            .map(|&(f, ctx)| (f, ctx as *const c_void))
+            .collect();
 
         let stw_roots = StopTheWorldRoots {
             stack_maps: &guard.stack_maps,
             mutators: &mutator_roots,
             extra_visitors: &extra_visitors,
             extra_stack_map_visitors: &extra_stack_map_visitors,
+            extra_weak_visitors: &extra_weak_visitors,
         };
 
         let mut stw = unsafe { StwGuard::new() };
@@ -1232,6 +1297,56 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.root_values.truncate(mark);
     }
 
+    /// Roots `val` in this heap's [`crate::GcRootTable`], deduplicating heap
+    /// objects 1:1 by current address.
+    #[inline]
+    pub fn root(&mut self, val: Value) -> GcHandle {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::root requires a RUNNING mutator"
+        );
+        self.heap.roots.root_inner(val)
+    }
+
+    /// Reads the current (possibly GC-relocated) [`Value`] behind `handle`.
+    /// Caller must root or consume the returned [`Value`] before the next
+    /// allocation or safepoint poll.
+    #[inline]
+    pub fn resolve_root(&self, handle: &GcHandle) -> Value {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::resolve_root requires a RUNNING mutator"
+        );
+        self.heap.roots.resolve_inner(handle)
+    }
+
+    /// Creates a non-owning [`GcWeakHandle`] targeting the value currently held
+    /// by `handle`.
+    #[inline]
+    pub fn downgrade_root(&mut self, handle: &GcHandle) -> GcWeakHandle {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::downgrade_root requires a RUNNING mutator"
+        );
+        self.heap.roots.downgrade_inner(handle)
+    }
+
+    /// Attempts to upgrade `weak` back to a strong [`GcHandle`], returning
+    /// `None` if the target was collected and preserving 1:1 `RootId` identity
+    /// if a strong root already exists.
+    #[inline]
+    pub fn upgrade_root(&mut self, weak: &GcWeakHandle) -> Option<GcHandle> {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::upgrade_root requires a RUNNING mutator"
+        );
+        self.heap.roots.upgrade_inner(weak)
+    }
+
     /// Registers an external raw heap-pointer root (`*mut usize`).
     ///
     /// # Safety
@@ -1353,8 +1468,22 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> *mut u8 {
+        self.try_alloc_raw_with_noscan(size, is_noscan)
+            .unwrap_or_else(|| {
+                self.heap.va.exhausted(
+                    "large object space",
+                    format_args!("requested {size} bytes after a major collection"),
+                )
+            })
+    }
+
+    /// [`Self::alloc_raw_with_noscan`], or `None` if `size` bytes do not fit in
+    /// the Large Object Space even after a major collection. Only objects over
+    /// [`LARGE_OBJECT_THRESHOLD`] return `None`: running out of room for small
+    /// ones is found while collecting, where there is no caller to tell.
+    fn try_alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> Option<*mut u8> {
         self.debug_assert_owner_thread();
-        let aligned = checked_align_up_16(size.max(VALUE_ALIGN)).expect("allocation size overflow");
+        let aligned = checked_align_up_16(size.max(VALUE_ALIGN))?;
 
         if self.safepoint.is_stw_requested() {
             self.poll_safepoint();
@@ -1382,18 +1511,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                             break;
                         }
                     }
-                    self.heap
-                        .try_alloc_large_object(aligned, is_noscan)
-                        .unwrap_or_else(|| {
-                            self.heap.va.exhausted(
-                                "large object space",
-                                format_args!("requested {aligned} bytes after a major collection"),
-                            )
-                        })
+                    self.heap.try_alloc_large_object(aligned, is_noscan)?
                 }
             };
             self.safepoint.sync_all_card_table_biases(&self.heap.cards);
-            return ptr;
+            return Some(ptr);
         }
 
         let mut did_pressure_gc = false;
@@ -1415,7 +1537,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     self.header.tlab_bump.set(result.add(aligned));
                     ptr::write_bytes(result, 0, aligned);
                 }
-                return result;
+                return Some(result);
             }
 
             if self.refill_tlab(aligned) {
@@ -1630,11 +1752,23 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     pub fn alloc_array_storage(&mut self, cap: usize) -> ThinPtr<ArrayStorageObject> {
+        self.try_alloc_array_storage(cap).unwrap_or_else(|| {
+            self.heap.va.exhausted(
+                "large object space",
+                format_args!("array of {cap} elements"),
+            )
+        })
+    }
+
+    /// [`Self::alloc_array_storage`], or `None` if `cap` elements do not fit in the heap.
+    fn try_alloc_array_storage(&mut self, cap: usize) -> Option<ThinPtr<ArrayStorageObject>> {
         if cap == 0 {
-            return self.heap.sentinels().empty_array_storage;
+            return Some(self.heap.sentinels().empty_array_storage);
         }
-        let raw =
-            self.alloc_raw_for_layout(array_storage_alloc_size(cap), ObjectLayout::ArrayStorage);
+        let raw = self.try_alloc_raw_with_noscan(
+            ArrayStorageObject::alloc_size(cap)?,
+            is_noscan_layout(ObjectLayout::ArrayStorage),
+        )?;
         let prefix = prefix_mut!(raw, ArrayStorageObject);
         unsafe {
             write_header(raw, ObjectLayout::ArrayStorage);
@@ -1644,7 +1778,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             for slot in storage_mut.data_mut() {
                 *slot.get_mut() = Value::NULL;
             }
-            storage
+            Some(storage)
         }
     }
 
@@ -1668,14 +1802,33 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         ty: ThinPtr<TypeObject>,
         cap: usize,
     ) -> ThinPtr<ArrayObject> {
+        self.try_alloc_array_with_capacity(ty, cap)
+            .unwrap_or_else(|| {
+                self.heap.va.exhausted(
+                    "large object space",
+                    format_args!("array of {cap} elements"),
+                )
+            })
+    }
+
+    /// [`Self::alloc_array_with_capacity`], or `None` if `cap` elements do not
+    /// fit in the heap.
+    pub fn try_alloc_array_with_capacity(
+        &mut self,
+        ty: ThinPtr<TypeObject>,
+        cap: usize,
+    ) -> Option<ThinPtr<ArrayObject>> {
         if cap == 0 {
-            return self.alloc_array_empty(ty);
+            return Some(self.alloc_array_empty(ty));
         }
         let ext_mark = self.external_root_mark();
         let mut ty_word = ty.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut ty_word) };
 
-        let storage = self.alloc_array_storage(cap);
+        let Some(storage) = self.try_alloc_array_storage(cap) else {
+            self.pop_external_roots_to(ext_mark);
+            return None;
+        };
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
@@ -1688,7 +1841,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         unsafe {
             raw.cast::<ArrayObject>()
                 .write(ArrayObject::new(ty, 0, storage));
-            thin_from_raw::<ArrayObject>(raw)
+            Some(thin_from_raw::<ArrayObject>(raw))
         }
     }
 
@@ -1864,6 +2017,30 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         unsafe { ptr.cast::<Object>() }
     }
 
+    /// Whether a string or byte string of `byte_len` bytes fits under the
+    /// heap's external-byte cap (always, where there is none), collecting once
+    /// if that might free enough. Lets a caller that received the bytes from
+    /// outside the program raise a catchable error instead of exhausting the
+    /// heap.
+    pub fn external_bytes_fit(&mut self, byte_len: usize) -> bool {
+        let Some(max_bytes) = self.heap.external_bytes_hard_limit() else {
+            return true;
+        };
+        if byte_len > max_bytes {
+            return false;
+        }
+        let fits = |heap: &Heap| {
+            heap.estimated_external_bytes_live()
+                .saturating_add(byte_len)
+                <= max_bytes
+        };
+        if fits(&self.heap) {
+            return true;
+        }
+        self.collect_major(0);
+        fits(&self.heap)
+    }
+
     /// Enforces the heap's external-byte cap (no-op on native where
     /// `external_bytes_hard_limit()` is `None`), collecting and retrying once
     /// if reclamation might free enough headroom.
@@ -1877,37 +2054,28 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         kind: &str,
         shared_backing: Option<usize>,
     ) -> bool {
-        let Some(max_bytes) = self.heap.external_bytes_hard_limit() else {
-            return true;
-        };
         if let Some(ptr) = shared_backing
             && self.heap.is_external_backing_tracked(ptr)
         {
             return false;
         }
-        if byte_len > max_bytes {
+        if !self.external_bytes_fit(byte_len) {
             self.heap.va.exhausted(
                 "heap",
                 format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
             );
         }
-        let cur_ext = self.heap.estimated_external_bytes_live();
-        if cur_ext.saturating_add(byte_len) > max_bytes {
-            self.collect_major(0);
-            if let Some(ptr) = shared_backing
-                && self.heap.is_external_backing_tracked(ptr)
-            {
-                return false;
-            }
-            let after = self.heap.estimated_external_bytes_live();
-            if after.saturating_add(byte_len) > max_bytes {
-                self.heap.va.exhausted(
-                    "heap",
-                    format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
-                );
-            }
-        }
         true
+    }
+
+    /// Allocates a [`BytesObject`] of `len` zero bytes, or `None` if they do not
+    /// fit in the heap or the host cannot provide them.
+    pub fn try_alloc_zeroed_bytes(&mut self, len: usize) -> Option<ThinPtr<BytesObject>> {
+        if !self.external_bytes_fit(len) {
+            return None;
+        }
+        let zeroes = ThinArc::<[u8]>::try_zeroed(len)?;
+        Some(self.alloc_bytes_from_arc(zeroes))
     }
 
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
@@ -2487,6 +2655,20 @@ mod external_bytes_cap_tests {
             res.is_err(),
             "second 10 KiB allocation must trip 16 KiB external-byte cap after Minor GC"
         );
+    }
+
+    #[test]
+    fn external_bytes_fit_collects_garbage_before_saying_no() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        assert!(mutator.external_bytes_fit(usize::MAX), "no cap on native");
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+        assert!(!mutator.external_bytes_fit(16 * 1024 + 1));
+
+        let live = mutator.alloc_bytes(&vec![0xAA; 6 * 1024]);
+        let _root = mutator.push_root(obj_value(live));
+        let _garbage = mutator.alloc_bytes(&vec![0xBB; 8 * 1024]);
+        assert!(mutator.external_bytes_fit(10 * 1024));
+        assert!(!mutator.external_bytes_fit(10 * 1024 + 1));
     }
 
     #[test]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from baml_sdk import ListRef
 from baml_sdk.baml.fs import exists
 from baml_sdk.baml.sys import argv
 
@@ -21,7 +22,7 @@ def _generated_sdk_file(rel_path: str) -> str | None:
 # program arguments, so the array is legitimately empty — the shape is what
 # this asserts.
 async def test_stdlib_entrypoints_native_argv_callable_as_entry_point():
-    assert isinstance(await argv(), list)
+    assert isinstance(await argv(), ListRef)
 
 
 # `baml.fs.exists(path: string) -> bool` is a `$rust_io_function` →

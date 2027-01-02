@@ -90,6 +90,7 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
     fn_ptr_count: usize,
     tables: *const StaticRuntimeTables,
 ) {
+    crate::reflect::register_scheduler_future_ty_hook();
     if meta_ptr.is_null() || meta_len == 0 || tables.is_null() {
         return;
     }
@@ -680,7 +681,7 @@ pub unsafe extern "C" fn baml_native_rt_array_remove(
     let arr = w.get_root(arr_slot);
     let removed = i64::try_from(idx)
         .ok()
-        .and_then(|idx| unsafe { crate::ops::array_try_remove_at(w, arr, idx) });
+        .and_then(|idx| unsafe { crate::ops::array_try_remove_at(w, arr, idx) }.ok());
     let Some(val) = removed else {
         return 0;
     };
@@ -1397,6 +1398,7 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
     drop_fn: NativeAsyncDropFn,
 ) -> *mut c_void {
     register_async_op_root_visitor(visit_async_op_roots);
+    crate::reflect::register_scheduler_future_ty_hook();
     // Ensure `bex2_scheduler`'s naked `baml_rt_async_await` has poll/drop callbacks registered.
     // SAFETY: `NATIVE_ASYNC_OPS` is `'static`.
     unsafe { register_native_async_ops(&raw const NATIVE_ASYNC_OPS) };
@@ -1669,6 +1671,15 @@ pub unsafe extern "C" fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_get_poll_ctx() -> *mut c_void {
     NATIVE_RT_POLL_CTX.with(Cell::get)
+}
+
+/// Whether the heap can hold a string or byte string of `len` more bytes,
+/// asked from inside a native async future (see `baml_native_rt::host::payload_fits`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_payload_fits(len: usize) -> bool {
+    let worker = NATIVE_RT_POLL_CTX.with(Cell::get).cast::<OSWorker>();
+    // SAFETY: a non-null poll context is the worker polling the current future.
+    worker.is_null() || unsafe { &mut *worker }.external_bytes_fit(len)
 }
 
 /// Returns the active `bex2_abi::SysopPolicy` discriminant for `kind`
@@ -2029,11 +2040,33 @@ pub unsafe extern "C" fn baml_native_rt_call_start(
         .expect("an async Rust function runs on a scheduler");
     let layout = CallLayout::positional(arg_count);
     let prepared = unsafe { crate::reflect::callable::prepare_call_value(w, func, &layout, args) };
-    let fut_val = prepared.map_or(Value::NULL, |(entry, prepared)| {
-        // SAFETY: Nothing ran since the call was prepared, and `spawn_call`
-        // roots the arguments before it allocates.
-        unsafe { (*sched).spawn_call(w, entry, prepared.args(), prepared.type_args()) }
-    });
+    let fut_val = match prepared {
+        None => Value::NULL,
+        Some((entry, prepared)) => {
+            let mark = w.root_mark();
+            // SAFETY: Nothing has allocated since `prepare_call_value` returned `prepared`.
+            let (args_slice, ta_slice) = unsafe { (prepared.args(), prepared.type_args()) };
+            let argc = args_slice.len();
+            let ntypeargs = ta_slice.len();
+            for &v in args_slice.iter().chain(ta_slice) {
+                w.push_root(v);
+            }
+            let future_ty_val =
+                crate::reflect::callable_future_ty_val(w, op.roots[func_slot as usize]);
+            let rooted_args: Vec<Value> = (0..argc).map(|i| w.get_root(mark + i)).collect();
+            let rooted_tas: Vec<Value> = (argc..argc + ntypeargs)
+                .map(|i| w.get_root(mark + i))
+                .collect();
+            // SAFETY: `rooted_args`, `rooted_tas`, and `future_ty_val` are valid
+            // post-GC values, and `spawn_call_typed` roots them before any
+            // further allocation.
+            let fut = unsafe {
+                (*sched).spawn_call_typed(w, entry, &rooted_args, &rooted_tas, future_ty_val)
+            };
+            w.pop_roots_to(mark);
+            fut
+        }
+    };
     if fut_val.is_null() {
         let (panic, _) = w
             .take_exception()

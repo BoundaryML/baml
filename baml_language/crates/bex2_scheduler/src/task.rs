@@ -79,6 +79,9 @@ pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
 pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
 pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
 pub const PARK_OP_MUTEX_WAIT: u32 = 16;
+/// Stackless model only: the task's frames used up the engine stack budget or
+/// the task's own stack. The driver resumes the task at once.
+pub const PARK_OP_STACK: u32 = 17;
 
 /// Return statuses written into `BexTask::park_arg` for recv waits (and returned
 /// directly as `Value::int(status)` for send waits).
@@ -1534,7 +1537,7 @@ impl BexTaskSlab {
         }
         let base_idx = u32::try_from(chunk_idx * TASKS_PER_SLAB).ok()?;
         // Allocate directly on the heap via `Box::new_uninit` so `[BexTask; 256]`
-        // (~160 KiB) is NEVER materialized on a caller's `256 KiB` `BexTaskStack`
+        // (~160 KiB) is NEVER materialized on a caller's small `BexTaskStack`
         // (critical for direct-call `baml_rt_spawn_closure` / `baml_rt_spawn_plan_direct`).
         let mut uninit: Box<std::mem::MaybeUninit<[BexTask; TASKS_PER_SLAB]>> = Box::new_uninit();
         let base_ptr = uninit.as_mut_ptr().cast::<BexTask>();

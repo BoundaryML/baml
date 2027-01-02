@@ -982,13 +982,14 @@ impl CancelTokenInner {
 
 pub struct SemaphoreInner {
     pub id: u64,
-    pub capacity: usize,
+    /// `u64`, not `usize`: the program's `int` must read back unchanged on wasm32.
+    pub capacity: u64,
     pub active: AtomicUsize,
     pub queued: AtomicUsize,
 }
 
 impl SemaphoreInner {
-    pub fn new(id: u64, capacity: usize) -> Arc<Self> {
+    pub fn new(id: u64, capacity: u64) -> Arc<Self> {
         Arc::new(Self {
             id,
             capacity,
@@ -998,8 +999,14 @@ impl SemaphoreInner {
     }
 
     #[inline]
-    pub fn capacity(&self) -> usize {
+    pub fn capacity(&self) -> u64 {
         self.capacity
+    }
+
+    /// Whether `needed` more holders fit beside `active` ones.
+    #[inline]
+    fn has_room(&self, active: usize, needed: usize) -> bool {
+        active.saturating_add(needed) as u64 <= self.capacity
     }
 
     #[inline]
@@ -1111,7 +1118,8 @@ impl SemaphoreCoordinator {
         })
     }
 
-    pub fn create_semaphore(&self, capacity: usize) -> Arc<SemaphoreInner> {
+    /// Creates a new semaphore with `capacity` slots (`capacity > 0`).
+    pub fn create_semaphore(&self, capacity: u64) -> Arc<SemaphoreInner> {
         let id = self.reg.next_id.fetch_add(1, Ordering::Relaxed);
         SemaphoreInner::new(id, capacity)
     }
@@ -1119,7 +1127,7 @@ impl SemaphoreCoordinator {
     pub fn admit_single(&self, sem: &Arc<SemaphoreInner>) -> Arc<PermitHold> {
         let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let active = sem.active.load(Ordering::Relaxed);
-        if active < sem.capacity {
+        if sem.has_room(active, 1) {
             sem.active.store(active + 1, Ordering::Release);
             return Arc::new(PermitHold {
                 semaphore: Arc::clone(sem),
@@ -1215,7 +1223,7 @@ impl SemaphoreCoordinator {
         let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let can_admit_now = grouped.iter().all(|(sem, needed)| {
             let active = sem.active.load(Ordering::Relaxed);
-            active.saturating_add(*needed) <= sem.capacity
+            sem.has_room(active, *needed)
         });
 
         if can_admit_now {
@@ -1336,7 +1344,7 @@ impl SemaphoreCoordinator {
                             continue;
                         }
                         let active = hold.semaphore.active.load(Ordering::Relaxed);
-                        if active < hold.semaphore.capacity {
+                        if hold.semaphore.has_room(active, 1) {
                             hold.semaphore.active.store(active + 1, Ordering::Release);
                             hold.semaphore.queued.fetch_sub(1, Ordering::AcqRel);
                             hold.admitted.store(true, Ordering::SeqCst);
@@ -1360,7 +1368,7 @@ impl SemaphoreCoordinator {
                             continue;
                         }
                         let all_fit = semaphores.iter().all(|(s, needed)| {
-                            s.active.load(Ordering::Relaxed).saturating_add(*needed) <= s.capacity
+                            s.has_room(s.active.load(Ordering::Relaxed), *needed)
                         });
                         if all_fit {
                             for (s, needed) in semaphores {
@@ -1647,7 +1655,8 @@ pub(crate) enum WaiterPollResult {
 }
 
 pub struct ChannelInner {
-    pub capacity: Option<usize>,
+    /// `u64`, not `usize`, for the reason given on [`SemaphoreInner::capacity`].
+    pub capacity: Option<u64>,
     state: FastMutex<ChannelState>,
     /// Active [`Sender`] handle count (`0` until `Channel.sender()` is called).
     sender_count: AtomicUsize,
@@ -1669,12 +1678,12 @@ fn deadline_has_elapsed(deadline_ns: u64, cached_now: &mut Option<u64>) -> bool 
 }
 
 impl ChannelInner {
-    fn new_inner(capacity: Option<usize>) -> Arc<Self> {
+    fn new_inner(capacity: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
             capacity,
             state: FastMutex::new(ChannelState {
                 closed: false,
-                buf: VecDeque::with_capacity(capacity.map_or(0, |c| c.min(64))),
+                buf: VecDeque::with_capacity(capacity.map_or(0, |c| c.min(64) as usize)),
                 send_waiters: WaiterQueue::new(),
                 recv_waiters: WaiterQueue::new(),
             }),
@@ -1717,7 +1726,8 @@ impl ChannelInner {
         }
     }
 
-    pub fn bounded(capacity: usize) -> Arc<Self> {
+    /// Creates a bounded (`capacity >= 1`) or rendezvous (`capacity == 0`) channel.
+    pub fn bounded(capacity: u64) -> Arc<Self> {
         Self::new_inner(Some(capacity))
     }
 
@@ -1726,7 +1736,7 @@ impl ChannelInner {
     }
 
     #[inline]
-    pub fn capacity(&self) -> Option<usize> {
+    pub fn capacity(&self) -> Option<u64> {
         self.capacity
     }
 
@@ -1858,7 +1868,7 @@ impl ChannelInner {
                 stored_in_channel: false,
             };
         }
-        if self.capacity.is_none_or(|cap| st.buf.len() < cap) {
+        if self.capacity.is_none_or(|cap| (st.buf.len() as u64) < cap) {
             st.buf.push_back(val);
             return TrySendOutcome::Sent {
                 wake: None,

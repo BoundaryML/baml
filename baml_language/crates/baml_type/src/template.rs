@@ -468,6 +468,20 @@ impl<N: crate::Head> TyTemplate<N> {
         ctx: &C,
         fuel: u32,
     ) -> Result<RealizedTy<N>, SubstituteError> {
+        self.substitute_via(type_args, &|projection| {
+            projection.reduce_projection(type_args, ctx, fuel)
+        })
+    }
+
+    /// [`Self::substitute`], with `reduce` answering for each outermost
+    /// [`TyTemplate::AssociatedTypeProjection`]. Nothing else about
+    /// substitution needs a context, so a caller can leave the part that looks
+    /// up impls out of its binary.
+    pub fn substitute_via(
+        &self,
+        type_args: &[RealizedTy<N>],
+        reduce: &dyn Fn(&Self) -> Result<RealizedTy<N>, SubstituteError>,
+    ) -> Result<RealizedTy<N>, SubstituteError> {
         match self {
             Self::TypeArgRef(n) => match type_args.get(*n as usize) {
                 Some(arg) => Ok(arg.clone()),
@@ -478,40 +492,38 @@ impl<N: crate::Head> TyTemplate<N> {
             },
 
             Self::List(inner) => Ok(RealizedTy::List(Box::new(
-                inner.substitute_with_fuel(type_args, ctx, fuel)?,
+                inner.substitute_via(type_args, reduce)?,
             ))),
             Self::Map { key, value } => Ok(RealizedTy::Map {
-                key: Box::new(key.substitute_with_fuel(type_args, ctx, fuel)?),
-                value: Box::new(value.substitute_with_fuel(type_args, ctx, fuel)?),
+                key: Box::new(key.substitute_via(type_args, reduce)?),
+                value: Box::new(value.substitute_via(type_args, reduce)?),
             }),
             Self::Union(parts) => Ok(RealizedTy::Union(
                 parts
                     .iter()
-                    .map(|p| p.substitute_with_fuel(type_args, ctx, fuel))
+                    .map(|p| p.substitute_via(type_args, reduce))
                     .collect::<Result<_, _>>()?,
             )),
             Self::Tuple(parts) => Ok(RealizedTy::Tuple(
                 parts
                     .iter()
-                    .map(|p| p.substitute_with_fuel(type_args, ctx, fuel))
+                    .map(|p| p.substitute_via(type_args, reduce))
                     .collect::<Result<_, _>>()?,
             )),
             Self::Class(name, args) => Ok(RealizedTy::Class(
                 name.clone(),
                 args.iter()
-                    .map(|a| a.substitute_with_fuel(type_args, ctx, fuel))
+                    .map(|a| a.substitute_via(type_args, reduce))
                     .collect::<Result<_, _>>()?,
             )),
             Self::Interface(name, args, associated_bindings) => Ok(RealizedTy::Interface(
                 name.clone(),
                 args.iter()
-                    .map(|a| a.substitute_with_fuel(type_args, ctx, fuel))
+                    .map(|a| a.substitute_via(type_args, reduce))
                     .collect::<Result<_, _>>()?,
                 associated_bindings
                     .iter()
-                    .map(|(name, ty)| {
-                        Ok((name.clone(), ty.substitute_with_fuel(type_args, ctx, fuel)?))
-                    })
+                    .map(|(name, ty)| Ok((name.clone(), ty.substitute_via(type_args, reduce)?)))
                     .collect::<Result<_, _>>()?,
             )),
             Self::Function {
@@ -527,50 +539,66 @@ impl<N: crate::Head> TyTemplate<N> {
                     .map(|p| {
                         Ok(RealizedFunctionParamTy {
                             name: p.name.clone(),
-                            ty: p.ty.substitute_with_fuel(type_args, ctx, fuel)?,
+                            ty: p.ty.substitute_via(type_args, reduce)?,
                             mode: p.mode,
                             ownership: p.ownership,
                         })
                     })
                     .collect::<Result<_, _>>()?,
-                ret: Box::new(ret.substitute_with_fuel(type_args, ctx, fuel)?),
+                ret: Box::new(ret.substitute_via(type_args, reduce)?),
                 lends: lends.clone(),
-                throws: Box::new(throws.substitute_with_fuel(type_args, ctx, fuel)?),
+                throws: Box::new(throws.substitute_via(type_args, reduce)?),
             }),
             Self::Future(value, error) => Ok(RealizedTy::Future(
-                Box::new(value.substitute_with_fuel(type_args, ctx, fuel)?),
-                Box::new(error.substitute_with_fuel(type_args, ctx, fuel)?),
+                Box::new(value.substitute_via(type_args, reduce)?),
+                Box::new(error.substitute_via(type_args, reduce)?),
             )),
-            Self::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-                ..
-            } => {
-                let base = base.substitute_with_fuel(type_args, ctx, fuel)?;
-                let interface = interface.substitute(type_args, ctx, fuel)?;
-                let Some(fuel) = fuel.checked_sub(1) else {
-                    return Err(SubstituteError::ProjectionFuelExhausted {
-                        member: member.clone(),
-                    });
-                };
-                match ctx.project(base.as_ty(), &interface, member, fuel) {
-                    ProjectionStep::Reduced(reduced) => {
-                        RealizedTy::try_from(&reduced).map_err(|e| {
-                            SubstituteError::ProjectionNotRealized {
-                                member: member.clone(),
-                                variant: e.variant,
-                            }
-                        })
-                    }
-                    ProjectionStep::Opaque => Err(SubstituteError::UnreducibleProjection {
-                        member: member.clone(),
-                    }),
-                }
-            }
+            Self::AssociatedTypeProjection { .. } => reduce(self),
 
             other => Ok(RealizedTy::try_from(other.clone())
                 .unwrap_or_else(|e| unreachable!("realized-leaf template narrowing failed: {e}"))),
+        }
+    }
+
+    /// Realize the base, then reduce the projection to the impl's binding.
+    /// The qualifier is always known and the base is realized here, so a
+    /// realized-base projection reduces to exactly one concrete witness;
+    /// anything else is a broken invariant, never a symbolic leaf.
+    fn reduce_projection<C: TypeContext<N>>(
+        &self,
+        type_args: &[RealizedTy<N>],
+        ctx: &C,
+        fuel: u32,
+    ) -> Result<RealizedTy<N>, SubstituteError> {
+        let Self::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } = self
+        else {
+            unreachable!("substitution reduces only projections");
+        };
+        let base = base.substitute_with_fuel(type_args, ctx, fuel)?;
+        let interface = interface.substitute(type_args, ctx, fuel)?;
+        // Spend one unit on *this* reduction before consulting `ctx.project`,
+        // which realizes the impl binding by re-entering `substitute` and can
+        // reach another projection. A cyclic binding would otherwise recurse
+        // forever; the backstop mirrors the canonical algebra's `from_ty`.
+        let Some(fuel) = fuel.checked_sub(1) else {
+            return Err(SubstituteError::ProjectionFuelExhausted {
+                member: member.clone(),
+            });
+        };
+        match ctx.project(base.as_ty(), &interface, member, fuel) {
+            ProjectionStep::Reduced(reduced) => {
+                RealizedTy::try_from(&reduced).map_err(|e| SubstituteError::ProjectionNotRealized {
+                    member: member.clone(),
+                    variant: e.variant,
+                })
+            }
+            ProjectionStep::Opaque => Err(SubstituteError::UnreducibleProjection {
+                member: member.clone(),
+            }),
         }
     }
 }

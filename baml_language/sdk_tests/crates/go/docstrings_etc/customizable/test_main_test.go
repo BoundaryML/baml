@@ -90,9 +90,13 @@ func Test_no_inline_field_or_variant_doc_artifacts(t *testing.T) {
 
 func readGeneratedTypes(t *testing.T) string {
 	t.Helper()
-	contents, err := os.ReadFile("baml_sdk/types.go")
+	typesSource, err := os.ReadFile("baml_sdk/types.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(contents)
+	nativeSource, err := os.ReadFile("baml_sdk/native_functions.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(typesSource) + "\n" + string(nativeSource)
 }

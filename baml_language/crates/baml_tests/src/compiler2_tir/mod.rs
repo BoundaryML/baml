@@ -343,6 +343,12 @@ pub(crate) mod support {
                 interface,
                 member,
             } => format!("({qself} as {interface}).{member}"),
+            Expr::GlobalSpawn { lambda, .. } => {
+                format!("global_spawn {}", expr_desc(*lambda, body))
+            }
+            Expr::BindingLifetime { target } => {
+                format!("binding_lifetime {}", expr_desc(*target, body))
+            }
             Expr::Missing => "<missing>".into(),
         }
     }
@@ -754,6 +760,12 @@ pub(crate) mod support {
                 writeln!(output, "{pad}defer").ok();
                 render_expr_body_untyped(body, *defer_body, indent + 2, output);
             }
+            Stmt::Drop { target } => {
+                writeln!(output, "{pad}drop {}", expr_desc(*target, body)).ok();
+            }
+            Stmt::Lend { value } => {
+                writeln!(output, "{pad}lend {}", expr_desc(*value, body)).ok();
+            }
             Stmt::Break => {
                 writeln!(output, "{pad}break").ok();
             }
@@ -936,6 +948,13 @@ pub(crate) mod support {
             Stmt::Defer { body: defer_body } => {
                 writeln!(output, "{pad}defer").ok();
                 render_expr(vp, *defer_body, body, inference, indent + 2, output);
+            }
+            Stmt::Drop { target } => {
+                writeln!(output, "{pad}drop {}", expr_desc(*target, body)).ok();
+            }
+            Stmt::Lend { value } => {
+                let ty = expr_ty(vp, inference, *value);
+                writeln!(output, "{pad}lend {} : {ty}", expr_desc(*value, body)).ok();
             }
             Stmt::Break => {
                 writeln!(output, "{pad}break").ok();
@@ -1931,6 +1950,14 @@ pub(crate) mod support {
                     type_expr_to_string_hir(qself, prefix, local_type_names),
                     type_expr_to_string_hir(interface, prefix, local_type_names)
                 ),
+                Expr::GlobalSpawn { lambda, .. } => format!(
+                    "global_spawn {}",
+                    expr_desc_hir(*lambda, body, prefix, local_type_names)
+                ),
+                Expr::BindingLifetime { target } => format!(
+                    "binding_lifetime {}",
+                    expr_desc_hir(*target, body, prefix, local_type_names)
+                ),
                 Expr::Missing => "<missing>".into(),
             }
         }
@@ -2033,6 +2060,14 @@ pub(crate) mod support {
                 Stmt::Defer { body: defer_body } => format!(
                     "defer {}",
                     expr_desc_hir(*defer_body, body, prefix, local_type_names)
+                ),
+                Stmt::Drop { target } => format!(
+                    "drop {}",
+                    expr_desc_hir(*target, body, prefix, local_type_names)
+                ),
+                Stmt::Lend { value } => format!(
+                    "lend {}",
+                    expr_desc_hir(*value, body, prefix, local_type_names)
                 ),
                 Stmt::Break => "break".into(),
                 Stmt::Continue => "continue".into(),

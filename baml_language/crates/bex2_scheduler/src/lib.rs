@@ -15,6 +15,7 @@ pub mod pkg_init;
 pub mod scheduler;
 #[cfg(not(stackless))]
 pub mod stack;
+mod stack_size;
 #[cfg(stackless)]
 pub mod stackless;
 #[cfg(not(stackless))]
@@ -65,36 +66,37 @@ pub use pkg_init::{task_channel_recv, task_mutex_lock};
 #[cfg(not(stackless))]
 pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
-    BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, DiagnosticWriterFn,
-    ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW,
-    NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate, TaskFailedHook,
-    TelemetryHooks, WakeGateDropFn, WakeGateWakeFn, baml_rt_arm_native_timer_cancellable,
-    baml_rt_cancel_native_future, baml_rt_cancel_native_timer, baml_rt_clone_wake_gate,
-    baml_rt_current_wake_gate, baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate,
-    baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
-    baml_rt_nf_waker_wake_by_ref, baml_rt_register_external_pump, baml_rt_spawn_native_future,
+    BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, CallableFutureTyFn,
+    DiagnosticWriterFn, ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE,
+    NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps, Scheduler,
+    SchedulerWakeGate, TaskFailedHook, TelemetryHooks, WakeGateDropFn, WakeGateWakeFn,
+    baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_future,
+    baml_rt_cancel_native_timer, baml_rt_clone_wake_gate, baml_rt_current_wake_gate,
+    baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate, baml_rt_nf_waker_clone,
+    baml_rt_nf_waker_drop, baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref,
+    baml_rt_register_external_pump, baml_rt_spawn_native_future,
     baml_rt_spawn_native_future_on_gate, current_scheduler, extract_channel_from_val,
     extract_delay_nanos, extract_mutex_from_val, extract_permit_hold, extract_rust_handle_arc,
     extract_rust_handle_ref, get_or_init_io_poller, io_poller_state, monotonic_now_ns,
-    register_external_pump, register_io_poller_raw, register_native_async_ops,
-    register_net_wait_ops, set_diagnostic_writer, wake_bex_task_global, wake_task_from_io,
-    with_active_os_worker, with_worker_in_native_if_running,
+    register_callable_future_ty_fn, register_external_pump, register_io_poller_raw,
+    register_native_async_ops, register_net_wait_ops, set_diagnostic_writer, wake_bex_task_global,
+    wake_task_from_io, with_active_os_worker, with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
 #[cfg(not(stackless))]
 pub use stack::{
-    BexStackArena, BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE,
-    LOCAL_STACK_CACHE_BATCH, LOCAL_STACK_CACHE_CAP, MAIN_STACK_USABLE, MAX_POOLED_STACKS,
-    RUNTIME_STACK_RESERVE, STACKS_PER_ARENA, StackPool, stack_guard_pages_enabled,
-    task_stack_usable_bytes,
+    BexStackArena, BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_BATCH, LOCAL_STACK_CACHE_CAP,
+    MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, STACKS_PER_ARENA, StackPool,
+    stack_guard_pages_enabled, task_stack_usable_bytes,
 };
+pub use stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
 #[cfg(stackless)]
 pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
     baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_mutex_wait,
-    baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_yield,
-    call_on_thread_stack,
+    baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_stack_suspend,
+    baml_rt_yield, call_on_thread_stack,
 };
 #[cfg(not(stackless))]
 pub use switch::{
@@ -124,12 +126,11 @@ pub use task::{
     TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle,
     set_task_embedder_data, task_embedder_data, unpack_state_gen, unpack_task_handle,
 };
-pub use task_report::{StuckTask, TaskReport, Waiting};
+pub use task_report::{DEADLOCK_MESSAGE, StuckTask, TaskReport, Waiting};
 #[cfg(stackless)]
 pub use task_stack::{
-    BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE, LOCAL_STACK_CACHE_CAP,
-    MAX_POOLED_STACKS, MIN_TASK_STACK_USABLE, StackPool, TaskStackPool, set_task_stack_size,
-    task_stack_usable_bytes,
+    BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, MAX_POOLED_STACKS,
+    MIN_TASK_STACK_USABLE, StackPool, TaskStackPool, set_task_stack_size, task_stack_usable_bytes,
 };
 
 #[inline]
@@ -545,7 +546,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
         return;
     }
 
-    let cap = usize::try_from(capacity).unwrap_or(usize::MAX);
+    let cap = capacity.unsigned_abs();
     let sem = if let Some(sched) = Scheduler::from_worker(w) {
         sched.semaphores.create_semaphore(cap)
     } else {
@@ -729,7 +730,7 @@ pub unsafe extern "C" fn baml_rt_channel_new(
     let ch = if capacity < 0 {
         ChannelInner::unbounded()
     } else {
-        ChannelInner::bounded(usize::try_from(capacity).unwrap_or(usize::MAX))
+        ChannelInner::bounded(capacity.unsigned_abs())
     };
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
     unsafe { write_out(out, inst) };

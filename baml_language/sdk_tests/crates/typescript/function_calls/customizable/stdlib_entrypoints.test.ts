@@ -1,7 +1,7 @@
 // TypeScript correspondent to test_stdlib_entrypoints.py: stdlib functions of
 // different `FunctionKind`s are callable as entry points (directly from the
 // host), not only from inside BAML. Each gets its async binding plus a `_sync` twin.
-import "./baml_sdk/index.js";
+import { ListRef } from "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { argv  } from "./baml_sdk/baml/sys/index.js";
 import { exists  } from "./baml_sdk/baml/fs/index.js";
@@ -30,8 +30,12 @@ describe("function_calls — portable stdlib entry points", async () => {
   // fixture host passes no program arguments, so the array is legitimately
   // empty — the shape is what this asserts.
   it("stdlib_entrypoints_native_baml_sys_argv_is_callable_as_an_entry_point", async () => {
-    expect(Array.isArray(await argv())).toBe(true);
-    expect(Array.isArray(await argv())).toBe(true);
+    const args1 = await argv();
+    expect(args1).toBeInstanceOf(ListRef);
+    expect(Array.isArray([...args1])).toBe(true);
+    const args2 = await argv();
+    expect(args2).toBeInstanceOf(ListRef);
+    expect(Array.isArray([...args2])).toBe(true);
   });
 });
 

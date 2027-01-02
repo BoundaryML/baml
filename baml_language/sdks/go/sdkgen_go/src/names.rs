@@ -56,6 +56,7 @@ pub(crate) enum GoNameKind {
     FunctionOptionSetter,
     MethodOptionSetter,
     Class,
+    ClassConstructor,
     InterfaceToken,
     InterfaceView,
     InterfaceAsMethod,
@@ -217,6 +218,7 @@ impl NameRequest {
             | GoNameKind::MethodOptionType
             | GoNameKind::MethodOptionSetter
             | GoNameKind::Class
+            | GoNameKind::ClassConstructor
             | GoNameKind::InterfaceToken
             | GoNameKind::InterfaceView
             | GoNameKind::Enum
@@ -348,20 +350,13 @@ pub(crate) struct GoUnionNames {
     variant_name: GoName,
     kind_name: GoName,
     arms: BTreeMap<GoTy, GoUnionArmNames>,
-    deprecated: Option<GoDeprecatedUnionNames>,
-}
-
-pub(crate) struct GoDeprecatedUnionNames {
-    pub(crate) type_name: String,
-    pub(crate) variant_name: String,
-    pub(crate) kind_name: String,
-    pub(crate) arms: BTreeMap<GoTy, [Option<String>; 4]>,
 }
 
 pub(crate) struct GoUnionArmNames {
     wrapper: GoName,
     constructor: GoName,
     kind_constant: GoName,
+    #[allow(dead_code)]
     as_method: GoName,
 }
 
@@ -370,20 +365,8 @@ impl GoUnionNames {
         &self.type_name
     }
 
-    pub(crate) fn variant_name(&self) -> &GoName {
-        &self.variant_name
-    }
-
-    pub(crate) fn kind_name(&self) -> &GoName {
-        &self.kind_name
-    }
-
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
         &self.arms[ty]
-    }
-
-    pub(crate) fn deprecated(&self) -> Option<&GoDeprecatedUnionNames> {
-        self.deprecated.as_ref()
     }
 }
 
@@ -394,14 +377,6 @@ impl GoUnionArmNames {
 
     pub(crate) fn constructor(&self) -> &GoName {
         &self.constructor
-    }
-
-    pub(crate) fn kind_constant(&self) -> &GoName {
-        &self.kind_constant
-    }
-
-    pub(crate) fn as_method(&self) -> &GoName {
-        &self.as_method
     }
 }
 
@@ -426,6 +401,11 @@ impl GoNames {
                 Symbol::Interface(interface) => {
                     requests.push(NameRequest::new(
                         fqn.clone(),
+                        GoNameKind::InterfaceToken,
+                        GoVisibility::Exported,
+                    ));
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
                         GoNameKind::InterfaceView,
                         GoVisibility::Exported,
                     ));
@@ -438,13 +418,28 @@ impl GoNames {
                             )
                         },
                     ));
-                    requests.extend(interface.methods.iter().map(|method| {
+                    requests.extend(interface.fields.iter().map(|field| {
                         NameRequest::new(
-                            fqn.member(&method.function.name),
-                            GoNameKind::Method,
+                            fqn.member(&field.name),
+                            GoNameKind::Field,
                             GoVisibility::Exported,
                         )
                     }));
+                    for method in &interface.methods {
+                        let method_fqn = fqn.member(&method.function.name);
+                        requests.push(NameRequest::new(
+                            method_fqn.clone(),
+                            GoNameKind::Method,
+                            GoVisibility::Exported,
+                        ));
+                        requests.extend(method.function.arguments.iter().map(|argument| {
+                            NameRequest::new(
+                                method_fqn.member(&argument.name),
+                                GoNameKind::Parameter,
+                                GoVisibility::Exported,
+                            )
+                        }));
+                    }
                     continue;
                 }
             };
@@ -498,6 +493,13 @@ impl GoNames {
                 );
             }
             if let Symbol::Class(class) = symbol {
+                if class.crossing == ClassCrossing::Fields {
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
+                        GoNameKind::ClassConstructor,
+                        GoVisibility::Exported,
+                    ));
+                }
                 requests.extend(class.generic_params.iter().map(|parameter| {
                     NameRequest::new(
                         fqn.member(parameter),
@@ -603,11 +605,13 @@ impl GoNames {
             }
         }
         for name in interface_tokens {
-            requests.push(NameRequest::new(
-                BamlFqn::symbol(name),
-                GoNameKind::InterfaceToken,
-                GoVisibility::Exported,
-            ));
+            if !matches!(pool.get(name), Some(Symbol::Interface(_))) {
+                requests.push(NameRequest::new(
+                    BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                ));
+            }
         }
         for implementation in crate::projections::class_implementations(pool) {
             let Some(Symbol::Class(class)) = pool.get(implementation.class_name) else {
@@ -737,20 +741,6 @@ impl GoNames {
             .expect("typed union name was not registered during allocation")
     }
 
-    pub(crate) fn try_union(
-        &self,
-        package: &baml_base::Name,
-        key: &GoUnionKey,
-    ) -> Option<&GoUnionNames> {
-        self.unions.get(&(package.clone(), key.clone()))
-    }
-
-    pub(crate) fn tuple(&self, package: &baml_base::Name, key: &GoTupleKey) -> &GoName {
-        self.tuples
-            .get(&(package.clone(), key.clone()))
-            .expect("tuple name was not registered during allocation")
-    }
-
     pub(crate) fn callback_options(
         &self,
         package: &baml_base::Name,
@@ -759,6 +749,48 @@ impl GoNames {
         self.callback_options
             .get(&(package.clone(), key.clone()))
             .expect("callback option names were not registered during allocation")
+    }
+
+    /// Returns every package-level Go identifier allocated in `package`
+    /// (functions, classes, constructors, enums, enum variant constants,
+    /// type aliases, option types/setters, unions, alias constructors, tuples,
+    /// and callback option structs).
+    pub(crate) fn package_declarations(
+        &self,
+        package: &baml_base::Name,
+        go_package: &GoPackageName,
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (req, name) in &self.allocations {
+            if matches!(&req.scope(), NameScope::Package(pkg) if pkg == package) {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), union) in &self.unions {
+            if pkg == package {
+                out.insert(union.type_name.identifier(go_package).to_string());
+                for arm in union.arms.values() {
+                    out.insert(arm.wrapper.identifier(go_package).to_string());
+                    out.insert(arm.constructor.identifier(go_package).to_string());
+                }
+            }
+        }
+        for ((alias, _), name) in &self.alias_constructors {
+            if alias.package() == package {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), name) in &self.tuples {
+            if pkg == package {
+                out.insert(name.identifier(go_package).to_string());
+            }
+        }
+        for ((pkg, _), opts) in &self.callback_options {
+            if pkg == package {
+                out.insert(opts.type_name.identifier(go_package).to_string());
+            }
+        }
+        out
     }
 
     #[cfg(test)]
@@ -906,7 +938,6 @@ impl GoNames {
                 })
                 .collect::<Vec<_>>();
             let shared_names = baml_sdkgen_types::name_unions(&shapes);
-            let mut deprecated_pending = Vec::new();
             for ((key, shape), shared_name) in keys.iter().zip(&shapes).zip(&shared_names) {
                 let raw_arm_components = key
                     .members()
@@ -948,8 +979,6 @@ impl GoNames {
                         }
                     })
                     .collect::<Vec<_>>();
-                let old_base = arm_components.join("Or");
-                let old_arm_components = arm_components;
                 let shared_components = key
                     .members()
                     .iter()
@@ -961,6 +990,7 @@ impl GoNames {
                             .map(|shared| shared.component.pascal())
                     })
                     .collect::<Vec<_>>();
+                let own_base = arm_components.join("Or");
                 let arm_components = if shape.members.len() == key.members().len()
                     && shared_components.iter().all(Option::is_some)
                 {
@@ -972,13 +1002,13 @@ impl GoNames {
                     {
                         components
                     } else {
-                        old_arm_components.clone()
+                        arm_components
                     }
                 } else {
-                    old_arm_components.clone()
+                    arm_components
                 };
                 let mut base = if shape.members.is_empty() {
-                    old_base.clone()
+                    own_base
                 } else {
                     shared_name.pascal()
                 };
@@ -1048,79 +1078,8 @@ impl GoNames {
                         variant_name: synthetic(format!("{base}Variant")),
                         kind_name: synthetic(format!("{base}Kind")),
                         arms,
-                        deprecated: None,
                     },
                 );
-                if old_base != base || old_arm_components != arm_components {
-                    deprecated_pending.push((
-                        key.clone(),
-                        old_base,
-                        old_arm_components,
-                        base,
-                        arm_components,
-                    ));
-                }
-            }
-            for (key, old_base, old_components, base, components) in deprecated_pending {
-                let package_used = used.entry(package_name.clone()).or_default();
-                let mut take = |name: String| -> Option<String> {
-                    if package_used.contains(name.as_str()) {
-                        None
-                    } else {
-                        package_used.insert(name.clone().into());
-                        Some(name)
-                    }
-                };
-                let (type_name, variant_name, kind_name) = if old_base == base {
-                    (String::new(), String::new(), String::new())
-                } else {
-                    match (
-                        take(old_base.clone()),
-                        take(format!("{old_base}Variant")),
-                        take(format!("{old_base}Kind")),
-                    ) {
-                        (Some(t), Some(v), Some(k)) => (t, v, k),
-                        _ => continue,
-                    }
-                };
-                let mut used_methods: BTreeSet<String> =
-                    components.iter().map(|c| format!("As{c}")).collect();
-                let mut arms = BTreeMap::new();
-                for ((member, old), new) in
-                    key.members().iter().zip(&old_components).zip(&components)
-                {
-                    let names = [
-                        format!("{old_base}{old}"),
-                        format!("New{old_base}From{old}"),
-                        format!("{old_base}Kind{old}"),
-                    ];
-                    let current = [
-                        format!("{base}{new}"),
-                        format!("New{base}From{new}"),
-                        format!("{base}Kind{new}"),
-                    ];
-                    let mut entry: [Option<String>; 4] = [None, None, None, None];
-                    for (index, (name, current)) in names.into_iter().zip(current).enumerate() {
-                        if name != current {
-                            entry[index] = take(name);
-                        }
-                    }
-                    if old != new {
-                        let legacy = format!("As{old}");
-                        if used_methods.insert(legacy.clone()) {
-                            entry[3] = Some(legacy);
-                        }
-                    }
-                    arms.insert(member.clone(), entry);
-                }
-                if let Some(names) = self.unions.get_mut(&(package.baml_name().clone(), key)) {
-                    names.deprecated = Some(GoDeprecatedUnionNames {
-                        type_name,
-                        variant_name,
-                        kind_name,
-                        arms,
-                    });
-                }
             }
         }
     }
@@ -1148,22 +1107,6 @@ impl GoNames {
                 package_used.insert(arm.wrapper.canonical.name.clone());
                 package_used.insert(arm.constructor.canonical.name.clone());
                 package_used.insert(arm.kind_constant.canonical.name.clone());
-            }
-            if let Some(dep) = &names.deprecated {
-                if !dep.type_name.is_empty() {
-                    package_used.insert(dep.type_name.clone().into());
-                }
-                if !dep.variant_name.is_empty() {
-                    package_used.insert(dep.variant_name.clone().into());
-                }
-                if !dep.kind_name.is_empty() {
-                    package_used.insert(dep.kind_name.clone().into());
-                }
-                for entry in dep.arms.values() {
-                    for slot in entry.iter().take(3).flatten() {
-                        package_used.insert(slot.clone().into());
-                    }
-                }
             }
         }
         let mut aliases: Vec<(&Name, &baml_sdkgen_types::TypeAlias)> = pool
@@ -1443,6 +1386,21 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             }
             component
         }
+        GoTy::Interface(name, arguments) => {
+            let mut component = names
+                .project(
+                    &BamlFqn::symbol(name),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                )
+                .canonical
+                .name
+                .to_string();
+            for argument in arguments {
+                component.push_str(&union_type_component(argument, names));
+            }
+            component
+        }
         GoTy::Enum(name) => names
             .project(
                 &BamlFqn::symbol(name),
@@ -1479,6 +1437,7 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .join("Or"),
         GoTy::Tuple(key) => tuple_type_component(key, names),
         GoTy::Function(_) => "Function".into(),
+        GoTy::Future { value } => format!("Future{}", union_type_component(value, names)),
         GoTy::Unsupported => "Unsupported".into(),
     }
 }
@@ -1548,6 +1507,10 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
             hash.byte(24);
             hash_go_ty(hash, value);
         }
+        GoTy::Future { value } => {
+            hash.byte(25);
+            hash_go_ty(hash, value);
+        }
         GoTy::TypeVar(name) => {
             hash.byte(21);
             hash.component(name.as_str());
@@ -1561,6 +1524,13 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
         GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) => {
             hash.byte(8);
             hash.component(&nominal_type_hash(name, GoNameKind::Class));
+            for argument in arguments {
+                hash_go_ty(hash, argument);
+            }
+        }
+        GoTy::Interface(name, arguments) => {
+            hash.byte(26);
+            hash.component(&nominal_type_hash(name, GoNameKind::InterfaceToken));
             for argument in arguments {
                 hash_go_ty(hash, argument);
             }
@@ -1671,6 +1641,7 @@ fn nominal_type_hash(name: &Name, kind: GoNameKind) -> String {
     hash.byte(match kind {
         GoNameKind::Class => 1,
         GoNameKind::Enum => 2,
+        GoNameKind::InterfaceToken => 3,
         _ => unreachable!("only nominal union-arm kinds are hashed"),
     });
     format!("{:016x}", hash.finish())
@@ -1707,6 +1678,13 @@ fn project_base(package: GoPackageName, request: &NameRequest) -> GoIdent {
         | GoNameKind::InterfaceToken
         | GoNameKind::Enum
         | GoNameKind::TypeAlias => {
+            for segment in request.fqn.symbol.namespace() {
+                push_upper_component(&mut value, segment);
+            }
+            push_upper_component(&mut value, request.fqn.symbol.name());
+        }
+        GoNameKind::ClassConstructor => {
+            value.push_str("New");
             for segment in request.fqn.symbol.namespace() {
                 push_upper_component(&mut value, segment);
             }
@@ -1802,6 +1780,7 @@ fn wire_name(request: &NameRequest) -> BamlWireName {
         GoNameKind::Function
         | GoNameKind::FunctionOptionType
         | GoNameKind::Class
+        | GoNameKind::ClassConstructor
         | GoNameKind::InterfaceToken
         | GoNameKind::InterfaceView
         | GoNameKind::Enum
@@ -1865,6 +1844,7 @@ fn short_hash(request: &NameRequest) -> String {
         GoNameKind::Method => 9,
         GoNameKind::MethodHelper => 14,
         GoNameKind::Class => 1,
+        GoNameKind::ClassConstructor => 20,
         GoNameKind::InterfaceToken => 16,
         GoNameKind::InterfaceView => 18,
         GoNameKind::InterfaceAsMethod => 19,

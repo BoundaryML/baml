@@ -14,6 +14,7 @@ baml_type_macros = { workspace = true }
 baml_words = { workspace = true }
 bitflags = { workspace = true }
 borsh = { workspace = true }
+num-bigint = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]

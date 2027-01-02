@@ -6,6 +6,7 @@
 
 use std::marker::PhantomData;
 
+use baml_sdk::ListRef;
 use baml_sdk::projection::{
     CountSource, Plain, Source, TextSource, Wrap, take_any, take_list, take_pair, take_pinned,
 };
@@ -13,28 +14,28 @@ use baml_sdk::projection::{
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_take_any_text_source() {
-    let got: String = take_any(TextSource::new("text".to_string())).await.unwrap();
+    let got: String = take_any(TextSource::new("text").unwrap()).await.unwrap();
     assert_eq!(got, "text");
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_take_any_count_source() {
-    let got: i64 = take_any(CountSource::new(7)).await.unwrap();
+    let got: i64 = take_any(CountSource::new(7).unwrap()).await.unwrap();
     assert_eq!(got, 7);
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_take_any_async() {
-    let got: i64 = take_any(CountSource::new(9)).await.unwrap();
+    let got: i64 = take_any(CountSource::new(9).unwrap()).await.unwrap();
     assert_eq!(got, 9);
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_take_pinned() {
-    let got: String = take_pinned(TextSource::new("pinned".to_string()))
+    let got: String = take_pinned(TextSource::new("pinned").unwrap())
         .await
         .unwrap();
     assert_eq!(got, "pinned");
@@ -43,30 +44,40 @@ async fn test_projection_take_pinned() {
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_generic_implementor() {
-    let got: Vec<i64> = take_any(Wrap::new(vec![1, 2, 3])).await.unwrap();
-    assert_eq!(got, vec![1, 2, 3]);
-    let got: Vec<String> = take_any(Wrap::new(vec!["a".to_string()])).await.unwrap();
-    assert_eq!(got, vec!["a".to_string()]);
+    let got: ListRef<i64> = take_any(Wrap::new(ListRef::new([1, 2, 3]).unwrap()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(got.slice(0, 3).unwrap(), vec![1, 2, 3]);
+    let got: ListRef<String> = take_any(Wrap::new(ListRef::new(["a"]).unwrap()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(got.slice(0, 1).unwrap(), vec!["a".to_string()]);
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_list() {
-    let got: Vec<String> = take_list(TextSource::new("x".to_string())).await.unwrap();
-    assert_eq!(got, vec!["x".to_string(), "x".to_string()]);
-    let got: Vec<i64> = take_list(CountSource::new(2)).await.unwrap();
-    assert_eq!(got, vec![2, 2]);
+    let got: ListRef<String> = take_list(TextSource::new("x").unwrap()).await.unwrap();
+    assert_eq!(
+        got.slice(0, 2).unwrap(),
+        vec!["x".to_string(), "x".to_string()]
+    );
+    let got: ListRef<i64> = take_list(CountSource::new(2).unwrap()).await.unwrap();
+    assert_eq!(got.slice(0, 2).unwrap(), vec![2, 2]);
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 #[tokio::test]
 async fn test_projection_parameter() {
-    let got: Vec<i64> = take_pair(CountSource::new(1), 5).await.unwrap();
-    assert_eq!(got, vec![1, 5]);
-    let got: Vec<String> = take_pair(TextSource::new("a".to_string()), "b".to_string())
+    let got: ListRef<i64> = take_pair(CountSource::new(1).unwrap(), 5).await.unwrap();
+    assert_eq!(got.slice(0, 2).unwrap(), vec![1, 5]);
+    let got: ListRef<String> = take_pair(TextSource::new("a").unwrap(), "b".to_string())
         .await
         .unwrap();
-    assert_eq!(got, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        got.slice(0, 2).unwrap(),
+        vec!["a".to_string(), "b".to_string()]
+    );
 }
 
 /// Whether `T` implements `Source`, read without requiring it (autoref:
@@ -93,7 +104,10 @@ fn test_projection_broken_bound_refused() {
     // cannot add one (the orphan rule), so the library's own refusal at
     // instantiation is out of a Rust host's reach.
     assert!(!(&Probe::<Plain>(PhantomData)).implements());
-    assert!((&Probe::<TextSource>(PhantomData)).implements());
-    assert!((&Probe::<Wrap<i64>>(PhantomData)).implements());
-    let _ = Plain::new("unused".to_string());
+    #[allow(clippy::needless_borrow)]
+    {
+        assert!((&Probe::<TextSource>(PhantomData)).implements());
+        assert!((&Probe::<Wrap<i64>>(PhantomData)).implements());
+    }
+    let _ = Plain::new("unused").unwrap();
 }

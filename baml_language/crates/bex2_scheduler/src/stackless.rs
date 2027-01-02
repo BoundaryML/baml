@@ -16,7 +16,7 @@ use crate::{
     task::{
         BexTask, PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
         PARK_OP_COLLECT_GARBAGE, PARK_OP_IO_WAIT, PARK_OP_MUTEX_WAIT, PARK_OP_NET_WAIT,
-        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_STACK, PARK_OP_YIELD,
     },
 };
 
@@ -52,7 +52,9 @@ pub struct StacklessConfig {
     /// bypassed when `time_slice_ns == u64::MAX`).
     pub max_turn_polls: u32,
     pub max_tick_polls: u32,
-    pub task_stack_size: usize,
+    /// Size in bytes that task stacks may grow to, or `None` for the same sizes
+    /// as on native (see `set_task_stack_size`).
+    pub task_stack_size: Option<usize>,
 }
 
 impl Default for StacklessConfig {
@@ -62,7 +64,7 @@ impl Default for StacklessConfig {
             time_slice_ns: DEFAULT_TIME_SLICE_NS,
             max_turn_polls: DEFAULT_MAX_TURN_POLLS,
             max_tick_polls: DEFAULT_MAX_TICK_POLLS,
-            task_stack_size: crate::task_stack::DEFAULT_TASK_STACK_USABLE,
+            task_stack_size: None,
         }
     }
 }
@@ -369,8 +371,28 @@ pub unsafe extern "C" fn baml_rt_net_wait(
     DUMMY
 }
 
+/// Bytes of frames that compiled code may push before the driver has it unwind
+/// the host's call stack and start over from the innermost frame (64 KiB).
+///
+/// Every compiled frame also occupies the call stack of the JS engine, which is
+/// about 1 MiB and cannot be measured from wasm; running out of it is an error
+/// the program cannot catch. The code generator makes every frame at least a
+/// quarter of what it estimates the engine to use, so this budget stands for at
+/// most 256 KiB of it.
+pub const ENGINE_STACK_BUDGET: usize = 64 * 1024;
+
+/// Prologue slow path of a function that recursion can go through, called with
+/// its frame stored as `worker.top_fp` when the frame starts below
+/// `worker.stack_limit` but still fits on the task's stack. Suspends the task;
+/// the driver frees the engine's stack, grows the task's if needed, and resumes
+/// here.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_stack_suspend() {
+    unsafe { park(PARK_OP_STACK, Value::NULL, 0, 0) };
+}
+
 /// Slow path of the prologue stack check. Compiled code calls it only when the
-/// new frame would start below `worker.stack_limit`, so it always raises
+/// new frame would start below `worker.stack_floor`, so it always raises
 /// `baml.panics.StackOverflow` (task stacks are plain memory: there is no
 /// machine stack pointer to compare) and returns `0`.
 pub fn safepoint_or_overflow(worker: &mut OSWorker) -> u8 {

@@ -39,9 +39,21 @@ use crate::{
     wire_ty,
 };
 
+/// Emit the enum + `From` impls + conversions for one synthesized union.
+///
+/// A translation failure here means the registry and the translator
+/// disagree on the supported subset — a generator bug; the caller
+/// escalates rather than skipping.
 pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
+    let native_backend = ctx.analysis.backend == crate::Backend::Native;
+    if native_backend {
+        return emit_native(union_enum, ctx);
+    }
+
     let ident = idents::ident(&union_enum.rust_name);
 
+    // `<T: BamlValue, …>` on the enum + impl headers, `<T, …>` on the
+    // referenced type. Empty for a fully concrete union.
     let param_idents: Vec<_> = union_enum
         .generic_params
         .iter()
@@ -70,10 +82,14 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     let mut baml_ty_options = Vec::new();
     let mut serialize_arms = Vec::new();
     let mut deserialize_trials = Vec::new();
+    // Each class an arm can be, with the arm's read: the tree below chooses
+    // among them, and a class behind an alias reads as its arm.
     let mut tagged_arms: Vec<(Vec<(String, baml_base::Literal)>, TokenStream)> = Vec::new();
     let mut fallback_arm = None;
     let name_str = union_enum.rust_name.as_str();
     let arity = union_enum.arms.len();
+    // Each arm is the exact type it declares, a type variable arm spelled as
+    // the Rust type the enum is instantiated with.
     let own_type_var = wire_ty::own_type_var(&union_enum.generic_params);
     for (index, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
@@ -81,6 +97,8 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
             UnionArmKind::Payload(ty) => {
                 let payload = translate_ty::translate(ty, ctx).map_err(|u| SkipWarning {
                     fqn: union_enum.rust_name.clone(),
+                    // A synthesized union has no package of its own, and a
+                    // generator bug is always worth listing.
                     local: true,
                     reason: format!(
                         "generator bug: registered union arm failed to translate: {}",
@@ -88,6 +106,7 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                     ),
                 })?;
                 let arm_ty = if ctx.analysis.backend == crate::Backend::Native {
+                    // The native back end writes no bridge type descriptors.
                     Ok(TokenStream::new())
                 } else {
                     wire_ty::wire_ty(ty, ctx, &own_type_var)
@@ -102,6 +121,8 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                 })?;
                 baml_ty_options.push(arm_ty.clone());
                 variant_defs.push(quote! { #variant(#payload) });
+                // A `TypeVar` arm gets no `From` (coherence — see the module
+                // docs); it is constructed by naming the variant.
                 if !matches!(ty, Ty::TypeVar(..)) {
                     from_impls.push(quote! {
                         impl #bounded_generics ::std::convert::From<#payload>
@@ -248,10 +269,14 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     let trial_decodes = in_trial_order(trial_decodes);
     let deserialize_trials = in_trial_order(deserialize_trials);
 
+    // Only a payload arm fills a slot from the union's; a literal arm is a
+    // value that implies its own type.
     let has_payload = union_enum
         .arms
         .iter()
         .any(|arm| matches!(arm.kind, UnionArmKind::Payload(_)));
+    // A thrown union value is thrown as its arm, filling the arm's slot: an
+    // arm that is a host error the runtime transports is raised.
     let to_baml_in = if has_payload {
         quote! {
             fn to_baml_in(
@@ -421,24 +446,11 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         }
     };
 
-    let old_names = union_enum.old_names.iter().map(|old| {
-        let old_ident = idents::ident(old);
-        let note = format!(
-            "renamed to `{name_str}`: a union is named by its members in alphabetical order"
-        );
-        quote! {
-            #[deprecated(note = #note)]
-            pub type #old_ident #type_generics = #ident #type_generics;
-        }
-    });
-
     Ok(quote! {
         #derives
         pub enum #ident #bounded_generics {
             #(#variant_defs,)*
         }
-
-        #(#old_names)*
 
         #(#from_impls)*
 
@@ -448,6 +460,196 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     })
 }
 
+/// Emits the single native Bridge3 enum for a synthesized union (no `*Ref`/`*Arg` split).
+fn emit_native(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
+    let ident = idents::ident(&union_enum.rust_name);
+    let param_idents: Vec<_> = union_enum
+        .generic_params
+        .iter()
+        .map(|p| idents::ident(p))
+        .collect();
+    let is_generic = !param_idents.is_empty();
+    let (bounded_generics, type_generics) = if param_idents.is_empty() {
+        (TokenStream::new(), TokenStream::new())
+    } else {
+        let bounded = param_idents
+            .iter()
+            .map(|id| quote! { #id: crate::baml_bridge::BamlThrows });
+        (quote! { <#(#bounded),*> }, quote! { <#(#param_idents),*> })
+    };
+
+    let has_host_callable = union_enum.arms.iter().any(|arm| match &arm.kind {
+        UnionArmKind::Payload(ty) => matches!(
+            crate::bridge3::resolve(ty, ctx.analysis),
+            Ty::Class(n, _) if crate::native::is_host_callable(n)
+        ),
+        UnionArmKind::Literal(_) => false,
+    });
+    let all_eq_hash = !is_generic
+        && !has_host_callable
+        && union_enum.arms.iter().all(|arm| match &arm.kind {
+            UnionArmKind::Payload(ty) => crate::bridge3::ref_ty_is_eq_hash(ty, ctx),
+            UnionArmKind::Literal(lit) => !matches!(lit, baml_base::Literal::Float(_)),
+        });
+    let derives = if has_host_callable {
+        quote! { #[derive(Debug)] }
+    } else if all_eq_hash {
+        quote! { #[derive(Debug, Clone, PartialEq, Eq, Hash)] }
+    } else {
+        quote! { #[derive(Debug, Clone, PartialEq)] }
+    };
+
+    let mut variant_defs = Vec::new();
+    let mut from_impls = Vec::new();
+    let mut slot_impls = Vec::new();
+    let mut seen_from: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if !is_generic && !has_host_callable {
+        seen_from.insert(format!("&{ident}"));
+        from_impls.push(quote! {
+            impl ::std::convert::From<&#ident> for #ident {
+                fn from(value: &#ident) -> Self {
+                    ::std::clone::Clone::clone(value)
+                }
+            }
+        });
+    }
+
+    for arm in &union_enum.arms {
+        let variant = idents::ident(&arm.variant);
+        match &arm.kind {
+            UnionArmKind::Payload(ty) => {
+                let payload = crate::bridge3::ref_ty(ty, ctx).map_err(|u| SkipWarning {
+                    fqn: union_enum.rust_name.clone(),
+                    local: true,
+                    reason: format!(
+                        "generator bug: registered union arm failed to translate: {}",
+                        u.reason
+                    ),
+                })?;
+                variant_defs.push(quote! { #variant(#payload) });
+
+                let is_hc = matches!(
+                    crate::bridge3::resolve(ty, ctx.analysis),
+                    Ty::Class(n, _) if crate::native::is_host_callable(n)
+                );
+                if !matches!(ty, Ty::TypeVar(..)) {
+                    let key = payload.to_string();
+                    if seen_from.insert(key.clone()) {
+                        from_impls.push(quote! {
+                            impl #bounded_generics ::std::convert::From<#payload>
+                                for #ident #type_generics
+                            {
+                                fn from(value: #payload) -> Self {
+                                    Self::#variant(value)
+                                }
+                            }
+                        });
+                        if !is_generic && !is_hc {
+                            let enc = crate::native::encode(ty, &quote! { self }, ctx);
+                            slot_impls.push(quote! {
+                                impl crate::baml_bridge::SlotInput<#ident> for #payload {
+                                    fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                        #enc
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    let ref_key = format!("&{key}");
+                    if !is_hc && seen_from.insert(ref_key) {
+                        from_impls.push(quote! {
+                            #[allow(clippy::clone_on_copy)]
+                            impl #bounded_generics ::std::convert::From<&#payload>
+                                for #ident #type_generics
+                            {
+                                fn from(value: &#payload) -> Self {
+                                    Self::#variant(::std::clone::Clone::clone(value))
+                                }
+                            }
+                        });
+                        if !is_generic {
+                            let enc = crate::native::encode(ty, &quote! { *self }, ctx);
+                            slot_impls.push(quote! {
+                                #[allow(clippy::explicit_auto_deref)]
+                                impl crate::baml_bridge::SlotInput<#ident> for &#payload {
+                                    fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                        #enc
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    match crate::bridge3::resolve(ty, ctx.analysis) {
+                        Ty::String if seen_from.insert("&str".to_string()) => {
+                            from_impls.push(quote! {
+                                impl #bounded_generics ::std::convert::From<&::core::primitive::str>
+                                    for #ident #type_generics
+                                {
+                                    fn from(value: &::core::primitive::str) -> Self {
+                                        Self::#variant(::std::string::String::from(value))
+                                    }
+                                }
+                            });
+                            if !is_generic {
+                                slot_impls.push(quote! {
+                                    impl crate::baml_bridge::SlotInput<#ident> for &::core::primitive::str {
+                                        fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                            __w.slot_string(self);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        Ty::Uint8Array if seen_from.insert("&[u8]".to_string()) => {
+                            from_impls.push(quote! {
+                                impl #bounded_generics ::std::convert::From<&[::core::primitive::u8]>
+                                    for #ident #type_generics
+                                {
+                                    fn from(value: &[::core::primitive::u8]) -> Self {
+                                        Self::#variant(value.to_vec())
+                                    }
+                                }
+                            });
+                            if !is_generic {
+                                slot_impls.push(quote! {
+                                    impl crate::baml_bridge::SlotInput<#ident> for &[::core::primitive::u8] {
+                                        fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                            __w.slot_bytes(self);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            UnionArmKind::Literal(_) => {
+                variant_defs.push(quote! { #variant });
+            }
+        }
+    }
+
+    let conversions = crate::native::union_impls(union_enum, ctx);
+
+    Ok(quote! {
+        #derives
+        pub enum #ident #bounded_generics {
+            #(#variant_defs,)*
+        }
+
+        #(#from_impls)*
+
+        #(#slot_impls)*
+
+        #conversions
+    })
+}
+
+/// The code that returns the member `tree` picks for the object `json`, and
+/// falls out of the end for a tag value no member has. The same tree the
+/// compiler checked and the engine walks.
 fn pick_by_tag(
     tree: &TagTree<baml_base::Literal>,
     reads: &[&TokenStream],
@@ -465,6 +667,7 @@ fn pick_by_tag(
         let next = pick_by_tag(next, reads, fallback);
         quote! { ::std::option::Option::Some(__tag) if #holds => { #next } }
     });
+    // Any literal this key could hold says what kind it can be.
     let kinds = arms
         .iter()
         .map(|(literal, _)| literal)
@@ -500,6 +703,7 @@ fn pick_by_tag(
     }
 }
 
+/// Whether `__tag` holds `literal`.
 fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
     match literal {
         baml_base::Literal::String(expected) => {
@@ -514,6 +718,7 @@ fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
         }
         baml_base::Literal::Float(expected) => {
             let expected = expected.parse::<f64>().unwrap_or(f64::NAN);
+            // As the engine compares a float literal.
             quote! {
                 __tag
                     .as_f64()
@@ -524,13 +729,21 @@ fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
     }
 }
 
+/// How a literal arm is spelled in the VM back end's codecs.
 struct LiteralParts {
+    /// Its wire type (a literal type).
     wire_ty: TokenStream,
+    /// The Rust type of its value.
     base: TokenStream,
+    /// Its value, of `base`.
     value: TokenStream,
+    /// The outbound value variant that carries a value of `base`.
     outbound: TokenStream,
+    /// Serializing it (serde).
     serialize: TokenStream,
+    /// Whether the buffered serde value `json` is it.
     json_is: TokenStream,
+    /// Whether `__value`, of `base`, is it.
     is_it: TokenStream,
 }
 
@@ -591,10 +804,14 @@ fn literal_parts(literal: &baml_base::Literal) -> LiteralParts {
                 is_it: quote! { __value.to_bits() == #float.to_bits() },
             }
         }
+        // `unions::shape_error` keeps bigint literal members out.
         baml_base::Literal::Bigint(_) => unreachable!("a bigint literal is never a union arm"),
     }
 }
 
+/// `From` an alias's union into a wider union it was spliced into: each
+/// member to the same member of the wider union. `None` for a generic
+/// union (its members depend on the instantiation).
 pub(crate) fn conversion(conversion: &Conversion<'_>) -> Option<TokenStream> {
     let (from, into) = (conversion.from, conversion.into);
     if !from.generic_params.is_empty() || !into.generic_params.is_empty() {

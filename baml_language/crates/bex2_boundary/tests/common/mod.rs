@@ -44,13 +44,47 @@ pub struct LibEvent {
 pub const RETURNED: u32 = 0;
 pub const THREW: u32 = 1;
 pub const PANICKED: u32 = 2;
+pub const EXITED: u32 = 3;
 pub const CANCELLED: u32 = 4;
+pub const TIMED_OUT: u32 = 5;
+pub const REFUSED: u32 = 6;
 pub const OK: i32 = 0;
+pub const TOO_SMALL: i32 = 1;
 pub const EMPTY: i32 = 2;
 pub const ALREADY: i32 = 3;
+pub const UNKNOWN_CALL: i32 = 4;
+pub const UNKNOWN_HANDLE: i32 = 5;
 pub const HOST_CALL: i32 = 6;
 pub const EVENT_FINISHED: u32 = 1;
 pub const EVENT_HOST_CALL: u32 = 2;
+pub const EVENT_HOST_FN_DROPPED: u32 = 3;
+pub const EVENT_UNHANDLED: u32 = 4;
+pub const EVENT_HOST_VALUE_DROPPED: u32 = 5;
+
+pub const SLOT_NULL: u8 = 0;
+pub const SLOT_BOOL: u8 = 1;
+pub const SLOT_INT: u8 = 2;
+pub const SLOT_FLOAT: u8 = 3;
+pub const SLOT_STRING: u8 = 4;
+pub const SLOT_BYTES: u8 = 5;
+pub const SLOT_BIGINT: u8 = 6;
+pub const SLOT_ENUM: u8 = 7;
+pub const SLOT_UNLISTED_ENUM: u8 = 8;
+pub const SLOT_HANDLE: u8 = 9;
+pub const SLOT_REF_HANDLE: u8 = 10;
+pub const SLOT_HOST_FUNCTION: u8 = 11;
+pub const SLOT_HOST_VALUE: u8 = 12;
+pub const SLOT_TYPE: u8 = 13;
+pub const SLOT_OMITTED: u8 = 14;
+pub const SLOT_PANIC_RECORD: u8 = 15;
+
+pub const KIND_FUNCTION: u8 = 0;
+pub const KIND_FUTURE: u8 = 1;
+pub const KIND_OBJECT: u8 = 2;
+pub const KIND_INSTANCE: u8 = 3;
+pub const KIND_LIST: u8 = 4;
+pub const KIND_MAP: u8 = 5;
+pub const KIND_TUPLE: u8 = 6;
 
 pub fn workspace_target() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug")
@@ -209,6 +243,188 @@ impl Session {
         self.ids[name]
     }
 
+    pub fn type_id(&self, name: &str) -> u32 {
+        self.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["qualified_name"] == name || t["name"] == name)
+            .unwrap_or_else(|| panic!("no type `{name}`"))["id"]
+            .as_u64()
+            .unwrap() as u32
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn take_staged(&self, take_id: u64, needed: usize) -> Vec<u8> {
+        let take: Symbol<'_, unsafe extern "C" fn(u64, *mut u8, usize, *mut usize) -> i32> =
+            unsafe { lib().get(b"baml_lib_take").unwrap() };
+        let mut buf = vec![0u8; needed];
+        let mut got = 0usize;
+        let rc = unsafe { take(take_id, buf.as_mut_ptr(), buf.len(), &raw mut got) };
+        assert_eq!(rc, OK);
+        assert_eq!(got, needed);
+        buf
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn alloc(&self, type_id: u32, payload: &[u8]) -> u64 {
+        let f: Symbol<'_, unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32> =
+            unsafe { lib().get(b"baml_lib_alloc").unwrap() };
+        let mut h = 0u64;
+        let rc = unsafe { f(type_id, payload.as_ptr(), payload.len(), &raw mut h) };
+        assert_eq!(rc, OK, "alloc type_id={type_id} failed rc={rc}");
+        h
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn alloc_typed(&self, type_json: &str, payload: &[u8]) -> u64 {
+        let f: Symbol<
+            '_,
+            unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32,
+        > = unsafe { lib().get(b"baml_lib_alloc_typed").unwrap() };
+        let mut h = 0u64;
+        let rc = unsafe {
+            f(
+                type_json.as_ptr(),
+                type_json.len(),
+                payload.as_ptr(),
+                payload.len(),
+                &raw mut h,
+            )
+        };
+        assert_eq!(rc, OK, "alloc_typed {type_json} failed rc={rc}");
+        h
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn release(&self, handle: u64) -> i32 {
+        let f: Symbol<'_, unsafe extern "C" fn(u64) -> i32> =
+            unsafe { lib().get(b"baml_lib_release").unwrap() };
+        unsafe { f(handle) }
+    }
+
+    pub fn field_get(&self, handle: u64, type_id: u32, idx: u32) -> Vec<u8> {
+        let f: Symbol<
+            '_,
+            unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32,
+        > = unsafe { lib().get(b"baml_lib_field_get").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                type_id,
+                idx,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "field_get failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn list_len(&self, handle: u64) -> u64 {
+        let f: Symbol<'_, unsafe extern "C" fn(u64, *mut u64) -> i32> =
+            unsafe { lib().get(b"baml_lib_list_len").unwrap() };
+        let mut len = 0u64;
+        let rc = unsafe { f(handle, &raw mut len) };
+        assert_eq!(rc, OK, "list_len failed rc={rc}");
+        len
+    }
+
+    pub fn list_get(&self, handle: u64, idx: u64) -> Vec<u8> {
+        let f: Symbol<
+            '_,
+            unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
+        > = unsafe { lib().get(b"baml_lib_list_get").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                idx,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "list_get failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    pub fn map_entries(&self, handle: u64) -> Vec<u8> {
+        let f: Symbol<'_, unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32> =
+            unsafe { lib().get(b"baml_lib_map_entries").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "map_entries failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn tuple_len(&self, handle: u64) -> u64 {
+        let f: Symbol<'_, unsafe extern "C" fn(u64, *mut u64) -> i32> =
+            unsafe { lib().get(b"baml_lib_tuple_len").unwrap() };
+        let mut len = 0u64;
+        let rc = unsafe { f(handle, &raw mut len) };
+        assert_eq!(rc, OK, "tuple_len failed rc={rc}");
+        len
+    }
+
+    pub fn tuple_get(&self, handle: u64, idx: u64) -> Vec<u8> {
+        let f: Symbol<
+            '_,
+            unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
+        > = unsafe { lib().get(b"baml_lib_tuple_get").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                idx,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "tuple_get failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
     pub fn sync(&self, name: &str, args: &[u8]) -> (i32, LibResult, Vec<u8>) {
         let mut out = vec![0u8; 1 << 16];
         let mut r = LibResult::default();
@@ -290,6 +506,125 @@ impl Drop for Session {
     }
 }
 
+pub fn no_args() -> Vec<u8> {
+    0u32.to_le_bytes().to_vec()
+}
+
+pub fn args_of(slots: &[Vec<u8>]) -> Vec<u8> {
+    let mut v = (slots.len() as u32).to_le_bytes().to_vec();
+    for s in slots {
+        v.extend_from_slice(s);
+    }
+    v
+}
+
+pub fn slot_null() -> Vec<u8> {
+    vec![SLOT_NULL]
+}
+
+pub fn slot_bool(b: bool) -> Vec<u8> {
+    vec![SLOT_BOOL, u8::from(b)]
+}
+
+pub fn slot_int(v: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(SLOT_INT);
+    out.extend_from_slice(&v.to_le_bytes());
+    out
+}
+
+pub fn slot_float(v: f64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(SLOT_FLOAT);
+    out.extend_from_slice(&v.to_bits().to_le_bytes());
+    out
+}
+
+pub fn slot_str(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + s.len());
+    out.push(SLOT_STRING);
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    out
+}
+
+pub fn slot_bytes(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + b.len());
+    out.push(SLOT_BYTES);
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(b);
+    out
+}
+
+pub fn slot_bigint(neg: bool, mag: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6 + mag.len());
+    out.push(SLOT_BIGINT);
+    out.push(u8::from(neg));
+    out.extend_from_slice(&(mag.len() as u32).to_le_bytes());
+    out.extend_from_slice(mag);
+    out
+}
+
+pub fn slot_enum(type_id: u32, variant_idx: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(SLOT_ENUM);
+    out.extend_from_slice(&type_id.to_le_bytes());
+    out.extend_from_slice(&variant_idx.to_le_bytes());
+    out
+}
+
+pub fn slot_handle(h: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(SLOT_HANDLE);
+    out.extend_from_slice(&h.to_le_bytes());
+    out
+}
+
+pub fn slot_host_fn(id: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(SLOT_HOST_FUNCTION);
+    out.extend_from_slice(&id.to_le_bytes());
+    out
+}
+
+pub fn slot_host_value(token: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(SLOT_HOST_VALUE);
+    out.extend_from_slice(&token.to_le_bytes());
+    out
+}
+
+pub fn slot_omitted() -> Vec<u8> {
+    vec![SLOT_OMITTED]
+}
+
+pub fn read_ref_handle(b: &[u8]) -> (u64, u8, u32) {
+    assert!(
+        b.len() >= 14 && b[0] == SLOT_REF_HANDLE,
+        "expected SLOT_REF_HANDLE, got {b:?}"
+    );
+    let h = u64::from_le_bytes(b[1..9].try_into().unwrap());
+    let kind = b[9];
+    let tid = u32::from_le_bytes(b[10..14].try_into().unwrap());
+    (h, kind, tid)
+}
+
+pub fn read_slot_int(b: &[u8]) -> i64 {
+    assert_eq!(b.len(), 9, "expected 9-byte SLOT_INT, got {b:?}");
+    assert_eq!(b[0], SLOT_INT, "expected SLOT_INT, got {b:?}");
+    i64::from_le_bytes(b[1..9].try_into().unwrap())
+}
+
+pub fn read_slot_str(b: &[u8]) -> &str {
+    assert!(
+        b.len() >= 5 && b[0] == SLOT_STRING,
+        "expected SLOT_STRING, got {b:?}"
+    );
+    let len = u32::from_le_bytes(b[1..5].try_into().unwrap()) as usize;
+    assert_eq!(b.len(), 5 + len);
+    std::str::from_utf8(&b[5..]).unwrap()
+}
+
 pub fn i64b(v: i64) -> Vec<u8> {
     v.to_le_bytes().to_vec()
 }
@@ -298,19 +633,6 @@ pub fn strb(s: &str) -> Vec<u8> {
     v.extend_from_slice(s.as_bytes());
     v
 }
-pub fn arg(v: Vec<u8>) -> Vec<u8> {
-    let mut a = vec![1u8];
-    a.extend(v);
-    a
-}
 pub fn cat(parts: &[Vec<u8>]) -> Vec<u8> {
     parts.concat()
-}
-pub fn outer(name: &str, label: &str, n: i64, tags: &[&str]) -> Vec<u8> {
-    let mut v = cat(&[strb(name), strb(label), i64b(n)]);
-    v.extend((tags.len() as u32).to_le_bytes());
-    for t in tags {
-        v.extend(strb(t));
-    }
-    v
 }

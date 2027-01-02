@@ -25,9 +25,10 @@ async fn test_host_values_round_trip_as_the_same_value() {
 async fn test_host_values_come_back_inside_a_list() {
     let sent = HostValue::new(7_u32);
     let back = twice_host_value(sent.clone()).await.unwrap();
-    assert_eq!(back.len(), 2);
-    assert!(back.iter().all(|value| *value == sent), "{back:?}");
-    assert_eq!(back[0].downcast_ref::<u32>(), Some(&7));
+    assert_eq!(back.len().unwrap(), 2);
+    let items = back.slice(0, 2).unwrap();
+    assert!(items.iter().all(|value| *value == sent), "{items:?}");
+    assert_eq!(items[0].downcast_ref::<u32>(), Some(&7));
 }
 
 #[tokio::test]

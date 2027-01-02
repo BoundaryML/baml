@@ -2130,4 +2130,156 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn bake_dynamic_package_arena_preserves_lambda_signature() {
+        use baml_bcu::mir::{
+            BlockId, MirFunction, Place, RuntimeSignature, Rvalue, Statement, StatementKind,
+            Terminator,
+        };
+        use baml_mir_linker::testing;
+        use bex2_abi::image::{ImageAddress, ImageLayout, ImageTarget};
+        use bex2_heap_types::{FixupValue, FunctionSignatureMeta, RawFunctionObject, TypeDesc};
+
+        let app_meta = testing::meta("app");
+        let mut root_module = testing::module(&app_meta, &["main.baml"]);
+
+        let mut lambda_mir = testing::bytecode(
+            1,
+            testing::body(
+                vec![
+                    testing::tmp(RuntimeTy::String),
+                    testing::tmp(RuntimeTy::Int),
+                ],
+                vec![testing::ret(0)],
+            ),
+        );
+        lambda_mir.signature = Some(RuntimeSignature {
+            docstring: Some("lambda doc".to_owned()),
+            display_type_params: Vec::new(),
+            type_param_names: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            display_param_types: vec!["int".to_owned()],
+            display_return_type: "string".to_owned(),
+            param_names: vec!["x".to_owned()],
+            param_has_default: vec![false],
+            param_ownership: vec![baml_type::ParamOwnership::Look],
+            closure_kind: baml_type::ClosureKind::Shared,
+            has_lends: false,
+            param_types: vec![TyTemplate::Int],
+            return_type: TyTemplate::String,
+            throws_type: TyTemplate::Bool,
+        });
+
+        let main_body = testing::body(
+            vec![
+                testing::tmp(RuntimeTy::Null),
+                testing::tmp(RuntimeTy::Unknown),
+            ],
+            vec![baml_bcu::mir::BasicBlock {
+                id: BlockId(0),
+                statements: vec![Statement {
+                    kind: StatementKind::Assign {
+                        destination: Place::Local(baml_bcu::mir::Local(1)),
+                        value: Rvalue::MakeClosure {
+                            lambda_idx: 0,
+                            captures: Vec::new(),
+                            type_arg_templates: Vec::new(),
+                        },
+                    },
+                    span: None,
+                }],
+                terminator: Some(Terminator::Return),
+                terminator_span: None,
+                unwind: None,
+                handling: None,
+                inline: None,
+                landing: None,
+                shielded: false,
+            }],
+        );
+        let mut main_mir: MirFunction = testing::bytecode(0, main_body);
+        main_mir.lambdas.push(lambda_mir);
+
+        root_module.funcs.push_local(testing::func(
+            FuncKey::Free(WireName::own(Vec::new(), Name::new("main"))),
+            main_mir,
+        ));
+        let root_module = root_module.finish().expect("root module");
+
+        let linked = link_dynamic(&[], Name::new("app"), Vec::new(), &app_meta, &root_module)
+            .expect("link_dynamic succeeds");
+        let roots = CompileRoots::root_package(&linked.program);
+        let reach = crate::reach::analyze_with(
+            &linked.program,
+            &roots,
+            ReachOptions {
+                open_world: true,
+                runtime_compile_natives: true,
+            },
+        );
+        let plan = DynamicPackagePlan::new(&linked, &[]);
+        let mut arena: ArenaDefinition<Infallible, HostSymbol> = ArenaDefinition::default();
+        let baked = bake_dynamic_package_arena(
+            &plan,
+            &reach,
+            b"fake-surface".to_vec(),
+            &mut arena,
+            |cfid| Some(Symbol::External(HostSymbol::WasmTableEntry(cfid.0 + 1))),
+            &FxHashMap::default(),
+        );
+        assert_eq!(baked.local_lambdas.len(), 1);
+        let &lam_ptr = baked.local_lambdas.values().next().unwrap();
+
+        let (contents, layout) = ImageLayout::lay_out(arena).expect("lay_out succeeds");
+        let lam_addr = layout
+            .address(lam_ptr.allocation())
+            .expect("lambda address");
+        let sig_field_addr = ImageAddress {
+            section: lam_addr.section,
+            offset: lam_addr.offset
+                + u64::try_from(core::mem::offset_of!(RawFunctionObject, signature)).unwrap(),
+        };
+        let sig_addr = contents
+            .fixups
+            .iter()
+            .find_map(|f| match (f.at == sig_field_addr, f.value) {
+                (
+                    true,
+                    FixupValue::Address {
+                        target: ImageTarget::Image(addr),
+                        addend: 0,
+                    },
+                ) => Some(addr),
+                _ => None,
+            })
+            .expect("baked scion lambda must have FunctionSignatureMeta fixup");
+
+        let ret_addr = ImageAddress {
+            section: sig_addr.section,
+            offset: sig_addr.offset
+                + u64::try_from(core::mem::offset_of!(FunctionSignatureMeta, ret_ty)).unwrap(),
+        };
+        let throws_addr = ImageAddress {
+            section: sig_addr.section,
+            offset: sig_addr.offset
+                + u64::try_from(core::mem::offset_of!(FunctionSignatureMeta, throws_ty)).unwrap(),
+        };
+        let template_at = |addr: ImageAddress| {
+            let tid = contents
+                .fixups
+                .iter()
+                .find_map(|f| match (f.at == addr, f.value) {
+                    (true, FixupValue::Template(tid)) => Some(tid),
+                    _ => None,
+                })
+                .expect("expected template fixup");
+            &contents.types[tid.0 as usize]
+        };
+        assert_eq!(template_at(ret_addr), &TypeDesc::String);
+        assert_eq!(template_at(throws_addr), &TypeDesc::Bool);
+        assert!(contents.types.contains(&TypeDesc::Int));
+        assert!(contents.texts.iter().any(|t| t == "x"));
+        assert!(contents.texts.iter().any(|t| t == "lambda doc"));
+    }
 }

@@ -51,6 +51,7 @@ mod param;
 pub mod pattern_overlap;
 mod primitive;
 mod realized_ty;
+pub mod realized_wire;
 pub mod refs;
 mod runtime_ty;
 pub mod template;

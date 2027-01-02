@@ -46,6 +46,9 @@ class Array<T> {
     ///   empty array.
     /// - `value`: the value cloned into every slot.
     ///
+    /// # Panics
+    /// - `baml.panics.AllocFailure` if `length` elements cannot be allocated.
+    ///
     /// # Examples
     /// ```baml
     /// baml.Array.filled(3, 0)     // [0, 0, 0]

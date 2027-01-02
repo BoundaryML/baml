@@ -6148,6 +6148,55 @@ impl<'db> LoweringContext<'_, 'db> {
             ),
             Box::new([]),
         );
+        let sig_frame_params = self.enclosing_generic_params();
+        let sig_template = |this: &Self, tir_ty: &Tir2Ty| {
+            tir2_to_template(tir_ty, &this.runtime(), &sig_frame_params)
+        };
+        let sig_param_names: Vec<String> = match &closure_ty {
+            RuntimeTy::Function { params, .. } => params
+                .iter()
+                .map(|param| {
+                    param
+                        .name
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                })
+                .collect(),
+            _ => vec![String::new(); body_params.len()],
+        };
+        let sig_param_types: Vec<_> = body_params
+            .iter()
+            .map(|(_, ty)| sig_template(self, ty.as_ty()))
+            .collect();
+        let sig_display_param_types: Vec<String> = body_params
+            .iter()
+            .map(|(_, ty)| ty.as_ty().render_with(&self.display_viewpoint()))
+            .collect();
+        let sig_return_type = sig_template(self, tagged_string.as_ty());
+        let sig_display_return_type = tagged_string.as_ty().render_with(&self.display_viewpoint());
+        let sig_throws_tir = match &closure_ty {
+            RuntimeTy::Function { throws, .. } => throws.as_ty().clone(),
+            _ => Tir2Ty::Never,
+        };
+        let (sig_param_ownership, sig_closure_kind, sig_has_lends) = match &closure_ty {
+            RuntimeTy::Function {
+                kind,
+                params,
+                lends,
+                ..
+            } => (
+                params.iter().map(|param| param.ownership).collect(),
+                *kind,
+                lends.is_some(),
+            ),
+            _ => (
+                vec![baml_type::ParamOwnership::Look; body_params.len()],
+                baml_type::ClosureKind::Shared,
+                false,
+            ),
+        };
+        let sig_throws_type = sig_template(self, &sig_throws_tir);
         let ret = self.declare_local(Some(Name::new("_0")), tagged_string);
 
         // Body params _1..=_n (the tag supplies their values when it calls body).
@@ -6234,6 +6283,29 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
+        let param_types = sig_param_types
+            .iter()
+            .map(|t| self.interner.intern_template(t))
+            .collect();
+        let return_type = self.interner.intern_template(&sig_return_type);
+        let throws_type = self.interner.intern_template(&sig_throws_type);
+        let signature = crate::ir::RuntimeSignature {
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: frame_type_param_names(&sig_frame_params),
+            generic_param_bounds: Vec::new(),
+            display_param_types: sig_display_param_types,
+            display_return_type: sig_display_return_type,
+            param_names: sig_param_names,
+            param_has_default: vec![false; body_params.len()],
+            param_ownership: sig_param_ownership,
+            closure_kind: sig_closure_kind,
+            has_lends: sig_has_lends,
+            param_types,
+            return_type,
+            throws_type,
+        };
+
         let (child_body, child_meta, capture_order) = self.exit_closure(closure, skipped_desugar);
         self.tagged_body_param_bindings = saved_tagged_body_params;
 
@@ -6279,7 +6351,7 @@ impl<'db> LoweringContext<'_, 'db> {
             callee: lambda_callee,
             arity: body_params.len(),
             span: None,
-            signature: None,
+            signature: Some(signature),
             scoped_type_params: self.scoped_type_params(),
             type_arg_templates,
             capture_places,
@@ -18839,20 +18911,44 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
     let file = tag.owner.file(db);
     let callee = InlineCallee::Func(func_id);
-    let (pre_body, meta) = {
+    let (pre_body, meta, display_return_type) = {
         let mut ctx = LoweringContext::new(
             db, interner, func_id, tag.owner, tables, expr_body, opt, false,
         );
-        ctx.lower_tag_thunk_inner(tag)?
+        let (pre_body, meta) = ctx.lower_tag_thunk_inner(tag)?;
+        let display_return_type = Tir2Ty::Class(tag.tag_class.clone(), Box::new([]))
+            .render_with(&ctx.display_viewpoint());
+        (pre_body, meta, display_return_type)
     };
     let (mut body, lambdas) =
         check_and_elaborate_pre_mir(db, interner, file, tag.owner, &callee, pre_body, meta, opt)?;
     optimize::optimize_function_body(interner, &mut body, opt, file);
+    let return_type = interner.intern_template(&baml_type::TyTemplate::Class(
+        tag.tag_class.clone(),
+        Box::new([]),
+    ));
+    let signature = Some(crate::ir::RuntimeSignature {
+        docstring: None,
+        display_type_params: Vec::new(),
+        type_param_names: Vec::new(),
+        generic_param_bounds: Vec::new(),
+        display_param_types: Vec::new(),
+        display_return_type,
+        param_names: Vec::new(),
+        param_has_default: Vec::new(),
+        param_ownership: Vec::new(),
+        closure_kind: baml_type::ClosureKind::Shared,
+        has_lends: false,
+        param_types: Vec::new(),
+        return_type,
+        throws_type: baml_bcu::mir::TyTemplate::Never,
+    });
 
     let function = MirFunction {
         origin: baml_bcu::mir::FunctionOrigin::Internal,
         trace_passthrough: true,
         lambdas,
+        signature,
         ..crate::builder::bare_function(
             0,
             None,

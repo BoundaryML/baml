@@ -316,8 +316,21 @@ pub enum ResultBox {
     Call(FuncId),
 }
 
+///
+/// The check compares the new frame with `worker.stack_floor`, the end of the
+/// task's stack, except in [`Self::SuspendOrCall`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverflowAction {
+    /// For functions that recursion can go through. The check compares with
+    /// `worker.stack_limit`, which the driver sets above the floor so that the
+    /// JS engine's own stack, or a task stack that can still grow, never runs
+    /// out unnoticed. A frame below the limit but above the floor continues at
+    /// `suspend`, which suspends the task and then enters the function; one
+    /// below the floor calls `overflow` with the worker and returns.
+    SuspendOrCall {
+        suspend: BlockId,
+        overflow: FuncId,
+    },
     CallAndReturn(FuncId),
     CallWithWorkerAndReturn(FuncId),
     Block(BlockId),

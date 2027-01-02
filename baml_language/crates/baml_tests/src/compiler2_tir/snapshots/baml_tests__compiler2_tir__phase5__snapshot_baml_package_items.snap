@@ -37,6 +37,9 @@ namespace baml:
   function _trunc_to_int
   function deep_copy<T>
 namespace baml.archive:
+  function _entries
+  function _extract
+  function _read_file
   function entries
   function extract
   function read_file
@@ -119,7 +122,6 @@ namespace baml.errors:
   class TypeMismatch { methods: [] }
   class UnknownError { methods: [from, with_message, _preserve_context] }
   class Unsupported { methods: [] }
-namespace baml.events:
 namespace baml.fs:
   class DirEntry { methods: [] }
   class File { methods: [text, bytes, _read, _bytes, close, seek_from, _write_some, _flush, write] }

@@ -34,7 +34,6 @@ bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
 borsh = { workspace = true }
 num-bigint = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -42,6 +41,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 borsh = { workspace = true }
+serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 
 [package.metadata.ci]
 wasm_support = true

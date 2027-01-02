@@ -24,6 +24,7 @@ use crate::{
     large_object_space::{LARGE_OBJECT_THRESHOLD, LargeObjectSpace},
     layout::{VALUE_ALIGN, checked_align_up_16},
     proofs::{ImmediateValue, NoGc, StwGuard},
+    roots::GcRootTable,
     sentinels::Sentinels,
     space::os_page_size,
     va_arena::HeapVaLayout,
@@ -311,6 +312,7 @@ pub struct Heap {
     pub(crate) old_drop_hook_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     pub(crate) finalizer_queue: FinalizerQueue,
     pub(crate) watched_futures: Mutex<Vec<WatchedFuture>>,
+    pub roots: Arc<GcRootTable>,
     pub user_drops: crate::collector::UserDrops,
     /// Latch set on the first `register_drop_instance` call so programs without
     /// `baml.Drop` classes pay zero exit-drain overhead.
@@ -411,6 +413,7 @@ impl Heap {
             old_drop_hook_instances: Mutex::new(Vec::new()),
             finalizer_queue: FinalizerQueue::new(),
             watched_futures: Mutex::new(Vec::new()),
+            roots: GcRootTable::new(),
             user_drops: crate::collector::UserDrops::default(),
             ever_registered_drop_hook: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
@@ -438,6 +441,11 @@ impl Heap {
     #[inline]
     pub fn sentinels(&self) -> &Sentinels {
         &self.sentinels
+    }
+
+    #[inline]
+    pub fn roots(&self) -> &Arc<GcRootTable> {
+        &self.roots
     }
 
     #[inline]

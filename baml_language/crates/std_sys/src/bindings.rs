@@ -27,7 +27,9 @@ pub mod sys {
             >,
             crate::bindings::Panic<'s>,
         >;
-        fn pid() -> impl ::core::future::Future<Output = i64> + ::core::marker::Send;
+        fn pid<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+        ) -> ::core::result::Result<i64, crate::bindings::Panic<'s>>;
         fn current_dir() -> impl ::core::future::Future<
             Output = ::core::result::Result<
                 ::std::string::String,

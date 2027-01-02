@@ -14,6 +14,10 @@ use bex2_heap_types::{
     TypeHead, TypeObject, Value, closure_kind_from_u8, param_ownership_from_u8,
 };
 
+#[inline]
+pub(super) const fn bound_tas_from_layout(layout: CalleeLayout) -> Option<usize> {
+    layout.bound_tas()
+}
 pub(crate) unsafe fn alloc_realized_fn_val(
     w: &mut OSWorker,
     entry: bex2_heap_types::EntryPoint,

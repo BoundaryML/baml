@@ -11,14 +11,16 @@
 //!    [`OpState::poll`] on `OSWorker.scheduler_sp` to decode the reply into a
 //!    BAML [`Value`] (or raise an exception).
 
-use std::{ffi::c_void, sync::Arc};
+use std::{ffi::c_void, ptr::NonNull, sync::Arc};
 
+use baml_type::TyTemplate;
 use bex2_abi::{OSWorker, value_layout};
-use bex2_heap_types::{ClosureObject, ObjectLayout, Value};
+use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, TypeHead, Value};
 use bex2_runtime::native_abi::baml_native_rt_async_start;
 use bex2_scheduler::{
     BexTask, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, RustAsyncStartOutcome,
     Scheduler, SchedulerWakeGate, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
+    baml_rt_rust_async_closure_trampoline,
 };
 
 use crate::heap::Worker;
@@ -76,6 +78,39 @@ pub fn alloc_async_closure_with_params(
     param_layout: &[Option<String>],
 ) -> Value {
     alloc_rust_async_closure_with_params(w.raw_mut(), start, captures, param_layout)
+}
+
+/// Allocates a `ClosureObject` backed by a two-phase [`AsyncStartFn`] with an
+/// explicit `FunctionSignatureMeta` (`params` = `(name, is_kwarg, ty)`, `ret_ty`,
+/// `throws_ty`) so runtime reflection (`callable_realized_ty`) always yields its
+/// exact `RealizedTy::Function`.
+pub fn alloc_async_closure_with_signature(
+    w: &mut Worker<'_>,
+    start: AsyncStartFn,
+    captures: &[Value],
+    params: &[(String, bool, TyTemplate<TypeHead>)],
+    ret_ty: TyTemplate<TypeHead>,
+    throws_ty: TyTemplate<TypeHead>,
+) -> Value {
+    let mut all_caps = Vec::with_capacity(1 + captures.len());
+    #[allow(clippy::cast_possible_wrap)]
+    all_caps.push(Value::int(start as usize as i64));
+    all_caps.extend_from_slice(captures);
+    // SAFETY: `baml_rt_rust_async_closure_trampoline` is a valid function pointer.
+    let entry = unsafe {
+        EntryPoint::from_ptr(
+            NonNull::new(baml_rt_rust_async_closure_trampoline as *const () as *mut u8)
+                .expect("non-null async trampoline fn ptr"),
+        )
+    };
+    let cap_len = u32::try_from(all_caps.len()).expect("closure captures > u32");
+    let os = w.raw_mut();
+    let func = os
+        .ext
+        .runtime
+        .synthetic_closure_fn_with_signature(0, cap_len, params, ret_ty, throws_ty);
+    // SAFETY: `all_caps` contains valid `Value`s rooted in the newly allocated closure.
+    unsafe { os.alloc_closure_from_values(entry, Some(func), CalleeLayout::EMPTY, &[], &all_caps) }
 }
 
 /// Reads user capture `index` (0-based, after the internal entry slot) of a

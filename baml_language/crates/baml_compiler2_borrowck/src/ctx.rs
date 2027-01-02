@@ -63,7 +63,11 @@ pub(crate) const fn default_call_heap_op_consumes_arg(op: CallHeapOp, arg_idx: u
     matches!(
         (op, arg_idx),
         (
-            CallHeapOp::Fallible(FallibleHeapOp::ArrayInsert | FallibleHeapOp::SlotRefStore),
+            CallHeapOp::Fallible(
+                FallibleHeapOp::ArrayFilled
+                    | FallibleHeapOp::ArrayInsert
+                    | FallibleHeapOp::SlotRefStore,
+            ),
             1,
         ) | (
             CallHeapOp::Fallible(FallibleHeapOp::MapSet | FallibleHeapOp::MapGetOrInsert),
@@ -77,8 +81,7 @@ pub(crate) const fn default_inline_heap_op_consumes_arg(op: InlineHeapOp, arg_id
     matches!(
         (op, arg_idx),
         (
-            InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush)
-                | InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
+            InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
             1,
         ) | (InlineHeapOp::Alloc(AllocHeapOp::MutexNew), 0)
     )

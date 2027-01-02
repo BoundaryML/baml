@@ -12,12 +12,13 @@
 //! json> => ... }`, and therefore `baml.json.path` / `path_or` — treats
 //! them exactly like BAML-born `baml.json.parse` values.
 
-use baml_sdk::baml_bridge::{ArgumentError, EncodeError, Json, Map, OptionalArg, serde_json::json};
+use baml_sdk::baml_bridge::{ArgumentError, EncodeError, Json, OptionalArg, serde_json::json};
 use baml_sdk::go_json_tests::{
     JsonAlias, JsonBox, call_json_callback, default_json, json_callback_kind, json_kind,
     json_path_string, json_path_string_or, round_trip_json, round_trip_json_alias,
     round_trip_json_box, round_trip_json_list, round_trip_json_map,
 };
+use baml_sdk::{ListRef, MapRef};
 
 /// Every JSON arm the Rust projection carries, nested.
 fn canonical_json_fixture() -> Json {
@@ -67,38 +68,58 @@ async fn test_canonical_json_round_trips_at_top_level_and_through_alias() {
 
 #[tokio::test]
 async fn test_canonical_json_composes_through_containers_and_classes() {
-    let list = vec![canonical_json_fixture(), json!([]), json!(null)];
-    assert_eq!(round_trip_json_list(list.clone()).await.unwrap(), list);
+    let list_items = vec![canonical_json_fixture(), json!([]), json!(null)];
+    let list = ListRef::<Json>::new(list_items.clone()).unwrap();
+    let got_list = round_trip_json_list(&list).await.unwrap();
+    assert_eq!(got_list, list);
+    assert_eq!(got_list.slice(0, 3).unwrap(), list_items);
 
-    let mut mapping = Map::new();
-    mapping.insert("z".to_string(), json!({ "nested": [1, 2] }));
-    mapping.insert("a".to_string(), json!(null));
-    let got = round_trip_json_map(mapping.clone()).await.unwrap();
+    let map_entries = vec![
+        ("z".to_string(), json!({ "nested": [1, 2] })),
+        ("a".to_string(), json!(null)),
+    ];
+    let mapping = MapRef::<String, Json>::new(map_entries.clone()).unwrap();
+    let got = round_trip_json_map(&mapping).await.unwrap();
     assert_eq!(got, mapping);
-    assert_eq!(got.keys().collect::<Vec<_>>(), ["z", "a"]);
+    assert_eq!(got.entries().unwrap(), map_entries);
+    assert_eq!(got.keys().unwrap(), ["z", "a"]);
 
-    let full = JsonBox {
-        payload: canonical_json_fixture(),
-        list: vec![json!("a"), json!({ "b": [true] })],
-        mapping,
-        nullable: Some(json!([1, "two"])),
-    };
-    assert_eq!(round_trip_json_box(full.clone()).await.unwrap(), full);
+    let full = JsonBox::new(
+        canonical_json_fixture(),
+        ListRef::<Json>::new([json!("a"), json!({ "b": [true] })]).unwrap(),
+        &mapping,
+        Some(json!([1, "two"])),
+    )
+    .unwrap();
+    let got_full = round_trip_json_box(&full).await.unwrap();
+    assert_eq!(got_full, full);
+    assert_eq!(got_full.payload().unwrap(), canonical_json_fixture());
+    assert_eq!(got_full.nullable().unwrap(), Some(json!([1, "two"])));
 
     // `json?` is `Option<Json>`: BAML null decodes as `None`, including a
     // `Some(Json::Null)` the host sent (the same BAML value).
-    let empty = JsonBox {
-        payload: Json::Null,
-        list: Vec::new(),
-        mapping: Map::new(),
-        nullable: None,
-    };
-    assert_eq!(round_trip_json_box(empty.clone()).await.unwrap(), empty);
-    let explicit_null = JsonBox {
-        nullable: Some(Json::Null),
-        ..empty.clone()
-    };
-    assert_eq!(round_trip_json_box(explicit_null).await.unwrap(), empty);
+    let empty = JsonBox::new(
+        Json::Null,
+        ListRef::<Json>::empty().unwrap(),
+        MapRef::<String, Json>::empty().unwrap(),
+        None,
+    )
+    .unwrap();
+    let got_empty = round_trip_json_box(&empty).await.unwrap();
+    assert_eq!(got_empty, empty);
+    assert_eq!(got_empty.payload().unwrap(), Json::Null);
+    assert_eq!(got_empty.nullable().unwrap(), None);
+
+    let explicit_null = JsonBox::new(
+        Json::Null,
+        ListRef::<Json>::empty().unwrap(),
+        MapRef::<String, Json>::empty().unwrap(),
+        Some(Json::Null),
+    )
+    .unwrap();
+    let got_explicit_null = round_trip_json_box(&explicit_null).await.unwrap();
+    assert_eq!(got_explicit_null, explicit_null);
+    assert_eq!(got_explicit_null.nullable().unwrap(), None);
 }
 
 #[tokio::test]
@@ -165,7 +186,8 @@ async fn test_host_supplied_json_supports_typed_narrowing() {
     let baml_sdk::baml_bridge::Error::Thrown { value, .. } = err else {
         panic!("expected the typed PathError throw, got {err}");
     };
-    assert!(value.message.contains("missing field"), "{}", value.message);
+    let message = value.message().unwrap();
+    assert!(message.contains("missing field"), "{message}");
 }
 
 #[tokio::test]

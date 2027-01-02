@@ -217,8 +217,8 @@ pub mod sysops {
             self.ws_target().ws_send(socket, binary, data)
         }
 
-        fn ws_close(&self, socket: u32, code: u16, reason: &str) {
-            self.ws_target().ws_close(socket, code, reason);
+        fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
+            self.ws_target().ws_close(socket, code, reason)
         }
 
         fn ws_release(&self, socket: u32) {
