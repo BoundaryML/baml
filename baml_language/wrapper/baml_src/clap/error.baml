@@ -42,7 +42,7 @@ class Error {
         Error {
             kind: kind,
             message: text,
-            command_path: cmd.path,
+            command_path: cmd.path.clone(),
         }
     }
 
@@ -62,7 +62,7 @@ class Error {
                 null
             },
             match (usage) {
-                let usage: string => `Usage: ${usage}`,
+                borrow usage: string => `Usage: ${usage}`,
                 null => null,
             },
             Error._help_pointer(cmd),
@@ -72,7 +72,7 @@ class Error {
             message: sections
                 .filter_map((section: string?) -> string? { section })
                 .join("\n\n"),
-            command_path: cmd.path,
+            command_path: cmd.path.clone(),
         }
     }
 
@@ -140,7 +140,7 @@ class Error {
             return Error.empty_value(cmd, arg);
         }
         let tips = match (Suggestions.did_you_mean(value, arg.possible).at(-1)) {
-            let similar: string => [`a similar value exists: '${similar}'`],
+            borrow similar: string => [`a similar value exists: '${similar}'`],
             null => [],
         };
         Error._failure(

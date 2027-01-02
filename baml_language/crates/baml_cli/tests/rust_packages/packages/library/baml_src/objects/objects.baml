@@ -1,7 +1,7 @@
 class User {
-    name: string,
+    mut name: string,
     age: int?,
-    tags: string[],
+    mut tags: string[],
     friend: User?,
 }
 
@@ -95,7 +95,7 @@ rust function make_users(count: int) -> User[]
 //rust:allow_object_writes
 rust function type_name<T>(value: T) -> string
 
-function user(name: string, age: int? = null, friend: User? = null) -> User {
+function user(name: string, age: int? = null, own friend: User? = null) -> User {
     User {
         name: name,
         age: age,
@@ -238,7 +238,7 @@ testset "panics" {
         let counts: map<Key, int> = {};
         counts.set(Key { id: 1 }, 1);
         let message = { remove_key(counts, Key { id: 1 }).to_string() } catch_all_panics (e) {
-            let p: baml.panics.UserPanic => p.message,
+            borrow p: baml.panics.UserPanic => p.message,
             _ => "another error",
         };
         assert.is_true(message.includes("as a key of a BAML map"));
@@ -246,7 +246,7 @@ testset "panics" {
     }
     test "for a value of another type" {
         let message = { replace([1, 2], "text").to_string() } catch_all_panics (e) {
-            let p: baml.panics.UserPanic => p.message,
+            borrow p: baml.panics.UserPanic => p.message,
             _ => "another error",
         };
         assert.is_true(message.includes("int"));

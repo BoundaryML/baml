@@ -1,7 +1,7 @@
 class Validator {
     cmd: Command,
 
-    function new(cmd: Command) -> Validator {
+    function new(own cmd: Command) -> Validator {
         Validator { cmd: cmd }
     }
 
@@ -21,13 +21,13 @@ class Validator {
     }
 
     function _present(self, matcher: ArgMatcher) -> Arg[] {
-        matcher.explicit_ids().filter_map(self.cmd.find_arg)
+        matcher.explicit_ids().filter_map((id: string) -> Arg? { self.cmd.find_arg(id) })
     }
 
     function required_ids(self, matcher: ArgMatcher) -> string[] {
         Usage.required_ids(self.cmd).concat(
             self._present(matcher).flat_map((arg: Arg) -> string[] {
-                arg.require_ids
+                arg.require_ids.clone()
             }),
         )
     }
@@ -39,7 +39,7 @@ class Validator {
     }
 
     function validate_conflicts(self, matcher: ArgMatcher) -> null throws Error {
-        for (let arg in self._present(matcher)) {
+        for (borrow arg in self._present(matcher)) {
             let clashing = self.conflicts_of(arg).filter((other: Arg) -> bool {
                 matcher.check_explicit(other.id)
             });
@@ -62,7 +62,7 @@ class Validator {
         });
         let kept_ids = kept.map((arg: Arg) -> string { arg.id });
         let needed = kept
-            .flat_map((arg: Arg) -> string[] { arg.require_ids })
+            .flat_map((arg: Arg) -> string[] { arg.require_ids.clone() })
             .filter((id: string) -> bool {
                 !kept_ids.includes(id) && !excluded.includes(id)
             });

@@ -4,20 +4,26 @@ enum ValueSource {
 }
 
 class MatchedArg {
-    source: ValueSource,
-    vals: string[],
+    mut source: ValueSource,
+    mut vals: string[],
+
+    implements baml.Clone {}
 }
 
 class SubCommand {
     name: string,
-    matches: ArgMatches,
+    mut matches: ArgMatches,
+
+    implements baml.Clone {}
 }
 
 const EXTERNAL_ID = "";
 
 class ArgMatches {
-    args: map<string, MatchedArg>,
-    sub: SubCommand?,
+    mut args: map<string, MatchedArg>,
+    mut sub: SubCommand?,
+
+    implements baml.Clone {}
 
     function new() -> ArgMatches {
         ArgMatches {
@@ -31,7 +37,7 @@ class ArgMatches {
     }
 
     function get_many(self, id: string) -> string[] {
-        self.args.get(id)?.vals ?? []
+        self.args.get(id)?.vals.clone() ?? []
     }
 
     function get_flag(self, id: string) -> bool {
@@ -47,7 +53,7 @@ class ArgMatches {
     }
 
     function subcommand(self) -> SubCommand? {
-        self.sub
+        self.sub?.clone()
     }
 
     function subcommand_name(self) -> string? {
@@ -56,7 +62,7 @@ class ArgMatches {
 
     function subcommand_matches(self, name: string) -> ArgMatches? {
         match (self.sub) {
-            let sub: SubCommand if sub.name == name => sub.matches,
+            borrow sub: SubCommand if sub.name == name => sub.matches.clone(),
             _ => null,
         }
     }
@@ -72,7 +78,7 @@ class ArgMatches {
     function subcommand_path(self) -> string[] {
         match (self.sub) {
             null => [],
-            let sub: SubCommand => [sub.name].concat(sub.matches.subcommand_path()),
+            borrow sub: SubCommand => [sub.name].concat(sub.matches.subcommand_path()),
         }
     }
 }

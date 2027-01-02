@@ -501,16 +501,16 @@ fn e2e_wasm_http_server_apis_throw_host_unavailable() {
     let src = r#"
 function check_server_bind() -> string {
     baml.http.Server.bind("127.0.0.1:0") catch_all (e) {
-        let u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
+        borrow u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
         _ => { return "unexpected"; },
     };
     "no-panic"
 }
 
 function check_tls_config() -> string {
-    let empty = "".to_utf8();
+    own empty = "".to_utf8();
     baml.http.TlsConfig.new(empty, empty) catch_all (e) {
-        let u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
+        borrow u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
         _ => { return "unexpected"; },
     };
     "no-panic"
@@ -518,7 +518,7 @@ function check_tls_config() -> string {
 
 function check_streaming_response() -> string {
     baml.http.Response.new_streaming(200, { }) catch_all (e) {
-        let u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
+        borrow u: baml.panics.HostUnavailable => { return `${u.resource}:${u.message}`; },
         _ => { return "unexpected"; },
     };
     "no-panic"
@@ -564,23 +564,23 @@ fn e2e_wasm_oversized_payloads_are_catchable() {
     }
     let src = r#"
 function http_body(addr: string) -> string {
-    let resp = baml.http.fetch(`http://${addr}/big/70000000`);
-    let size = resp.bytes().length();
+    own resp = baml.http.fetch(`http://${addr}/big/70000000`);
+    own size = resp.bytes().length();
     `read ${size}`
 }
 
 function ws_message(addr: string) -> string {
-    let socket = baml.ws.connect(`ws://${addr}/ws/big/70000000`, { });
+    own socket = baml.ws.connect(`ws://${addr}/ws/big/70000000`, { });
     match (socket.next()) {
-        let text: string => `read ${text.length()}`,
+        borrow text: string => `read ${text.length()}`,
         _ => "not text",
     }
 }
 
 function main_test() -> string {
-    let addr = baml.env.get("PEER_ADDR") ?? "";
-    let body = http_body(addr) catch (e) { let io: baml.errors.Io => io.message, _ => "other" };
-    let message = ws_message(addr) catch (e) { let io: baml.errors.Io => io.message, _ => "other" };
+    own addr = baml.env.get("PEER_ADDR") ?? "";
+    own body = http_body(addr) catch (e) { borrow io: baml.errors.Io => io.message, _ => "other" };
+    own message = ws_message(addr) catch (e) { borrow io: baml.errors.Io => io.message, _ => "other" };
     `${body}|${message}|still running`
 }
 "#;
@@ -626,7 +626,7 @@ fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
 class Plain {
     x: int
 }
-function run(p: Plain) -> Plain {
+function run(own p: Plain) -> Plain {
     p
 }
 "#;

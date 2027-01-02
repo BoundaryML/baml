@@ -1788,13 +1788,13 @@ fn workspace_symbols_cover_user_and_materialized_stdlib() {
         .request(
             SessionKey(1),
             "workspace/symbol",
-            serde_json::json!({ "query": "deep_copy" }),
+            serde_json::json!({ "query": "Clone" }),
         )
         .expect("workspace symbols succeed");
     let symbols = response.as_array().expect("symbol array");
     let stdlib_hit = symbols
         .iter()
-        .find(|s| s["name"] == "deep_copy")
+        .find(|s| s["name"] == "Clone")
         .unwrap_or_else(|| panic!("stdlib symbol found, got: {symbols:?}"));
     let uri = stdlib_hit["location"]["uri"].as_str().unwrap();
     assert!(

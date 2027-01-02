@@ -6,5 +6,7 @@
 //       messageContains: "expected `int`, found `baml.future.Future<int, never>`"
 // docs:endmeta
 function answer() -> int {
-    spawn { 42 }
+    scope {
+        spawn { 42 }
+    }
 }

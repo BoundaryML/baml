@@ -765,6 +765,7 @@ function f() -> int {
             vec![
                 "Active",
                 "Done",
+                "clone",
                 "eq",
                 "from_json",
                 "hash",

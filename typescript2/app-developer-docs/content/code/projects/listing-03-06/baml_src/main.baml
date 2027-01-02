@@ -1,15 +1,17 @@
 // docs:start all
 // docs:start client
-const Fast = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = env.OPENAI_API_KEY);
+function Fast() -> openai.ResponsesClient {
+    openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = env.OPENAI_API_KEY)
+}
 
 // docs:end client
 
 // docs:start prompt-helper
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
-    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+    own render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
 ) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (output_format: ai.OutputFormat) -> {
+    (output_format: ai.OutputFormat) -> |own render| {
         render(ai.Context {
             client: ai.ContextClient {
                 name: "",
@@ -30,7 +32,7 @@ function summarize_spec(transcript: string) -> ai.FunctionSpec<string> {
         spec_name: "summarize",
         target_function: summarize,
         args: { "transcript": transcript },
-        default_client: Fast,
+        default_client: Fast(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`
             ${role("system")}
@@ -41,8 +43,8 @@ function summarize_spec(transcript: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function summarize(transcript: string, client: ai.Client? = null) -> string {
-    summarize_spec(transcript = transcript).call(client = client)
+function summarize(transcript: string, own client: ai.Client? = null) -> string {
+    summarize_spec(transcript = transcript).call(client = own client)
 }
 
 // docs:end summarize

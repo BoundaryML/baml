@@ -216,9 +216,9 @@ class Resume {
 
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
-    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+    own render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
 ) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (output_format: ai.OutputFormat) -> {
+    (output_format: ai.OutputFormat) -> |own render| {
         render(ai.Context {
             client: ai.ContextClient {
                 name: "",
@@ -243,8 +243,8 @@ function Extract_spec(raw: string) -> ai.FunctionSpec<Resume> {
     }
 }
 
-function Extract(raw: string, client: ai.Client? = null) -> Resume {
-    Extract_spec(raw).call(client = client)
+function Extract(raw: string, own client: ai.Client? = null) -> Resume {
+    Extract_spec(raw).call(client = own client)
 }
 ```
 
@@ -335,6 +335,8 @@ class LineItem {
     name: string,
     amount: float,
     priority: Priority,
+
+    implements baml.Clone {}
 }
 
 class Invoice {
@@ -348,21 +350,30 @@ class Invoice {
 
 // Clients are ordinary values implementing `ai.Client`.
 // `env.OPENAI_API_KEY` is a late-bound reference resolved when a request runs.
-const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+function fast_client() -> ai.Client {
+    openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY)
+}
 
 // Compose reliability by wrapping a client. `Retry`/`RoundRobin` have `.new(...)`;
 // `Fallback` has no `.new`, so construct it as a class literal.
-const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+function reliable_client() -> ai.Client {
+    ai.clients.Retry.new(inner = fast_client(), max_attempts = 3)
+}
 
-const Safe = ai.clients.Fallback {
-    members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
-};
+function safe_client() -> ai.Client {
+    ai.clients.Fallback {
+        members: [
+            reliable_client(),
+            anthropic.Client.new(model = "claude-sonnet-5-5"),
+        ],
+    }
+}
 
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
-    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+    own render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
 ) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (output_format: ai.OutputFormat) -> {
+    (output_format: ai.OutputFormat) -> |own render| {
         render(ai.Context {
             client: ai.ContextClient {
                 name: "",
@@ -381,14 +392,14 @@ function Extract_spec(raw: string) -> ai.FunctionSpec<Invoice> {
         spec_name: "Extract",
         target_function: Extract,
         args: { "raw": raw },
-        default_client: Reliable,
+        default_client: reliable_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`Extract the invoice. ${ctx.output_format()}\n${raw}`),
     }
 }
 
-function Extract(raw: string, client: ai.Client? = null) -> Invoice {
-    Extract_spec(raw).call(client = client)
+function Extract(raw: string, own client: ai.Client? = null) -> Invoice {
+    Extract_spec(raw).call(client = own client)
 }
 
 // Structured output is just a typed value - hand it to ordinary code.
@@ -440,8 +451,8 @@ enum Tier {
 
 class User {
     name: string,
-    tier: Tier,
-    score: int,
+    mut tier: Tier,
+    mut score: int,
 
     // static constructor (no self): called as `User.new(...)`
     function new(name: string, score: int) -> Self {
@@ -457,21 +468,21 @@ class User {
         `${self.name.to_upper_case()}:${self.score}`
     }
 
-    // fields are MUTABLE like TS: assign / += on self in place; a side-effect method returns void
-    function celebrate(self) -> void {
+    // `mut` fields can be mutated in place through `mut self`; a side-effect method returns void
+    function celebrate(mut self) -> void {
         self.score += 100;
     }
 }
 
 // inferred closures; sort_by_key; optional chaining + ?? over a possibly-null .at
-function top_label(us: User[]) -> string {
+function top_label(mut us: User[]) -> string {
     us.sort_by_key((u) -> { 0 - u.score }).at(0)?.label() ?? "none"
 }
 
 // map<string,int>: .get ?? default; explicit .to_string()
 function tier_counts(us: User[]) -> map<string, int> {
     let counts: map<string, int> = {};
-    for (let u in us) {
+    for (borrow u in us) {
         counts.set(
             u.tier.to_string(),
             (counts.get(u.tier.to_string()) ?? 0) + 1,
@@ -506,11 +517,11 @@ function truthy_label(s: string?) -> string {
 }
 
 test "lang" {
-    let us = [User.new("ada", 90), User.new("bo", 30)];
+    own us = [User.new("ada", 90), User.new("bo", 30)];
     log.info(us);
-    assert.equal(top_label(us), "ADA:90");
+    assert.equal(top_label(mut us), "ADA:90");
     assert.equal(tier_counts(us).get("Pro") ?? 0, 2);
-    let kit = User.new("kit", 5);
+    own kit = User.new("kit", 5);
     kit.celebrate(); // mutate in place
     kit.tier = Tier.Free; // direct field assignment
     assert.equal(kit.score, 105);
@@ -612,9 +623,9 @@ function status(job: Job) -> string {
     match (job) {
         Queued => "queued", // class pattern, no binding
         Done { result: "" } => "done, empty", // literal field
-        let d: Done => `done: ${d.result}`, // typed binding (matches + narrows)
-        Retrying { attempt: let n } if n >= MAX_ATTEMPTS => "giving up", // destructure + guard
-        Retrying { attempt: let n } => `retry ${n}`,
+        borrow d: Done => `done: ${d.result}`, // typed binding (matches + narrows)
+        Retrying { attempt: borrow n } if n >= MAX_ATTEMPTS => "giving up", // destructure + guard
+        Retrying { attempt: borrow n } => `retry ${n}`,
     }
 }
 
@@ -622,14 +633,23 @@ function classify(n: int) -> string {
     match (n) {
         0 => "zero",
         1 | 2 | 3 => "small", // or-pattern
-        let x if x < 0 => "neg", // binding + guard
+        borrow x if x < 0 => "neg", // binding + guard
         _ => "big", // wildcard
     }
 }
 
 // `is` -> bool (and narrows)
 function finished(jobs: Job[]) -> int {
-    jobs.filter((j) -> { j is Done }).length()
+    jobs.reduce(
+        (n, j) -> {
+            if (j is Done) {
+                n + 1
+            } else {
+                n
+            }
+        },
+        0,
+    )
 }
 
 // `if let PATTERN = expr { } else { }` binds and narrows in one step
@@ -662,22 +682,31 @@ test "patterns" {
 
 ```baml
 class DbConn {
-    log: string[],
-    // `drop` is a magic method (recognized by name): runs at most once per
-    // instance - whether called explicitly, deferred, or reclaimed by the GC.
-    function drop(self) -> void {
-        self.log.push("closed");
+    log: baml.sync.Mutex<string[]>,
+    // `baml.Drop` runs deterministically when the owned value leaves scope.
+    implements baml.Drop {
+        function drop(last self) -> void throws never {
+            self.log.with((mut xs) -> {
+                xs.push("closed");
+            });
+        }
     }
 }
 
 function use_conn() -> string[] {
-    let c = DbConn { log: [] };
+    let log = baml.sync.Mutex.new<string[]>([]);
     {
-        defer { c.drop() } // deferred blocks run LIFO at scope exit,
-        defer { c.log.push("commit") } // on every path (return / throw / fall-through)
-        c.log.push("query")
+        let c = DbConn { log: log.clone() };
+        defer {
+            c.log.with((mut xs) -> {
+                xs.push("commit");
+            });
+        } // deferred blocks run LIFO at scope exit,
+        c.log.with((mut xs) -> {
+            xs.push("query");
+        });
     };
-    c.log // ["query", "commit", "closed"]
+    log.with((mut xs) -> { xs.clone() }) // ["query", "commit", "closed"]
 }
 
 function fail_a() -> string {
@@ -700,7 +729,7 @@ function root_cause_demo() -> string {
             fail_b() catch (e2, ctx2) {
                 baml.errors.InvalidArgument => {
                     match (ctx2.root_cause().error) { // ctx.to_string() renders the full chain
-                        let io: baml.errors.Io => io.message, // "disk full" - the original cause
+                        borrow io: baml.errors.Io => io.message, // "disk full" - the original cause
                         _ => "unknown",
                     }
                 },
@@ -709,51 +738,58 @@ function root_cause_demo() -> string {
     }
 }
 
-// spawn returns a Future; baml.future.all/all_settled/race/any combine many.
+// spawn returns a Future inside a `scope`; baml.future.all/all_settled/race/any combine many.
 function concurrent_squares(xs: int[]) -> int {
-    // all run concurrently
-    let futures = xs.map((x) -> {
-        spawn {
-            x * x
+    scope {
+        // all run concurrently
+        own futures = [];
+        for (let x in xs) {
+            futures.push(spawn { x * x });
         }
-    });
-    let squares = await baml.future.all(futures);
-    squares.reduce((a, b) -> { a + b }, 0)
+        let squares = await baml.future.all(own futures);
+        squares.reduce((a, b) -> { a + b }, 0)
+    }
 }
 
 // The same shape parallelizes HTTP and LLM calls: results come back in order.
 function fetch_all(urls: string[]) -> string[] {
-    await baml.future.all(urls.map((u) -> {
-        spawn {
-            baml.http.fetch(u).text()
+    scope {
+        own futures = [];
+        for (let u in urls) {
+            futures.push(spawn { baml.http.fetch(u).text() });
         }
-    }))
+        await baml.future.all(own futures)
+    }
 }
 
 // Each value after `with` is a `baml.spawn.Modifier`: a Semaphore caps concurrency (excess
 // spawns queue), a CancelToken cancels cooperatively, a Root detaches from the spawner.
 function rate_limited() -> int {
-    let g = baml.sync.Semaphore.new(2);
-    let a = spawn with g { 1 };
-    let b = spawn with g { 2 };
-    (await a) + (await b)
+    scope {
+        let g = baml.sync.Semaphore.new(2);
+        let a = spawn with g { 1 };
+        let b = spawn with g { 2 };
+        (await a) + (await b)
+    }
 }
 
 // Cancelling a token cancels its tasks; awaiting one throws baml.panics.Cancelled.
 function cancel_demo() -> int {
-    let tok = baml.spawn.CancelToken.new();
-    let slow = spawn with tok {
-        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
-        42
-    };
-    tok.cancel();
-    (await slow) catch (e) {
-        baml.panics.Cancelled => 0,
+    scope {
+        let tok = baml.spawn.CancelToken.new();
+        let slow = spawn with tok {
+            baml.sys.sleep(baml.time.Duration.from_seconds(60n));
+            42
+        };
+        tok.cancel();
+        (await slow) catch (e) {
+            baml.panics.Cancelled => 0,
+        }
     }
 }
 
 // while-let drains an optional-returning source; the loop exits when the pattern fails.
-function drain(stack: string[]) -> string {
+function drain(own stack: string[]) -> string {
     let out: string[] = [];
     while let item: string = stack.pop() {
         out.push(item);
@@ -861,7 +897,7 @@ class User {
 
 function active_names(users: User[]) -> string[] {
     let out: string[] = [];
-    for (let u in users) {
+    for (borrow u in users) {
         if (u.active) {
             out.push(u.name);
         }
@@ -876,6 +912,8 @@ Good:
 class User {
     name: string,
     active: bool,
+
+    implements baml.Clone {}
 }
 
 function active_names(users: User[]) -> string[] {
@@ -1404,8 +1442,8 @@ type Job = Running | Done | Failed;
 function describe(job: Job) -> string {
     match (job) {
         Running => "running",
-        let d: Done => `done: ${d.result}`,
-        let f: Failed => `failed: ${f.error}`,
+        borrow d: Done => `done: ${d.result}`,
+        borrow f: Failed => `failed: ${f.error}`,
     }
 }
 ```
@@ -1460,8 +1498,8 @@ class Rect {
 
 function area(shape: Square | Rect) -> float {
     match (shape) {
-        let s: Square => s.side * s.side,
-        let r: Rect => r.width * r.height,
+        borrow s: Square => s.side * s.side,
+        borrow r: Rect => r.width * r.height,
     }
 }
 ```

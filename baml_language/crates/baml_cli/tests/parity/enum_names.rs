@@ -46,11 +46,11 @@ function echo_down(c: Color.Down) -> Color.Down { c }
 
 function echo_union(c: int | Color) -> int | Color { c }
 
-function echo_map(m: map<Color, int>) -> map<Color, int> { m }
+function echo_map(own m: map<Color, int>) -> map<Color, int> { m }
 
-function echo_only_map(m: map<Color.Red, int>) -> map<Color.Red, int> { m }
+function echo_only_map(own m: map<Color.Red, int>) -> map<Color.Red, int> { m }
 
-function echo_paint(p: Paint) -> Paint { p }
+function echo_paint(own p: Paint) -> Paint { p }
 
 function stringify(c: Color) -> string { baml.json.stringify([c]) }
 

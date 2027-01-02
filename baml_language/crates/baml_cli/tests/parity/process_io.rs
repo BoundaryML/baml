@@ -13,10 +13,13 @@ function ask_six() -> string {
     lines
 }
 function ask_at_once() -> string {
-    let a = spawn { baml.io.input(null) };
-    let b = spawn { baml.io.input(null) };
-    let first = await a;
-    let second = await b;
+    let pair = scope {
+        let a = spawn { baml.io.input(null) };
+        let b = spawn { baml.io.input(null) };
+        (await a, await b)
+    };
+    let first = pair.0;
+    let second = pair.1;
     // The two reads may start in either order.
     if (first < second) { `${first}|${second}` } else { `${second}|${first}` }
 }

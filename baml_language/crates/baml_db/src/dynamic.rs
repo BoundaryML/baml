@@ -460,7 +460,7 @@ mod tests {
         };
 
         let macros = "\
-macro function logged(f: ast.Function) -> ast.Item[] { [f] }
+macro function logged(own f: ast.Function) -> ast.Item[] { [own f] }
 inline function snippet() -> ast.Block { quote { 1 } }
 function tag(body: (role: string, ctx: int) -> string) -> string { body(\"\", 1) }
 class Tag { x: int }";

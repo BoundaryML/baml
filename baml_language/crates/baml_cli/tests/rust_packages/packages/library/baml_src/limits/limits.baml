@@ -27,7 +27,7 @@ rust function wrong_entries(numbers: map<int, string>, times: int) -> int
 
 rust function keys(numbers: map<int, string>) -> int[]
 
-function change(numbers: map<int, string>, times: int) -> void {
+function change(mut numbers: map<int, string>, times: int) -> void {
     for (let i = 0; i < times; i += 1) {
         for (let key in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
             numbers.set(key, `${key}`);
@@ -60,18 +60,23 @@ testset "memory" {
 testset "the stack" {
     test "has room for much more than a BAML task" {
         assert.equal(use_stack(1000), 1000);
-        let tasks = [1, 2, 3, 4].map((_) -> {
-            spawn {
-                use_stack(1000)
+        scope {
+            let tasks: baml.future.Future<int, never>[] = [];
+            for (let _ in [1, 2, 3, 4]) {
+                tasks.push(spawn {
+                    use_stack(1000)
+                });
             }
-        });
-        for (let task in tasks) {
-            assert.equal(await task, 1000);
+            for (own task in tasks) {
+                assert.equal(await task, 1000);
+            }
         }
     }
     test "does not depend on how deep BAML is" {
-        let task = spawn { below(1000) };
-        assert.equal(await task, 100)
+        scope {
+            let task = spawn { below(1000) };
+            assert.equal(await task, 100)
+        }
     }
 }
 
@@ -86,22 +91,36 @@ testset "a map" {
         assert.equal(keys(numbers), [])
     }
     test "can be read while other tasks change it" {
-        let numbers: map<int, string> = {};
-        let writers = [1, 2].map((_) -> {
-            spawn {
-                change(numbers, 3000)
+        let numbers = baml.sync.Mutex.new<map<int, string>>({});
+        scope {
+            let writers: baml.future.Future<void, never>[] = [];
+            for (let _ in [1, 2]) {
+                writers.push(spawn {
+                    for (let i = 0; i < 300; i += 1) {
+                        numbers.with((mut m) -> {
+                            change(mut m, 10);
+                        });
+                    }
+                });
             }
-        });
-        let readers = [1, 2].map((_) -> {
-            spawn {
-                wrong_entries(numbers, 300000)
+            let readers: baml.future.Future<int, never>[] = [];
+            for (let _ in [1, 2]) {
+                readers.push(spawn {
+                    let wrong = 0;
+                    for (let i = 0; i < 300; i += 1) {
+                        wrong += numbers.with((m) -> {
+                            wrong_entries(m, 100)
+                        });
+                    }
+                    wrong
+                });
             }
-        });
-        for (let writer in writers) {
-            await writer;
-        }
-        for (let reader in readers) {
-            assert.equal(await reader, 0);
+            for (own writer in writers) {
+                await writer;
+            }
+            for (own reader in readers) {
+                assert.equal(await reader, 0);
+            }
         }
     }
 }

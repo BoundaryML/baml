@@ -14,11 +14,12 @@ use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
     CELL_SIZE, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, INSTANCE_CLASS_OFFSET,
     INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
-    LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, TAG_OBJ_CELL, TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE,
-    TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size,
+    LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_FLAGS_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET, TAG_OBJ_CELL,
+    TAG_OBJ_SLOT_REF, TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE,
+    WORD_SIZE, instance_alloc_size,
 };
-use bex2_heap_types::{ObjectLayout, TAG_TRUNC_CLASS, TruncatedTypeTag};
+use bex2_heap_types::{ObjectHeaderFlags, ObjectLayout, TAG_TRUNC_CLASS, TruncatedTypeTag};
 use wasm_encoder::Instruction as I;
 
 use super::{
@@ -161,6 +162,38 @@ impl<'a> FnCx<'_, 'a> {
         Ok(self.pop_derived())
     }
 
+    fn emit_use_after_drop_check(&mut self, base_val: ValueLocal) {
+        self.push_ptr(base_val);
+        self.i(I::I32Load8U(mem(u32_of(OBJECT_HEADER_FLAGS_OFFSET), 0)));
+        self.i32c(i32::from(ObjectHeaderFlags::DROPPED.bits()));
+        self.i(I::I32And);
+        let abort_bb = self.block();
+        let cont_bb = self.block();
+        self.br_stack(abort_bb, cont_bb);
+        self.switch_to(abort_bb);
+        let _ = self.rt_nocheck(RtImport::AssertNotDropped, &[A::V(base_val)]);
+        self.goto(cont_bb);
+        self.switch_to(cont_bb);
+    }
+
+    fn emit_slot_ref_deref_if_needed(&mut self, val: ValueLocal) -> R<ValueLocal> {
+        let res = self.new_val();
+        self.assign_val(res, val);
+        self.get(val.header);
+        self.i(I::I32WrapI64);
+        self.i32c(TAG_OBJ_SLOT_REF.raw().cast_signed());
+        self.i(I::I32Eq);
+        let sr_bb = self.block();
+        let merge_bb = self.block();
+        self.br_stack(sr_bb, merge_bb);
+        self.switch_to(sr_bb);
+        let loaded = self.rt_out_check(RtImport::SlotRefLoad, &[A::W, A::V(val)])?;
+        self.assign_val(res, loaded);
+        self.goto(merge_bb);
+        self.switch_to(merge_bb);
+        Ok(res)
+    }
+
     pub(crate) fn read_place(&mut self, place: &Place) -> R<ValueLocal> {
         match place {
             Place::Local(l) => Ok(self.read_local_boxed(*l)),
@@ -175,8 +208,17 @@ impl<'a> FnCx<'_, 'a> {
             }
             Place::Field { base, field } => {
                 let bv = self.read_place(base)?;
+                let is_class = matches!(self.static_place_ty(base), Some(RuntimeTy::Class(..)));
+                if self.m.options.profile == RuntimeProfile::Checked && is_class {
+                    self.emit_use_after_drop_check(bv);
+                }
                 let (p, off) = self.field_addr(bv, base, *field);
-                Ok(self.load_val(p, off))
+                let val = self.load_val(p, off);
+                if self.m.has_slot_refs && is_class {
+                    self.emit_slot_ref_deref_if_needed(val)
+                } else {
+                    Ok(val)
+                }
             }
             Place::Index { base, index, kind } => {
                 let bv = self.read_place(base)?;
@@ -458,8 +500,60 @@ impl<'a> FnCx<'_, 'a> {
             }
             Place::Field { base, field } => {
                 let bv = self.read_place(base)?;
-                let (p, off) = self.field_addr(bv, base, *field);
-                self.store_val_maybe_barrier(p, off, v, needs_barrier);
+                let is_class = matches!(self.static_place_ty(base), Some(RuntimeTy::Class(..)));
+                if self.m.options.profile == RuntimeProfile::Checked && is_class {
+                    self.emit_use_after_drop_check(bv);
+                }
+                if self.m.has_slot_refs && is_class {
+                    let foff = self.field_offset(bv, base, *field);
+                    let cur = match foff {
+                        FieldOff::Const(c) => {
+                            let p = self.derived_ptr(bv);
+                            self.load_val(p, c)
+                        }
+                        FieldOff::Dyn(off) => {
+                            self.push_ptr(bv);
+                            self.get(off);
+                            self.i(I::I32Add);
+                            let p = self.pop_derived();
+                            self.load_val(p, 0)
+                        }
+                    };
+                    self.get(cur.header);
+                    self.i(I::I32WrapI64);
+                    self.i32c(TAG_OBJ_SLOT_REF.raw().cast_signed());
+                    self.i(I::I32Eq);
+                    let sr_bb = self.block();
+                    let direct_bb = self.block();
+                    let merge_bb = self.block();
+                    self.br_stack(sr_bb, direct_bb);
+
+                    self.switch_to(sr_bb);
+                    let _ =
+                        self.rt_out_check(RtImport::SlotRefStore, &[A::W, A::V(cur), A::V(v)])?;
+                    self.goto(merge_bb);
+
+                    self.switch_to(direct_bb);
+                    match foff {
+                        FieldOff::Const(c) => {
+                            let p = self.derived_ptr(bv);
+                            self.store_val_maybe_barrier(p, c, v, needs_barrier);
+                        }
+                        FieldOff::Dyn(off) => {
+                            self.push_ptr(bv);
+                            self.get(off);
+                            self.i(I::I32Add);
+                            let p = self.pop_derived();
+                            self.store_val_maybe_barrier(p, 0, v, needs_barrier);
+                        }
+                    }
+                    self.goto(merge_bb);
+
+                    self.switch_to(merge_bb);
+                } else {
+                    let (p, off) = self.field_addr(bv, base, *field);
+                    self.store_val_maybe_barrier(p, off, v, needs_barrier);
+                }
             }
             Place::Index { base, index, kind } => {
                 let bv = self.read_place(base)?;

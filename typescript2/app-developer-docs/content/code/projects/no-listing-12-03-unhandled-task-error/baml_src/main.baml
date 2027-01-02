@@ -13,6 +13,8 @@ function lookup() -> string {
 }
 
 function answer() -> string throws never {
-    let future = spawn { lookup() };
-    await future
+    scope {
+        let future = spawn { lookup() };
+        await future
+    }
 }

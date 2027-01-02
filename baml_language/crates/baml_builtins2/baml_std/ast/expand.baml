@@ -253,13 +253,14 @@ function _output(kind: string, source: _Source) -> _Output throws never {
 function _function(f: Function) -> _Source throws never {
     own params = f.params.map((param) -> {
         _joined([
+            _before(param.mode, " "),
             param.name._source.clone(),
             _after(": ", param.type?._source),
             _after(" = ", param.default?._source),
         ])
     });
-    // The `throws` of `-> () -> int throws E` is that of the function returned.
-    own returns = if (f.throws != null && _is_open(f.returns)) {
+    // The `lends` or `throws` of `-> () -> int throws E` is that of the function returned.
+    own returns = if ((f._lends != null || f.throws != null) && _is_open(f.returns)) {
         _in_parens(f.returns._source)
     } else {
         f.returns._source.clone()
@@ -273,6 +274,7 @@ function _function(f: Function) -> _Source throws never {
         _separated(params, ", "),
         ") -> ",
         own returns,
+        _after(" ", f._lends),
         _after(" throws ", f.throws?._source),
         " ",
         f.body._source.clone(),
@@ -397,6 +399,7 @@ function _field(f: Field) -> _Source throws never {
         _docs(f.docs),
         f._head.clone(),
         _tags(f.tags),
+        _before(if (f.is_mut) { "mut" } else { null }, " "),
         f.name._source.clone(),
         ": ",
         f.type._source.clone(),
@@ -469,6 +472,15 @@ function _generics(generics: Generic[]) -> _Source throws never {
 /// (internal) What `print` makes of each of `list`, in a row.
 function _each<T>(list: T[], print: (T) -> _Source throws never) -> _Source throws never {
     _separated(list.map((item) -> { print(item) }), "")
+}
+
+/// (internal) `text` and `suffix`, or nothing without text.
+function _before(text: string?, suffix: string) -> _Source throws never {
+    if (text == null) {
+        _joined([])
+    } else {
+        _joined([text, suffix])
+    }
 }
 
 /// (internal) `prefix` and the code, or nothing without code.

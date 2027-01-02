@@ -333,7 +333,7 @@ class Temp {
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            let raw = baml.json.field(j, "c");
+            borrow raw = baml.json.field(j, "c");
             let c = baml.json.to<float>(raw);
             Temp { celsius: c + 100.0 }
         }
@@ -402,15 +402,17 @@ fn pack_native_pure_compute_and_sleep_have_zero_tokio_symbols() {
         project.path(),
         r#"
 function main() -> int throws never {
-    let f1 = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
-        20
-    };
-    let f2 = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
-        22
-    };
-    (await f1) + (await f2)
+    scope {
+        let f1 = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            20
+        };
+        let f2 = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            22
+        };
+        (await f1) + (await f2)
+    }
 }
 "#,
     );
@@ -593,7 +595,7 @@ function tcp_roundtrip(addr: string) -> string throws baml.errors.Io | baml.erro
     let chunk = conn.upcast<baml.io.Read>().read(1024);
     conn.close();
     let text = match (chunk) {
-        let b: uint8array => string.from_utf8(b),
+        borrow b: uint8array => string.from_utf8(b),
         null => "",
     };
     `${written}:${text}`
@@ -618,36 +620,40 @@ function fs_roundtrip(dir: string) -> string throws baml.errors.Io | baml.errors
     `${n}|${exists1}|${read_back == big}|${via_handle == big}|${exists2}`
 }
 
-function cancel_slow_http(slow_url: string) -> bool throws never {
-    let f = spawn {
-        baml.http.fetch(slow_url).text()
-    };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(40));
-    let cancelled = f.cancel();
-    let saw_cancel = (await f) catch_all (e) {
-        baml.panics.Cancelled => "cancelled",
-        _ => "other",
-    };
-    cancelled && saw_cancel == "cancelled"
+function cancel_slow_http(slow_url: string) -> bool throws baml.errors.Io | baml.errors.Timeout {
+    scope {
+        let f = spawn {
+            baml.http.fetch(slow_url).text()
+        };
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(40));
+        let cancelled = f.cancel();
+        let saw_cancel = (await f) catch_all (e) {
+            baml.panics.Cancelled => "cancelled",
+            _ => "other",
+        };
+        cancelled && saw_cancel == "cancelled"
+    }
 }
 
 function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.errors.Io | baml.errors.Timeout | baml.errors.ParseError | baml.errors.InvalidArgument {
     let base = `http://127.0.0.1:${http_port}`;
-    let f_fs = spawn { fs_roundtrip(dir) };
-    let f_h1 = spawn { fetch_one(`${base}/item/1`) };
-    let f_h2 = spawn { fetch_one(`${base}/item/2`) };
-    let f_h3 = spawn { fetch_one(`${base}/item/3`) };
-    let f_tcp = spawn { tcp_roundtrip(`127.0.0.1:${tcp_port}`) };
-    let f_cancel = spawn { cancel_slow_http(`${base}/slow`) };
+    scope {
+        let f_fs = spawn { fs_roundtrip(dir) };
+        let f_h1 = spawn { fetch_one(`${base}/item/1`) };
+        let f_h2 = spawn { fetch_one(`${base}/item/2`) };
+        let f_h3 = spawn { fetch_one(`${base}/item/3`) };
+        let f_tcp = spawn { tcp_roundtrip(`127.0.0.1:${tcp_port}`) };
+        let f_cancel = spawn { cancel_slow_http(`${base}/slow`) };
 
-    let fs_res = await f_fs;
-    let h1 = await f_h1;
-    let h2 = await f_h2;
-    let h3 = await f_h3;
-    let tcp_res = await f_tcp;
-    let cancel_ok = await f_cancel;
+        let fs_res = await f_fs;
+        let h1 = await f_h1;
+        let h2 = await f_h2;
+        let h3 = await f_h3;
+        let tcp_res = await f_tcp;
+        let cancel_ok = await f_cancel;
 
-    `${fs_res}::${h1 == h2 && h2 == h3 && h1 > 5000}::${tcp_res}::${cancel_ok}`
+        `${fs_res}::${h1 == h2 && h2 == h3 && h1 > 5000}::${tcp_res}::${cancel_ok}`
+    }
 }
 "#,
     );
@@ -1123,7 +1129,7 @@ class HostPoint {
 }
 
 macro function plus(f: ast.Function, n: int) -> ast.Item[] {
-    let body = f.body;
+    let body = f.body.clone();
     [f.with_body(quote { $body + $n })]
 }
 
@@ -1131,7 +1137,7 @@ function main() -> int {
     let host_pkg = reflect.Package.root();
     let dyn_pkg = reflect.Package.compile(
         {
-            "main.baml": "const OFFSET = 1;\nmacro function next(f: ast.Function) -> ast.Item[] {\n  let body = f.body;\n  [f.with_body(quote { $body + 1 })]\n}\n#[next]\n#[host.plus(1)]\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
+            "main.baml": "const OFFSET = 1;\nmacro function next(f: ast.Function) -> ast.Item[] {\n  let body = f.body.clone();\n  [f.with_body(quote { $body + 1 })]\n}\n#[next]\n#[host.plus(1)]\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
         },
         packages = { "host": host_pkg },
     );
@@ -1243,8 +1249,10 @@ test "subprocess under active timeout" {{
 }}
 
 test "spawn deep recursion" {{
-    let h = spawn {{ deep_recurse({recurse_depth}) }};
-    let res = await h;
+    let res = scope {{
+        let h = spawn {{ deep_recurse({recurse_depth}) }};
+        await h
+    }};
     assert.equal(res, {recurse_depth})
 }}
 "#
@@ -1362,11 +1370,11 @@ implements<T> baml.FromJson for GenericBox<T> {
 
 test "specialized generic structural hooks fire when nested and stay safe for non-matching instantiations" {
     let a = Boxed<PkgA> { pkg: PkgA { label: "std" }, name: "Foo" };
-    let oa = Outer<Boxed<PkgA>> { head: a };
     assert.equal(a.to_string(), "std.Foo");
+    let oa = Outer<Boxed<PkgA>> { head: a };
     assert.equal(oa.to_string(), "Outer(std.Foo)");
     // Nested matching instances inside arrays must invoke specialized & conditional ToString overrides.
-    assert.equal([a].to_string(), "[std.Foo]");
+    assert.equal([Boxed<PkgA> { pkg: PkgA { label: "std" }, name: "Foo" }].to_string(), "[std.Foo]");
     assert.equal([oa].to_string(), "[Outer(std.Foo)]");
 
     // Non-matching instantiation (`PkgB` has `id: int`, NOT `label: string`)
@@ -1376,7 +1384,7 @@ test "specialized generic structural hooks fire when nested and stay safe for no
     let s = ob.to_string();
     assert.is_true(s.includes("Bar"));
     assert.is_true(s.includes("Outer"));
-    let sb = [b].to_string();
+    let sb = [Boxed<PkgB> { pkg: PkgB { id: 0 }, name: "Bar" }].to_string();
     assert.is_true(sb.includes("Bar"));
     assert.is_true(sb.includes("Boxed"));
 
@@ -1496,7 +1504,7 @@ implements Score for S9 { function score(self) -> int { self.v + 9 } }
 
 function total_score(items: Score[]) -> int {
     let acc = 0;
-    for (let it in items) {
+    for (borrow it in items) {
         acc += it.score();
     }
     acc
@@ -1508,21 +1516,28 @@ function nested_closures_stress(rounds: int) -> int {
     while (r < rounds) {
         let seen: map<int, bool> = {};
         let out: int[] = [];
-        let c1 = (x: int) -> int {
+        let m3 = 0;
+        let m4 = 0;
+        let m5 = 0;
+        let m6 = 0;
+        let m7 = 0;
+        let m8 = 0;
+        borrow mut c1 = (x: int) -> int |mut seen, mut out| {
             seen.set(x, true);
             out.push(x);
-            x + 1
+            x + 1 + seen.length() + out.length()
         };
-        let c2 = (x: int) -> int { c1(x) + c1(x + 1) };
-        let c3 = (x: int) -> int { c2(x) + out.length() };
-        let c4 = (x: int) -> int {
+        borrow mut c2 = (x: int) -> int |mut c1| { c1(x) + c1(x + 1) };
+        borrow mut c3 = (x: int) -> int |mut c2, mut m3| { m3 += 1; c2(x) + m3 };
+        borrow mut c4 = (x: int) -> int |mut c3, mut m4| {
             let s = `round_${r}_${x}`;
-            c3(x) + s.length()
+            m4 += s.length();
+            c3(x) + m4
         };
-        let c5 = (x: int) -> int { c4(x) + (if (seen.has(x)) { 1 } else { 0 }) };
-        let c6 = (x: int) -> int { c5(x) + c1(x + 10) };
-        let c7 = (x: int) -> int { c6(x) + out.length() };
-        let c8 = (x: int) -> int { c7(x) + seen.length() };
+        borrow mut c5 = (x: int) -> int |mut c4, mut m5| { m5 += 1; c4(x) + m5 };
+        borrow mut c6 = (x: int) -> int |mut c5, mut m6| { m6 += x; c5(x) + c5(x + 10) + m6 };
+        borrow mut c7 = (x: int) -> int |mut c6, mut m7| { m7 += 1; c6(x) + m7 };
+        borrow mut c8 = (x: int) -> int |mut c7, mut m8| { m8 += 1; c7(x) + m8 };
         total += c8(r);
         r += 1;
     }

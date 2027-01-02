@@ -5,8 +5,8 @@ use baml_syntax::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyId, AnyImplMember,
         AnyInterfaceMember, AnyPattern, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef,
         DefaultValue, EnumDef, Field, FileTree, FunctionDef, GenericParamList, ImplementsBlock,
-        ImplementsFor, InterfaceDef, MacroAttribute, MethodSig, Name, ParamList, ReturnType,
-        ThrowsClause,
+        ImplementsFor, InterfaceDef, LendsClause, MacroAttribute, MethodSig, Name, ParamList,
+        ReturnType, ThrowsClause,
     },
     token::TokenIdx,
     tree::{AnyNodeId, Id, List, Missing, NodeKindOf, NodeUnion, TokenRange, TreeWalk, Visitor},
@@ -60,6 +60,7 @@ struct Signature {
     generics: Option<Id<GenericParamList>>,
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
     body: Option<TextRange>,
 }
@@ -233,6 +234,7 @@ impl<'t> Reader<'t> {
             generics: node.generics,
             params: node.params,
             ret: node.ret,
+            lends: node.lends,
             throws: node.throws,
             body,
         })
@@ -248,6 +250,7 @@ impl<'t> Reader<'t> {
             generics: node.generics,
             params: node.params,
             ret: node.ret,
+            lends: node.lends,
             throws: node.throws,
             body: None,
         })
@@ -261,7 +264,9 @@ impl<'t> Reader<'t> {
             .map(|param| {
                 let param = tree.get(param.item);
                 let default = |id: Id<DefaultValue>| tree.get(id).value;
+                let mode = param.modifier.map(|modifier| tree.token_text(modifier.idx));
                 Ok(json!({
+                    "mode": mode,
                     "name": self.part(Ok(param.name))?,
                     "type": self.optional(param.ascription, |ty| tree.get(ty).ty)?,
                     "default": self.optional(param.default, default)?,
@@ -286,6 +291,15 @@ impl<'t> Reader<'t> {
             }
             _ => class,
         };
+        let lends = match one.lends {
+            Some(id) => {
+                let clause = tree.get(id);
+                present(clause.l)?;
+                present(clause.r)?;
+                source(&[self.piece(self.range_of(id))])
+            }
+            None => Value::Null,
+        };
         let body: Vec<Value> = one.body.iter().map(|body| self.piece(*body)).collect();
         let parts = json!({
             "class_name": self.optional(class, Ok)?,
@@ -294,6 +308,7 @@ impl<'t> Reader<'t> {
             "returns": self.part(tree.get(present(one.ret)?).ty)?,
             "throws": self.optional(one.throws, |throws| tree.get(throws).ty)?,
             "body": { "_source": source(&body) },
+            "_lends": lends,
         });
         self.named(one.docs, one.first, Ok(one.name), parts)
     }
@@ -347,6 +362,7 @@ impl<'t> Reader<'t> {
         Ok(json!({
             "name": self.part(Ok(field.name))?,
             "type": self.part(field.ty)?,
+            "is_mut": field.mut_kw.is_some(),
             "docs": self.docs(field.docs),
             "tags": self.tags(field.docs)?,
             "_head": source(&self.other_lines(field.docs, false)),
@@ -642,4 +658,103 @@ fn present<T>(part: Result<T, Missing>) -> Read<T> {
 
 fn syntax_error() -> Unsupported {
     "a macro cannot go on code with a syntax error".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_first_annotated(source: &str) -> Value {
+        let parsed = baml_parser::parse(source);
+        assert!(
+            parsed.errors.is_empty(),
+            "unexpected parse errors: {:?}",
+            parsed.errors
+        );
+        let reader = Reader::new(&parsed.tree);
+        let annotated = reader.annotated(parsed.tree.root_id());
+        assert_eq!(annotated.len(), 1, "expected 1 annotated declaration");
+        let first = &annotated[0];
+        reader
+            .json(first.node, first.attribute)
+            .expect("declaration reads cleanly")
+    }
+
+    #[test]
+    fn param_modes_and_receiver_modes_are_preserved() {
+        let value = read_first_annotated(
+            r#"
+class Box {
+    #[m]
+    function update(mut self, a: int, own b: string, mut c: int[], last d: int = 1) -> void {
+    }
+}
+"#,
+        );
+        let params = value["params"].as_array().expect("params array");
+        let modes: Vec<Option<&str>> = params.iter().map(|p| p["mode"].as_str()).collect();
+        assert_eq!(
+            modes,
+            vec![Some("mut"), None, Some("own"), Some("mut"), Some("last")]
+        );
+    }
+
+    #[test]
+    fn lends_clause_is_preserved_on_function_and_interface_method() {
+        let func = read_first_annotated(
+            r#"
+#[m]
+function borrow_first(mut self, a: int[]) -> int lends mut { mut self, a } throws never {
+    0
+}
+"#,
+        );
+        assert_eq!(
+            func["_lends"]["pieces"][0]["text"].as_str(),
+            Some("lends mut { mut self, a }")
+        );
+
+        let iface = read_first_annotated(
+            r#"
+#[m]
+interface View {
+    function get(self) -> int lends { self } throws never;
+    function plain(self) -> int throws never;
+}
+"#,
+        );
+        let methods = iface["methods"].as_array().expect("methods array");
+        assert_eq!(
+            methods[0]["_lends"]["pieces"][0]["text"].as_str(),
+            Some("lends { self }")
+        );
+        assert!(methods[1]["_lends"].is_null());
+    }
+
+    #[test]
+    fn field_mutability_is_preserved_on_class_and_interface() {
+        let class = read_first_annotated(
+            r#"
+#[m]
+class Counter {
+    id: int,
+    mut count: int,
+}
+"#,
+        );
+        let fields = class["fields"].as_array().expect("fields array");
+        assert_eq!(fields[0]["is_mut"].as_bool(), Some(false));
+        assert_eq!(fields[1]["is_mut"].as_bool(), Some(true));
+
+        let iface = read_first_annotated(
+            r#"
+#[m]
+interface HasCount {
+    mut count: int,
+}
+"#,
+        );
+        let iface_fields = iface["fields"].as_array().expect("fields array");
+        assert_eq!(iface_fields[0]["is_mut"].as_bool(), Some(true));
+    }
 }

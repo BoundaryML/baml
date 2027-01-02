@@ -11,12 +11,12 @@ enum Outcome {
 
 function describe(event: ToolCall | Outcome | int) -> string {
     match (event) {
-        ToolCall { name: "search" | "lookup", args: [let query, ..] } => `search for ${query}`,
+        ToolCall { name: "search" | "lookup", args: [borrow query, ..] } => `search for ${query}`,
         ToolCall { name, args: [] } => `${name} with no arguments`,
         ToolCall { name } => name,
         Outcome.Done => "done",
         Outcome.Cancelled => "cancelled",
-        let tokens: int if tokens > 1_000 => "long reply",
+        borrow tokens: int if tokens > 1_000 => "long reply",
         int => "short reply",
     }
 }

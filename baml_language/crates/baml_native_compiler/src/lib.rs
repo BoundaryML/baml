@@ -208,7 +208,7 @@ mod tests {
             "tools",
             &[(
                 "main.baml",
-                "macro function logged(f: ast.Function) -> ast.Item[] { [f] }",
+                "macro function logged(own f: ast.Function) -> ast.Item[] { [own f] }",
             )],
         );
         let app = request_mounting(
@@ -217,7 +217,7 @@ mod tests {
             "app",
             &[(
                 "main.baml",
-                "function run(f: ast.Function) -> int { tools.logged(f).length() }",
+                "function run(own f: ast.Function) -> int { tools.logged(own f).length() }",
             )],
         );
         // The package lists its macro by name, too.

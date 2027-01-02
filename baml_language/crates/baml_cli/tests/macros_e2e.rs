@@ -102,7 +102,7 @@ fn macros_of_two_packages() {
 fn errors_are_at_the_code_the_user_wrote() {
     check_reports(
         r#"macro function same(f: ast.Function) -> ast.Item[] {
-    [f, f.with_name(`${f.name}_again`)]
+    [f.clone(), f.with_name(`${f.name}_again`)]
 }
 macro function wrong(f: ast.Function) -> ast.Item[] {
     [f.with_body(quote { "text" })]
@@ -131,8 +131,8 @@ function after() -> int {
 #[test]
 fn a_macro_that_cannot_run_stops_only_itself() {
     check_reports(
-        r#"macro function on_class(c: ast.Class) -> ast.Item[] { [c] }
-macro function on_function(f: ast.Function, text: string) -> ast.Item[] { [f] }
+        r#"macro function on_class(c: ast.Class) -> ast.Item[] { [c.clone()] }
+macro function on_function(f: ast.Function, text: string) -> ast.Item[] { [f.clone()] }
 macro function refuses(f: ast.Function) -> ast.Item[] throws string { throw "no" }
 macro function panics(f: ast.Function) -> ast.Item[] { baml.sys.panic("never") }
 function ordinary() -> int { 1 }
@@ -182,8 +182,8 @@ fn a_macro_says_what_it_takes_and_returns() {
     check_reports(
         r#"macro function none() -> ast.Item[] { [] }
 macro function text(f: string) -> ast.Item[] { [] }
-macro function one(f: ast.Function) -> ast.Function { f }
-macro function sized(f: ast.Function | ast.Class, n: int) -> ast.Item[] { [f] }
+macro function one(f: ast.Function) -> ast.Function { f.clone() }
+macro function sized(f: ast.Function | ast.Class, n: int) -> ast.Item[] { [f.clone()] }
 
 #[sized]
 function a() -> int { 1 }
@@ -208,7 +208,7 @@ fn a_macro_cannot_use_what_a_macro_changes() {
     check_reports(
         r#"macro function logged(f: ast.Function) -> ast.Item[] {
     let text = prefix();
-    let body = f.body;
+    let body = f.body.clone();
     [f.with_body(quote { log.info($text); $body })]
 }
 
@@ -257,7 +257,7 @@ rust function named(patch: ItemPatch) -> string
 class Order { id: int }
 
 macro function patch(c: ast.Class) -> ast.Item[] {
-    [c, c.with_name(`${c.name}Patch`)]
+    [c.clone(), c.with_name(`${c.name}Patch`)]
 }
 
 macro function calls(f: ast.Function) -> ast.Item[] {
@@ -303,7 +303,7 @@ function main() -> string {
 fn packages_can_have_the_same_quote_at_the_same_place() {
     let source = "function local() -> int { 1 }
 macro function calls(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    let body = f.body.clone();
     [f.with_body(quote { local() + $body })]
 }
 ";
@@ -378,7 +378,7 @@ fn a_quote_does_not_see_the_types_around_it() {
         r#"type T = int
 
 macro function counts(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    let body = f.body.clone();
     [f.with_body(quote {
         if (false) { let type T = string.type(); }
         let n: T = 1;
@@ -421,7 +421,7 @@ const TICKS: &str = r#"macro function ticks(f: ast.Function) -> ast.Item[] {
         baml.fs.write("ticks.txt", `${i}`);
         baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
     }
-    [f]
+    [f.clone()]
 }
 
 #[ticks]
@@ -498,11 +498,11 @@ fn a_macro_that_stops_the_program_stops_only_itself() {
     let folder = project(
         r#"macro function logs(f: ast.Function) -> ast.Item[] {
     baml.sys.shell(`echo ${f.name} >> log.txt`);
-    [f]
+    [f.clone()]
 }
 macro function kills(f: ast.Function) -> ast.Item[] {
     baml.sys.shell("kill -9 $PPID");
-    [f]
+    [f.clone()]
 }
 
 #[logs]
@@ -525,7 +525,7 @@ function c() -> int { 1 }
 #[test]
 fn a_broken_program_is_made_again() {
     let folder = project(
-        r#"macro function same(f: ast.Function) -> ast.Item[] { [f] }
+        r#"macro function same(f: ast.Function) -> ast.Item[] { [f.clone()] }
 
 #[same]
 function a() -> int { 1 }
@@ -559,7 +559,7 @@ function a() -> int { 1 }
 fn describe_and_codequality_show_what_was_written() {
     let folder = project(
         r#"macro function twice(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    let body = f.body.clone();
     [f.with_name("made"), f.with_body(quote {
         let first = $body;
         let second = $body;
@@ -735,7 +735,7 @@ impl Drop for Editor {
 fn the_editor_checks_what_macros_make() {
     let wrong = r#"macro function patch(c: ast.Class) -> ast.Item[] {
     let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
-    [c, ast.Class.new(`${c.name}Patch`, fields)]
+    [c.clone(), ast.Class.new(`${c.name}Patch`, fields)]
 }
 
 #[patch]

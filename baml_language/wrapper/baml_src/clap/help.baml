@@ -12,7 +12,7 @@ class Usage {
             .reduce(
                 (unique: string[], id: string) -> string[] {
                     if (unique.includes(id)) {
-                        unique
+                        unique.clone()
                     } else {
                         unique.concat([id])
                     }
@@ -20,7 +20,7 @@ class Usage {
                 [],
             );
         let options = named
-            .filter_map(cmd.find_arg)
+            .filter_map((id: string) -> Arg? { cmd.find_arg(id) })
             .filter((arg: Arg) -> bool { !arg.is_positional() })
             .map((arg: Arg) -> string { arg.to_string() });
         let positionals = cmd
@@ -79,7 +79,7 @@ class Usage {
 class Help {
     function of(cmd: Command) -> string {
         match (cmd.help_override) {
-            let text: string => text,
+            borrow text: string => text,
             null => Help._generated(cmd),
         }
     }
@@ -96,10 +96,10 @@ class Help {
             .map((arg: Arg) -> string[] {
                 [arg.to_string(), arg.help_annotated()]
             });
-        let options = cmd
+        own options = cmd
             .options()
-            .filter((arg: Arg) -> bool { !arg.is_hidden })
-            .sort_by_key((arg: Arg) -> string { arg.sort_key() });
+            .filter((arg: Arg) -> bool { !arg.is_hidden });
+        options.sort_by_key((arg: Arg) -> string { arg.sort_key() });
         let option_rows = options.map((arg: Arg) -> string[] {
             [arg.help_spec(), arg.help_annotated()]
         });

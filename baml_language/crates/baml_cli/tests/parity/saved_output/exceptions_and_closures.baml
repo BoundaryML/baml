@@ -70,20 +70,10 @@ function throw_in_loop(xs: int[]) -> string {
   out
 }
 
-function counter_factory() -> ((int) -> int throws never)[] {
-  let fs: ((int) -> int throws never)[] = [];
-  let shared = 0;
-  for (let i in [1, 2, 3]) {
-    let local = i * 10;
-    fs.push((d: int) -> int throws never { shared += d; local += 1; shared * 1000 + local });
-  }
-  fs
-}
-
 function nested_lambdas(n: int) -> int {
   let total = 0;
-  let outer = (a: int) -> int throws never {
-    let inner = (b: int) -> int throws never { total += a * b; total };
+  borrow mut outer = (a: int) -> int throws never |mut total| {
+    borrow mut inner = (b: int) -> int throws never |mut total| { total += a * b; total };
     inner(a) + inner(a + 1)
   };
   let i = 0;
@@ -100,10 +90,17 @@ function exceptions_and_closures() -> string {
   }
   out = out + finally_return(1) + finally_return(5) + "\n";
   out = out + throw_in_loop([1, 2, 3, 4, 5, 6, 7, 8, 9]) + "\n";
-  let fs = counter_factory();
-  out = out + `${fs[0](1)} ${fs[1](2)} ${fs[2](3)} ${fs[0](4)}\n`;
+  let shared = 0;
+  let l0 = 10;
+  let l1 = 20;
+  let l2 = 30;
+  let r0 = ((d: int) -> int throws never |mut shared, mut l0| { shared += d; l0 += 1; shared * 1000 + l0 })(1);
+  let r1 = ((d: int) -> int throws never |mut shared, mut l1| { shared += d; l1 += 1; shared * 1000 + l1 })(2);
+  let r2 = ((d: int) -> int throws never |mut shared, mut l2| { shared += d; l2 += 1; shared * 1000 + l2 })(3);
+  let r3 = ((d: int) -> int throws never |mut shared, mut l0| { shared += d; l0 += 1; shared * 1000 + l0 })(4);
+  out = out + `${r0} ${r1} ${r2} ${r3}\n`;
   out = out + `${nested_lambdas(20)}\n`;
-  let bound = r.run;
+  borrow bound = r.run;
   out = out + `${bound(1)} ` + (`${bound(-1)}` catch (e) { E1 => e.msg, E2 => "e2" }) + "\n";
   out
 }

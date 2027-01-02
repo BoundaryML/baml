@@ -22,6 +22,7 @@ name = "baml_base"
 version = "0.0.0-beta"
 dependencies = [
  "baml_project_root",
+ "baml_words",
  "borsh",
  "num-bigint",
  "smol_str",
@@ -84,8 +85,10 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_base",
  "baml_type_macros",
+ "baml_words",
  "bitflags",
  "borsh",
+ "num-bigint",
  "rustc-hash",
 ]
 
@@ -99,6 +102,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_words"
+version = "0.0.0-beta"
+
+[[package]]
 name = "bex2_blocking"
 version = "0.0.0-beta"
 
@@ -109,6 +116,7 @@ dependencies = [
  "baml_type",
  "bex2_heap_types_macros",
  "bitflags",
+ "borsh",
  "paste",
  "ptr_meta",
 ]

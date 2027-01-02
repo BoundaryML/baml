@@ -7,6 +7,8 @@ class WrapperTelemetryConfig {
     enabled: bool,
     notified_at: int,
 
+    implements baml.Clone {}
+
     function load() -> WrapperTelemetryConfig {
         let path = `${baml_home()}/${TELEMETRY_CONFIG_FILE}`;
         let table = baml.toml.Table.parse(read_text(path));
@@ -15,7 +17,7 @@ class WrapperTelemetryConfig {
         if (identity != null && salt != null) {
             let notified = match (table.items.get("notified_at")) {
                 null => 0,
-                let value: int => value,
+                borrow value: int => value,
                 _ => fail("invalid wrapper telemetry notice timestamp"),
             };
             return WrapperTelemetryConfig {
@@ -53,7 +55,7 @@ class WrapperTelemetryConfig {
         let table = baml.toml.Table.parse(baml.fs.read(path));
         match (table.items.get("enabled")) {
             null => true,
-            let value: bool => value,
+            borrow value: bool => value,
             _ => false,
         }
     }
@@ -64,7 +66,7 @@ class WrapperTelemetryConfig {
         };
         (match (raw) {
             null => false,
-            let value: string => {
+            borrow value: string => {
                 !TELEMETRY_DISABLED_VALUES.includes(value.trim().to_lower_case())
             },
         }) || !WrapperTelemetryConfig.preference(`${baml_home()}/${TELEMETRY_CONFIG_FILE}`)
@@ -107,6 +109,10 @@ class WrapperTelemetryConfig {
     }
 }
 
+class _TelemetryFlushState {
+    mut flushed: bool,
+}
+
 class WrapperTelemetry {
     config: WrapperTelemetryConfig,
     session_id: string,
@@ -114,8 +120,28 @@ class WrapperTelemetry {
     project_id: string,
     host: baml.sys.HostInfo,
     is_ci: bool,
-    flushed: bool,
+    state: baml.sync.Mutex<_TelemetryFlushState>,
     command_name: string,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            WrapperTelemetry {
+                config: self.config.clone(),
+                session_id: self.session_id,
+                live_path: self.live_path,
+                project_id: self.project_id,
+                host: baml.sys.HostInfo {
+                    platform: self.host.platform,
+                    architecture: self.host.architecture,
+                    cpu_count: self.host.cpu_count,
+                    stderr_is_terminal: self.host.stderr_is_terminal,
+                },
+                is_ci: self.is_ci,
+                state: self.state.clone(),
+                command_name: self.command_name,
+            }
+        }
+    }
 
     function record(self, event: string, fields: map<string, baml.json.json>) -> null {
         let properties: map<string, baml.json.json> = {
@@ -149,7 +175,9 @@ class WrapperTelemetry {
             file.close();
         }
         file.upcast<baml.io.Write>().write(`${body}\n`.to_utf8());
-        self.flushed = false;
+        self.state.with((mut st) -> {
+            st.flushed = false;
+        });
         null
     }
 
@@ -195,7 +223,7 @@ class WrapperTelemetry {
                 config: config,
                 host: host,
                 is_ci: ci,
-                flushed: false,
+                state: baml.sync.Mutex.new(_TelemetryFlushState { flushed: false }),
                 session_id: telemetry_random(32),
                 live_path: `${baml_home()}/wrapper-telemetry/live_${baml.sys.pid()}_${telemetry_random(4)}.jsonl`,
                 project_id: config.project_id(directory),
@@ -216,11 +244,18 @@ class WrapperTelemetry {
     }
 
     function finish_impl(session: WrapperTelemetry?, executable: string?) -> null {
-        if let session: WrapperTelemetry = session {
-            if (session.flushed) {
+        if borrow session: WrapperTelemetry = session {
+            let already_flushed = session.state.with((mut st) -> bool {
+                if (st.flushed) {
+                    true
+                } else {
+                    st.flushed = true;
+                    false
+                }
+            });
+            if (already_flushed) {
                 return null;
             }
-            session.flushed = true;
             if (baml.fs.exists(session.live_path)) {
                 baml.fs.rename(
                     session.live_path,
@@ -230,7 +265,7 @@ class WrapperTelemetry {
         }
         let dir = `${baml_home()}/${TELEMETRY_QUEUE_DIRECTORY}`;
         if (baml.fs.exists(dir)) {
-            for (let entry in baml.fs.read_dir(dir)) {
+            for (borrow entry in baml.fs.read_dir(dir)) {
                 if (entry.name.starts_with("sealed_")) {
                     start_detached(executable ?? baml.sys.current_exe(), [
                         FLUSH_TELEMETRY_COMMAND,

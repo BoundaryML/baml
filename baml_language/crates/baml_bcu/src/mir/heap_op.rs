@@ -138,6 +138,7 @@ macro_rules! heap_op_table {
                 ChannelTryRecv = channel_try_recv(ch) => [channel_try_recv];
                 StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0))];
                 ArrayFilled = array_filled(len, value) => [array_filled(M, I(0), V(1), DestListElemTy)];
+                ArrayWithCapacity = array_with_capacity(len) => [array_with_capacity(M, I(0), DestListElemTy)];
                 ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2))];
                 ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3))];
                 ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS => [array_join(M, V(0), V(1))];

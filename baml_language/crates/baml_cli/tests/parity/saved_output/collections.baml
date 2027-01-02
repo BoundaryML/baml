@@ -6,7 +6,7 @@ function probe(xs: int[], i: int) -> string {
   `${xs[i]}` catch_all_panics (e) { _ => "P" }
 }
 
-function probe_set(xs: int[], i: int) -> string {
+function probe_set(mut xs: int[], i: int) -> string {
   { xs[i] = 77; `${xs}` } catch_all_panics (e) { _ => "P" }
 }
 
@@ -22,7 +22,8 @@ function collections() -> string {
   out = out + "\n";
   let small = [10, 20, 30, 40, 50, 60];
   for (let i in idxs()) {
-    out = out + `${i}=>${probe(small, i)}|${small.at(i) ?? -9}|${probe_set([1, 2, 3, 4, 5, 6], i)} `;
+    let tmp = [1, 2, 3, 4, 5, 6];
+    out = out + `${i}=>${probe(small, i)}|${small.at(i) ?? -9}|${probe_set(mut tmp, i)} `;
   }
   out = out + "\n";
   for (let i in idxs()) {
@@ -46,7 +47,8 @@ function collections() -> string {
   // mutation during iteration
   let grow = [1, 2, 3];
   let seen = 0;
-  for (let g in grow) {
+  while (seen < grow.length()) {
+    let g = grow[seen];
     if (grow.length() < 10) { grow.push(g * 10); }
     seen += 1;
   }
@@ -82,7 +84,7 @@ function collections() -> string {
   out = out + `${[3, 1, 2].reverse()} ${words.index_of("fig") ?? -9} ${words.includes("Äpfel")} ${[1, 2, 3].join("-")}\n`;
   let nested: int[][] = [[], [1], [1, 2]];
   nested[0].push(9);
-  out = out + `${nested} ${nested.flat_map((x: int[]) -> int[] { x })}\n`;
+  out = out + `${nested} ${nested.flat_map((x: int[]) -> int[] { x.clone() })}\n`;
   let filled: int[] = baml.Array.filled(33, 7);
   out = out + `${filled.length()} ${filled.reduce((acc: int, x: int) -> int { acc + x }, 0)}\n`;
   out

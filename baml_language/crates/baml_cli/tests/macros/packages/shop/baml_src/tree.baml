@@ -8,7 +8,7 @@ function new_price(n: int) -> int {
     n * 10
 }
 
-function same<T>(value: T) -> T {
+function same<T>(own value: T) -> T {
     value
 }
 
@@ -18,7 +18,7 @@ macro function uses_new_price(f: ast.Function) -> ast.Item[] {
             if (n.is_call("old_price")) {
                 n.with_callee("new_price")
             } else {
-                n
+                n.clone()
             }
         })),
     ]
@@ -39,12 +39,12 @@ macro function doubles_returns(f: ast.Function) -> ast.Item[] {
         f.with_body(f.body.map(
             (n) -> {
                 let value: ast.Node = n.get("value") else {
-                    return n;
+                    return n.clone();
                 };
                 if (n.kind == "ReturnExpr") {
                     n.with("value", quote { 2 * $value })
                 } else {
-                    n
+                    n.clone()
                 }
             },
             skip = ["LambdaExpr"],
@@ -64,7 +64,7 @@ function sum(a: int, b: int) -> int {
 }
 
 macro function counts_lines(f: ast.Function) -> ast.Item[] {
-    let steps = f.params[0].name;
+    let steps = f.params[0].name.clone();
     [
         f.with_body(f.body.with_lines(
             f.body.lines().flat_map((line) -> ast.Code[] {
@@ -72,7 +72,7 @@ macro function counts_lines(f: ast.Function) -> ast.Item[] {
                     quote {
                         $steps.push("line");
                     },
-                    line,
+                    line.clone(),
                 ]
             }),
         )),
@@ -80,7 +80,7 @@ macro function counts_lines(f: ast.Function) -> ast.Item[] {
 }
 
 #[counts_lines]
-function counted(steps: string[]) -> int {
+function counted(mut steps: string[]) -> int {
     let a = 1;
     a + 1
 }
@@ -91,14 +91,14 @@ macro function without_logs(f: ast.Function) -> ast.Item[] {
             if (n.is_call("calls.push")) {
                 null
             } else {
-                n
+                n.clone()
             }
         })),
     ]
 }
 
 #[without_logs]
-function quiet(calls: string[]) -> int {
+function quiet(mut calls: string[]) -> int {
     calls.push("start");
     let n = 1;
     calls.push("end");
@@ -108,20 +108,20 @@ function quiet(calls: string[]) -> int {
 /// The text of a body after each of many changes.
 macro function shows_changes(f: ast.Function) -> ast.Item[] {
     let block = (text: string) -> ast.Node { ast.Expr.new(text).node() };
-    let swap = (text: string, from: string, to: ast.Code) -> string {
+    borrow swap = (text: string, from: string, to: ast.Code) -> string {
         block(text)
             .map((n) -> {
                 if (n.kind == "PathExpr" && n.to_string() == from) {
-                    to
+                    to.clone()
                 } else {
-                    n
+                    n.clone()
                 }
             })
             .to_string()
     };
     let caught = (f: () -> string throws unknown) -> string {
         { f() } catch_all_panics (e) {
-            let panic: baml.panics.UserPanic => panic.message,
+            borrow panic: baml.panics.UserPanic => panic.message,
             _ => `${e}`,
         }
     };
@@ -137,7 +137,7 @@ macro function shows_changes(f: ast.Function) -> ast.Item[] {
                 if (n.kind == "CallExpr") {
                     n.with("args", [ast.Expr.new("ctx"), ...n.list("args")])
                 } else {
-                    n
+                    n.clone()
                 }
             })
             .to_string(),
@@ -148,7 +148,7 @@ macro function shows_changes(f: ast.Function) -> ast.Item[] {
     ];
     let parts = texts.map((text) -> { ast.Expr.new(baml.json.stringify(text)) });
     [
-        f,
+        f.clone(),
         f
             .with_name("changes")
             .with_returns(ast.Type.new("string[]"))
@@ -216,7 +216,7 @@ test "a macro changes parts of a body" {
     assert.equal(sum(0, 3), 6);
     assert.equal(sum(1, 2), 206);
     let calls: string[] = [];
-    assert.equal(quiet(calls), 1);
+    assert.equal(quiet(mut calls), 1);
     assert.equal(calls, []);
 }
 
@@ -249,7 +249,7 @@ macro function stars(f: ast.Function) -> ast.Item[] {
                 quote { [$nothing /* none, */, "end"][0] },
             ])
         } else {
-            n
+            n.clone()
         }
     });
     let looped = f.body.map((n) -> {
@@ -259,7 +259,7 @@ macro function stars(f: ast.Function) -> ast.Item[] {
                 $n
             }
         } else {
-            n
+            n.clone()
         }
     });
     [
@@ -289,8 +289,8 @@ test "a macro makes every kind of declaration" {
 
 /// The usual wrapper of a function, which has the type that the function returns.
 macro function wrapped(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
-    let returns = f.returns;
+    let body = f.body.clone();
+    let returns = f.returns.clone();
     [
         f.with_body(quote {
             let result: $returns = $body;
@@ -303,7 +303,7 @@ class Holder<T> {
     first: T,
 
     #[wrapped]
-    function of(value: T) -> Self {
+    function of(own value: T) -> Self {
         Holder<T> { first: value }
     }
 }

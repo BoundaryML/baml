@@ -2707,12 +2707,12 @@ implement Other for Robot {
     }
 
     #[test]
-    fn describe_builtin_deep_copy_with_compiler2_visible_files() {
+    fn describe_builtin_clone_with_compiler2_visible_files() {
         let project = make_project();
-        let descs = project.describe_compiler2_visible("deep_copy");
+        let descs = project.describe_compiler2_visible("Clone");
 
         assert_eq!(descs.len(), 1);
-        assert_eq!(descs[0].name, "deep_copy");
+        assert_eq!(descs[0].name, "Clone");
         insta::assert_snapshot!(project.format_description(&descs[0]));
     }
 

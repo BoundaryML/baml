@@ -69,22 +69,25 @@ testset "Rust classes" {
     }
     test "methods and functions as values" {
         let counter = Counter.start(1);
-        let next = counter.next;
+        borrow next = counter.next;
         assert.equal(next() + next(), 3);
-        assert.equal([4, 5].map(Counter.start).map((c) -> { c.next() }), [4, 5]);
-        assert.equal([[counter], []].map(sum), [3, 0])
+        assert.equal([4, 5].map((n) -> { Counter.start(n) }).map((c) -> { c.next() }), [4, 5]);
+        assert.equal([[counter], []].map((cs) -> { sum(cs) }), [3, 0])
     }
     test "from many tasks" {
         let counter = Counter.start(0);
-        let tasks = [1, 2, 3, 4].map((_) -> {
-            spawn {
-                for (let _ in [1, 2, 3, 4, 5]) {
-                    counter.next();
-                }
+        scope {
+            let tasks: baml.future.Future<void, never>[] = [];
+            for (let _ in [1, 2, 3, 4]) {
+                tasks.push(spawn {
+                    for (let _ in [1, 2, 3, 4, 5]) {
+                        counter.next();
+                    }
+                });
             }
-        });
-        for (let task in tasks) {
-            await task;
+            for (own task in tasks) {
+                await task;
+            }
         }
         assert.equal(counter.next(), 20)
     }

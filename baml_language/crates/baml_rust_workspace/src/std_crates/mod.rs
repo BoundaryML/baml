@@ -502,11 +502,13 @@ mod tests {
                 (
                     "cb",
                     TyTemplate::Function {
+                        kind: baml_type::ClosureKind::Shared,
                         params: Box::new([TyTemplateFunctionParamTy::required(
                             Some(Name::new("req")),
                             TyTemplate::Class(callback_req_id, Box::new([])),
                         )]),
                         ret: Box::new(TyTemplate::Null),
+                        lends: None,
                         throws: Box::new(TyTemplate::Never),
                     },
                 ),

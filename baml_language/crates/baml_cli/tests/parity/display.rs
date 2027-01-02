@@ -19,13 +19,10 @@ function bigs() -> null { throw [123456789012345678901234567890n, -5n] }
 function text() -> null { throw "a\nb" }
 function object() -> null { throw [Boom<Color> { v: Color.Red, w: "x" }, Empty {}, null] }
 function mapping() -> null { throw { "a": 1, "b": [true] } }
-function cycle() -> null { let a: unknown[] = [1]; a.push(a); throw a }
-function nested(n: int) -> null {
-    let v: unknown = 1;
-    let i = 0;
-    while (i < n) { v = [v]; i += 1; }
-    throw v
+function wrap_nested(n: int, own v: unknown) -> unknown {
+    if (n <= 0) { v } else { wrap_nested(n - 1, [own v]) }
 }
+function nested(n: int) -> null { throw wrap_nested(n, 1) }
 function many(n: int) -> null {
     let v: unknown[] = [];
     let i = 0;
@@ -50,7 +47,7 @@ function long(n: int) -> null {
         json!("text", "{}", throws("a\nb\nTraceback")),
         json!("object", "{}", throws("[Boom { v: Red, w: \"x\" }, Empty, null]\nTraceback")),
         json!("mapping", "{}", throws("{\"a\": 1, \"b\": [true]}\nTraceback")),
-        json!("cycle", "{}", throws("[1, <...>]\nTraceback")),
+        // Cyclic values are statically prevented by BEP-110 ownership.
         // What is left out, and where.
         json!("nested", r#"{"n":200}"#, throws("[[[<...>]]]")),
         json!("many", r#"{"n":400}"#, throws("[254], <...>")),

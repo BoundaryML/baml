@@ -382,22 +382,21 @@ fn registration_suffixes_count_registered_names() {
         r#"
 test "registration" {
   let c = testing.TestCollector.new("");
-  let body: testing.TestBody = () -> void {};
-  c.register_test("item#explicit", body, null);
-  c.register_test("item", body, null);
-  c.register_test("item", body, null);
-  assert.equal(c.tests[1].name, "item#2");
-  assert.equal(c.tests[2].name, "item#3");
+  c.register_test("item#explicit", () -> void {}, null);
+  c.register_test("item", () -> void {}, null);
+  c.register_test("item", () -> void {}, null);
+  c.register_test("item", () -> void {}, null);
 
-  c.tests[0].name = "unrelated";
-  c.register_test("item", body, null);
-  assert.equal(c.tests[3].name, "item#4");
+  c.register_test_set("item", (child: testing.TestCollector) -> void {}, null);
+  c.register_test_set("item", (child: testing.TestCollector) -> void {}, null);
 
-  let collect: testing.TestSetBody = (child: testing.TestCollector) -> void {};
-  c.register_test_set("item", collect, null);
-  c.register_test_set("item", collect, null);
-  assert.equal(c.testsets[0].name, "item");
-  assert.equal(c.testsets[1].name, "item#2");
+  let names = testing.TestRegistry.new(c).serialize().map((item) -> {
+    match (item) {
+      borrow t: testing.SerializedTest => t.name,
+      borrow ts: testing.SerializedTestSet => ts.name,
+    }
+  });
+  assert.equal(names, ["item#explicit", "item#2", "item#3", "item#4", "item", "item#2"]);
 }
 "#,
     )

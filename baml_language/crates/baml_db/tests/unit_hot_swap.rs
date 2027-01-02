@@ -14,7 +14,7 @@ const SOURCE: &str = "\
 class Point { x: int }
 function make(x: int) -> Point { Point { x: x } }
 function read(p: Point) -> int { p.x }
-function keep(ps: Point[], p: Point) -> Point[] { ps.push(p); ps }
+function keep(own ps: Point[], own p: Point) -> Point[] { ps.push(own p); ps }
 function run() -> int {
     let kept = keep([], make(1));
     read(make(2)) + kept.length()

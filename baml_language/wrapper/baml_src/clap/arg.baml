@@ -12,21 +12,23 @@ const VERSION_DISPLAY_ORDER = 1000001;
 
 class Arg {
     id: string,
-    long_name: string?,
-    short_name: string?,
-    arg_action: ArgAction?,
-    value_label: string?,
-    help_text: string?,
-    is_required: bool,
-    is_global: bool,
-    is_hidden: bool,
-    default_text: string?,
-    possible: string[],
-    conflict_ids: string[],
-    require_ids: string[],
-    hyphen_values_allowed: bool,
-    index: int?,
-    display_order: int,
+    mut long_name: string?,
+    mut short_name: string?,
+    mut arg_action: ArgAction?,
+    mut value_label: string?,
+    mut help_text: string?,
+    mut is_required: bool,
+    mut is_global: bool,
+    mut is_hidden: bool,
+    mut default_text: string?,
+    mut possible: string[],
+    mut conflict_ids: string[],
+    mut require_ids: string[],
+    mut hyphen_values_allowed: bool,
+    mut index: int?,
+    mut display_order: int,
+
+    implements baml.Clone {}
 
     function new(id: string) -> Arg {
         Arg {
@@ -49,67 +51,67 @@ class Arg {
         }
     }
 
-    function long(self, name: string) -> Arg {
+    function long(own self, name: string) -> Arg {
         self.long_name = name;
         self
     }
 
-    function short(self, name: string) -> Arg {
+    function short(own self, name: string) -> Arg {
         self.short_name = name;
         self
     }
 
-    function action(self, action: ArgAction) -> Arg {
+    function action(own self, action: ArgAction) -> Arg {
         self.arg_action = action;
         self
     }
 
-    function value_name(self, name: string) -> Arg {
+    function value_name(own self, name: string) -> Arg {
         self.value_label = name;
         self
     }
 
-    function help(self, text: string) -> Arg {
+    function help(own self, text: string) -> Arg {
         self.help_text = text;
         self
     }
 
-    function required(self, yes: bool) -> Arg {
+    function required(own self, yes: bool) -> Arg {
         self.is_required = yes;
         self
     }
 
-    function global(self, yes: bool) -> Arg {
+    function global(own self, yes: bool) -> Arg {
         self.is_global = yes;
         self
     }
 
-    function hide(self, yes: bool) -> Arg {
+    function hide(own self, yes: bool) -> Arg {
         self.is_hidden = yes;
         self
     }
 
-    function default_value(self, value: string) -> Arg {
+    function default_value(own self, value: string) -> Arg {
         self.default_text = value;
         self
     }
 
-    function value_parser(self, values: string[]) -> Arg {
+    function value_parser(own self, own values: string[]) -> Arg {
         self.possible = values;
         self
     }
 
-    function conflicts_with(self, id: string) -> Arg {
+    function conflicts_with(own self, id: string) -> Arg {
         self.conflict_ids.push(id);
         self
     }
 
-    function requires(self, id: string) -> Arg {
+    function requires(own self, id: string) -> Arg {
         self.require_ids.push(id);
         self
     }
 
-    function allow_hyphen_values(self, yes: bool) -> Arg {
+    function allow_hyphen_values(own self, yes: bool) -> Arg {
         self.hyphen_values_allowed = yes;
         self
     }
@@ -146,7 +148,7 @@ class Arg {
 
     function sort_key(self) -> string {
         let key = match (self.short_name) {
-            let short: string => {
+            borrow short: string => {
                 let rank = if (short == short.to_lower_case()) {
                     "0"
                 } else {
@@ -169,7 +171,7 @@ class Arg {
             return self.to_string();
         }
         let short = match (self.short_name) {
-            let short: string => `-${short}`,
+            borrow short: string => `-${short}`,
             null => "  ",
         };
         let separator = if (self.short_name != null && self.long_name != null) {
@@ -178,7 +180,7 @@ class Arg {
             "  "
         };
         let long = match (self.long_name) {
-            let long: string => `--${long}`,
+            borrow long: string => `--${long}`,
             null => "",
         };
         let value = if (self.takes_value()) {
@@ -194,7 +196,7 @@ class Arg {
             self.help_text,
             match (self.default_text) {
                 null => null,
-                let value: string => `[default: ${value}]`,
+                borrow value: string => `[default: ${value}]`,
             },
             if (self.possible) {
                 `[possible values: ${self.possible.join(", ")}]`
@@ -222,7 +224,7 @@ class Arg {
                 return self.positional_usage(self.is_required);
             }
             let name = match (self.long_name) {
-                let long: string => `--${long}`,
+                borrow long: string => `--${long}`,
                 null => `-${self.short_name ?? ""}`,
             };
             if (self.takes_value()) {

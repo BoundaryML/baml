@@ -34,8 +34,8 @@ function ws_reply(path: string, text: string) -> string {
     let socket = baml.ws.connect(`ws://${peer()}${path}`, { });
     socket.send(text);
     match (socket.next()) {
-        let text: string => `text ${text}`,
-        let event: baml.ws.CloseEvent => `closed ${event.code} ${event.reason}`,
+        borrow text: string => `text ${text}`,
+        borrow event: baml.ws.CloseEvent => `closed ${event.code} ${event.reason}`,
         _ => "binary",
     }
 }
@@ -43,7 +43,7 @@ function ws_close(code: int) -> string {
     let socket = baml.ws.connect(`ws://${peer()}/ws/quiet`, { });
     socket.close(code, "bye");
     match (socket.next()) {
-        let event: baml.ws.CloseEvent => `closed ${event.code} ${event.reason}`,
+        borrow event: baml.ws.CloseEvent => `closed ${event.code} ${event.reason}`,
         _ => "message",
     }
 }

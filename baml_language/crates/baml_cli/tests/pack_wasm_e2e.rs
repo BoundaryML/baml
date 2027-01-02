@@ -401,17 +401,20 @@ function main() -> string {{
   let r = wide_recurse(250, 0);
   let c = concat_300(10);
   // Concurrent spawn/await + array + map under GC stress
-  let f1 = spawn {{
-    let xs = [1, 2, 3, 4, 5];
-    xs[2] = 99;
-    return xs[2];
+  let pair = scope {{
+    let f1 = spawn {{
+      let xs = [1, 2, 3, 4, 5];
+      xs[2] = 99;
+      return xs[2];
+    }};
+    let f2 = spawn {{
+      let m = {{ "a": 10, "b": 20 }};
+      return m["a"] + m["b"];
+    }};
+    (await f1, await f2)
   }};
-  let f2 = spawn {{
-    let m = {{ "a": 10, "b": 20 }};
-    return m["a"] + m["b"];
-  }};
-  let v1 = await f1;
-  let v2 = await f2;
+  let v1 = pair.0;
+  let v2 = pair.1;
   return `r=${{r}},c=${{c}},v1=${{v1}},v2=${{v2}}`;
 }}
 "#
@@ -450,17 +453,19 @@ fn cloudflare_workers_workerd_isolate_and_optional_real_workerd() {
         r#"
 function handle_request(name: string, fetch_url: string) -> string {
   let secret = baml.env.get("WORKER_SECRET") ?? "missing";
-  let f1 = spawn {
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
-    return baml.json.stringify({ "user": name, "secret": secret });
+  return scope {
+    let f1 = spawn {
+      baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+      return baml.json.stringify({ "user": name, "secret": secret });
+    };
+    let f2 = spawn {
+      let resp = baml.http.fetch(fetch_url);
+      return resp.text();
+    };
+    let j = await f1;
+    let body = await f2;
+    `${j}|${body}`
   };
-  let f2 = spawn {
-    let resp = baml.http.fetch(fetch_url);
-    return resp.text();
-  };
-  let j = await f1;
-  let body = await f2;
-  return `${j}|${body}`;
 }
 
 function try_fs() -> bool {
@@ -1074,14 +1079,16 @@ function self_deadlock() -> int {
 function healthy_sem() -> int {
   let sem = baml.sync.Semaphore.new(1);
   let p1 = sem.acquire();
-  let t = spawn {
-    let p2 = sem.acquire();
-    p2.release();
-    return 42;
+  return scope {
+    let t = spawn {
+      let p2 = sem.acquire();
+      p2.release();
+      return 42;
+    };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    p1.release();
+    await t
   };
-  baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
-  p1.release();
-  return await t;
 }
 "#,
     )
@@ -1222,25 +1229,25 @@ function proxy_transform(url: string, req_id: string, multiplier: float) -> Work
 }
 
 function fanout(urls: string[]) -> string[] {
-  let futs = [];
-  let i = 0;
-  while (i < urls.length()) {
-    let u = urls[i];
-    futs.push(spawn {
-      let body = baml.http.fetch(u).text() catch (e) {
-        _ => `ERR:${u}`
-      };
-      return body;
-    });
-    i += 1;
-  }
-  let out: string[] = [];
-  let j = 0;
-  while (j < futs.length()) {
-    out.push(await futs[j]);
-    j += 1;
-  }
-  return out;
+  return scope {
+    let futs = [];
+    let i = 0;
+    while (i < urls.length()) {
+      let u = urls[i];
+      futs.push(spawn {
+        let body = baml.http.fetch(u).text() catch (e) {
+          _ => `ERR:${u}`
+        };
+        return body;
+      });
+      i += 1;
+    }
+    let out: string[] = [];
+    for (own f in futs) {
+      out.push(await f);
+    }
+    out
+  };
 }
 
 function fetch_status_only(url: string) -> int {
@@ -1627,17 +1634,19 @@ function mem_lock_exclusion() -> string {
   let try_zero = try_lock_zero("/lck") catch (e) {
     _ => "rejected"
   };
-  let f = spawn {
-    let l2 = baml.fs.lock("/lck", 2000);
-    let tag = "second_acquired";
-    l2.close();
-    tag
+  return scope {
+    let f = spawn {
+      let l2 = baml.fs.lock("/lck", 2000);
+      let tag = "second_acquired";
+      l2.close();
+      tag
+    };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(30));
+    let log = "first_releasing|" + try_zero;
+    l1.close();
+    let s2 = await f;
+    log + "|" + s2
   };
-  baml.sys.sleep(baml.time.Duration.from_milliseconds(30));
-  let log = "first_releasing|" + try_zero;
-  l1.close();
-  let s2 = await f;
-  return log + "|" + s2;
 }
 
 function remove_dir_all_wrapper(path: string) -> string {
@@ -1653,10 +1662,13 @@ function try_remove_dir_all(path: string) -> string {
 
 function concurrent_file_reads(path: string) -> int[] {
   let f = baml.fs.open(path, "r");
-  let f1 = spawn { f.read(1) };
-  let f2 = spawn { f.read(1) };
-  let a = await f1;
-  let b = await f2;
+  let pair = scope {
+    let f1 = spawn { f.read(1) };
+    let f2 = spawn { f.read(1) };
+    (await f1, await f2)
+  };
+  borrow a = pair.0;
+  borrow b = pair.1;
   f.close();
   let ba = -1;
   if (a != null) {
@@ -1711,23 +1723,11 @@ function sleep_zero_loop(n: int) -> int {
 }
 
 function throw_dag_explosion() -> int {
-  let x: unknown = [1];
-  let i = 0;
-  while (i < 35) {
-    x = [x, x];
-    i += 1;
-  }
-  throw x;
+  throw baml.Array.filled(60, "x".repeat(10000000));
 }
 
 function dag_explosion() -> unknown {
-  let x: unknown = [1];
-  let i = 0;
-  while (i < 35) {
-    x = [x, x];
-    i += 1;
-  }
-  return x;
+  return baml.Array.filled(60, "x".repeat(10000000));
 }
 
 function json_fallback_check(raw: string) -> string {
@@ -2268,10 +2268,12 @@ function main() -> null {
     let deep = error_line(
         "deep",
         r#"
+function wrap_tuple(n: int, own value: unknown) -> unknown {
+  if (n <= 0) { return value; }
+  return wrap_tuple(n - 1, (value,));
+}
 function main() -> null {
-  let value: unknown = 1;
-  for (let i = 0; i < 200; i += 1) { value = (value,); }
-  throw value;
+  throw wrap_tuple(200, 1);
 }
 "#,
     );
@@ -2317,7 +2319,7 @@ function nested_lists(xs: (int[] | null)[]) -> int {
   let sum = 0;
   let i = 0;
   while (i < xs.length()) {
-    let row = xs[i];
+    borrow row = xs[i];
     if (row != null) {
       let j = 0;
       while (j < row.length()) {
@@ -3366,7 +3368,7 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
   let pkg = reflect.Package.compile({
     "dyn.baml": `
       macro function next(f: ast.Function) -> ast.Item[] {
-        let body = f.body;
+        let body = f.body.clone();
         [f.with_body(quote { $body + 1 })]
       }
       #[next]
@@ -3889,21 +3891,26 @@ class PlusOne {
   }
 }
 
+function wrap_json(n: int, own v: baml.json.json) -> baml.json.json {
+  if (n <= 0) { return v; }
+  return wrap_json(n - 1, [own v]);
+}
+
 function check_all() -> string {
   // 1. Ordinary object whose key matches serde_json's arbitrary_precision token
   //    must NOT be parsed as a JSON number (`1`), while huge bigints still decode.
   let sentinel_json = "{\"$serde_json::private::Number\":\"01\"}";
   let parsed_sentinel = baml.json.parse(sentinel_json) catch (_) { _ => null };
   let sentinel_ok = match (parsed_sentinel) {
-    let m: map<string, baml.json.json> => match (m["$serde_json::private::Number"]) {
-      let s: string => s == "01",
+    borrow m: map<string, baml.json.json> => match (m["$serde_json::private::Number"]) {
+      borrow s: string => s == "01",
       _ => false,
     },
     _ => false,
   };
   let sentinel_as_int_failed = baml.json.decode<int>(sentinel_json) catch (e) {
-    let err: baml.json.DecodeError => -999,
-    let err: baml.json.ParseError => -888,
+    borrow err: baml.json.DecodeError => -999,
+    borrow err: baml.json.ParseError => -888,
   };
   let big_ok = baml.json.decode<bigint>("123456789012345678901234567890") catch (_) {
     _ => 0n,
@@ -3913,8 +3920,8 @@ function check_all() -> string {
   //    while an unreplaced overflowing number still throws ParseError.
   let dup_parse = baml.json.parse("{\"x\":1e400,\"x\":0}") catch (_) { _ => null };
   let dup_parse_ok = match (dup_parse) {
-    let m: map<string, baml.json.json> => match (m["x"]) {
-      let n: int => n == 0,
+    borrow m: map<string, baml.json.json> => match (m["x"]) {
+      borrow n: int => n == 0,
       _ => false,
     },
     _ => false,
@@ -3926,11 +3933,11 @@ function check_all() -> string {
     let _ = baml.json.parse("{\"x\":1e400}");
     "ok"
   } catch (e) {
-    let err: baml.json.ParseError => "parse_err",
+    borrow err: baml.json.ParseError => "parse_err",
   };
   let unreplaced_decode_err = baml.json.decode<Point>("{\"x\":1e400}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+    borrow err: baml.json.ParseError => Point { x: -777 },
+    borrow err: baml.json.DecodeError => Point { x: -666 },
   };
 
   // 3. Duplicate raw JSON keys in non-string-keyed maps resolve in first-key order
@@ -3940,7 +3947,7 @@ function check_all() -> string {
     let _ = baml.json.decode<map<float, int>>("{}");
     false
   } catch (e) {
-    let err: baml.json.DecodeError => true,
+    borrow err: baml.json.DecodeError => true,
     _ => false,
   };
   let int_map_val = if (!float_map_rejected) {
@@ -3960,12 +3967,12 @@ function check_all() -> string {
     _ => Point { x: -1 },
   };
   let bad_extra_num = baml.json.decode<Point>("{\"x\":1,\"extra\":1e400}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+    borrow err: baml.json.ParseError => Point { x: -777 },
+    borrow err: baml.json.DecodeError => Point { x: -666 },
   };
   let bad_extra_surr = baml.json.decode<Point>("{\"x\":1,\"extra\":\"\\ud800\"}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+    borrow err: baml.json.ParseError => Point { x: -777 },
+    borrow err: baml.json.DecodeError => Point { x: -666 },
   };
 
   // 5. Optional structural default (`PlusOne?`) runs `FromJson` hook on non-null
@@ -3975,7 +3982,7 @@ function check_all() -> string {
     _ => null,
   };
   let opt_non_null_x = match (opt_non_null) {
-    let p: PlusOne => p.x,
+    borrow p: PlusOne => p.x,
     _ => -1,
   };
   let opt_null = baml._from_json_structural_default<PlusOne?>(null) catch (_) {
@@ -3983,60 +3990,46 @@ function check_all() -> string {
   };
   let opt_null_ok = opt_null == null;
 
-  // 6. Cycles inside unused JSON fields must still throw DecodeError in `baml.json.to<Point>`.
-  let cyclic: map<string, baml.json.json> = { "x": 1 };
-  cyclic["extra"] = cyclic;
-  let cycle_res = baml.json.to<Point>(cyclic) catch (e) {
-    let err: baml.json.DecodeError => Point { x: -555 },
-  };
+  // 6. Cyclic JSON values are statically prevented by BEP-110 ownership.
 
   // 7. Nested non-string value under `$serde_json::private::Number` must drain cleanly
   //    so duplicate-key fallback succeeds and unreplaced key throws DecodeError (not ParseError).
   let nested_marker_dup = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]},\"x\":2}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+    borrow err: baml.json.ParseError => Point { x: -777 },
+    borrow err: baml.json.DecodeError => Point { x: -666 },
   };
   let nested_marker_single = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]}}") catch (e) {
-    let err: baml.json.ParseError => Point { x: -777 },
-    let err: baml.json.DecodeError => Point { x: -666 },
+    borrow err: baml.json.ParseError => Point { x: -777 },
+    borrow err: baml.json.DecodeError => Point { x: -666 },
   };
 
   // 8. Recursive type alias depth parity (`type Chain = Chain[] | null`):
   //    container-only depth counting lets 128 nested containers around null succeed
   //    in `baml.json.to<Chain>` while 129 hit MAX_RECURSION_DEPTH -> DecodeError.
-  let nested128: baml.json.json = null;
-  let depth_i = 0;
-  while (depth_i < 128) {
-    let arr: baml.json.json[] = [nested128];
-    nested128 = arr;
-    depth_i += 1;
-  }
-  let nested129: baml.json.json[] = [nested128];
+  let nested128 = wrap_json(128, null);
   let chain128_ok = {
     let _ = baml.json.to<Chain>(nested128);
     "ok"
   } catch (_) {
     _ => "err",
   };
+  let nested129: baml.json.json[] = [own nested128];
   let chain129_res = {
     let _ = baml.json.to<Chain>(nested129);
     "ok"
   } catch (e) {
-    let err: baml.json.DecodeError => "decode_err",
+    borrow err: baml.json.DecodeError => "decode_err",
   };
 
   // 9. `baml.json.parse` tags runtime containers as `map<string, baml.json.json>` and
-  //    `baml.json.json[]` (matching the VM) so `_entry_at` produces `(string, baml.json.json)`.
+  //    `baml.json.json[]` (matching the VM).
   let typed_json = baml.json.parse("{\"k\":[1,2]}") catch (_) { _ => null };
   let json_ty_info = match (typed_json) {
-    let m: map<string, baml.json.json> => {
+    borrow m: map<string, baml.json.json> => {
       let m_ty = reflect.Type.of_value(m).to_string();
-      let e0_ok = match (m._entry_at(0)) {
-        let p: (string, baml.json.json) => p.0 == "k",
-        null => false,
-      };
+      let e0_ok = m.keys().collect()[0] == "k";
       let a_ty = match (m["k"]) {
-        let a: baml.json.json[] => reflect.Type.of_value(a).to_string(),
+        borrow a: baml.json.json[] => reflect.Type.of_value(a).to_string(),
         _ => "bad_arr",
       };
       `${m_ty}/${e0_ok}/${a_ty}`
@@ -4044,13 +4037,13 @@ function check_all() -> string {
     _ => "bad_map",
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain128_ok}|${chain129_res}|${json_ty_info}`;
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain128_ok}|${chain129_res}|${json_ty_info}`;
 }
 "#,
     )
     .expect("write json_edge_cases.baml");
 
-    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
+    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
 
     let wasm_out = baml_cli_cmd()
         .args([
@@ -4153,8 +4146,8 @@ function make_decode_err() -> baml.json.DecodeError {
 function parse_dynamic_json() -> int {
   let j = baml.json.parse("{\\"k\\":9}") catch (_) { _ => null };
   return match (j) {
-    let m: map<string, baml.json.json> => match (m["k"]) {
-      let n: int => n,
+    borrow m: map<string, baml.json.json> => match (m["k"]) {
+      borrow n: int => n,
       _ => -1,
     },
     _ => -2,
@@ -4179,15 +4172,15 @@ function parse_dynamic_json() -> int {
     });
     "unexpected_ok"
   } catch (e) {
-    let ce: reflect.errors.CompilationError => {
-      let d = ce.diagnostics[0];
+    borrow ce: reflect.errors.CompilationError => {
+      borrow d = ce.diagnostics[0];
       let phase = d.phase ?? "none";
       let span_file = match (d.span) {
-        let s: reflect.Span => s.file ?? "none",
+        borrow s: reflect.Span => s.file ?? "none",
         null => "null",
       };
       let span_nonempty = match (d.span) {
-        let s: reflect.Span => s.end > s.start,
+        borrow s: reflect.Span => s.end > s.start,
         null => false,
       };
       let has_types = d.message.includes("int") && d.message.includes("not an int") && d.primary_label != null;
@@ -4411,33 +4404,44 @@ function ask() -> string { baml.io.input(null) }
 function ask_name() -> string { baml.io.input("name? ") }
 function close_twice() -> string {
     let f = baml.fs.open("/closed", "w");
-    let first = spawn { f.close() };
-    let second = spawn { f.close(); baml.time.Instant.now() };
-    let start = baml.time.Instant.now();
-    let end = await second;
-    await first;
-    (end - start).to_milliseconds().to_string()
+    let pair = scope {
+        let first = spawn { f.close() };
+        let second = spawn { f.close(); baml.time.Instant.now() };
+        let start = baml.time.Instant.now();
+        let end = await second;
+        await first;
+        (start, end)
+    };
+    (pair.1 - pair.0).to_milliseconds().to_string()
 }
 function write_at(path: string) -> string { baml.fs.write_atomic(path, b"x"); "ok" }
 function cancel_atomic() -> int {
-    let write = spawn { baml.fs.write_atomic("/dir/f", b"x") };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
-    write.cancel();
+    scope {
+        let write = spawn { baml.fs.write_atomic("/dir/f", b"x") };
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+        write.cancel();
+    }
     baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
     baml.fs.read_dir("/dir").length()
 }
 function ask_after_cancel() -> string {
-    let first = spawn { baml.io.input(null) };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
-    first.cancel();
-    baml.io.println("cancelled");
+    scope {
+        let first = spawn { baml.io.input(null) };
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+        first.cancel();
+        baml.io.println("cancelled");
+    }
     baml.io.input(null)
 }
 function ask_after_quick_cancel() -> string {
-    let first = spawn { baml.io.input(null) };
-    // Runs right after the read starts, before the host has a turn.
-    let cancel = spawn { first.cancel(); };
-    await cancel;
+    scope {
+        let first = spawn { baml.io.input(null) };
+        // Runs right after the read starts, before the host has a turn.
+        scope {
+            let cancel = spawn { first.cancel(); };
+            await cancel;
+        }
+    }
     baml.io.input(null)
 }
 function chatter() -> null {
@@ -4782,16 +4786,16 @@ function show(
   e: Color = Color.Red,
   oe: Color? = null,
   v: Color.Red | Color.Green = Color.Red,
-  p: Point? = null,
-  xs: int[] = [],
-  m: map<string, int> = {},
-  j: json = null,
+  own p: Point? = null,
+  own xs: int[] = [],
+  own m: map<string, int> = {},
+  own j: json = null,
   n: null = null,
 @ID_PARAM@
 ) -> Out {
   return Out {
     s: s, i: i, f: `${f}`, b: b, ob: ob, os: os, oi: oi, ls: ls, l1: l1, li: li, lb: lb,
-    si: si, ist: ist, e: e, oe: oe, v: v, p: p, xs: xs, m: m, j: j, n: n, @ID_VALUE@
+    si: si, ist: ist, e: e, oe: oe, v: v, p: own p, xs: own xs, m: own m, j: own j, n: n, @ID_VALUE@
   };
 }
 "#;
@@ -5057,14 +5061,14 @@ class Id {
   v: string
   implements baml.FromJson {
     function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-      Id { v: match (j) { let s: string => s, _ => "other" } }
+      Id { v: match (j) { borrow s: string => s, _ => "other" } }
     }
   }
 }
 "#,
         "  id: Id\n  oid: Id?",
-        "  id: Id = Id { v: \"d\" },\n  oid: Id? = null,",
-        "id: id, oid: oid",
+        "  own id: Id = Id { v: \"d\" },\n  own oid: Id? = null,",
+        "id: own id, oid: own oid",
     );
     let tmp = tempfile::tempdir().expect("tempdir");
     let builds = std::thread::scope(|scope| {

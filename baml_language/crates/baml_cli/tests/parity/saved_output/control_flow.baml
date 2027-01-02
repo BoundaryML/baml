@@ -63,15 +63,10 @@ function make_closures(n: int) -> (() -> int throws never)[] {
   let i = 0;
   while (i < n) {
     let j = i;
-    out.push(() -> int { j * j + i });
+    out.push(() -> int throws never { j * j + n });
     i += 1;
   }
   out
-}
-
-function counter() -> (() -> int throws never) {
-  let c = 0;
-  () -> int { c += 1; c }
 }
 
 function rec_even(n: int) -> bool { if (n == 0) { true } else { rec_odd(n - 1) } }
@@ -94,9 +89,10 @@ function control_flow() -> string {
   out = out + defers(6) + "\n";
   out = out + `${early_in_loop([1, 2, 3, 4, 5, 6])}\n`;
   let cs = make_closures(5);
-  for (let c in cs) { out = out + `${c()},`; }
+  for (borrow c in cs) { out = out + `${c()},`; }
   out = out + "\n";
-  let ctr = counter();
+  let c = 0;
+  borrow mut ctr = () -> int throws never |mut c| { c += 1; c };
   ctr(); ctr();
   out = out + `${ctr()} ${rec_even(1001)} ${rec_odd(1001)} ${sum_to(100000, 0)}\n`;
   out = out + many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, "m", 1.5, true, null) + "\n";

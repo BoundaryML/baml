@@ -3116,6 +3116,7 @@ impl<'a, 'b, 'db> Elaborator<'a, 'b, 'db> {
                         | Terminator::HeapCall { .. }
                         | Terminator::Await { .. }
                         | Terminator::Throw { .. }
+                        | Terminator::Rethrow { .. }
                 )
             );
             let has_panicking_stmt = Self::block_stmts_can_panic(&self.blocks[bi].statements);

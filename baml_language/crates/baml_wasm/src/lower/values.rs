@@ -1,8 +1,8 @@
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
-        BinOp, BoundFrame, Constant, Operand as MOp, OperandKind, Place, RuntimeTy, Rvalue,
-        TyTemplate, TypeTest, UnaryOp,
+        BinOp, BoundFrame, Constant, InlineHeapOp, Operand as MOp, OperandKind, Place, PureHeapOp,
+        RuntimeTy, Rvalue, TyTemplate, TypeTest, UnaryOp,
     },
 };
 use baml_native_plan::{
@@ -13,7 +13,7 @@ use baml_native_plan::{
 use baml_type::typetag;
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_SIZE, ARRAY_STORAGE_CAPACITY_OFFSET,
-    ARRAY_STORAGE_DATA_OFFSET, ARRAY_TY_OFFSET, BigintOp, ENUM_VARIANT_INDEX_OFFSET,
+    ARRAY_STORAGE_DATA_OFFSET, ARRAY_TY_OFFSET, BORROWED_BIT, BigintOp, ENUM_VARIANT_INDEX_OFFSET,
     INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET,
     OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET, PANIC_BIT, RtTrap,
     TAG_OBJ_ARRAY, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, VALUE_SIZE, WORD_SIZE,
@@ -923,6 +923,31 @@ impl FnCx<'_, '_> {
                     Operand::I32(pkg.raw().cast_signed())
                 };
                 Val::Boxed(self.rt_out_check(RtImport::CurrentPackage, &[A::W, A::P(pkg_arg)])?)
+            }
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::IsOwned),
+                args,
+            } if args.len() == 1 => {
+                let val = self.lower_operand(&args[0])?;
+                self.get(val.header);
+                self.i64c(BORROWED_BIT.cast_signed());
+                self.i(I::I64And);
+                self.i(I::I64Eqz);
+                Val::Bool(self.pop_i32())
+            }
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::ClearBorrowed),
+                args,
+            } if args.len() == 1 => {
+                let val = self.lower_operand(&args[0])?;
+                let out = self.new_val();
+                self.get(val.header);
+                self.i64c((!BORROWED_BIT).cast_signed());
+                self.i(I::I64And);
+                self.set(out.header);
+                self.get(val.payload);
+                self.set(out.payload);
+                Val::Boxed(out)
             }
             Rvalue::Heap { op, args } => {
                 let mut vals = Vec::new();

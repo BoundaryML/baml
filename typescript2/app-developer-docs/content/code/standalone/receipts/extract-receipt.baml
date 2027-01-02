@@ -14,9 +14,9 @@ class Receipt {
 // docs:start function
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
-    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+    own render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
 ) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (output_format: ai.OutputFormat) -> {
+    (output_format: ai.OutputFormat) -> |own render| {
         render(
             ai.Context {
                 client: ai.ContextClient {

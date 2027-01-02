@@ -1454,17 +1454,6 @@ impl BexScheduler {
         }
     }
 
-    #[inline]
-    pub(super) fn has_active_io_waiters_stw(&self) -> bool {
-        self.has_active_io_waiters()
-    }
-
-    #[inline]
-    fn has_active_io_waiters(&self) -> bool {
-        self.active_io_poller()
-            .is_some_and(|(ops, state)| unsafe { (ops.has_waiters)(state) } != 0)
-    }
-
     fn find_runnable(&self, slot: usize, is_searching: &mut bool) -> Option<RunItem> {
         let ws = &self.workers[slot];
         let tick = {
@@ -1626,11 +1615,6 @@ impl BexScheduler {
             }
         }
         None
-    }
-
-    #[inline]
-    pub(super) fn any_queued_work_stw(&self) -> bool {
-        self.has_queued_items()
     }
 
     pub(super) fn has_queued_items(&self) -> bool {

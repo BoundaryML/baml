@@ -54,10 +54,12 @@ testset "calling BAML from Rust" {
     }
     test "an error goes through Rust to the caller" {
         let items = [Item { name: "a" }, Item { name: "bad" }, Item { name: "c" }];
-        let seen: string[] = [];
+        let seen = baml.sync.Mutex.new<string[]>([]);
         let reason = {
             each(items, (item) -> {
-                seen.push(item.name);
+                seen.with((mut s) -> {
+                    s.push(item.name);
+                });
                 if (item.name == "bad") {
                     throw Rejected { reason: "because" };
                 }
@@ -66,10 +68,10 @@ testset "calling BAML from Rust" {
             .length()
             .to_string()
         } catch (e) {
-            let err: Rejected => err.reason,
+            borrow err: Rejected => err.reason,
         };
         assert.equal(reason, "because");
-        assert.equal(seen, ["a", "bad"])
+        assert.equal(seen.with((s) -> { s.clone() }), ["a", "bad"])
     }
     test "Rust handles the error" {
         assert.equal(
@@ -98,7 +100,7 @@ testset "calling BAML from Rust" {
             })
             .to_string()
         } catch (e) {
-            let err: Rejected => err.reason,
+            borrow err: Rejected => err.reason,
             _ => "another error",
         };
         assert.equal(caught, "same")
@@ -124,27 +126,34 @@ testset "async work" {
         assert.equal(slow_square(12), 144)
     }
     test "many at once" {
-        let tasks = [1, 2, 3, 4, 5, 6, 7, 8].map((i) -> {
-            spawn {
-                slow_square(i)
+        scope {
+            let tasks: baml.future.Future<int, never>[] = [];
+            for (let i in [1, 2, 3, 4, 5, 6, 7, 8]) {
+                tasks.push(spawn {
+                    slow_square(i)
+                });
             }
-        });
-        let sum = 0;
-        for (let task in tasks) {
-            sum += await task;
+            let sum = 0;
+            for (own task in tasks) {
+                sum += await task;
+            }
+            assert.equal(sum, 204)
         }
-        assert.equal(sum, 204)
     }
     test "other tasks run while one waits" {
-        let done = false;
-        let slow = spawn {
-            while (!done) {
-                sleep_ms(1);
-            }
-        };
-        sleep_ms(1);
-        done = true;
-        await slow
+        let done = baml.sync.Mutex.new(false);
+        scope {
+            let slow = spawn {
+                while (!done.with((d) -> { d })) {
+                    sleep_ms(1);
+                }
+            };
+            sleep_ms(1);
+            done.with((mut d) -> {
+                d = true;
+            });
+            await slow
+        }
     }
     test "a time limit" {
         assert.equal(done_in_10_ms(0), true);
@@ -155,7 +164,7 @@ testset "async work" {
     }
     test "a Tokio library outside Tokio" {
         let text = { forgets_tokio_spawn().to_string() } catch_all_panics (e) {
-            let panic: baml.panics.UserPanic => panic.message,
+            borrow panic: baml.panics.UserPanic => panic.message,
             _ => "another error",
         };
         assert.equal(
@@ -165,12 +174,14 @@ testset "async work" {
     }
     test "two tasks change one list" {
         let items: Item[] = [];
-        let a = spawn { add_all(items, 200) };
-        let b = spawn { add_all(items, 200) };
-        await a;
-        await b;
+        scope {
+            let a = spawn { add_all(items, 200) };
+            let b = spawn { add_all(items, 200) };
+            await a;
+            await b;
+        }
         assert.is_true(items.length() >= 200);
-        for (let item in items) {
+        for (borrow item in items) {
             assert.is_true(item.name.starts_with("item"))
         }
     }

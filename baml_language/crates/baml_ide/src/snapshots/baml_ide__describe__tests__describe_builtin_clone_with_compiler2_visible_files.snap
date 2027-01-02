@@ -1,0 +1,219 @@
+---
+source: crates/baml_ide/src/describe.rs
+expression: "project.format_description(&descs[0])"
+---
+interface Clone  (baml.Clone)  clone.baml:30
+/// Makes a second, independent value of the same type.
+///
+/// A class implements `baml.Clone` to say that it can be cloned and how.
+/// Changing the clone never changes the original, so an implementation clones
+/// every field that can change. Nothing implements it implicitly: a class
+/// without an `implements baml.Clone` block has no `clone`.
+///
+/// ```baml
+/// class Cart {
+///   customer: string
+///   items: string[]
+///   implements baml.Clone {
+///     function clone(self) -> Self throws never {
+///       Cart { customer: self.customer, items: self.items.clone() }
+///     }
+///   }
+/// }
+///
+/// let saved = cart.clone();
+/// cart.items.push("tea");   // `saved.items` is unchanged
+/// ```
+///
+/// `int`, `bigint`, `float`, `bool`, `string` and `null` can't change, so their
+/// clone is the value itself. A `uint8array` clones its bytes. `T[]` implements
+/// `Clone` when `T` does, and `map<K, V>` when both `K` and `V` do.
+///
+/// `clone` runs each type's `baml.Clone` implementation to produce a fresh,
+/// independent copy. It doesn't track sharing: an object that a list holds
+/// twice becomes two objects.
+shape: interface Clone {
+    function clone(self) -> Self throws never
+}
+members:
+  [required method] function clone(self) -> Self throws never
+    /// Returns a value equal in content to `self` that shares nothing with it
+    /// that can change.
+implementations:
+  implement Clone for trace.SpanError
+  implement Clone for int
+  implement Clone for bigint
+  implement Clone for float
+  implement Clone for bool
+  implement Clone for string
+  implement Clone for null
+  implement Clone for uint8array
+  implement<T extends Clone> Clone for T[]
+  implement<K extends Clone, V extends Clone> Clone for map<K, V>
+  implement<T extends Clone> Clone for set<T>
+  implement Clone for reflect.Type
+  implement Clone for reflect.Package
+  implement Clone for reflect.Class
+  implement Clone for reflect.GenericClass
+  implement Clone for reflect.Enum
+  implement Clone for reflect.EnumVariant
+  implement Clone for reflect.Union
+  implement Clone for reflect.Literal
+  implement Clone for reflect.Array
+  implement Clone for reflect.Map
+  implement Clone for reflect.Interface
+  implement Clone for reflect.GenericInterface
+  implement Clone for reflect.Primitive
+  implement Clone for reflect.Function
+  implement Clone for reflect.Tuple
+  implement Clone for reflect.TypeAlias
+  implement Clone for reflect.Span
+  implement Clone for reflect.DiagnosticHighlight
+  implement Clone for reflect.DiagnosticAnnotation
+  implement Clone for reflect.DiagnosticRelatedInfo
+  implement Clone for reflect.Diagnostic
+  implement Clone for reflect.errors.CompilationError
+  implement Clone for baml.env.Ref
+  implement Clone for baml.errors.InvalidArgument
+  implement Clone for baml.errors.ParseError
+  implement Clone for baml.errors.Io
+  implement Clone for baml.errors.Timeout
+  implement Clone for baml.errors.Unsupported
+  implement Clone for baml.errors.AccessError
+  implement Clone for baml.errors.RenderPrompt
+  implement Clone for baml.errors.LlmClient
+  implement Clone for baml.errors.GenericSdkError
+  implement Clone for baml.errors.CompilationError
+  implement Clone for baml.errors.TypeMismatch
+  implement Clone for baml.errors.UnknownError
+  implement Clone for baml.http.Request
+  implement Clone for baml.http.Response
+  implement Clone for pdf
+  implement Clone for audio
+  implement Clone for video
+  implement Clone for image
+  implement Clone for baml.panics.DivisionByZero
+  implement Clone for baml.panics.IndexOutOfBounds
+  implement Clone for baml.panics.InvalidFieldAccess
+  implement Clone for baml.panics.MapKeyNotFound
+  implement Clone for baml.panics.StackOverflow
+  implement Clone for baml.panics.AssertionFailed
+  implement Clone for baml.panics.Unreachable
+  implement Clone for baml.panics.Cancelled
+  implement Clone for baml.panics.UserPanic
+  implement Clone for baml.panics.Exit
+  implement Clone for baml.panics.AllocFailure
+  implement Clone for baml.panics.HostUnavailable
+  implement Clone for baml.panics.NegativeBitShift
+  implement Clone for baml.panics.SdkPanic
+  implement Clone for baml.panics.HostContractViolation
+  implement Clone for baml.panics.Todo
+  implement Clone for baml.panics.ReentrantLock
+  implement Clone for baml.panics.Deadlock
+  implement Clone for baml.spawn.CancelToken
+  implement Clone for baml.spawn.TaskId
+  implement Clone for baml.sync.Semaphore
+  implement<T> Clone for baml.sync.Mutex<T>
+  implement<T> Clone for baml.sync.Sender<T>
+  implement<T> Clone for baml.sync.Channel<T>
+  implement Clone for baml.sys.OsThread
+  implement Clone for baml.time.Duration
+  implement Clone for baml.time.Instant
+  implement Clone for baml.url.Origin
+  implement Clone for baml.url.Url
+  implement Clone for sap._ScopeStep
+  implement Clone for sap._VisitEntry
+  implement Clone for ai.clients.Backoff
+  implement Clone for ai.content.Text
+  implement Clone for ai.content.Reasoning
+  implement Clone for ai.content.ToolUse
+  implement Clone for ai.content.Media
+  implement Clone for ai.errors.RateLimited
+  implement Clone for ai.errors.NetworkFailure
+  implement Clone for ai.errors.InvalidRequest
+  implement Clone for ai.errors.PromptRenderError
+  implement Clone for ai.errors.PreviewUnsupported
+  implement Clone for ai.errors.Refused
+  implement Clone for ai.errors.ParseFailed
+  implement Clone for ai.errors.InvalidResponse
+  implement Clone for ai.errors.ProviderError
+  implement Clone for ai.errors.FinishReasonError
+  implement Clone for ai.errors.StepBudgetExceeded
+  implement Clone for ai.errors.ToolFailedError
+  implement Clone for ai.errors.StreamingUnsupported
+  implement Clone for ai.events.RunStarted
+  implement Clone for ai.events.UserMessage
+  implement Clone for ai.events.AssistantMessage
+  implement Clone for ai.events.ToolRequested
+  implement Clone for ai.events.ToolCompleted
+  implement Clone for ai.events.ToolFailed
+  implement Clone for ai.events.Usage
+  implement Clone for ai.events.ModelKey
+  implement Clone for ai.events.ModelUsage
+  implement Clone for ai.events.FinalProduced
+  implement Clone for ai.events.Timing
+  implement Clone for ai.events.HttpResponse
+  implement Clone for ai.events.SseEventRecord
+  implement Clone for ai.events.ModelCall
+  implement Clone for ai.internal._OfExpansion
+  implement Clone for ai.internal._RtLeaf
+  implement Clone for ai.internal._RtArray
+  implement Clone for ai.internal._RtMap
+  implement Clone for ai.internal._RtUnion
+  implement Clone for ai.Journal
+  implement Clone for ai.mcp.Connection
+  implement Clone for ai.LlmTimeoutOptions
+  implement Clone for ai.tools.Toolbox
+  implement Clone for ai.ModelTurn
+  implement Clone for anthropic.internal.AnthSource
+  implement Clone for anthropic.internal.AnthTextBlock
+  implement Clone for anthropic.internal.AnthMediaBlock
+  implement Clone for anthropic.internal.AnthToolUseBlock
+  implement Clone for anthropic.internal.AnthToolResultBlock
+  implement Clone for anthropic.internal.Message
+  implement Clone for anthropic.ThinkingConfig
+  implement Clone for anthropic.ToolChoice
+  implement Clone for google.SafetySetting
+  implement Clone for aws.internal.S3Location
+  implement Clone for aws.internal.MediaSource
+  implement Clone for aws.internal.ImageBlock
+  implement Clone for aws.internal.VideoBlock
+  implement Clone for aws.internal.DocumentBlock
+  implement Clone for aws.internal.AudioBlock
+  implement Clone for aws.internal.CachePointBlock
+  implement Clone for aws.internal.ToolUseBlock
+  implement Clone for aws.internal.ToolResultBlock
+  implement Clone for aws.internal.ContentBlock
+  implement Clone for aws.internal.SystemContentBlock
+  implement Clone for aws.internal.Message
+  implement Clone for vercel.internal.GwImagesFile
+  implement Clone for codex.CodexClient
+  implement Clone for ast._Piece
+  implement Clone for ast._Source
+  implement Clone for ast.Name
+  implement Clone for ast.Type
+  implement Clone for ast.Expr
+  implement Clone for ast.Block
+  implement Clone for ast.Param
+  implement Clone for ast.Generic
+  implement Clone for ast.TagArg
+  implement Clone for ast.Tag
+  implement Clone for ast.Field
+  implement Clone for ast.Variant
+  implement Clone for ast.Function
+  implement Clone for ast.Class
+  implement Clone for ast.Enum
+  implement Clone for ast.Interface
+  implement Clone for ast.FieldLink
+  implement Clone for ast.Implements
+  implement Clone for ast.TypeAlias
+  implement Clone for ast.Let
+  implement Clone for ast.Test
+  implement Clone for ast.AssocType
+  implement Clone for ast.Node
+refs: 5
+  clone.baml:79  implement<T extends Clone> Clone for T[] {
+  clone.baml:93  implement<K extends Clone, V extends Clone> Clone for map<K, V> {
+  clone.baml:93  implement<K extends Clone, V extends Clone> Clone for map<K, V> {
+  clone.baml:122  implement<T extends Clone> Clone for Set<T> {
+  clone.baml:365  borrow c: Clone => items.push(c.clone()),

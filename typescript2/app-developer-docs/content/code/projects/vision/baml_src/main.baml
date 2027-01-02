@@ -1,11 +1,13 @@
 // docs:start ask-image
-const Vision = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = env.OPENAI_API_KEY);
+function Vision() -> openai.ResponsesClient {
+    openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = env.OPENAI_API_KEY)
+}
 
 /// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
 function from_prompt(
-    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+    own render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
 ) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (output_format: ai.OutputFormat) -> {
+    (output_format: ai.OutputFormat) -> |own render| {
         render(ai.Context {
             client: ai.ContextClient {
                 name: "",
@@ -23,8 +25,8 @@ function ask_image_spec(photo: image, question: string) -> ai.FunctionSpec<strin
     ai.FunctionSpec<string> {
         spec_name: "ask_image",
         target_function: ask_image,
-        args: { "photo": photo, "question": question },
-        default_client: Vision,
+        args: { "photo": photo.clone(), "question": question },
+        default_client: Vision(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`
             ${role("system")}
@@ -36,8 +38,8 @@ function ask_image_spec(photo: image, question: string) -> ai.FunctionSpec<strin
     }
 }
 
-function ask_image(photo: image, question: string, client: ai.Client? = null) -> string {
-    ask_image_spec(photo = photo, question = question).call(client = client)
+function ask_image(photo: image, question: string, own client: ai.Client? = null) -> string {
+    ask_image_spec(photo = photo, question = question).call(client = own client)
 }
 
 // docs:end ask-image
@@ -59,8 +61,8 @@ function ask_with_context_spec(
     ai.FunctionSpec<string> {
         spec_name: "ask_with_context",
         target_function: ask_with_context,
-        args: { "photo": photo, "context": context, "question": question },
-        default_client: Vision,
+        args: { "photo": photo.clone(), "context": context, "question": question },
+        default_client: Vision(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`
             ${role("system")}
@@ -77,10 +79,10 @@ function ask_with_context(
     photo: image,
     context: string,
     question: string,
-    client: ai.Client? = null,
+    own client: ai.Client? = null,
 ) -> string {
     ask_with_context_spec(photo = photo, context = context, question = question)
-        .call(client = client)
+        .call(client = own client)
 }
 
 function ask_receipt_with_context() -> string {
@@ -98,8 +100,8 @@ function compare_images_spec(before: image, after: image) -> ai.FunctionSpec<str
     ai.FunctionSpec<string> {
         spec_name: "compare_images",
         target_function: compare_images,
-        args: { "before": before, "after": after },
-        default_client: Vision,
+        args: { "before": before.clone(), "after": after.clone() },
+        default_client: Vision(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`
             ${role("system")}
@@ -111,8 +113,8 @@ function compare_images_spec(before: image, after: image) -> ai.FunctionSpec<str
     }
 }
 
-function compare_images(before: image, after: image, client: ai.Client? = null) -> string {
-    compare_images_spec(before = before, after = after).call(client = client)
+function compare_images(before: image, after: image, own client: ai.Client? = null) -> string {
+    compare_images_spec(before = before, after = after).call(client = own client)
 }
 
 function compare_receipts() -> string {
@@ -128,14 +130,16 @@ function compare_receipts() -> string {
 class LabeledImage {
     label: string,
     photo: image,
+
+    implements baml.Clone {}
 }
 
 function ask_images_spec(photos: LabeledImage[], question: string) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "ask_images",
         target_function: ask_images,
-        args: { "photos": photos, "question": question },
-        default_client: Vision,
+        args: { "photos": photos.clone(), "question": question },
+        default_client: Vision(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`
             ${role("system")}
@@ -147,8 +151,8 @@ function ask_images_spec(photos: LabeledImage[], question: string) -> ai.Functio
     }
 }
 
-function ask_images(photos: LabeledImage[], question: string, client: ai.Client? = null) -> string {
-    ask_images_spec(photos = photos, question = question).call(client = client)
+function ask_images(photos: LabeledImage[], question: string, own client: ai.Client? = null) -> string {
+    ask_images_spec(photos = photos, question = question).call(client = own client)
 }
 
 // docs:end image-list
@@ -158,8 +162,8 @@ function ask_images_loop_spec(photos: LabeledImage[], question: string) -> ai.Fu
     ai.FunctionSpec<string> {
         spec_name: "ask_images_loop",
         target_function: ask_images_loop,
-        args: { "photos": photos, "question": question },
-        default_client: Vision,
+        args: { "photos": photos.clone(), "question": question },
+        default_client: Vision(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(
             prompt`
@@ -167,9 +171,9 @@ function ask_images_loop_spec(photos: LabeledImage[], question: string) -> ai.Fu
         Answer the user's question using the labeled images.
         ${role("user")}
         ${question}
-        ${for (let item in photos)}
+        ${for (borrow item in photos)}
         ${item.label}:
-        ${item.photo}
+        ${item.photo.clone()}
         ${endfor}
     `,
         ),
@@ -179,9 +183,9 @@ function ask_images_loop_spec(photos: LabeledImage[], question: string) -> ai.Fu
 function ask_images_loop(
     photos: LabeledImage[],
     question: string,
-    client: ai.Client? = null,
+    own client: ai.Client? = null,
 ) -> string {
-    ask_images_loop_spec(photos = photos, question = question).call(client = client)
+    ask_images_loop_spec(photos = photos, question = question).call(client = own client)
 }
 
 // docs:end image-list-loop
@@ -228,8 +232,8 @@ function read_receipt_spec(photo: image) -> ai.FunctionSpec<Receipt> {
     ai.FunctionSpec<Receipt> {
         spec_name: "read_receipt",
         target_function: read_receipt,
-        args: { "photo": photo },
-        default_client: Vision,
+        args: { "photo": photo.clone() },
+        default_client: Vision(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: from_prompt(prompt`
             ${role("system")}
@@ -242,8 +246,8 @@ function read_receipt_spec(photo: image) -> ai.FunctionSpec<Receipt> {
     }
 }
 
-function read_receipt(photo: image, client: ai.Client? = null) -> Receipt {
-    read_receipt_spec(photo = photo).call(client = client)
+function read_receipt(photo: image, own client: ai.Client? = null) -> Receipt {
+    read_receipt_spec(photo = photo).call(client = own client)
 }
 
 // docs:end extract
@@ -282,7 +286,7 @@ function read_upload(base64_data: string, mime_type: string) -> Receipt {
 // docs:start openai
 function read_with_openai() -> Receipt {
     let model = openai.ResponsesClient.new(model = "gpt-4.1-mini");
-    read_receipt(image.from_file("receipt.png", "image/png"), client = model)
+    read_receipt(image.from_file("receipt.png", "image/png"), client = own model)
 }
 
 // docs:end openai
@@ -290,7 +294,7 @@ function read_with_openai() -> Receipt {
 // docs:start anthropic
 function read_with_anthropic() -> Receipt {
     let model = anthropic.Client.new(model = "claude-haiku-4-5");
-    read_receipt(image.from_file("receipt.png", "image/png"), client = model)
+    read_receipt(image.from_file("receipt.png", "image/png"), client = own model)
 }
 
 // docs:end anthropic
@@ -298,7 +302,7 @@ function read_with_anthropic() -> Receipt {
 // docs:start google
 function read_with_google() -> Receipt {
     let model = google.GeminiClient.new(model = "gemini-2.5-flash");
-    read_receipt(image.from_file("receipt.png", "image/png"), client = model)
+    read_receipt(image.from_file("receipt.png", "image/png"), client = own model)
 }
 
 // docs:end google
@@ -316,27 +320,32 @@ function compare_models() -> ModelReceipt[] {
         anthropic.Client.new(model = "claude-haiku-4-5"),
         google.GeminiClient.new(model = "gemini-2.5-flash"),
     ];
-    models.map((model) -> {
-        ModelReceipt {
-            model: model.requested_model(),
-            receipt: read_receipt(photo, client = model),
-        }
-    })
+    let results: ModelReceipt[] = [];
+    for (own model in models) {
+        let name = model.requested_model();
+        results.push(ModelReceipt {
+            model: name,
+            receipt: read_receipt(photo, client = own model),
+        });
+    }
+    results
 }
 
 // docs:end compare-models
 
 // docs:start custom-provider
-const CustomVision = openai.GenericClient.new(
-    model = "your-vision-model-id",
-    base_url = env.VISION_BASE_URL,
-    api_key = env.VISION_API_KEY,
-);
+function CustomVision() -> openai.GenericClient {
+    openai.GenericClient.new(
+        model = "your-vision-model-id",
+        base_url = env.VISION_BASE_URL,
+        api_key = env.VISION_API_KEY,
+    )
+}
 
 function read_with_custom_provider() -> Receipt {
     read_receipt(
         image.from_file("receipt.png", "image/png"),
-        client = CustomVision,
+        client = CustomVision(),
     )
 }
 
@@ -345,7 +354,7 @@ function read_with_custom_provider() -> Receipt {
 // docs:start local-provider
 function read_with_local_model(model_id: string) -> Receipt {
     let model = openai.GenericClient.new(model = model_id, base_url = "http://localhost:8000/v1");
-    read_receipt(image.from_file("receipt.png", "image/png"), client = model)
+    read_receipt(image.from_file("receipt.png", "image/png"), client = own model)
 }
 
 // docs:end local-provider
@@ -391,7 +400,7 @@ class CloudflareVisionClient {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             self.build_request(input, preview = true) catch_all (error) {
-                _ => throw ai.errors.normalize(error),
+                _ => throw ai.errors.normalize(own error),
             }
         }
 
@@ -403,7 +412,7 @@ class CloudflareVisionClient {
                 let response = ai.wire.send_as<CloudflareResponse>(request, "cloudflare");
                 self.to_turn(response)
             } catch_all (error) {
-                _ => throw ai.errors.normalize(error),
+                _ => throw ai.errors.normalize(own error),
             }
         }
     }
@@ -420,7 +429,7 @@ class CloudflareVisionClient {
     function build_request(self, input: ai.ModelTurnInput, preview: bool) -> baml.http.Request {
         let has_history = input.journal.entries().some((event) -> {
             match (event) {
-                let started: ai.events.RunStarted => false,
+                borrow started: ai.events.RunStarted => false,
                 _ => true,
             }
         });
@@ -430,17 +439,17 @@ class CloudflareVisionClient {
         let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
         let messages: CloudflareMessage[] = [];
         let image_data: string? = null;
-        for (let message in prompt.messages()) {
+        for (borrow message in prompt.messages()) {
             if (message.role != "system" && message.role != "user") {
                 throw self.invalid_request("This example supports system and user messages.");
             }
             let text: string[] = [];
-            for (let part in message.parts) {
+            for (borrow part in message.parts) {
                 match (part) {
-                    let value: string => {
+                    borrow value: string => {
                         text.push(value);
                     },
-                    let photo: image => {
+                    borrow photo: image => {
                         if (message.role != "user" || image_data != null) {
                             throw self
                                 .invalid_request("Provide exactly one image, in a user message.");
@@ -496,7 +505,7 @@ class CloudflareVisionClient {
         if (!response.success) {
             throw self.invalid_request(baml.json.stringify(response.errors));
         }
-        let result = response.result
+        borrow result = response.result
             ?? throw ai.errors.ParseFailed {
                 provider: "cloudflare",
                 raw_output: baml.json.stringify(response),
@@ -523,6 +532,6 @@ function read_with_cloudflare(account_id: string) -> Receipt {
         api_token: env.CLOUDFLARE_API_TOKEN,
     };
     let photo = image.from_file("receipt.png", "image/png");
-    read_receipt(photo, client = model)
+    read_receipt(photo, client = own model)
 }
 // docs:end cloudflare-use

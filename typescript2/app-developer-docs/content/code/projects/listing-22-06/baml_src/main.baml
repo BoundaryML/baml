@@ -17,14 +17,16 @@ function total_tokens(usages: Usage[]) -> int {
 class Step {
     name: string,
     next: Step?,
+
+    implements baml.Clone {}
 }
 
 function step_names(first: Step?) -> string[] {
     let names: string[] = [];
-    let current = first;
-    while let Step { name, next } = current {
+    let current = first?.clone();
+    while borrow Step { name, next } = current {
         names.push(name);
-        current = next;
+        current = next?.clone();
     }
     names
 }

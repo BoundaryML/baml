@@ -27,7 +27,7 @@ class RegexField { name: string, re: baml.regex.Regex }
 function big_lit(v: 5n) -> bool { v == 5n }
 function big_lit_wide(v: -36893488147419103232n) -> bool { v == -36893488147419103232n }
 function big_lit_field(v: LitField) -> bool { v.v == 5n }
-function big_lit_union(v: 5n | bool) -> string { match (v) { let b: bool => "bool", _ => "bigint" } }
+function big_lit_union(v: 5n | bool) -> string { match (v) { borrow b: bool => "bool", _ => "bigint" } }
 function int_keys(v: map<1 | 2, string>) -> string { v[1] }
 function bool_keys(v: map<true, string>) -> string { v[true] }
 function big_keys(v: map<5n, string>) -> string { v[5n] }
@@ -40,7 +40,7 @@ function regex_union(v: baml.regex.Regex | map<string, string>) -> string {
     match (v) { baml.regex.Regex => "regex", _ => "map" }
 }
 function class_union(v: A | B) -> string {
-    match (v) { let b: B => `B ${b.x} ${b.y ?? -1}`, let a: A => `A ${a.x}` }
+    match (v) { borrow b: B => `B ${b.x} ${b.y ?? -1}`, borrow a: A => `A ${a.x}` }
 }
 function float_or_int(v: float | int) -> string { match (v) { int => "int", _ => "float" } }
 function bigint_or_int(v: bigint | int) -> string { match (v) { int => "int", _ => "bigint" } }

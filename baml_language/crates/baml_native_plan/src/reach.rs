@@ -1216,14 +1216,18 @@ fn array_dest_elems<'b>(
             } => Some(destination),
             _ => None,
         });
-    let filled = body.blocks.iter().filter_map(|bb| match &bb.terminator {
-        Some(Terminator::HeapCall {
-            op: CallHeapOp::Fallible(FallibleHeapOp::ArrayFilled),
-            destination,
-            ..
-        }) => Some(destination),
-        _ => None,
-    });
+    let filled =
+        body.blocks.iter().filter_map(|bb| match &bb.terminator {
+            Some(Terminator::HeapCall {
+                op:
+                    CallHeapOp::Fallible(
+                        FallibleHeapOp::ArrayFilled | FallibleHeapOp::ArrayWithCapacity,
+                    ),
+                destination,
+                ..
+            }) => Some(destination),
+            _ => None,
+        });
     literals
         .chain(filled)
         .filter_map(move |dest| dest_list_elem_template(body, dest, type_param_names))

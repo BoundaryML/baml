@@ -34,8 +34,8 @@ rust function crash_async() -> int
 
 function panic_of(f: () -> int throws unknown) -> string {
     { f().to_string() } catch_all_panics (e) {
-        let p: baml.panics.UserPanic => "user panic: " + p.message,
-        let p: baml.panics.Todo => "todo: " + p.message,
+        borrow p: baml.panics.UserPanic => "user panic: " + p.message,
+        borrow p: baml.panics.Todo => "todo: " + p.message,
         baml.panics.DivisionByZero => "division by zero",
         _ => "another error",
     }
@@ -45,13 +45,13 @@ testset "errors" {
     test "one error class" {
         assert.equal(
             find("a") catch (e) {
-                let err: NotFound => err.id,
+                borrow err: NotFound => err.id,
             },
             "found a",
         );
         assert.equal(
             find("") catch (e) {
-                let err: NotFound => "no " + err.id,
+                borrow err: NotFound => "no " + err.id,
             },
             "no id",
         )
@@ -64,18 +64,18 @@ testset "errors" {
             12,
         );
         let message = { parse("x").to_string() } catch (e) {
-            let err: ParseError => err.message,
+            borrow err: ParseError => err.message,
         };
         assert.equal(message, "invalid digit found in string")
     }
     test "several error classes" {
         let name = (which: int, f: (int) -> int throws Failure) -> string {
             { f(which).to_string() } catch (e) {
-                let err: NotFound => "not found " + err.id,
-                let err: ParseError => "parse error " + err.message,
+                borrow err: NotFound => "not found " + err.id,
+                borrow err: ParseError => "parse error " + err.message,
             }
         };
-        for (let f in [either, either_by_name]) {
+        for (borrow f in [either, either_by_name]) {
             assert.equal(name(0, f), "0");
             assert.equal(name(1, f), "not found 1");
             assert.equal(name(2, f), "parse error 2")
@@ -83,8 +83,8 @@ testset "errors" {
     }
     test "an error that is not a class" {
         let text = { or_text(1).to_string() } catch (e) {
-            let err: ParseError => err.message,
-            let err: string => "text " + err,
+            borrow err: ParseError => err.message,
+            borrow err: string => "text " + err,
         };
         assert.equal(text, "text one")
     }
@@ -93,8 +93,8 @@ testset "errors" {
 testset "errors that Rust has no type for" {
     test "next to one that it has" {
         let result = { or_list(1) } catch (e) {
-            let err: int => err,
-            let err: int[] => err.length(),
+            borrow err: int => err,
+            borrow err: int[] => err.length(),
         };
         assert.equal(result, 7);
         assert.equal(

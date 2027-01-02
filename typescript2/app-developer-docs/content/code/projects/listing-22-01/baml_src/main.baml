@@ -10,7 +10,7 @@ class Reply {
 }
 
 function cost(reply: Reply) -> int {
-    let Reply { usage: Usage { input, output: let completion } } = reply;
+    borrow Reply { usage: Usage { input, output: borrow completion } } = reply;
     input + completion * 4
 }
 // docs:end all

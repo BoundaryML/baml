@@ -51,8 +51,8 @@ class TelemetryQueue {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
             handle = try_lock(`${baml_home()}/.wrapper-telemetry-drain.lock`);
         }
-        let lock = match (handle) {
-            let file: baml.fs.Lock => file,
+        let lock = match (own handle) {
+            own file: baml.fs.Lock => file,
             null => {
                 return null;
             },
@@ -61,31 +61,27 @@ class TelemetryQueue {
             lock.close();
         }
         let disabled = WrapperTelemetryConfig.disabled_for_delivery();
-        for (
-            let entry in baml.fs.read_dir(self.directory).filter((entry) -> bool {
-                telemetry_queue_name(entry.name) && !entry.is_dir
-            })
-        ) {
-            self.sweep(entry.name, disabled) catch (error) {
-                baml.errors.Io => null,
-            };
+        for (borrow entry in baml.fs.read_dir(self.directory)) {
+            if (telemetry_queue_name(entry.name) && !entry.is_dir) {
+                self.sweep(entry.name, disabled) catch (error) {
+                    baml.errors.Io => null,
+                };
+            }
         }
         if (disabled) {
             return null;
         }
-        for (
-            let entry in baml.fs.read_dir(self.directory).filter((entry) -> bool {
-                entry.name.starts_with("sealed_") && !entry.is_dir
-            })
-        ) {
-            let outcome = self.deliver(entry.name) catch (error) {
-                baml.errors.Io => TelemetryDelivery.Rejected,
-            };
-            match (outcome) {
-                TelemetryDelivery.Unavailable => {
-                    break;
-                },
-                TelemetryDelivery.Delivered | TelemetryDelivery.Rejected => {},
+        for (borrow entry in baml.fs.read_dir(self.directory)) {
+            if (entry.name.starts_with("sealed_") && !entry.is_dir) {
+                let outcome = self.deliver(entry.name) catch (error) {
+                    baml.errors.Io => TelemetryDelivery.Rejected,
+                };
+                match (outcome) {
+                    TelemetryDelivery.Unavailable => {
+                        break;
+                    },
+                    TelemetryDelivery.Delivered | TelemetryDelivery.Rejected => {},
+                }
             }
         }
         null
@@ -178,7 +174,7 @@ class TelemetryQueue {
                 .set_method("POST")
                 .set_headers({ "content-type": "application/json" })
                 .set_body(line)
-                .set_timeout(TELEMETRY_REQUEST_TIMEOUT);
+                .set_timeout(TELEMETRY_REQUEST_TIMEOUT.clone());
             let response = baml.http.send(request);
             discard_response_body(response);
             if (!response.ok()) {

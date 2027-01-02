@@ -91,6 +91,7 @@ fn ty(json: &Json) -> Ty {
         "function" => {
             let signature = &json["signature"];
             Ty::Function {
+                kind: crate::ClosureKind::Shared,
                 params: signature["params"]
                     .as_array()
                     .expect("params")
@@ -98,6 +99,7 @@ fn ty(json: &Json) -> Ty {
                     .map(|p| CallableParam::required(None, ty(p)))
                     .collect(),
                 ret: Box::new(ty(&signature["returns"])),
+                lends: None,
                 throws: Box::new(ty(&signature["throws"])),
             }
         }

@@ -1,5 +1,5 @@
 class WrapperInvocation {
-    telemetry: WrapperTelemetry?,
+    mut telemetry: WrapperTelemetry?,
     matches: root.clap.ArgMatches,
     directory: string,
     project: string,
@@ -43,7 +43,7 @@ class WrapperInvocation {
             let doc = document(path);
             if let toolchain: baml.toml.Table = table_at(doc, "toolchain", path) {
                 for (let key in ["version", "channel", "path"]) {
-                    if let value: string = string_at(toolchain, key, `${path}: toolchain`) {
+                    if own value: string = string_at(toolchain, key, `${path}: toolchain`) {
                         value = value.trim();
                         if (key == "version") {
                             version(value);
@@ -222,7 +222,7 @@ class WrapperInvocation {
                 };
             }
         }
-        let result = self.resolve(install_missing);
+        own result = self.resolve(install_missing);
         if (result.managed) {
             let channels = if (channel(result.selector)) {
                 [result.selector]
@@ -316,24 +316,28 @@ class WrapperInvocation {
         let binary = active.ensure_installed(telemetry = self.telemetry);
         let warned = active.warn_if_outdated();
         let wrapper_warned = WrapperFreshness.warn_if_outdated();
-        let refresh = spawn { active.refresh_channel() };
-        let wrapper_refresh = spawn { WrapperFreshness.refresh() };
-        WrapperTelemetry.finish(self.telemetry);
-        let result = run_toolchain(binary, forwarded);
-        if (result.signal != null) {
-            let _ = refresh.cancel();
-            let _ = wrapper_refresh.cancel();
-            baml.sys.exit(result.exit_code);
-        }
-        await refresh;
-        if (!warned) {
-            active.warn_if_outdated();
-        }
-        await wrapper_refresh;
-        if (!wrapper_warned) {
-            WrapperFreshness.warn_if_outdated();
-        }
-        baml.sys.exit(result.exit_code)
+        let exit_code = scope {
+            let refresh = spawn { active.refresh_channel() };
+            let wrapper_refresh = spawn { WrapperFreshness.refresh() };
+            WrapperTelemetry.finish(self.telemetry);
+            let result = run_toolchain(binary, forwarded);
+            if (result.signal != null) {
+                let _ = refresh.cancel();
+                let _ = wrapper_refresh.cancel();
+                result.exit_code
+            } else {
+                await refresh;
+                if (!warned) {
+                    active.warn_if_outdated();
+                }
+                await wrapper_refresh;
+                if (!wrapper_warned) {
+                    WrapperFreshness.warn_if_outdated();
+                }
+                result.exit_code
+            }
+        };
+        baml.sys.exit(exit_code)
     }
 
     function parse(raw: string[]) -> WrapperInvocation | root.clap.Error {
@@ -380,7 +384,7 @@ class ToolchainInventory {
         let config = document(config_path());
         let defaults = match (table_at(config, "default", config_path())) {
             null => null,
-            let table: baml.toml.Table => string_at(table, "selector", config_path()),
+            borrow table: baml.toml.Table => string_at(table, "selector", config_path()),
         };
         let configured = (defaults ?? "").trim();
         ToolchainInventory {
@@ -412,13 +416,17 @@ class ToolchainInventory {
         if (!baml.fs.exists(toolchains())) {
             return [];
         }
-        baml.fs
+        own versions = baml.fs
             .read_dir(toolchains())
-            .filter((entry) -> bool {
-                entry.is_dir && !entry.name.starts_with(".")
-            })
-            .map((entry) -> string { entry.name })
-            .sort()
+            .filter_map((entry) -> string? {
+                if (entry.is_dir && !entry.name.starts_with(".")) {
+                    entry.name
+                } else {
+                    null
+                }
+            });
+        versions.sort();
+        versions
     }
 
     implements baml.ToString {
@@ -430,16 +438,15 @@ class ToolchainInventory {
             } else {
                 ["installed toolchains: (none)"]
             };
+            own channel_lines: string[] = [];
+            for (let name in self.channels.keys()) {
+                channel_lines.push(`${name}: ${self.channels[name]}`);
+            }
             [
                 `default selector: ${self.default_selector}`,
                 `active selector: ${self.active_selector} (${self.source})`,
             ]
-            .concat(
-                self.channels
-                    .keys()
-                    .map((name) -> string { `${name}: ${self.channels[name]}` })
-                    .collect(),
-            )
+            .concat(channel_lines)
             .concat(installed)
             .concat(["Remote versions were not checked."])
             .join("\n")

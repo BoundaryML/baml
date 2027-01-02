@@ -625,6 +625,9 @@ impl BexScheduler {
                         continue;
                     }
                 }
+                if self.try_detect_and_break_deadlock(worker) {
+                    continue;
+                }
                 break;
             };
             if budget_exhausted(items_run) {

@@ -1,22 +1,24 @@
 class Command {
     name: string,
-    about_text: string?,
-    version_text: string?,
-    arg_list: Arg[],
-    subcommand_list: Command[],
-    is_subcommand_required: bool,
-    externals_allowed: bool,
-    passes_externals_through: bool,
-    help_flag_disabled: bool,
-    version_flag_disabled: bool,
-    help_subcommand_disabled: bool,
-    is_hidden: bool,
-    help_override: string?,
-    after_help_text: string?,
-    path: string[],
-    root_name: string,
-    usage_name: string,
-    is_built: bool,
+    mut about_text: string?,
+    mut version_text: string?,
+    mut arg_list: Arg[],
+    mut subcommand_list: Command[],
+    mut is_subcommand_required: bool,
+    mut externals_allowed: bool,
+    mut passes_externals_through: bool,
+    mut help_flag_disabled: bool,
+    mut version_flag_disabled: bool,
+    mut help_subcommand_disabled: bool,
+    mut is_hidden: bool,
+    mut help_override: string?,
+    mut after_help_text: string?,
+    mut path: string[],
+    mut root_name: string,
+    mut usage_name: string,
+    mut is_built: bool,
+
+    implements baml.Clone {}
 
     function new(name: string) -> Command {
         Command {
@@ -41,32 +43,32 @@ class Command {
         }
     }
 
-    function about(self, text: string) -> Command {
+    function about(own self, text: string) -> Command {
         self.about_text = text;
         self
     }
 
-    function version(self, text: string) -> Command {
+    function version(own self, text: string) -> Command {
         self.version_text = text;
         self
     }
 
-    function arg(self, arg: Arg) -> Command {
-        self.arg_list.push(arg);
+    function arg(own self, own arg: Arg) -> Command {
+        self.arg_list.push(own arg);
         self
     }
 
-    function subcommand(self, sub: Command) -> Command {
-        self.subcommand_list.push(sub);
+    function subcommand(own self, own sub: Command) -> Command {
+        self.subcommand_list.push(own sub);
         self
     }
 
-    function subcommand_required(self, yes: bool) -> Command {
+    function subcommand_required(own self, yes: bool) -> Command {
         self.is_subcommand_required = yes;
         self
     }
 
-    function allow_external_subcommands(self, yes: bool) -> Command {
+    function allow_external_subcommands(own self, yes: bool) -> Command {
         self.externals_allowed = yes;
         self
     }
@@ -79,63 +81,64 @@ class Command {
     // - global args are also read out of the external subcommand's
     //   arguments, up to any `--`, as if it were one level deeper; one
     //   given again there is deeper still, so the last wins.
-    function external_subcommand_passthrough(self, yes: bool) -> Command {
+    function external_subcommand_passthrough(own self, yes: bool) -> Command {
         self.passes_externals_through = yes;
         self.externals_allowed = self.externals_allowed || yes;
         self
     }
 
-    function disable_help_flag(self, yes: bool) -> Command {
+    function disable_help_flag(own self, yes: bool) -> Command {
         self.help_flag_disabled = yes;
         self
     }
 
-    function disable_version_flag(self, yes: bool) -> Command {
+    function disable_version_flag(own self, yes: bool) -> Command {
         self.version_flag_disabled = yes;
         self
     }
 
-    function disable_help_subcommand(self, yes: bool) -> Command {
+    function disable_help_subcommand(own self, yes: bool) -> Command {
         self.help_subcommand_disabled = yes;
         self
     }
 
-    function hide(self, yes: bool) -> Command {
+    function hide(own self, yes: bool) -> Command {
         self.is_hidden = yes;
         self
     }
 
-    function override_help(self, text: string) -> Command {
+    function override_help(own self, text: string) -> Command {
         self.help_override = text;
         self
     }
 
-    function after_help(self, text: string) -> Command {
+    function after_help(own self, text: string) -> Command {
         self.after_help_text = text;
         self
     }
 
-    function try_get_matches_from(self, args: string[]) -> ArgMatches throws Error {
+    function try_get_matches_from(mut self, args: string[]) -> ArgMatches throws Error {
         self.build();
-        let raw = RawArgs.new(args);
-        let matcher = ArgMatcher.new();
-        Parser.new(self).get_matches_with(matcher, raw, raw.cursor());
+        let raw = RawArgs.new(args.clone());
+        own matcher = ArgMatcher.new();
+        own cursor = raw.cursor();
+        Parser.new(self.clone()).get_matches_with(mut matcher, raw, mut cursor);
         matcher.propagate_globals(self._used_global_ids(matcher.matches));
-        matcher.matches
+        matcher.into_matches()
     }
 
-    function try_get_matches(self) -> ArgMatches throws Error {
+    function try_get_matches(mut self) -> ArgMatches throws Error {
         let argv = baml.sys.argv();
         self.try_get_matches_from(argv.slice(1, argv.length()))
     }
 
-    function build(self) -> null {
+    function build(mut self) -> null {
         self._build([], self.name, self.name, [])
     }
 
     function _build(
-        self,
-        path: string[],
+        mut self,
+        own path: string[],
         root_name: string,
         usage_name: string,
         inherited: Arg[],
@@ -152,18 +155,24 @@ class Command {
         self._add_builtin_args();
         self._add_help_subcommand();
         let globals = self.arg_list.filter((arg: Arg) -> bool { arg.is_global });
-        for (let sub in self.subcommand_list) {
-            let passed = if (sub._is_builtin_help(self)) {
+        own i = 0;
+        while (i < self.subcommand_list.length()) {
+            let sub_name = self.subcommand_list[i].name;
+            let is_help = self.subcommand_list[i]._is_builtin_help(self);
+            let sub_usage = self._usage_name_of(self.subcommand_list[i]);
+            let sub_path = self.path.concat([sub_name]);
+            let passed: Arg[] = if (is_help) {
                 []
             } else {
-                globals
+                globals.clone()
             };
-            sub._build(
-                path.concat([sub.name]),
+            self.subcommand_list[i]._build(
+                own sub_path,
                 root_name,
-                self._usage_name_of(sub),
+                sub_usage,
                 passed,
             );
+            i += 1;
         }
         null
     }
@@ -175,48 +184,50 @@ class Command {
             .join(" ")
     }
 
-    function _number_args(self) -> null {
-        let positional_index = 1;
-        let display_order = 0;
-        for (let arg in self.arg_list) {
-            if (arg.is_positional()) {
-                arg.index = positional_index;
+    function _number_args(mut self) -> null {
+        own positional_index = 1;
+        own display_order = 0;
+        own i = 0;
+        while (i < self.arg_list.length()) {
+            if (self.arg_list[i].is_positional()) {
+                self.arg_list[i].index = positional_index;
                 positional_index += 1;
             } else {
-                arg.display_order = display_order;
+                self.arg_list[i].display_order = display_order;
                 display_order += 1;
             }
+            i += 1;
         }
         null
     }
 
-    function _add_builtin_args(self) -> null {
+    function _add_builtin_args(mut self) -> null {
         if (!self.help_flag_disabled && self.find_arg("help") == null) {
-            let help = Arg.new("help")
+            own help = Arg.new("help")
                 .short("h")
                 .long("help")
                 .action(ArgAction.Help)
                 .help("Print help");
             help.display_order = HELP_DISPLAY_ORDER;
-            self.arg_list.push(help);
+            self.arg_list.push(own help);
         }
         if (
             !self.version_flag_disabled
                 && self.version_text != null
                 && self.find_arg("version") == null
         ) {
-            let version = Arg.new("version")
+            own version = Arg.new("version")
                 .short("V")
                 .long("version")
                 .action(ArgAction.Version)
                 .help("Print version");
             version.display_order = VERSION_DISPLAY_ORDER;
-            self.arg_list.push(version);
+            self.arg_list.push(own version);
         }
         null
     }
 
-    function _add_help_subcommand(self) -> null {
+    function _add_help_subcommand(mut self) -> null {
         if (self.has_builtin_help_subcommand() && self.find_subcommand("help") == null) {
             self.subcommand_list.push(
                 Command.new("help")
@@ -233,10 +244,10 @@ class Command {
         null
     }
 
-    function _inherit(self, globals: Arg[]) -> null {
-        for (let global in globals) {
+    function _inherit(mut self, globals: Arg[]) -> null {
+        for (borrow global in globals) {
             if (self.find_arg(global.id) == null) {
-                self.arg_list.push(Arg { ...global });
+                self.arg_list.push(global.clone());
             }
         }
         null
@@ -251,35 +262,35 @@ class Command {
     }
 
     function _used_global_ids(self, matches: ArgMatches) -> string[] {
-        let own = self.arg_list
+        let own_ids = self.arg_list
             .filter((arg: Arg) -> bool {
                 arg.is_global && matches.contains_id(arg.id)
             })
             .map((arg: Arg) -> string { arg.id });
         let below: string[] = match (matches.sub) {
             null => [],
-            let sub: SubCommand => match (self.find_subcommand(sub.name)) {
+            borrow sub: SubCommand => match (own self.find_subcommand(sub.name)) {
                 null => self._used_global_ids(sub.matches),
-                let cmd: Command => cmd._used_global_ids(sub.matches),
+                own cmd: Command => cmd._used_global_ids(sub.matches),
             },
         };
-        own.concat(below.filter((id: string) -> bool { !own.includes(id) }))
+        own_ids.concat(below.filter((id: string) -> bool { !own_ids.includes(id) }))
     }
 
     function find_arg(self, id: string) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool { arg.id == id })
+        self.arg_list.find((arg: Arg) -> bool { arg.id == id })?.clone()
     }
 
     function find_long(self, name: string) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool { arg.long_name == name })
+        self.arg_list.find((arg: Arg) -> bool { arg.long_name == name })?.clone()
     }
 
     function find_short(self, name: string) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool { arg.short_name == name })
+        self.arg_list.find((arg: Arg) -> bool { arg.short_name == name })?.clone()
     }
 
     function find_subcommand(self, name: string) -> Command? {
-        self.subcommand_list.find((sub: Command) -> bool { sub.name == name })
+        self.subcommand_list.find((sub: Command) -> bool { sub.name == name })?.clone()
     }
 
     function positionals(self) -> Arg[] {
@@ -287,7 +298,7 @@ class Command {
     }
 
     function positional_at(self, index: int) -> Arg? {
-        self.arg_list.find((arg: Arg) -> bool { arg.index == index })
+        self.arg_list.find((arg: Arg) -> bool { arg.index == index })?.clone()
     }
 
     function options(self) -> Arg[] {
@@ -306,12 +317,12 @@ class Command {
         [self.root_name].concat(self.path).join(" ")
     }
 
-    function render_usage(self) -> string {
+    function render_usage(mut self) -> string {
         self.build();
         `Usage: ${Usage.of(self)}`
     }
 
-    function render_help(self) -> string {
+    function render_help(mut self) -> string {
         self.build();
         Help.of(self)
     }

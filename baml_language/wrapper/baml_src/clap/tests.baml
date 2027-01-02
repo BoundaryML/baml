@@ -44,11 +44,12 @@ function _demo() -> Command {
 }
 
 function _error(cmd: Command, args: string[]) -> Error {
-    let parsed = cmd.try_get_matches_from(args) catch (error) {
+    own c = cmd.clone();
+    let parsed = c.try_get_matches_from(args) catch (error) {
         Error => error,
     };
-    match (parsed) {
-        let error: Error => error,
+    match (own parsed) {
+        own error: Error => error,
         _ => {
             throw baml.errors.InvalidArgument {
                 message: `expected an error from ${args.join(" ")}`,
@@ -329,7 +330,7 @@ testset "help and version" {
 testset "global args" {
     test "a global is accepted at every level and reads the same from each" {
         for (
-            let args in [
+            borrow args in [
                 ["--dir", "x", "tools", "list"],
                 ["tools", "--dir", "x", "list"],
                 ["tools", "list", "--dir=x"],
@@ -367,13 +368,14 @@ testset "global args" {
     }
 }
 
+function _host() -> Command {
+    Command.new("host")
+        .allow_external_subcommands(true)
+        .arg(Arg.new("dir").long("dir").global(true))
+        .subcommand(Command.new("own"))
+}
+
 testset "external subcommands" {
-    let _host = () -> Command {
-        Command.new("host")
-            .allow_external_subcommands(true)
-            .arg(Arg.new("dir").long("dir").global(true))
-            .subcommand(Command.new("own"))
-    };
 
     test "an undeclared word is a subcommand whose arguments are kept verbatim" {
         let m =
@@ -410,15 +412,16 @@ testset "external subcommands" {
     }
 }
 
+function _launcher() -> Command {
+    Command.new("run")
+        .external_subcommand_passthrough(true)
+        .arg(Arg.new("dir").long("dir").global(true))
+        .arg(Arg.new("format").long("format").short("F").global(true))
+        .arg(Arg.new("local").long("local"))
+        .subcommand(Command.new("tools").subcommand(Command.new("list")))
+}
+
 testset "external subcommand passthrough" {
-    let _launcher = () -> Command {
-        Command.new("run")
-            .external_subcommand_passthrough(true)
-            .arg(Arg.new("dir").long("dir").global(true))
-            .arg(Arg.new("format").long("format").short("F").global(true))
-            .arg(Arg.new("local").long("local"))
-            .subcommand(Command.new("tools").subcommand(Command.new("list")))
-    };
 
     test "global args are read out of the external subcommand's arguments" {
         let m = _launcher().try_get_matches_from([

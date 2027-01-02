@@ -7,7 +7,7 @@ use crate::{Program, argv, json, prints};
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
 class Box<T> { value: T }
-function mk<T>(value: T) -> Box<T> { Box<T> { value: value } }
+function mk<T>(own value: T) -> Box<T> { Box<T> { value: own value } }
 
 function union_order(a: int, b: int) -> bool { mk<int | string>(a) == mk<string | int>(b) }
 function same_type(a: int, b: int) -> bool { mk<int | string>(a) == mk<int | string>(b) }

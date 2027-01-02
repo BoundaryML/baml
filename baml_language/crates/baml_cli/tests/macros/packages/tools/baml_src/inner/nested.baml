@@ -1,3 +1,3 @@
-function nested(calls: string[]) -> void {
+function nested(mut calls: string[]) -> void {
     calls.push("nested");
 }

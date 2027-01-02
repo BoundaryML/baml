@@ -13,8 +13,8 @@ function base(add: int) -> int { BASE + add }
 
 class Held {
     name: string
-    implements baml.Cleanup {
-        function cleanup(self) -> void { baml.io.println(self.name) }
+    implements baml.Drop {
+        function drop(last self) -> void throws never { baml.io.println(self.name) }
     }
 }
 const HELD: Held? = if (baml.env.get("PARITY_HOLD") == "yes") { Held { name: "cleaned up" } } else { null };

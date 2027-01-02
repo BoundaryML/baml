@@ -154,9 +154,7 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
         "manifest has an unsupported target set",
     );
     for (let target in SUPPORTED_TARGETS) {
-        let artifact =
-            artifacts.get(target) ?? fail(`manifest has no artifact for target ${target}`);
-        {
+        if borrow artifact: Artifact = artifacts.get(target) {
             ensure(secure_url(artifact.url), "artifact URL must use HTTPS");
             ensure(
                 baml.regex
@@ -164,6 +162,8 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
                     .has_match(artifact.sha256),
                 "invalid artifact sha256",
             );
+        } else {
+            fail(`manifest has no artifact for target ${target}`);
         }
     }
     null
@@ -197,7 +197,7 @@ function discard_response_body(response: baml.http.Response) -> null {
 function acquire_lock(path: string) -> baml.fs.Lock {
     let start = baml.time.Instant.now();
     while (start.elapsed().to_milliseconds() < INSTALL_LOCK_TIMEOUT.to_milliseconds()) {
-        if let lock: baml.fs.Lock = try_lock(path) {
+        if own lock: baml.fs.Lock = try_lock(path) {
             return lock;
         }
         baml.sys.sleep(INSTALL_LOCK_RETRY_INTERVAL);

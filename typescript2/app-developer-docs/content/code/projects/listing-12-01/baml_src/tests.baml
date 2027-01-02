@@ -1,40 +1,53 @@
 test "cancelling a completed success preserves its result" {
-    let f = spawn { "finished" };
-    assert.equal(await f, "finished");
-    assert.equal(f.cancel(), false);
-    assert.equal(f.is_result(), true);
-    assert.equal(await f, "finished");
+    scope {
+        let f = spawn { "finished" };
+        while (!f.is_settled()) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+        }
+        assert.equal(f.cancel(), false);
+        assert.equal(f.is_result(), true);
+        assert.equal(await f, "finished");
+    }
 }
 
 // A one-slot limit and the task holding that slot: anything else spawned with
-// the limit waits until the holder is cancelled.
+// the limit waits until the holder's token is cancelled.
 class Gate {
     limit: baml.sync.Semaphore,
-    holder: baml.future.Future<null, never>,
+    token: baml.spawn.CancelToken,
 }
 
 function gate() -> Gate {
     let limit = baml.sync.Semaphore.new(1) catch (e) {
         baml.errors.InvalidArgument => baml.sys.panic("one is positive"),
     };
-    let holder = spawn "gate holder" with limit {
-        baml.sys.sleep(baml.time.Duration.from_seconds(60n))
+    let token = baml.spawn.CancelToken.new();
+    global_spawn with limit, token {
+        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
     };
-    Gate { limit: limit, holder: holder }
+    while (limit.active_count() == 0) {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+    }
+    Gate { limit: limit, token: token }
 }
 
 test "cancelling twice fires the token once" {
     let g = gate();
-    defer { g.holder.cancel(); }
-    let f = spawn with g.limit { "not started" };
-    assert.equal(f.cancel(), true);
-    assert.equal(f.cancel(), false);
-    // The task settles its own future, so its state is readable once it has.
-    let value = (await f) catch (e) {
-        baml.panics.Cancelled => "cancelled",
-    };
-    assert.equal(value, "cancelled");
-    assert.equal(f.is_cancelled(), true);
+    defer { g.token.cancel(); }
+    scope {
+        let f = spawn with g.limit { "not started" };
+        assert.equal(f.cancel(), true);
+        assert.equal(f.cancel(), false);
+        // The task settles its own future, so its state is readable once it has.
+        while (!f.is_settled()) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+        }
+        assert.equal(f.is_cancelled(), true);
+        let value = (await f) catch (e) {
+            baml.panics.Cancelled => "cancelled",
+        };
+        assert.equal(value, "cancelled");
+    }
 }
 
 function completed_or_failed(value: int) -> int throws LookupFailed {
@@ -44,75 +57,115 @@ function completed_or_failed(value: int) -> int throws LookupFailed {
 
 test "all_settled preserves failures and waits for later successes" {
     let g = gate();
-    let failed = spawn { completed_or_failed(-1) };
-    let later = spawn with g.limit { completed_or_failed(2) };
-    let release = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
-        g.holder.cancel()
-    };
-    defer { g.holder.cancel(); }
-    let outcomes = await baml.future.all_settled([failed, later]);
-    assert.equal(later.is_settled(), true);
-    assert.equal(later.is_cancelled(), false);
-    let values = outcomes.map((outcome) -> {
-        match (outcome) {
-            let success: baml.future.Success<int> => success.value.to_string(),
-            let failure: baml.future.Failure<LookupFailed> => failure.error.key,
-            let panic: baml.future.Panicked => baml.sys.panic("unexpected panic"),
-        }
-    });
-    assert.equal(values, ["-1", "2"]);
-    await release;
+    defer { g.token.cancel(); }
+    scope {
+        let failed = spawn { completed_or_failed(-1) };
+        let later = spawn with g.limit { completed_or_failed(2) };
+        let release = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+            g.token.cancel()
+        };
+        let outcomes = await baml.future.all_settled([failed, later]);
+        let values = outcomes.map((outcome) -> {
+            match (outcome) {
+                borrow success: baml.future.Success<int> => success.value.to_string(),
+                borrow failure: baml.future.Failure<LookupFailed> => failure.error.key,
+                borrow panic: baml.future.Panicked => baml.sys.panic("unexpected panic"),
+            }
+        });
+        assert.equal(values, ["-1", "2"]);
+        await release;
+    }
 }
 
 test "all_settled returns every typed error in input order" {
-    let failed = spawn { completed_or_failed(-1) };
-    let second = spawn { completed_or_failed(-2) };
-    let outcomes = await baml.future.all_settled([failed, second]);
-    let errors = outcomes.map((outcome) -> {
-        match (outcome) {
-            let failure: baml.future.Failure<LookupFailed> => failure.error.key,
-            _ => baml.sys.panic("expected failure"),
-        }
-    });
-    assert.equal(errors, ["-1", "-2"]);
-    assert.equal(second.is_settled(), true);
+    scope {
+        let failed = spawn { completed_or_failed(-1) };
+        let second = spawn { completed_or_failed(-2) };
+        let outcomes = await baml.future.all_settled([failed, second]);
+        let errors = outcomes.map((outcome) -> {
+            match (outcome) {
+                borrow failure: baml.future.Failure<LookupFailed> => failure.error.key,
+                _ => baml.sys.panic("expected failure"),
+            }
+        });
+        assert.equal(errors, ["-1", "-2"]);
+    }
 }
 
 test "explicit cancellation cascades to attached children but not detached children" {
-    let attached: baml.future.Future<int, baml.errors.Io>[] = [];
-    let detached: baml.future.Future<int, baml.errors.Io>[] = [];
-    let parent = spawn {
-        attached.push(spawn { baml.sys.sleep(baml.time.Duration.from_seconds(60n)); 1 });
-        detached.push(spawn with baml.spawn.Root.new() {
-            baml.sys.sleep(baml.time.Duration.from_seconds(60n)); 2
-        });
-        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
-    };
-    while (detached.length() == 0) { baml.sys.sleep(baml.time.Duration.from_milliseconds(1)); }
-    defer { detached[0].cancel(); }
-    parent.cancel();
-    let cancelled = (await attached[0]) catch (e) { baml.panics.Cancelled => -1 };
-    assert.equal(cancelled, -1);
-    assert.equal(detached[0].is_cancelled(), false);
-    assert.equal(detached[0].cancel(), true);
+    let attached_ch = baml.sync.Channel.unbounded<int>();
+    let detached_ch = baml.sync.Channel.unbounded<int>();
+    let started_ch = baml.sync.Channel.unbounded<bool>();
+    let detached_token = baml.spawn.CancelToken.new();
+    let attached_tx = attached_ch.sender();
+    let detached_tx = detached_ch.sender();
+    let started_tx1 = started_ch.sender();
+    let started_tx2 = started_ch.sender();
+    let child_detached_token = detached_token.clone();
+    scope {
+        let parent = spawn |own attached_tx, own detached_tx, own started_tx1, own started_tx2, own child_detached_token| {
+            global_spawn |own detached_tx, own started_tx1| with baml.spawn.Root.new(), child_detached_token {
+                started_tx1.send(true);
+                let outcome = {
+                    baml.sys.sleep(baml.time.Duration.from_seconds(60n));
+                    2
+                } catch (e) {
+                    baml.panics.Cancelled => -2,
+                };
+                detached_tx.send(outcome);
+            };
+            scope {
+                let child = spawn |own attached_tx, own started_tx2| {
+                    started_tx2.send(true);
+                    let outcome = {
+                        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
+                        1
+                    } catch (e) {
+                        baml.panics.Cancelled => -1,
+                    };
+                    attached_tx.send(outcome);
+                };
+                await child;
+            }
+        };
+        let _ = started_ch.recv();
+        let _ = started_ch.recv();
+        parent.cancel();
+        let _ = (await parent) catch (e) { baml.panics.Cancelled => null };
+        assert.equal(attached_ch.recv(), -1);
+        assert.equal(detached_token.is_cancelled(), false);
+        assert.equal(detached_token.cancel(), 1);
+        assert.equal(detached_ch.recv(), -2);
+    }
 }
 
 test "successful parent completion leaves its child running" {
     let g = gate();
-    let parent = spawn {
-        spawn with g.limit { 42 }
-    };
-    let child = await parent;
-    assert.equal(child.is_settled(), false);
-    g.holder.cancel();
-    assert.equal(await child, 42);
+    defer { g.token.cancel(); }
+    let child_ch = baml.sync.Channel.unbounded<int>();
+    let child_tx = child_ch.sender();
+    let child_limit = g.limit.clone();
+    scope {
+        let parent = spawn |own child_tx, own child_limit| {
+            global_spawn |own child_tx| with child_limit {
+                child_tx.send(42);
+            };
+            "parent done"
+        };
+        assert.equal(await parent, "parent done");
+        assert.equal(g.limit.queued_count(), 1);
+        g.token.cancel();
+        assert.equal(child_ch.recv(), 42);
+    }
 }
 
 test "a wrapper runs around the task and passes its value through" {
     let traced = Traced {};
-    let f = spawn "traced read" with traced { simulate_read("notes.md", 1) };
-    assert.equal(await f, "contents of notes.md");
+    scope {
+        let f = spawn "traced read" with traced { simulate_read("notes.md", 1) };
+        assert.equal(await f, "contents of notes.md");
+    }
 }
 
 test "a fallback replaces an error with its value" {
@@ -120,20 +173,24 @@ test "a fallback replaces an error with its value" {
 }
 
 test "a fallback does not catch cancellation" {
-    let started: bool[] = [];
+    let started = baml.sync.Mutex.new(false);
     let empty = Fallback { value: "" };
-    let f = spawn with empty {
-        started.push(true);
-        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
-        "finished"
-    };
-    // Cancel once the body is running inside the fallback's wrapper.
-    while (started.length() == 0) { baml.sys.sleep(baml.time.Duration.from_milliseconds(1)); }
-    f.cancel();
-    let value = (await f) catch (e) {
-        baml.panics.Cancelled => "cancelled",
-    };
-    assert.equal(value, "cancelled");
+    scope {
+        let f = spawn with empty {
+            started.with((flag) -> { flag = true; });
+            baml.sys.sleep(baml.time.Duration.from_seconds(60n));
+            "finished"
+        };
+        // Cancel once the body is running inside the fallback's wrapper.
+        while (!started.with((flag) -> { flag })) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+        }
+        f.cancel();
+        let value = (await f) catch (e) {
+            baml.panics.Cancelled => "cancelled",
+        };
+        assert.equal(value, "cancelled");
+    }
 }
 
 test "cancelling a pool's token cancels its running and waiting tasks" {
@@ -141,45 +198,54 @@ test "cancelling a pool's token cancels its running and waiting tasks" {
         limit: baml.sync.Semaphore.new(1),
         token: baml.spawn.CancelToken.new(),
     };
-    let running = spawn with pool {
-        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
-        "finished"
-    };
-    let waiting = spawn with pool { "not started" };
-    assert.equal(pool.limit.queued_count(), 1);
-    pool.token.cancel();
-    let outcomes = [running, waiting].map((f) -> {
-        (await f) catch (e) {
-            baml.panics.Cancelled => "cancelled",
+    scope {
+        let running = spawn with pool {
+            baml.sys.sleep(baml.time.Duration.from_seconds(60n));
+            "finished"
+        };
+        let waiting = spawn with pool { "not started" };
+        assert.equal(pool.limit.queued_count(), 1);
+        pool.token.cancel();
+        let outcomes: string[] = [];
+        for (own f in [running, waiting]) {
+            outcomes.push((await f) catch (e) {
+                baml.panics.Cancelled => "cancelled",
+            });
         }
-    });
-    assert.equal(outcomes, ["cancelled", "cancelled"]);
+        assert.equal(outcomes, ["cancelled", "cancelled"]);
+    }
 }
 
 test "a retry loop that rethrows cancellation stops when cancelled" {
-    let f = spawn { read_when_available("no/such/file.md") };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(120));
-    f.cancel();
-    let outcome = (await f) catch (e) {
-        baml.panics.Cancelled => "cancelled",
-    };
-    assert.equal(outcome, "cancelled");
+    scope {
+        let f = spawn { read_when_available("no/such/file.md") };
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(120));
+        f.cancel();
+        let outcome = (await f) catch (e) {
+            baml.panics.Cancelled => "cancelled",
+        };
+        assert.equal(outcome, "cancelled");
+    }
 }
 
 test "all cancels remaining inputs before rethrowing" {
     let g = gate();
-    defer { g.holder.cancel(); }
-    let failed = spawn { completed_or_failed(-1) };
-    let later = spawn with g.limit { completed_or_failed(2) };
-    let message = {
-        await baml.future.all([failed, later]);
-        "unexpected success"
-    } catch (e) { LookupFailed => e.key };
-    assert.equal(message, "-1");
-    // The task settles its own future, so its state is readable once it has.
-    let _ = (await later) catch (e) {
-        baml.panics.Cancelled => 0,
-        LookupFailed => 0,
-    };
-    assert.equal(later.is_cancelled(), true);
+    defer { g.token.cancel(); }
+    let later_started = baml.sync.Mutex.new(false);
+    scope {
+        let failed = spawn { completed_or_failed(-1) };
+        let later = spawn with g.limit {
+            later_started.with((flag) -> { flag = true; });
+            completed_or_failed(2)
+        };
+        let message = {
+            await baml.future.all([failed, later]);
+            "unexpected success"
+        } catch (e) { LookupFailed => e.key };
+        assert.equal(message, "-1");
+        // Release the gate; because `all` cancelled `later`, its body never runs.
+        g.token.cancel();
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+        assert.equal(later_started.with((flag) -> { flag }), false);
+    }
 }

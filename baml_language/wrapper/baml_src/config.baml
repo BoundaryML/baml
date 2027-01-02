@@ -32,7 +32,7 @@ function baml_home() -> string {
         return override;
     }
     match (home()) {
-        let directory: string => `${directory}/.baml`,
+        borrow directory: string => `${directory}/.baml`,
         null => ".baml",
     }
 }
@@ -119,10 +119,16 @@ function parse_document(path: string, text: string) -> baml.toml.Table
     }
 }
 
-function table_at(table: baml.toml.Table, key: string, origin: string) -> baml.toml.Table? {
+function table_at(table: baml.toml.Table, key: string, origin: string) -> baml.toml.Table?
+    lends { table }
+{
     match (table.items.get(key)) {
-        null => null,
-        let value: baml.toml.Table => value,
+        null => {
+            lend null;
+        },
+        borrow value: baml.toml.Table => {
+            lend value;
+        },
         _ => throw baml.errors.InvalidArgument {
             message: `${origin}: ${key} must be a table`,
         },
@@ -132,7 +138,7 @@ function table_at(table: baml.toml.Table, key: string, origin: string) -> baml.t
 function string_at(table: baml.toml.Table, key: string, origin: string) -> string? {
     match (table.items.get(key)) {
         null => null,
-        let value: string => value,
+        borrow value: string => value,
         _ => throw baml.errors.InvalidArgument {
             message: `${origin}: ${key} must be a string`,
         },
@@ -156,7 +162,7 @@ function canonical_directory(path: string) -> string {
 function project_manifests(start: string? = null) -> string[] {
     let dir = canonical_directory(start ?? baml.sys.current_dir());
     let boundary = match (home()) {
-        let directory: string => {
+        borrow directory: string => {
             if (baml.fs.exists(directory)) {
                 canonical_directory(directory)
             } else {
@@ -179,7 +185,7 @@ function project_manifests(start: string? = null) -> string[] {
         }
         let next = parent(dir);
         let at_home = match (boundary) {
-            let directory: string => dir.replace_all("\\", "/") == directory.replace_all("\\", "/"),
+            borrow directory: string => dir.replace_all("\\", "/") == directory.replace_all("\\", "/"),
             null => false,
         };
         if (dir == next || at_home) {
@@ -232,18 +238,18 @@ function start_detached(program: string, args: string[]) -> null {
     null
 }
 
-function edit_config(
-    text: string,
+function _edit_table(
+    mut table: baml.toml.Table,
     path: string[],
-    value: baml.toml.Item,
-    remove: string[] = [],
-) -> string {
-    let document = baml.toml.Table.parse(text);
-    let table = document;
-    for (let part in path.slice(0, path.length() - 1)) {
-        table = table.table(part);
+    idx: int,
+    own value: baml.toml.Item,
+    remove: string[],
+) -> void {
+    if (idx < path.length() - 1) {
+        _edit_table(mut table.table(path[idx]), path, idx + 1, own value, remove);
+        return;
     }
-    let key = path[path.length() - 1];
+    let key = path[idx];
     if (table.get(key) == null) {
         for (let previous in remove) {
             if (previous != key && table.get(previous) != null) {
@@ -257,7 +263,17 @@ function edit_config(
             table.remove(previous);
         }
     }
-    table.set(key, value);
+    table.set(key, own value);
+}
+
+function edit_config(
+    text: string,
+    path: string[],
+    own value: baml.toml.Item,
+    remove: string[] = [],
+) -> string {
+    own document = baml.toml.Table.parse(text);
+    _edit_table(mut document, path, 0, own value, remove);
     document.to_string()
 }
 
@@ -416,7 +432,7 @@ function validate_strings(table: baml.toml.Table, keys: string[], origin: string
 }
 
 function validate_string_items(items: baml.toml.Item[], origin: string) -> null {
-    for (let item in items) {
+    for (borrow item in items) {
         match (item) {
             string => {},
             _ => {
@@ -445,5 +461,5 @@ class ToolchainResolution {
     toolchain_path: string,
     managed: bool,
     installed: bool,
-    available_releases: map<string, string>,
+    mut available_releases: map<string, string>,
 }

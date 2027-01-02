@@ -3,19 +3,22 @@
 /// A class with every field optional.
 macro function patch(c: ast.Class) -> ast.Item[] {
     let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
-    [c, ast.Class.new(`${c.name}Patch`, fields)]
+    [c.clone(), ast.Class.new(`${c.name}Patch`, fields)]
 }
 
 /// Declares variables with the names of what the functions below use.
 macro function busy(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    let body = f.body.clone();
     [
         f.with_body(quote {
             let start = 100;
             let twice = (n: int) -> { n * 2 };
             let pair = Pair { start, end: start };
             let sum = match (pair) {
-                Pair { start, end } => start + end,
+                Pair {
+                    start: borrow start,
+                    end: borrow end,
+                } => start + end,
             };
             let result = $body;
             helper(result) + twice(start) - sum
@@ -33,12 +36,12 @@ function helper(n: int) -> int {
 }
 
 macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
-    let body = f.body;
+    let body = f.body.clone();
     [f.with_body(quote { $before + $body + $after })]
 }
 
 macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
-    [f, f.with_name(name)]
+    [f.clone(), f.with_name(name)]
 }
 
 const AMOUNT: int = 5;
@@ -95,7 +98,7 @@ function brackets(text: string) -> string {
 }
 
 #[tools.counted(times = 2)]
-function count(n: int, calls: string[]) -> int {
+function count(n: int, mut calls: string[]) -> int {
     n + calls.length()
 }
 
@@ -154,7 +157,7 @@ test "the first macro runs first" {
 
 test "quoted code uses the package of its macro" {
     let calls: string[] = [];
-    assert.equal(count(1, calls), 4);
+    assert.equal(count(1, mut calls), 4);
     assert.equal(calls, ["count", "count", "nested"]);
 }
 
@@ -163,5 +166,5 @@ test "a macro uses constants and quotes of others" {
 }
 
 test "lines are those of the file" {
-    assert.equal(line_after_macros(), 120);
+    assert.equal(line_after_macros(), 123);
 }

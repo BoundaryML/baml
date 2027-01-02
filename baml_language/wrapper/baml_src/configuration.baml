@@ -65,7 +65,7 @@ class ProjectConfiguration {
             for (let key in scripts.items.keys()) {
                 match (scripts.items[key]) {
                     string => {},
-                    let tokens: baml.toml.Item[] => {
+                    borrow tokens: baml.toml.Item[] => {
                         validate_string_items(tokens, self.path);
                     },
                     _ => {
@@ -84,7 +84,7 @@ class ProjectConfiguration {
                     if let profile: baml.toml.Table = table_at(profiles, key, self.path) {
                         match (profile.items.get("args")) {
                             null => {},
-                            let tokens: baml.toml.Item[] => {
+                            borrow tokens: baml.toml.Item[] => {
                                 validate_string_items(tokens, self.path);
                             },
                             _ => {
@@ -172,8 +172,7 @@ class ChannelState {
         let doc = parse_document(self.path, text);
         if let channels: baml.toml.Table = table_at(doc, "channels", self.path) {
             for (let key in channels.items.keys()) {
-                let value = table_at(channels, key, self.path);
-                if let value: baml.toml.Table = value {
+                if borrow value: baml.toml.Table = table_at(channels, key, self.path) {
                     validate_channel(value, `${self.path}: channels.${key}`);
                 }
             }

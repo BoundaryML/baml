@@ -14,9 +14,9 @@ const PRESETS = [
 
 function main(name: string) -> Greeting {
   baml.io.println("Hello from dynamically compiled BAML inside WebAssembly!");
-  let squares: int[] = [];
-  let sum = 0;
-  for (let i = 1; i <= 5; i += 1) {
+  own squares: int[] = [];
+  own sum = 0;
+  for (own i = 1; i <= 5; i += 1) {
     let sq = i * i;
     squares.push(sq);
     sum += sq;
@@ -24,7 +24,7 @@ function main(name: string) -> Greeting {
   baml.io.println(\`Computed \${squares.length()} squares, sum = \${sum}\`);
   Greeting {
     message: \`Hello, \${name}!\`,
-    squares: squares,
+    squares: own squares,
     sum: sum,
   }
 }
@@ -41,11 +41,11 @@ function main(name: string) -> Greeting {
 }
 
 function main(n: int) -> Report {
-  let info = host.info();
+  own info = host.info();
   let doubled = host.double(n);
   baml.io.println(\`Called host.double(\${n}) => \${doubled}\`);
   Report {
-    host_info: info,
+    host_info: own info,
     doubled: doubled,
   }
 }
@@ -66,9 +66,9 @@ function main() -> map<string, string> {
   let users: User[] = baml.json.decode<User[]>(raw) catch (e) {
     _ => [],
   };
-  let grades: map<string, string> = {};
-  for (let i = 0; i < users.length(); i += 1) {
-    let u = users[i];
+  own grades: map<string, string> = {};
+  for (own i = 0; i < users.length(); i += 1) {
+    borrow u = users[i];
     grades[u.name] = if (u.score >= 99) { "S+" } else { "A" };
   }
   grades

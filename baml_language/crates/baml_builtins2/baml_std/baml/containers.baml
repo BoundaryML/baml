@@ -35,6 +35,19 @@ implement<X extends root.Clone> _CloneInto<X> for X {
     }
 }
 
+//baml:internal
+//baml:trust_me_bro
+function _array_with_capacity<E>(length: int) -> E[] throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call array_with_capacity(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
+
 class Array<T> {
     /// Returns an array of `length` elements, each an independent clone of `value`.
     ///
@@ -55,7 +68,7 @@ class Array<T> {
     /// baml.Array.filled(-1, 0)    // []
     /// ```
     function filled<U extends _CloneInto<T>>(length: int, value: U) -> T[] throws never {
-        own out: T[] = [];
+        own out: T[] = _array_with_capacity<T>(length);
         own i = 0;
         while (i < length) {
             out.push(value._clone_into());

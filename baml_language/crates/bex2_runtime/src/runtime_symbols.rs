@@ -108,6 +108,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::ArrayReverseInPlace => baml_rt_array_reverse_in_place as *const (),
         RuntimeFunctionId::ArrayConcat => baml_rt_array_concat as *const (),
         RuntimeFunctionId::ArrayFilled => baml_rt_array_filled as *const (),
+        RuntimeFunctionId::ArrayWithCapacity => baml_rt_array_with_capacity as *const (),
         RuntimeFunctionId::ArrayIsPrimitive => baml_rt_array_is_primitive as *const (),
         RuntimeFunctionId::DropBegin => baml_rt_drop_begin as *const (),
         RuntimeFunctionId::MarkBorrowed => baml_rt_mark_borrowed as *const (),

@@ -3,7 +3,7 @@
 /// Makes each declaration again from its parts, with all that is in it.
 macro function again(item: ast.Item) -> ast.Item[] {
     match (item) {
-        let i: ast.Interface => [
+        borrow i: ast.Interface => [
             i
                 .with_name(i.name)
                 .with_generics(i.generics)
@@ -12,7 +12,7 @@ macro function again(item: ast.Item) -> ast.Item[] {
                 .with_fields(i.fields)
                 .with_methods(i.methods),
         ],
-        let i: ast.Implements => [
+        borrow i: ast.Implements => [
             i
                 .with_interface_type(i.interface_type)
                 .with_target(i.target)
@@ -21,31 +21,33 @@ macro function again(item: ast.Item) -> ast.Item[] {
                 .with_links(i.links)
                 .with_methods(i.methods),
         ],
-        let t: ast.TypeAlias => [t.with_generics(t.generics).with_type(t.type)],
-        let l: ast.Let => [l.with_type(l.type).with_value(l.value)],
-        let t: ast.Test => [
+        borrow t: ast.TypeAlias => [t.with_generics(t.generics).with_type(t.type)],
+        borrow l: ast.Let => [l.with_type(l.type).with_value(l.value)],
+        borrow t: ast.Test => [
             t
                 .with_name(t.name)
                 .with_runners(t.runners)
                 .with_body(t.body),
         ],
-        let f: ast.Function => [f.with_generics(f.generics)],
-        _ => [item],
+        borrow f: ast.Function => [f.with_generics(f.generics)],
+        borrow c: ast.Class => [c.clone()],
+        borrow e: ast.Enum => [e.clone()],
+        borrow a: ast.AssocType => [a.clone()],
     }
 }
 
 /// Works on any declaration.
 macro function described(item: ast.Item, text: string) -> ast.Item[] {
     match (item) {
-        let f: ast.Function => [f.with_docs(text)],
-        let c: ast.Class => [c.with_docs(text)],
-        let e: ast.Enum => [e.with_docs(text)],
-        let i: ast.Interface => [i.with_docs(text)],
-        let i: ast.Implements => [i.with_docs(text)],
-        let t: ast.TypeAlias => [t.with_docs(text)],
-        let l: ast.Let => [l.with_docs(text)],
-        let t: ast.Test => [t.with_docs(text)],
-        let a: ast.AssocType => [a.with_docs(text)],
+        borrow f: ast.Function => [f.with_docs(text)],
+        borrow c: ast.Class => [c.with_docs(text)],
+        borrow e: ast.Enum => [e.with_docs(text)],
+        borrow i: ast.Interface => [i.with_docs(text)],
+        borrow i: ast.Implements => [i.with_docs(text)],
+        borrow t: ast.TypeAlias => [t.with_docs(text)],
+        borrow l: ast.Let => [l.with_docs(text)],
+        borrow t: ast.Test => [t.with_docs(text)],
+        borrow a: ast.AssocType => [a.with_docs(text)],
     }
 }
 
@@ -128,8 +130,11 @@ const START: int = 1;
 
 #[described("Generic too.")]
 #[again]
-function first_in<T>(items: Listed<T>) -> T? throws never {
-    items.at(0)
+function first_in<T>(own items: Listed<T>) -> T? throws never {
+    match (own items) {
+        [own first, ..] => first,
+        _ => null,
+    }
 }
 
 function read<R extends Readable<int>>(one: R) -> string {
@@ -178,7 +183,7 @@ macro function described_parts(i: ast.Interface) -> ast.Item[] {
         methods.join(", "),
     ];
     [
-        i,
+        i.clone(),
         ast.Let.new("PARTS", ast.Type.new("string[]"), ast.Expr.new("[]")).with_value(
             ast.Expr.new(baml.json.stringify(lines)),
         ),
@@ -219,12 +224,13 @@ macro function with_interface(c: ast.Class) -> ast.Item[] {
         ast.Function.new("size", [self_param], int_type, null).with_throws(ast.Type.new("never"));
     let generic = ast.Generic.new("X", []).with_name("T").with_bounds([
         ast.Type.new("baml.ToString"),
+        ast.Type.new("baml.Clone"),
     ]);
     let same = ast.Function.new(
         `same_${c.name}`,
         [ast.Param.new(value, ast.Type.new("T"))],
         ast.Type.new("T"),
-        quote { $value },
+        quote { $value.clone() },
     )
     .with_generics([generic]);
     let made = ast.Interface.new(name, [size])
@@ -258,7 +264,7 @@ macro function with_interface(c: ast.Class) -> ast.Item[] {
                 if (f.name.to_string() == "total") {
                     f.with_tags([tag])
                 } else {
-                    f
+                    f.clone()
                 }
             }),
         ),

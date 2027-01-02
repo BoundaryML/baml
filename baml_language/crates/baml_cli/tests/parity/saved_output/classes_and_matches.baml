@@ -49,12 +49,15 @@ enum Color {
   White
 }
 
-function pick<T>(xs: T[], i: int, fallback: T) -> T {
-  xs.at(i) ?? fallback
+function pick<T extends baml.Clone>(xs: T[], i: int, fallback: T) -> T {
+  match (xs.at(i)) {
+    null => fallback.clone(),
+    borrow x => x.clone(),
+  }
 }
 
-function swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {
-  Pair { first: p.second, second: p.first }
+function swap<A, B>(own p: Pair<A, B>) -> Pair<B, A> {
+  Pair { first: own p.second, second: own p.first }
 }
 
 function color_num(c: Color) -> int {
@@ -113,22 +116,22 @@ function build(depth: int) -> Node {
 
 function total(n: Node) -> int {
   let t = n.val;
-  for (let k in n.kids) { t += total(k); }
+  for (borrow k in n.kids) { t += total(k); }
   t
 }
 
 function classes_and_matches() -> string {
   let out = "";
   let shapes: Shape[] = [Sq { s: 2.0 }, Circ { r: 1.5, tag: null }, Circ { r: 0.5, tag: "t" }];
-  for (let s in shapes) {
-    let f = s.name;
+  for (borrow s in shapes) {
+    borrow f = s.name;
     out = out + `${s.name()}=${s.area()} ${f()};`;
   }
   out = out + "\n";
   let k1 = Key { a: 1, b: "x" };
   out = out + `${k1} ${string.from(k1)} ${[k1, Key { a: 2, b: "y" }]} ${baml.json.stringify(k1)}\n`;
   let p = Pair { first: 1, second: "two" };
-  let q = swap(p);
+  let q = swap(own p);
   out = out + `${q.first}${q.second} ${pick([1, 2, 3], 5, 9)} ${pick(["a"], 0, "z")} ${baml.json.stringify(swap(Pair { first: [1.5], second: { "k": null } }))}\n`;
   for (let c in [Color.Red, Color.Green, Color.Blue, Color.Cyan, Color.Magenta, Color.Yellow, Color.Black, Color.White]) {
     out = out + `${c}:${color_num(c)} `;
@@ -139,11 +142,11 @@ function classes_and_matches() -> string {
   }
   out = out + "\n";
   let vs: (int | string | float | bool | null | Sq | int[])[] = [1, "s", 1.5, true, null, Sq { s: 1.0 }, [1]];
-  for (let v in vs) { out = out + classify(v) + " "; }
+  for (borrow v in vs) { out = out + classify(v) + " "; }
   out = out + "\n";
   let tree = build(6);
   out = out + `${total(tree)} ${tree.kids.length()} ${tree.kids[2].kids[1].val}\n`;
-  let maybe: Node? = tree.kids[0].kids[0];
+  borrow maybe: Node? = tree.kids[0].kids[0];
   out = out + `${maybe?.kids[0].val ?? -1} ${maybe?.val ?? -1}\n`;
   let none: Node? = null;
   out = out + `${none?.val ?? -2} ${none?.kids.length() ?? -3}\n`;

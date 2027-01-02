@@ -17,20 +17,20 @@ class Tagged<T> {
   }
 }
 
-function make<A, B, C, D>(a: A, b: B, c: C, d: D) -> Quad<A, B, C, D> {
-  Quad { a: a, b: b, c: c, d: d }
+function make<A, B, C, D>(own a: A, own b: B, own c: C, own d: D) -> Quad<A, B, C, D> {
+  Quad { a: own a, b: own b, c: own c, d: own d }
 }
 
-function rotate<A, B, C, D>(q: Quad<A, B, C, D>) -> Quad<B, C, D, A> {
-  Quad { a: q.b, b: q.c, c: q.d, d: q.a }
+function rotate<A extends baml.Clone, B extends baml.Clone, C extends baml.Clone, D extends baml.Clone>(q: Quad<A, B, C, D>) -> Quad<B, C, D, A> {
+  Quad { a: q.b.clone(), b: q.c.clone(), c: q.d.clone(), d: q.a.clone() }
 }
 
 function type_names<A, B, C, D>(q: Quad<A, B, C, D>) -> string {
   `${reflect.Type.of<A>()}|${reflect.Type.of<B>()}|${reflect.Type.of<C>()}|${reflect.Type.of<D>()}|${reflect.Type.of_value(q)}`
 }
 
-function first_or<T>(xs: T[], d: T) -> T {
-  if (xs.length() > 0) { xs[0] } else { d }
+function first_or<T extends baml.Clone>(xs: T[], d: T) -> T {
+  if (xs.length() > 0) { xs[0].clone() } else { d.clone() }
 }
 
 function apply_twice<T>(f: (T) -> T throws never, x: T) -> T {
@@ -66,7 +66,7 @@ function generics_and_tuples() -> string {
   let t = tuple_play((1, "s", (1.5, true)));
   out = out + `${t.0} ${t.1} ${t.2} ${t.3} ${t}\n`;
   let ds: Describe[] = [Tagged { value: 1, tag: "i" }, Tagged { value: "s", tag: "s" }, Tagged { value: [1.5], tag: "l" }];
-  for (let d in ds) { out = out + d.describe() + ";"; }
+  for (borrow d in ds) { out = out + d.describe() + ";"; }
   out = out + "\n";
   out = out + classify(1) + classify("s") + classify(Tagged { value: 1, tag: "" }) + classify(Tagged { value: "x", tag: "" }) + classify(Tagged { value: 1.5, tag: "" }) + "\n";
   out

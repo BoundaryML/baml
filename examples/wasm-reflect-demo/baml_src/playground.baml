@@ -49,20 +49,20 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
     let pkg = reflect.Package.compile({ "user.baml": source }, packages = {
         "host": reflect.Package.current(),
     }) catch (e) {
-        let ce: reflect.errors.CompilationError => {
-            let diags: DemoDiagnostic[] = [];
-            for (let i = 0; i < ce.diagnostics.length(); i += 1) {
-                let d = ce.diagnostics[i];
+        borrow ce: reflect.errors.CompilationError => {
+            own diags: DemoDiagnostic[] = [];
+            for (own i = 0; i < ce.diagnostics.length(); i += 1) {
+                borrow d = ce.diagnostics[i];
                 let file = match (d.span) {
-                    let s: reflect.Span => s.file,
+                    borrow s: reflect.Span => s.file,
                     null => null,
                 };
                 let span_start = match (d.span) {
-                    let s: reflect.Span => s.start,
+                    borrow s: reflect.Span => s.start,
                     null => null,
                 };
                 let span_end = match (d.span) {
-                    let s: reflect.Span => s.end,
+                    borrow s: reflect.Span => s.end,
                     null => null,
                 };
                 diags.push(DemoDiagnostic {
@@ -83,11 +83,11 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
                 value_json: null,
                 return_type: null,
                 functions: [],
-                diagnostics: diags,
+                diagnostics: own diags,
                 error_message: ce.message,
             };
         },
-        let other => {
+        borrow other => {
             return EvalResult {
                 ok: false,
                 stage: "init",
@@ -101,17 +101,12 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
     };
 
     let fn_map = pkg.functions();
-    let functions: FunctionSummary[] = [];
-    for (let i = 0; i < fn_map.length(); i += 1) {
-        match (fn_map._entry_at(i)) {
-            null => {},
-            let pair => {
-                functions.push(FunctionSummary {
-                    name: pair.0,
-                    signature: pair.1.to_string(),
-                });
-            },
-        }
+    own functions: FunctionSummary[] = [];
+    for (let k in fn_map.keys()) {
+        functions.push(FunctionSummary {
+            name: k,
+            signature: fn_map[k].to_string(),
+        });
     }
 
     let target_name = if (entry.includes(".")) {
@@ -119,25 +114,25 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
     } else {
         "root." + entry
     };
-    let fn_val = pkg.get_function<reflect.AnyFunction>(target_name) catch (e) {
-        let nf: reflect.errors.NotFound => {
+    let fn_val = pkg.get_function<reflect.SharedFunction>(target_name) catch (e) {
+        borrow nf: reflect.errors.NotFound => {
             return EvalResult {
                 ok: false,
                 stage: "lookup",
                 value_json: null,
                 return_type: null,
-                functions: functions,
+                functions: own functions,
                 diagnostics: [],
                 error_message: nf.message,
             };
         },
-        let ce: reflect.errors.CompilationError => {
+        borrow ce: reflect.errors.CompilationError => {
             return EvalResult {
                 ok: false,
                 stage: "lookup",
                 value_json: null,
                 return_type: null,
-                functions: functions,
+                functions: own functions,
                 diagnostics: [],
                 error_message: ce.message,
             };
@@ -147,48 +142,39 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
     let sig = reflect.signature(fn_val);
     let return_type = sig.returns.to_string();
 
-    let parsed_args = baml.json.parse(args_json) catch (e) {
-        let pe: baml.json.ParseError => {
+    own parsed_args = baml.json.parse(args_json) catch (e) {
+        borrow pe: baml.json.ParseError => {
             return EvalResult {
                 ok: false,
                 stage: "args",
                 value_json: null,
                 return_type: return_type,
-                functions: functions,
+                functions: own functions,
                 diagnostics: [],
                 error_message: "Invalid args JSON: " + pe.message,
             };
         },
     };
-    let param_types: map<string, reflect.Type> = {};
-    for (let i = 0; i < sig.args.length(); i += 1) {
-        let p = sig.args[i];
+    own param_types: map<string, reflect.Type> = {};
+    for (own i = 0; i < sig.args.length(); i += 1) {
+        borrow p = sig.args[i];
         param_types[p.name] = p.type;
     }
-    for (let i = 0; i < sig.opts.length(); i += 1) {
-        match (sig.opts._entry_at(i)) {
-            null => {},
-            let opt_kv => {
-                param_types[opt_kv.0] = opt_kv.1.type;
-            },
-        }
+    for (let opt_name in sig.opts.keys()) {
+        param_types[opt_name] = sig.opts[opt_name].type;
     }
-    let call_args: map<string, unknown> = {};
+    own call_args: map<string, unknown> = {};
     match (parsed_args) {
-        let obj: map<string, baml.json.json> => {
-            for (let i = 0; i < obj.length(); i += 1) {
-                match (obj._entry_at(i)) {
-                    null => {},
-                    let kv => {
-                        if (param_types.has(kv.0)) {
-                            let type T = param_types[kv.0];
-                            call_args[kv.0] = baml.json.to<T>(kv.1) catch (_) {
-                                _ => kv.1,
-                            };
-                        } else {
-                            call_args[kv.0] = kv.1;
-                        }
-                    },
+        borrow obj: map<string, baml.json.json> => {
+            for (let key in obj.keys()) {
+                borrow val = obj[key];
+                if (param_types.has(key)) {
+                    let type T = param_types[key];
+                    call_args[key] = baml.json.to<T>(val) catch (_) {
+                        _ => val.clone(),
+                    };
+                } else {
+                    call_args[key] = val.clone();
                 }
             }
         },
@@ -198,21 +184,21 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
                 stage: "args",
                 value_json: null,
                 return_type: return_type,
-                functions: functions,
+                functions: own functions,
                 diagnostics: [],
                 error_message: "Args JSON must be an object (e.g. {})",
             };
         },
     }
 
-    let result = reflect.call_any(fn_val, call_args) catch (e) {
-        let err => {
+    let result = fn_val.call_dynamic(own call_args) catch (e) {
+        borrow err => {
             return EvalResult {
                 ok: false,
                 stage: "runtime",
                 value_json: null,
                 return_type: return_type,
-                functions: functions,
+                functions: own functions,
                 diagnostics: [],
                 error_message: reflect._render_cause(err),
             };
@@ -230,7 +216,7 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
         stage: "ok",
         value_json: rendered,
         return_type: return_type,
-        functions: functions,
+        functions: own functions,
         diagnostics: [],
         error_message: null,
     }

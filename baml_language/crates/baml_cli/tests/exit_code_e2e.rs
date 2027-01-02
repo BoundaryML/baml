@@ -467,7 +467,7 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     let tmp = tempfile::tempdir().unwrap();
     create_project_with_go_generator(
         tmp.path(),
-        "function echo_times<T>(x: T, times: int = 1) -> T { x }\n\
+        "function echo_times<T>(own x: T, times: int = 1) -> T { x }\n\
          function echo_with<T>(x: T, f: (T) -> T) -> T { f(x) }\n\
          function optional_callback<T>(x: T, f: (a: T, b?: T) -> T) -> T { f(x) }\n",
     );
@@ -783,7 +783,7 @@ class LoggedConversion {
     }
 }
 
-function logged_conversion(input: LoggedConversion) -> LoggedConversion {
+function logged_conversion(own input: LoggedConversion) -> LoggedConversion {
     log.debug("conversion-debug-detail");
     log.info("conversion-target-detail");
     input
@@ -1776,12 +1776,8 @@ fn test_legacy_custom_runner_does_not_invent_identity_for_skipped_leaf() {
 function FirstOnlyWithoutNames(children: testing.TestSetChild[]) -> testing.TestSetReport {
   let report = testing.Sequential()([children[0]])
   testing.TestSetReport {
-    outcome: report.outcome,
-    passed: report.passed,
-    failed: report.failed,
-    total: report.total,
-    failed_names: report.failed_names,
-    results: report.results,
+    ...report,
+    result_names: null,
   }
 }
 
@@ -2404,7 +2400,7 @@ class UserRepository {
     type Record = UserRecord
 
     function find(self) -> Self.Record {
-      return self.value
+      return UserRecord { name: self.value.name }
     }
   }
 }

@@ -251,8 +251,10 @@ fn compound_components_are_built_from_their_parts() {
     );
     assert_eq!(
         component(Ty::Function {
+            kind: crate::ClosureKind::Shared,
             params: Box::new([CallableParam::required(None, Ty::Int)]),
             ret: Box::new(Ty::String),
+            lends: None,
             throws: Box::new(Ty::Never),
         }),
         "IntToStringFunction"
@@ -660,8 +662,10 @@ fn aliases_are_expanded_in_every_position_but_a_projection() {
             map(child.clone(), child.clone()),
             Ty::Future(boxed(), boxed()),
             Ty::Function {
+                kind: crate::ClosureKind::Shared,
                 params: Box::new([CallableParam::optional(Some(item()), child.clone())]),
                 ret: boxed(),
+                lends: None,
                 throws: boxed(),
             },
             projection.clone(),

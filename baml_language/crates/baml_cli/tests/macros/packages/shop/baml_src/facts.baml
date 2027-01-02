@@ -31,9 +31,11 @@ function doubled(size: size) -> int {
     size + other
 }
 
-function first_of<Order>(values: Order[]) -> Order? {
-    let one: Order? = values.at(0);
-    one
+function first_of<Order>(own values: Order[]) -> Order? {
+    match (own values) {
+        [own one, ..] => one,
+        _ => null,
+    }
 }
 
 function facts() -> string {
@@ -57,9 +59,9 @@ test "a macro computes what the program does" {
 }
 
 macro function spliced(f: ast.Function) -> ast.Item[] {
-    let type = f.returns;
+    let type = f.returns.clone();
     let below = -2;
-    let body = f.body;
+    let body = f.body.clone();
     [
         f.with_body(quote {
             let list: $type[] = [$below];
@@ -67,8 +69,8 @@ macro function spliced(f: ast.Function) -> ast.Item[] {
             let of: int | string = 5 - $below;
             let twice = (of: int) -> { of * 2 };
             match (of) {
-                let of: int => twice(of) + $body,
-                let of: string => 0,
+                borrow of: int => twice(of) + $body,
+                borrow of: string => 0,
             }
         }),
     ]
@@ -88,7 +90,7 @@ test "values and types go into a quote as they are" {
 macro function twin(f: ast.Function) -> ast.Item[] {
     let other = f.with_name(`${f.name}_twin`);
     other.params[0].default = ast.Expr.new("10 // ten");
-    [f, other]
+    [f.clone(), other]
 }
 
 #[twin]

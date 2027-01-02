@@ -552,7 +552,7 @@ class Box {
   implements Marker {}
 }
 
-function passthrough(x: Marker) -> Marker { x }
+function passthrough(own x: Marker) -> Marker { x }
 "#,
     );
 
@@ -887,7 +887,7 @@ function take_list<T extends Source>(source: T) -> T.Item[] {
   [source.get()]
 }
 
-function take_pair<T extends Source>(source: T, item: T.Item) -> T.Item? {
+function take_pair<T extends Source>(source: T, own item: T.Item) -> T.Item? {
   item
 }
 "#,

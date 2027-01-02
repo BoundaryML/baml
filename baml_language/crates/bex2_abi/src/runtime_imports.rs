@@ -213,6 +213,7 @@ macro_rules! with_runtime_imports {
             ArrayReverseInPlace / array_reverse_in_place : Anchored "baml_rt_array_reverse_in_place" (Ptr, Value) -> () [Void], GC, Always;
             ArrayConcat / array_concat : Anchored "baml_rt_array_concat" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
             ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC_THROW, Always;
+            ArrayWithCapacity / array_with_capacity : Anchored "baml_rt_array_with_capacity" (Ptr, I64, Ptr, Ptr) -> () [Out], GC_THROW, Always;
             ArrayIsPrimitive / array_is_primitive : Leaf "baml_rt_array_is_primitive" (Value) -> (I64) [WordBool], NONE, Always;
             DropBegin / drop_begin : Leaf "baml_rt_drop_begin" (Value) -> (I64) [WordBool], NONE, Always;
             MarkBorrowed / mark_borrowed : Leaf "baml_rt_mark_borrowed" (Value, Ptr) -> () [Out], NONE, Always;

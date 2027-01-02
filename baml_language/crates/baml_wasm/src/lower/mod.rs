@@ -173,6 +173,9 @@ pub(crate) struct ModCx<'a> {
     pub(crate) tramp_ty: TypeId,
     /// Whether this is a program that can compile packages at run time.
     pub(crate) runtime_compile: bool,
+    /// `true` iff any reachable function (or dynamically loaded scion) may
+    /// allocate a `SlotRef`, so class field reads/writes check `TAG_OBJ_SLOT_REF`.
+    pub(crate) has_slot_refs: bool,
     pub(crate) scion: Option<RefCell<ScionLowerState<'a>>>,
     pub(crate) debug: baml_native_plan::debug_info::DebugTableBuilder,
 }
@@ -187,6 +190,55 @@ impl ModCx<'_> {
             .as_ref()
             .is_some_and(|sc| !sc.borrow().plan.is_local_func(fid))
     }
+}
+
+fn body_uses_slot_refs(body: &baml_bcu::mir::MirFunctionBody) -> bool {
+    use baml_bcu::mir::{
+        AllocHeapOp, CallHeapOp, FallibleHeapOp, InlineHeapOp, Rvalue, StatementKind,
+        Terminator as MirTerminator,
+    };
+    body.blocks.iter().any(|bb| {
+        bb.statements.iter().any(|s| {
+            matches!(
+                s.kind,
+                StatementKind::Assign {
+                    value: Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(
+                            AllocHeapOp::SlotRefNewCell
+                                | AllocHeapOp::SlotRefNewField
+                                | AllocHeapOp::SlotRefNewMapEntry
+                                | AllocHeapOp::SlotRefNewMutex
+                        ),
+                        ..
+                    },
+                    ..
+                }
+            )
+        }) || matches!(
+            bb.terminator,
+            Some(MirTerminator::HeapCall {
+                op: CallHeapOp::Fallible(FallibleHeapOp::SlotRefNewArrayElem),
+                ..
+            })
+        )
+    })
+}
+
+fn func_uses_slot_refs(func: &baml_bcu::mir::MirFunction) -> bool {
+    let self_uses = match &func.kind {
+        baml_bcu::mir::MirFunctionKind::Bytecode(body) => body_uses_slot_refs(body),
+        baml_bcu::mir::MirFunctionKind::Builtin { .. } => false,
+    };
+    self_uses || func.lambdas.iter().any(func_uses_slot_refs)
+}
+
+fn program_uses_slot_refs(program: &LinkedMirProgram, reach: &ReachableSet) -> bool {
+    reach.funcs.iter().any(|spec| match spec.key {
+        baml_native_plan::reach::CompiledFuncKey::TopLevel(fid) => {
+            func_uses_slot_refs(&program.func(fid).1.body)
+        }
+        _ => false,
+    })
 }
 
 pub fn compile_object(
@@ -280,6 +332,7 @@ pub fn compile_dynamic_scion(
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
         runtime_compile: false,
+        has_slot_refs: true,
         scion: None,
         debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
     };
@@ -408,6 +461,7 @@ pub fn compile_object_reachable(
         recursive_scc: analysis.recursive_scc,
         tramp_ty,
         runtime_compile: reach.has_runtime_compile(),
+        has_slot_refs: program_uses_slot_refs(program, reach) || reach.has_runtime_compile(),
         scion: None,
         debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
     };
@@ -454,6 +508,84 @@ pub fn compile_object_reachable(
     })
 }
 
+/// Returns `true` when any reachable function outside `reflect`, `baml._clone_tuple`,
+/// and `baml`'s own `Clone`/`ToString` impls on `reflect.*` references a `reflect.*`
+/// function or top-level `reflect.*` kind-view class.
+///
+/// Generic `baml.Clone.clone` calls (e.g. `map.keys()`, `Array.filled()`) enqueue
+/// `baml._clone_tuple`, which inspects `reflect.Tuple` strictly internally and never
+/// returns or throws a `reflect.*` instance. Without this check, every lean Wasm
+/// program calling `map.keys()` or `Array.filled()` would pull in the full codec
+/// solely for `reflect.*`'s `ToString` hooks.
+fn has_external_reflect_use(cx: &ModCx<'_>) -> bool {
+    use std::ops::ControlFlow;
+
+    use baml_bcu::mir::{FuncUse, MirVisitor};
+
+    fn is_lang_pkg(
+        program: &LinkedMirProgram,
+        pkg: baml_mir_linker::PackageIdx,
+        name: &str,
+    ) -> bool {
+        let p = &program.packages[pkg.as_usize()];
+        matches!(p.kind, baml_mir_linker::PackageKind::Language(_))
+            && p.display_name.as_str() == name
+    }
+
+    struct ReflectUseFinder<'a> {
+        program: &'a LinkedMirProgram,
+    }
+
+    impl MirVisitor<'_, ()> for ReflectUseFinder<'_> {
+        fn visit_func(&mut self, id: &MirFuncId, _use: FuncUse) -> ControlFlow<()> {
+            if is_lang_pkg(self.program, self.program.func(*id).0, "reflect") {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+
+        fn visit_type_def(&mut self, id: &TypeDefId) -> ControlFlow<()> {
+            let (pkg, def) = self.program.type_def(*id);
+            if is_lang_pkg(self.program, *pkg, "reflect") && def.namespace.is_empty() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+
+    let mut finder = ReflectUseFinder {
+        program: cx.program,
+    };
+    for spec in &cx.reach.funcs {
+        let root_fid = match spec.key {
+            baml_native_plan::reach::CompiledFuncKey::TopLevel(fid)
+            | baml_native_plan::reach::CompiledFuncKey::Lambda { root: fid, .. }
+            | baml_native_plan::reach::CompiledFuncKey::RustValue(fid) => fid,
+        };
+        let (pkg, lf) = cx.program.func(root_fid);
+        if is_lang_pkg(cx.program, *pkg, "reflect") {
+            continue;
+        }
+        if is_lang_pkg(cx.program, *pkg, "baml") {
+            match &lf.key {
+                FuncKey::Free(wn)
+                    if wn.namespace().is_empty() && wn.name().as_str() == "_clone_tuple" =>
+                {
+                    continue;
+                }
+                FuncKey::ImplMethod { .. } => continue,
+                _ => {}
+            }
+        }
+        if finder.visit_body(spec.mir_body(cx.program)).is_break() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns `true` when the program requires the full resumable host-boundary
 /// JSON/Display codec (custom `FromJson`/`ToJson` hooks, non-`baml.errors`
 /// `ToString` hooks, enums with their own `Equals`, `@json.flatten`/
@@ -464,16 +596,25 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     if cx.runtime_compile {
         return true;
     }
+    let external_reflect_use = std::cell::OnceCell::new();
+    let is_exempt_to_string = |tid: TypeDefId| {
+        let (pkg, def) = cx.program.type_def(tid);
+        let p = &cx.program.packages[pkg.as_usize()];
+        let is_builtin_error = matches!(p.kind, baml_mir_linker::PackageKind::Language(_))
+            && def.namespace.first().is_some_and(|n| n == "errors");
+        if is_builtin_error {
+            return true;
+        }
+        let is_internal_reflect = matches!(p.kind, baml_mir_linker::PackageKind::Language(_))
+            && p.display_name.as_str() == "reflect"
+            && def.namespace.is_empty();
+        is_internal_reflect && !*external_reflect_use.get_or_init(|| has_external_reflect_use(cx))
+    };
     for h in &stubs.class_hooks {
         match h.kind {
             HookKind::FromJson | HookKind::ToJson => return true,
             HookKind::ToString => {
-                let (pkg, def) = cx.program.type_def(h.class);
-                let is_builtin_error = matches!(
-                    cx.program.packages[pkg.as_usize()].kind,
-                    baml_mir_linker::PackageKind::Language(_)
-                ) && def.namespace.first().is_some_and(|n| n == "errors");
-                if !is_builtin_error {
+                if !is_exempt_to_string(h.class) {
                     return true;
                 }
             }
@@ -504,18 +645,12 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                 baml_native_plan::reach::BuiltinHookInterface::FromJson
                 | baml_native_plan::reach::BuiltinHookInterface::ToJson => return true,
                 baml_native_plan::reach::BuiltinHookInterface::ToString => {
-                    let is_builtin_error = match &rule.for_ty_pattern {
+                    let is_exempt = match &rule.for_ty_pattern {
                         baml_bcu::mir::TyTemplate::Class(tid, _)
-                        | baml_bcu::mir::TyTemplate::Enum(tid) => {
-                            let (pkg, def) = cx.program.type_def(*tid);
-                            matches!(
-                                cx.program.packages[pkg.as_usize()].kind,
-                                baml_mir_linker::PackageKind::Language(_)
-                            ) && def.namespace.first().is_some_and(|n| n == "errors")
-                        }
+                        | baml_bcu::mir::TyTemplate::Enum(tid) => is_exempt_to_string(*tid),
                         _ => false,
                     };
-                    if !is_builtin_error {
+                    if !is_exempt {
                         return true;
                     }
                 }

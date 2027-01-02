@@ -125,14 +125,14 @@ function interface_collection_example() -> string[] throws never {
 }
 
 // docs:start excerpt-29
-function preserve_notifier_type<T extends Notifier>(notifier: T) -> T {
+function preserve_notifier_type<T extends Notifier>(own notifier: T) -> T {
     notifier
 }
 // docs:end excerpt-29
 
 
 // docs:start excerpt-28
-function erase_notifier_type(notifier: Notifier) -> Notifier {
+function erase_notifier_type(own notifier: Notifier) -> Notifier {
     notifier
 }
 // docs:end excerpt-28
@@ -140,10 +140,8 @@ function erase_notifier_type(notifier: Notifier) -> Notifier {
 
 // docs:start excerpt-30
 function type_examples() -> string[] throws never {
-    let email = EmailNotifier { address: "dev@example.com" };
-
-    let erased: Notifier = erase_notifier_type(email);
-    let preserved: EmailNotifier = preserve_notifier_type(email);
+    let erased: Notifier = erase_notifier_type(EmailNotifier { address: "dev@example.com" });
+    let preserved: EmailNotifier = preserve_notifier_type(EmailNotifier { address: "dev@example.com" });
 
     [erased.send("Build passed"), preserved.address]
 }
@@ -151,12 +149,13 @@ function type_examples() -> string[] throws never {
 
 
 function interface_value_examples() -> string[] throws never {
-    let email = EmailNotifier { address: "dev@example.com" };
-    let slack = SlackNotifier { room: "#deploys" };
-    let webhook = WebhookNotifier { url: "https://example.com/hooks/deploy" };
-    let notifiers: Notifier[] = [email, slack, webhook];
-    let preserved: EmailNotifier = preserve_notifier_type(email);
-    let erased: Notifier = erase_notifier_type(webhook);
+    let notifiers: Notifier[] = [
+        EmailNotifier { address: "dev@example.com" },
+        SlackNotifier { room: "#deploys" },
+        WebhookNotifier { url: "https://example.com/hooks/deploy" },
+    ];
+    let preserved: EmailNotifier = preserve_notifier_type(EmailNotifier { address: "dev@example.com" });
+    let erased: Notifier = erase_notifier_type(WebhookNotifier { url: "https://example.com/hooks/deploy" });
     [
         notify_all(notifiers, "Build passed").join(" | "),
         preserved.address,

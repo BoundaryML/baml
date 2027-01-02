@@ -1286,6 +1286,12 @@ impl BexScheduler {
     }
 
     #[inline]
+    pub(super) fn has_active_io_waiters(&self) -> bool {
+        self.active_io_poller()
+            .is_some_and(|(ops, state)| unsafe { (ops.has_waiters)(state) } != 0)
+    }
+
+    #[inline]
     fn active_net_wait_ops(&self) -> Option<&NetWaitOps> {
         let local = self.local_net_wait_ops.load(Ordering::Acquire);
         if !local.is_null() {
@@ -2329,6 +2335,7 @@ impl BexScheduler {
         std::mem::take(&mut *guard)
     }
 
+    #[cfg(not(stackless))]
     pub(crate) fn report_unobserved_global_errors(&self) {
         let errors = self.drain_global_task_errors();
         for err in errors {
@@ -5087,11 +5094,7 @@ impl BexScheduler {
         stuck_exit: bool,
     ) {
         if stuck && !stuck_exit {
-            Self::set_task_panic(
-                worker,
-                task,
-                RtPanic::Deadlock("deadlock: task is stuck with no runnable peers"),
-            );
+            Self::set_task_panic(worker, task, RtPanic::Deadlock(crate::DEADLOCK_MESSAGE));
         } else {
             Self::set_task_cancelled_exception(worker, task);
         }
@@ -5111,7 +5114,6 @@ impl BexScheduler {
     ///   with a diagnostic note so the process exits cleanly.
     ///
     /// Returns `true` iff at least one stuck task was woken/cancelled.
-    #[cfg(not(stackless))]
     pub(crate) fn try_detect_and_break_deadlock(&self, worker: &mut OSWorker) -> bool {
         use std::collections::HashSet;
 
@@ -5133,206 +5135,275 @@ impl BexScheduler {
         }
 
         let safepoint = Arc::clone(&worker.runtime().safepoint);
-        let Some((to_cancel_nodes, to_wake, bg_exit_count)) =
-            safepoint.with_stop_the_world(&mut worker.0, |_stw| {
-                if self.any_queued_work_stw()
-                    || self.backend.active_pinned_steps.load(Ordering::Acquire) != 0
-                {
-                    return (Vec::new(), Vec::new(), 0usize);
-                }
+        #[cfg(not(stackless))]
+        let mut tried_gc = false;
+        #[cfg_attr(stackless, allow(clippy::never_loop))]
+        let (to_cancel_nodes, to_wake, bg_exit_count) = loop {
+            let Some((to_cancel_nodes, to_wake, bg_exit_count, needs_gc)) = safepoint
+                .with_stop_the_world(&mut worker.0, |_stw| {
+                    #[cfg(not(stackless))]
+                    let has_pinned_steps =
+                        self.backend.active_pinned_steps.load(Ordering::Acquire) != 0;
+                    #[cfg(stackless)]
+                    let has_pinned_steps = false;
+                    if self.has_queued_items() || has_pinned_steps {
+                        return (Vec::new(), Vec::new(), 0usize, false);
+                    }
 
-                let deferred_ptrs: Vec<*mut BexTask> =
-                    if self.static_init_in_progress.load(Ordering::Relaxed) {
-                        // Safe during STW: `deferred_global_tasks` is never held across safepoints.
-                        self.deferred_global_tasks
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .iter()
-                            .map(|entry| entry.task)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let deferred_ptrs: Vec<*mut BexTask> =
+                        if self.static_init_in_progress.load(Ordering::Relaxed) {
+                            // Safe during STW: `deferred_global_tasks` is never held across safepoints.
+                            self.deferred_global_tasks
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .iter()
+                                .map(|entry| entry.task)
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
 
-                let mut live = Vec::new();
-                let mut any_active = false;
-                // SAFETY: All mutators are paused/pinned under STW.
-                unsafe {
-                    self.tasks.for_each_live_task(|task| {
-                        let t = &*task;
-                        if t.is_finalizer || deferred_ptrs.contains(&task) {
-                            return;
-                        }
-                        let (state, generation) = t.state_and_gen(Ordering::Relaxed);
-                        if state != TASK_PARKED {
-                            any_active = true;
-                            return;
-                        }
-                        let wait = match &t.active_wait {
-                            ActiveWait::None => {
+                    let mut live = Vec::new();
+                    let mut any_active = false;
+                    // SAFETY: All mutators are paused/pinned under STW.
+                    unsafe {
+                        self.tasks.for_each_live_task(|task| {
+                            let t = &*task;
+                            if t.is_finalizer || deferred_ptrs.contains(&task) {
+                                return;
+                            }
+                            let (state, generation) = t.state_and_gen(Ordering::Relaxed);
+                            if state != TASK_PARKED {
                                 any_active = true;
                                 return;
                             }
-                            ActiveWait::Sleep { .. }
-                            | ActiveWait::IoWait { .. }
-                            | ActiveWait::AsyncOp { .. }
-                            | ActiveWait::NetWait { .. }
-                            | ActiveWait::FinalizerQueue
-                            | ActiveWait::FinalizerEpoch { .. } => TaskWaitKind::External,
-                            ActiveWait::SingleFuture { .. } => {
-                                let target_handle = value_as_future(t.park_val0)
-                                    .map_or(0, |f| (*f).task.load(Ordering::Acquire));
-                                if target_handle == 0 {
-                                    TaskWaitKind::External
-                                } else {
-                                    TaskWaitKind::SingleFuture(target_handle)
+                            let wait = match &t.active_wait {
+                                ActiveWait::None => {
+                                    any_active = true;
+                                    return;
                                 }
-                            }
-                            ActiveWait::AwaitAny {
-                                awaited_handles, ..
-                            } => {
-                                if awaited_handles.contains(&0) {
-                                    TaskWaitKind::External
-                                } else {
-                                    TaskWaitKind::AwaitAny(awaited_handles.clone())
+                                ActiveWait::Sleep { .. }
+                                | ActiveWait::IoWait { .. }
+                                | ActiveWait::AsyncOp { .. }
+                                | ActiveWait::NetWait { .. }
+                                | ActiveWait::FinalizerQueue
+                                | ActiveWait::FinalizerEpoch { .. } => TaskWaitKind::External,
+                                ActiveWait::SingleFuture { .. } => {
+                                    let target_handle = value_as_future(t.park_val0)
+                                        .map_or(0, |f| (*f).task.load(Ordering::Acquire));
+                                    if target_handle == 0 {
+                                        TaskWaitKind::External
+                                    } else {
+                                        TaskWaitKind::SingleFuture(target_handle)
+                                    }
                                 }
-                            }
-                            ActiveWait::MutexWait { mutex, .. } => {
-                                TaskWaitKind::MutexWait(mutex.owner_stw().unwrap_or(0))
-                            }
-                            ActiveWait::ChannelWait { deadline_ns, .. } => {
-                                if *deadline_ns != u64::MAX {
-                                    TaskWaitKind::External
-                                } else {
+                                ActiveWait::AwaitAny {
+                                    awaited_handles, ..
+                                } => {
+                                    if awaited_handles.contains(&0) {
+                                        TaskWaitKind::External
+                                    } else {
+                                        TaskWaitKind::AwaitAny(awaited_handles.clone())
+                                    }
+                                }
+                                ActiveWait::MutexWait { mutex, .. } => {
+                                    TaskWaitKind::MutexWait(mutex.owner_stw().unwrap_or(0))
+                                }
+                                ActiveWait::ChannelWait { deadline_ns, .. } => {
+                                    if *deadline_ns != u64::MAX {
+                                        TaskWaitKind::External
+                                    } else {
+                                        TaskWaitKind::ChannelOrSemaphore
+                                    }
+                                }
+                                ActiveWait::SemaphorePermit { .. }
+                                | ActiveWait::SpawnSemaphores { .. } => {
                                     TaskWaitKind::ChannelOrSemaphore
                                 }
-                            }
-                            ActiveWait::SemaphorePermit { .. }
-                            | ActiveWait::SpawnSemaphores { .. } => {
-                                TaskWaitKind::ChannelOrSemaphore
-                            }
-                        };
-                        live.push(LiveTaskInfo {
-                            ptr: task,
-                            handle: t.handle(),
-                            generation,
-                            is_main_root: t.is_root && !t.is_global_bg,
-                            is_global_bg: t.is_global_bg,
-                            wait,
+                            };
+                            live.push(LiveTaskInfo {
+                                ptr: task,
+                                handle: t.handle(),
+                                generation,
+                                is_main_root: t.is_root && !t.is_global_bg,
+                                is_global_bg: t.is_global_bg,
+                                wait,
+                            });
                         });
-                    });
-                }
-
-                if any_active || live.is_empty() {
-                    return (Vec::new(), Vec::new(), 0usize);
-                }
-
-                let mut can_progress: HashSet<u64> = HashSet::new();
-                for info in &live {
-                    if matches!(info.wait, TaskWaitKind::External) {
-                        can_progress.insert(info.handle);
                     }
-                }
-                let has_external_activity = self.min_global_timer_deadline() != u64::MAX
-                    || self.has_active_io_waiters_stw()
-                    || self.wake_gate.has_live_native_futures();
-                loop {
-                    let before = can_progress.len();
-                    let any_progress = has_external_activity || !can_progress.is_empty();
+
+                    if any_active || live.is_empty() {
+                        return (Vec::new(), Vec::new(), 0usize, false);
+                    }
+
+                    let mut can_progress: HashSet<u64> = HashSet::new();
                     for info in &live {
-                        if can_progress.contains(&info.handle) {
-                            continue;
-                        }
-                        let reachable = match &info.wait {
-                            TaskWaitKind::External => true,
-                            TaskWaitKind::ChannelOrSemaphore => any_progress,
-                            TaskWaitKind::MutexWait(owner) => {
-                                *owner != 0 && can_progress.contains(owner)
-                            }
-                            TaskWaitKind::SingleFuture(target) => can_progress.contains(target),
-                            TaskWaitKind::AwaitAny(targets) => {
-                                targets.iter().any(|h| can_progress.contains(h))
-                            }
-                        };
-                        if reachable {
+                        if matches!(info.wait, TaskWaitKind::External) {
                             can_progress.insert(info.handle);
                         }
                     }
-                    if can_progress.len() == before {
-                        break;
+                    let has_external_activity = self.min_global_timer_deadline() != u64::MAX
+                        || self.has_active_io_waiters()
+                        || self.wake_gate.has_live_native_futures();
+                    loop {
+                        let before = can_progress.len();
+                        let any_progress = has_external_activity || !can_progress.is_empty();
+                        for info in &live {
+                            if can_progress.contains(&info.handle) {
+                                continue;
+                            }
+                            let reachable = match &info.wait {
+                                TaskWaitKind::External => true,
+                                TaskWaitKind::ChannelOrSemaphore => any_progress,
+                                TaskWaitKind::MutexWait(owner) => {
+                                    *owner != 0 && can_progress.contains(owner)
+                                }
+                                TaskWaitKind::SingleFuture(target) => can_progress.contains(target),
+                                TaskWaitKind::AwaitAny(targets) => {
+                                    targets.iter().any(|h| can_progress.contains(h))
+                                }
+                            };
+                            if reachable {
+                                can_progress.insert(info.handle);
+                            }
+                        }
+                        if can_progress.len() == before {
+                            break;
+                        }
                     }
-                }
 
-                let stuck: Vec<&LiveTaskInfo> = live
-                    .iter()
-                    .filter(|info| !can_progress.contains(&info.handle))
-                    .collect();
-                if stuck.is_empty() {
-                    return (Vec::new(), Vec::new(), 0usize);
-                }
-
-                let root_done = self.backend.root_done.load(Ordering::Acquire);
-                let mut cancel_nodes = Vec::new();
-                let mut wakes = Vec::new();
-                if root_done {
-                    // Process-scope exit: only break if EVERY remaining live task is stuck.
-                    if stuck.len() != live.len() {
-                        return (Vec::new(), Vec::new(), 0usize);
+                    let stuck: Vec<&LiveTaskInfo> = live
+                        .iter()
+                        .filter(|info| !can_progress.contains(&info.handle))
+                        .collect();
+                    if stuck.is_empty() {
+                        return (Vec::new(), Vec::new(), 0usize, false);
                     }
-                    let count = stuck.len();
-                    for info in stuck {
+
+                    #[cfg(not(stackless))]
+                    if !tried_gc
+                        && stuck
+                            .iter()
+                            .any(|info| !matches!(info.wait, TaskWaitKind::MutexWait(_)))
+                    {
+                        return (Vec::new(), Vec::new(), 0usize, true);
+                    }
+
+                    #[cfg(not(stackless))]
+                    let root_done = self.backend.root_done.load(Ordering::Acquire);
+                    #[cfg(stackless)]
+                    let root_done = false;
+                    let mut cancel_nodes = Vec::new();
+                    let mut wakes = Vec::new();
+                    if root_done {
+                        // Process-scope exit: only break if EVERY remaining live task is stuck.
+                        if stuck.len() != live.len() {
+                            return (Vec::new(), Vec::new(), 0usize, false);
+                        }
+                        let count = stuck.len();
+                        for info in stuck {
+                            unsafe {
+                                (*info.ptr).stuck_error = true;
+                                (*info.ptr).stuck_exit = true;
+                            }
+                            cancel_nodes.push((info.ptr, info.generation));
+                            wakes.push((info.ptr, info.generation));
+                        }
+                        return (cancel_nodes, wakes, count, false);
+                    }
+
+                    // On stackless/WASM hosts, channel/semaphore/future deadlocks are
+                    // reported asynchronously through `baml_wasm_deadlock()` (respecting
+                    // `detectDeadlocks: false` and concurrent host `call()` submissions).
+                    // Only `MutexWait` cycles are provably unbreakable by any future host
+                    // call, so break those immediately inside `run_or_stop`.
+                    #[cfg(stackless)]
+                    let targets: Vec<&LiveTaskInfo> = {
+                        let leaf_mutex: Vec<&LiveTaskInfo> = stuck
+                            .iter()
+                            .copied()
+                            .filter(|info| {
+                                !info.is_main_root
+                                    && !info.is_global_bg
+                                    && matches!(info.wait, TaskWaitKind::MutexWait(_))
+                            })
+                            .collect();
+                        if !leaf_mutex.is_empty() {
+                            leaf_mutex
+                        } else {
+                            stuck
+                                .iter()
+                                .copied()
+                                .filter(|info| matches!(info.wait, TaskWaitKind::MutexWait(_)))
+                                .collect()
+                        }
+                    };
+                    #[cfg(stackless)]
+                    if targets.is_empty() {
+                        return (Vec::new(), Vec::new(), 0usize, false);
+                    }
+
+                    // Prefer breaking leaf non-root stuck tasks (waiting on a mutex,
+                    // channel, or semaphore) so parent/test tasks parked on `SingleFuture`
+                    // / `AwaitAny` (e.g. `scope_join`) observe the `Deadlock` without
+                    // being cancelled themselves.
+                    #[cfg(not(stackless))]
+                    let targets: Vec<&LiveTaskInfo> = {
+                        let leaf_non_root_stuck: Vec<&LiveTaskInfo> = stuck
+                            .iter()
+                            .copied()
+                            .filter(|info| {
+                                !info.is_main_root
+                                    && !info.is_global_bg
+                                    && matches!(
+                                        info.wait,
+                                        TaskWaitKind::MutexWait(_)
+                                            | TaskWaitKind::ChannelOrSemaphore
+                                    )
+                            })
+                            .collect();
+                        let non_root_stuck: Vec<&LiveTaskInfo> = stuck
+                            .iter()
+                            .copied()
+                            .filter(|info| !info.is_main_root && !info.is_global_bg)
+                            .collect();
+                        if !leaf_non_root_stuck.is_empty() {
+                            leaf_non_root_stuck
+                        } else if !non_root_stuck.is_empty() {
+                            non_root_stuck
+                        } else {
+                            stuck
+                        }
+                    };
+
+                    for info in targets {
                         unsafe {
                             (*info.ptr).stuck_error = true;
-                            (*info.ptr).stuck_exit = true;
                         }
-                        cancel_nodes.push((info.ptr, info.generation));
+                        if !info.is_main_root {
+                            cancel_nodes.push((info.ptr, info.generation));
+                        }
                         wakes.push((info.ptr, info.generation));
                     }
-                    return (cancel_nodes, wakes, count);
+                    (cancel_nodes, wakes, 0usize, false)
+                })
+            else {
+                return false;
+            };
+            #[cfg(not(stackless))]
+            if needs_gc {
+                tried_gc = true;
+                let report = worker.collect_major(0);
+                let freed =
+                    report.stats.freed_droppable_count + report.stats.revived_drop_hook_count;
+                if freed > 0 || self.has_queued_items() {
+                    return true;
                 }
-
-                // Prefer breaking leaf non-root stuck tasks (waiting on a mutex,
-                // channel, or semaphore) so parent/test tasks parked on `SingleFuture`
-                // / `AwaitAny` (e.g. `scope_join`) observe the `Deadlock` without
-                // being cancelled themselves.
-                let leaf_non_root_stuck: Vec<&LiveTaskInfo> = stuck
-                    .iter()
-                    .copied()
-                    .filter(|info| {
-                        !info.is_main_root
-                            && !info.is_global_bg
-                            && matches!(
-                                info.wait,
-                                TaskWaitKind::MutexWait(_) | TaskWaitKind::ChannelOrSemaphore
-                            )
-                    })
-                    .collect();
-                let non_root_stuck: Vec<&LiveTaskInfo> = stuck
-                    .iter()
-                    .copied()
-                    .filter(|info| !info.is_main_root && !info.is_global_bg)
-                    .collect();
-                let targets: Vec<&LiveTaskInfo> = if !leaf_non_root_stuck.is_empty() {
-                    leaf_non_root_stuck
-                } else if !non_root_stuck.is_empty() {
-                    non_root_stuck
-                } else {
-                    stuck
-                };
-
-                for info in targets {
-                    unsafe {
-                        (*info.ptr).stuck_error = true;
-                    }
-                    if !info.is_main_root {
-                        cancel_nodes.push((info.ptr, info.generation));
-                    }
-                    wakes.push((info.ptr, info.generation));
-                }
-                (cancel_nodes, wakes, 0usize)
-            })
-        else {
-            return false;
+                continue;
+            }
+            #[cfg(stackless)]
+            let _ = needs_gc;
+            break (to_cancel_nodes, to_wake, bg_exit_count);
         };
 
         if to_wake.is_empty() && to_cancel_nodes.is_empty() {

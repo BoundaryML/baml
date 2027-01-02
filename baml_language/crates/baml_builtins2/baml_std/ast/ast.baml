@@ -342,8 +342,13 @@ function optional(t: Type) -> Type throws never {
 
 // ─── Parts of declarations ───────────────────────────────────────────────────
 
-/// A parameter of a function: `a: int = 0`.
+/// How a parameter takes its argument: `"own"`, `"mut"`, or `"last"`.
+type ParamMode = "own" | "mut" | "last";
+
+/// A parameter of a function: `a: int = 0`, `own a: int`, `mut self`.
 class Param {
+    /// `"own"`, `"mut"`, `"last"`, or null for a shared borrow.
+    mut mode: ParamMode?,
     mut name: Name,
     /// Null for `self`.
     mut type: Type?,
@@ -352,13 +357,22 @@ class Param {
 
     implements baml.Clone {}
 
-    /// A parameter with no default value. Only `self` has no type.
+    /// A parameter with no default value and a shared borrow mode. Only `self` has
+    /// no type.
     function new(name: string | Name, type: Type?) -> Param throws never {
         Param {
+            mode: null,
             name: _name(name),
             type: type.clone(),
             default: null,
         }
+    }
+
+    /// A copy with another ownership mode, or with none for a shared borrow.
+    function with_mode(self, mode: ParamMode?) -> Param throws never {
+        _changed(self, (mut copy) -> {
+            copy.mode = mode;
+        })
     }
 
     /// A copy with another name.
@@ -472,10 +486,11 @@ class Tag {
     }
 }
 
-/// A field of a class: `total: int`.
+/// A field of a class: `total: int`, or `mut total: int`.
 class Field {
     mut name: Name,
     mut type: Type,
+    mut is_mut: bool,
     mut docs: string?,
     mut tags: Tag[],
     /// (internal)
@@ -483,11 +498,12 @@ class Field {
 
     implements baml.Clone {}
 
-    /// A field with no docs and no tags.
+    /// An immutable field with no docs and no tags.
     function new(name: string | Name, type: Type) -> Field throws never {
         Field {
             name: _name(name),
             type: type.clone(),
+            is_mut: false,
             docs: null,
             tags: [],
             _head: _joined([]),
@@ -505,6 +521,13 @@ class Field {
     function with_type(self, type: Type) -> Field throws never {
         _changed(self, (mut copy) -> {
             copy.type = type.clone();
+        })
+    }
+
+    /// A copy that is mutable or immutable.
+    function with_mut(self, is_mut: bool) -> Field throws never {
+        _changed(self, (mut copy) -> {
+            copy.is_mut = is_mut;
         })
     }
 
@@ -586,6 +609,8 @@ class Function {
     /// Empty, without braces, for a `rust` function and for a method of an interface
     /// that has none.
     mut body: Block,
+    /// (internal) The `lends ...` clause, or null without one.
+    mut _lends: _Source?,
     /// (internal)
     mut _head: _Source,
 
@@ -608,6 +633,7 @@ class Function {
                 ?? Block {
                     _source: _joined([]),
                 },
+            _lends: null,
             _head: _joined(["function "]),
         }
     }

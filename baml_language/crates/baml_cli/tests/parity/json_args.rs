@@ -14,7 +14,7 @@ class RegexField { name: string, re: baml.regex.Regex }
 function big_lit(v: 5n) -> bool { v == 5n }
 function big_lit_wide(v: -36893488147419103232n) -> bool { v == -36893488147419103232n }
 function big_lit_field(v: LitField) -> bool { v.v == 5n }
-function big_lit_union(v: 5n | bool) -> string { match (v) { let b: bool => "bool", _ => "bigint" } }
+function big_lit_union(v: 5n | bool) -> string { match (v) { borrow b: bool => "bool", _ => "bigint" } }
 function int_keys(v: map<1 | 2, string>) -> string { v[1] }
 function bool_keys(v: map<true, string>) -> string { v[true] }
 function big_keys(v: map<5n, string>) -> string { v[5n] }
@@ -30,9 +30,9 @@ function regex_union(v: baml.regex.Regex | map<string, string>) -> string {
 class A { x: int }
 class B { x: int, y: int? }
 enum Color { Red, Green }
-function class_union(v: A | B) -> string { match (v) { let a: A => `A ${a.x}`, let b: B => `B ${b.x} ${b.y ?? 0}` } }
-function number_union(v: float | int) -> string { match (v) { let i: int => "int", let f: float => "float" } }
-function name_union(v: string | Color) -> string { match (v) { let c: Color => "enum", let s: string => "string" } }
+function class_union(v: A | B) -> string { match (v) { borrow a: A => `A ${a.x}`, borrow b: B => `B ${b.x} ${b.y ?? 0}` } }
+function number_union(v: float | int) -> string { match (v) { borrow i: int => "int", borrow f: float => "float" } }
+function name_union(v: string | Color) -> string { match (v) { borrow c: Color => "enum", borrow s: string => "string" } }
 function big_key_count(v: map<bigint, int>) -> int { v.length() }
 
 interface HasOut { type Out }
@@ -44,11 +44,11 @@ class Renamed { @baml.json.Rename(key = "b") a: int, @baml.json.Rename(key = "a"
 class Aliased { @sap.Alias(name = "zz") a: int? }
 type Nest = Nest[] | int
 function assoc(h: Holder<IntOut>) -> int { h.v }
-function echo_json(v: json) -> json { v }
-function json_kind(v: json) -> string { match (v) { let s: string => "string", let b: bigint => "bigint", _ => "other" } }
-function deep_union(v: Deep | map<string, unknown>) -> string { match (v) { let d: Deep => "Deep", _ => "map" } }
-function unknown_list(v: unknown) -> string { match (v) { let a: json[] => "json[]", let a: unknown[] => "unknown[]", _ => "other" } }
-function unknown_map(v: unknown) -> string { match (v) { let m: map<string, json> => "map", _ => "other" } }
+function echo_json(own v: json) -> json { v }
+function json_kind(v: json) -> string { match (v) { borrow s: string => "string", borrow b: bigint => "bigint", _ => "other" } }
+function deep_union(v: Deep | map<string, unknown>) -> string { match (v) { borrow d: Deep => "Deep", _ => "map" } }
+function unknown_list(v: unknown) -> string { match (v) { borrow a: json[] => "json[]", borrow a: unknown[] => "unknown[]", _ => "other" } }
+function unknown_map(v: unknown) -> string { match (v) { borrow m: map<string, json> => "map", _ => "other" } }
 function nest(v: Nest) -> string { "ok" }
 function dup_value(v: map<string, int>) -> int { v["a"] }
 function float_text(v: float) -> string { `${v}` }

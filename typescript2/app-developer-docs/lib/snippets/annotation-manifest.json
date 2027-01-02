@@ -85,14 +85,14 @@
   },
   "vision-ask": {
     "description": "System: everything until the next role: ${role(\"system\")}\n            Answer the user's question about the image.. User: text and image until the prompt ends: ${role(\"user\")}\n            ${question}\n            ${photo}. BAML inserts the image here: ${photo}",
-    "height": 1501,
-    "sourceHash": "1e20e6d2567020e37a5b4e605927910da01b76efe81f4fd8ad32d10a19597267",
-    "width": 1238
+    "height": 1565,
+    "sourceHash": "c2ad2cd37348979e3a32cee1df1d298ea80c5e3174514ec78b509018548abfa7",
+    "width": 1202
   },
   "vision-extract": {
     "description": "Defines the output schema: ai.FunctionSpec<Receipt>. Inserts that schema into the system message: ${ctx.output_format()}",
     "height": 826,
-    "sourceHash": "bf8261b22033b1f1709d27e0cd15899639d2a6800719239e81828af3d94f4f88",
-    "width": 1033
+    "sourceHash": "4f9a66c88ea12c094e3203497f4a2791eec033e6ef3d4367d515a49de3999602",
+    "width": 1034
   }
 }

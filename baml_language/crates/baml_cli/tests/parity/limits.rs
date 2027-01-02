@@ -5,21 +5,32 @@ use crate::{Program, json, prints, throws};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
-class Node { v: int, l: Node?, r: Node? }
-function insert(n: Node?, v: int) -> Node {
-    match (n) {
-        null => Node { v: v, l: null, r: null },
-        let x: Node => if (v < x.v) {
-            Node { v: x.v, l: insert(x.l, v), r: x.r }
+class Node { v: int, mut l: Node?, mut r: Node? }
+function insert_into(mut n: Node, v: int) -> void {
+    if (v < n.v) {
+        if (n.l == null) {
+            n.l = Node { v: v, l: null, r: null };
         } else {
-            Node { v: x.v, l: x.l, r: insert(x.r, v) }
-        },
+            match (borrow mut n.l) {
+                null => {},
+                borrow mut x: Node => { insert_into(mut x, v); },
+            }
+        }
+    } else {
+        if (n.r == null) {
+            n.r = Node { v: v, l: null, r: null };
+        } else {
+            match (borrow mut n.r) {
+                null => {},
+                borrow mut x: Node => { insert_into(mut x, v); },
+            }
+        }
     }
 }
 function depth(n: Node?) -> int {
     match (n) {
         null => 0,
-        let x: Node => {
+        borrow x: Node => {
             let l = depth(x.l);
             let r = depth(x.r);
             1 + if (l > r) { l } else { r }
@@ -27,14 +38,15 @@ function depth(n: Node?) -> int {
     }
 }
 function sorted_tree(n: int) -> int {
-    let t: Node? = null;
-    for (let i = 0; i < n; i += 1) { t = insert(t, i); }
-    depth(t)
+    if (n <= 0) { return 0; }
+    let tree = Node { v: 0, l: null, r: null };
+    for (let i = 1; i < n; i += 1) { insert_into(mut tree, i); }
+    depth(tree)
 }
 
 function count_calls(n: int) -> int { if (n == 0) { 0 } else { 1 + count_calls(n - 1) } }
 function nest_on_main(n: int) -> int { count_calls(n) }
-function nest_in_task(n: int) -> int { let f = spawn { count_calls(n) }; await f }
+function nest_in_task(n: int) -> int { scope { let f = spawn { count_calls(n) }; await f } }
 function overflow_is_caught() -> string {
     let first = count_calls(1000000000) catch_all_panics (e) { _ => -1 };
     let again = count_calls(100000);
@@ -55,7 +67,7 @@ function collect_while_deep(n: int) -> string {
 
 function filled(n: int) -> string {
     { `${baml.Array.filled(n, 0).length()}` } catch_all_panics (e) {
-        let a: baml.panics.AllocFailure => a.message, _ => "another panic",
+        borrow a: baml.panics.AllocFailure => a.message, _ => "another panic",
     }
 }
 function zeroes(n: int) -> int { uint8array.zeroes(n).length() }

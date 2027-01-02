@@ -21,13 +21,6 @@ class Money {
     cents: int
     implements baml.ToString { function to_string(self) -> string { `$${self.cents}` } }
 }
-class Changer {
-    owner: Owner
-    implements baml.ToJson {
-        function to_json(self) -> baml.json.json { self.owner.after = "changed"; self.owner.list.push(9); "hook" }
-    }
-}
-class Owner { c: Changer?, after: string, list: int[] }
 class Refuser {
     n: int
     implements baml.ToJson {
@@ -37,35 +30,14 @@ class Refuser {
     }
 }
 
-function changed() -> Owner {
-    let o = Owner { c: null, after: "before", list: [1] };
-    o.c = Changer { owner: o };
-    o
-}
 function refused() -> map<string, unknown[]> { { "a": [1, Refuser { n: 1 }] } }
 function thrown() -> null { throw { "k": [Money { cents: 1 }, Money { cents: 2 }], "j": (Money { cents: 3 },) } }
+function wrap_grows(n: int, own v: unknown) -> unknown {
+    if (n <= 0) { v } else { wrap_grows(n - 1, [own v]) }
+}
 function grows() -> string {
-    let v: unknown = [Id { v: 1 }, Money { cents: 1 }, [{ "a": [{ "b": 1 }] }]];
-    let i = 0;
-    while (i < 6) { v = [v]; i += 1; }
+    let v = wrap_grows(6, [Id { v: 1 }, Money { cents: 1 }, [{ "a": [{ "b": 1 }] }]]);
     `${baml.json.stringify(v)} ${string.from(v)}`
-}
-class Swap {
-    owner: Swapped?
-    implements baml.ToJson {
-        function to_json(self) -> baml.json.json {
-            let huge: unknown = 0;
-            for (let i = 0; i < 30; i += 1) { huge = [huge, huge]; }
-            match (self.owner) { null => null, let o: Swapped => { o.list = huge; } };
-            "s"
-        }
-    }
-}
-class Swapped { first: Swap, list: unknown }
-function swapped_for_huge() -> int {
-    let s = Swapped { first: Swap { owner: null }, list: baml.Array.filled(1100000, 0) };
-    s.first.owner = s;
-    baml.json.stringify(s).length()
 }
 function one() -> Id { Id { v: 1 } }
 function two() -> Id[] { [Id { v: 1 }, Id { v: 2 }] }
@@ -86,10 +58,8 @@ function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
         json!("one", "{}", prints(r#""id-1""#)),
         json!("two", "{}", prints(r#"["id-1","id-2"]"#)),
         json!("nested", "{}", prints(r#"{"id":"id-3","n":4}"#)),
-        // A list is read when the walk reaches it, a class when it is entered.
-        json!("changed", "{}", prints(r#"{"c":"hook","after":"before","list":[1,9]}"#)),
-        // The size limit goes by the list being written, not by its replacement.
-        json!("swapped_for_huge", "{}", prints("2200022")),
+        // Mutating an enclosing object during `to_json` via a back-pointer cycle is
+        // statically prevented by BEP-110 ownership.
         json!("refused", "{}", throws(r#"path: "[\"a\"][1]", reason: "unserializable""#)),
         json!("thrown", "{}", throws(r#"{"k": [$1, $2], "j": ($3,)}"#)),
         // The walk outgrows its first store of values after a hook ran.

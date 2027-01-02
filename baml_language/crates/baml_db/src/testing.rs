@@ -458,8 +458,8 @@ mod contract_rules {
     #[test]
     fn an_index_read_on_a_class_names_the_impl_of_each_widened_key_member() {
         let source = "class P { k: int }\n\
-                      implements baml.ops.Index<int> for P { type Output = int; function index(self, idx: int) -> int throws never { self.k } }\n\
-                      implements baml.ops.Index<string> for P { type Output = int; function index(self, idx: string) -> int throws never { self.k } }\n\
+                      implements baml.ops.Index<int> for P { type Output = int; function index(self, idx: int) -> int lends { self } throws never { self.k } }\n\
+                      implements baml.ops.Index<string> for P { type Output = int; function index(self, idx: string) -> int lends { self } throws never { self.k } }\n\
                       function f(p: P, i: 1 | 2) -> int { p[i] }\n\
                       function g(p: P, k: 1 | \"a\") -> int { p[k] }\n";
         let db = setup_test_db(source);
@@ -521,9 +521,9 @@ mod contract_rules {
 
     #[test]
     fn an_iterator_step_declared_unknown_is_rejected() {
-        let source = "function f(xs: int[]) -> int {\n\
-                      let t = 0;\n\
-                      for (let x in xs) { t += x; }\n\
+        let source = "function f(own xs: baml.iter.Iterable<Item = int>) -> int {\n\
+                      own t = 0;\n\
+                      for (let x in xs.iter()) { t += x; }\n\
                       t\n\
                       }\n";
         with_lowered(source, "f", |db, mut func| {

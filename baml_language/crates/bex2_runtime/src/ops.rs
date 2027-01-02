@@ -7216,6 +7216,22 @@ fn resolve_insert_index(len: usize, index: i64) -> Option<usize> {
     }
 }
 
+/// Allocates an empty array with capacity for `len` elements and element type `elem_ty`.
+/// Zero or negative `len` returns an empty typed array; a `len` that does not fit
+/// in the heap raises `AllocFailure`.
+pub unsafe fn array_with_capacity(
+    w: &mut OSWorker,
+    len: i64,
+    elem_ty: ThinPtr<TypeObject>,
+) -> Value {
+    if len <= 0 {
+        return w.alloc_array_val(0, elem_ty);
+    }
+    let n = usize::try_from(len).unwrap_or(usize::MAX);
+    let allocated = w.try_alloc_array_val(n, elem_ty);
+    or_alloc_failure(w, allocated, "Array.filled: allocation failed")
+}
+
 /// Allocates a new array of `len` elements, each holding `value`, with element type `elem_ty`.
 /// Zero or negative `len` returns an empty typed array (`NB-20`, `NB-41`); a `len`
 /// that does not fit in the heap raises `AllocFailure`.
@@ -8674,6 +8690,21 @@ unsafe fn deep_copy_rehash_map(
     }
     w.pop_roots_to(mark);
     true
+}
+
+/// Allocates an empty array with capacity for `len` elements and element type `elem_ty` into `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_array_with_capacity(
+    worker: *mut OSWorker,
+    len: i64,
+    elem_ty: *const u8,
+    out: *mut Value,
+) {
+    let elem_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(elem_ty) };
+    let w = unsafe { &mut *worker };
+    let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let res = unsafe { array_with_capacity(w, len, ty) };
+    unsafe { write_out(out, res) };
 }
 
 /// Allocates an array of `len` copies of `val` with element type `elem_ty` into `out`.

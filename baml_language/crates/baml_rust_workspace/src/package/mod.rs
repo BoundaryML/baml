@@ -654,6 +654,7 @@ mod tests {
             docstring: None,
             params: Vec::new(),
             return_type,
+            lends: None,
             callable_throws: Ty::Never,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),

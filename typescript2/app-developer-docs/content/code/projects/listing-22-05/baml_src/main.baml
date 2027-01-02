@@ -5,7 +5,7 @@ class ToolCall {
 }
 
 function single_query(call: ToolCall) -> string {
-    if let ToolCall { name: "search", args: [let query] } = call {
+    if borrow ToolCall { name: "search", args: [borrow query] } = call {
         query
     } else {
         "none"

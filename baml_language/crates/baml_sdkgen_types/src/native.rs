@@ -1796,11 +1796,13 @@ mod tests {
 
     fn fn_ty(params: Vec<Ty>, ret: Ty, throws: Ty) -> Ty {
         Ty::Function {
+            kind: crate::ClosureKind::Shared,
             params: params
                 .into_iter()
                 .map(|t| crate::CallableParam::required(None, t))
                 .collect(),
             ret: Box::new(ret),
+            lends: None,
             throws: Box::new(throws),
         }
     }
@@ -2191,8 +2193,10 @@ mod tests {
         let plan = plan_of(
             func(
                 vec![Ty::Function {
+                    kind: crate::ClosureKind::Shared,
                     params: Box::new([]),
                     ret: Box::new(Ty::Int),
+                    lends: None,
                     throws: Box::new(Ty::Never),
                 }],
                 Ty::Int,

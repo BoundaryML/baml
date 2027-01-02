@@ -1,6 +1,6 @@
 // docs:start all
 function describe_command(parts: string[]) -> string {
-    let [let tool, let argument, ..] = parts else {
+    borrow [borrow tool, borrow argument, ..] = parts else {
         return "expected a tool and an argument";
     };
     `${tool}(${argument})`

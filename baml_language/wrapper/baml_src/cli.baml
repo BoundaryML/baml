@@ -66,7 +66,7 @@ const WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
 
 class WrapperCli {
     function command() -> root.clap.Command {
-        let command = root.clap.Command.new("baml")
+        own command = root.clap.Command.new("baml")
             .override_help(ROOT_HELP)
             .external_subcommand_passthrough(true)
             .disable_help_subcommand(true)
@@ -87,12 +87,10 @@ class WrapperCli {
             .subcommand(WrapperCli.toolchain())
             .subcommand(WrapperCli.self_update_command("self-update"))
             .subcommand(WrapperCli.self_command());
-        CLI_VALUE_OPTIONS.reduce(
-            (spec: root.clap.Command, name: string) -> root.clap.Command {
-                spec.arg(root.clap.Arg.new(name).long(name).global(true).hide(true))
-            },
-            command,
-        )
+        for (let name in CLI_VALUE_OPTIONS) {
+            command.arg_list.push(root.clap.Arg.new(name).long(name).global(true).hide(true));
+        }
+        command
     }
 
     function output_format_arg() -> root.clap.Arg {
@@ -196,8 +194,8 @@ class WrapperCli {
         match (matches.get_one(OUTPUT_FORMAT) ?? "text") {
             "text" => OutputFormat.Text,
             "json" => OutputFormat.Json,
-            let other: string => {
-                let command = WrapperCli.command();
+            borrow other: string => {
+                own command = WrapperCli.command();
                 command.build();
                 throw root.clap.Error.invalid_value(
                     command,
@@ -220,7 +218,7 @@ class WrapperCli {
             },
         };
         match (shown) {
-            let text: string => text,
+            borrow text: string => text,
             _ => ROOT_HELP,
         }
     }
@@ -229,11 +227,11 @@ class WrapperCli {
         let parsed = WrapperCli.command().try_get_matches_from(args) catch (error) {
             root.clap.Error => error,
         };
-        match (parsed) {
-            let error: root.clap.Error => WrapperCli._name_of(error.command_path, false),
-            let matches: root.clap.ArgMatches => match (matches.sub) {
+        match (own parsed) {
+            own error: root.clap.Error => WrapperCli._name_of(error.command_path, false),
+            own matches: root.clap.ArgMatches => match (matches.sub) {
                 null => "baml",
-                let sub: root.clap.SubCommand => {
+                borrow sub: root.clap.SubCommand => {
                     if (!sub.matches.is_external()) {
                         WrapperCli._name_of(matches.subcommand_path(), false)
                     } else if (sub.name == "help") {
@@ -257,7 +255,7 @@ class WrapperCli {
     function _name_of(path: string[], external: bool) -> string {
         match (path.at(0)) {
             null => "baml",
-            let command: string => {
+            borrow command: string => {
                 if (external || !WRAPPER_COMMANDS.includes(command)) {
                     if (CLI_COMMANDS.includes(command)) {
                         `baml ${command}`

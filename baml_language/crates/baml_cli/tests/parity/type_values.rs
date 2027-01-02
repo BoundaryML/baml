@@ -25,7 +25,7 @@ function alias_and_body() -> string { check(reflect.Type.of<A>(), reflect.Type.o
 function different() -> string { check(reflect.Type.of<int[]>(), reflect.Type.of<string[]>()) }
 function hash_number() -> int { hash_of(reflect.Type.of<int[]>()) }
 function bigint_hash_number() -> int { hash_of(reflect.Type.of<5n>()) }
-function filled<T>(v: T) -> T[] { baml.Array.filled(2, v) }
+function filled<T extends baml._CloneInto<T>>(v: T) -> T[] { baml.Array.filled(2, v) }
 function filled_types() -> string {
     let a: int[] = baml.Array.filled(3, 0);
     `${reflect.Type.of_value(a)} ${reflect.Type.of_value(filled("x"))}`

@@ -2,7 +2,7 @@ const SUGGESTION_THRESHOLD = 0.7;
 
 class Suggestions {
     function did_you_mean(value: string, candidates: string[]) -> string[] {
-        candidates
+        own scored = candidates
             .map((candidate: string) -> _Scored {
                 _Scored {
                     text: candidate,
@@ -11,9 +11,9 @@ class Suggestions {
             })
             .filter((scored: _Scored) -> bool {
                 scored.confidence > SUGGESTION_THRESHOLD
-            })
-            .sort_by_key((scored: _Scored) -> float { scored.confidence })
-            .map((scored: _Scored) -> string { scored.text })
+            });
+        scored.sort_by_key((item: _Scored) -> float { item.confidence });
+        scored.map((item: _Scored) -> string { item.text })
     }
 
     function jaro(left: string, right: string) -> float {
@@ -74,4 +74,6 @@ class Suggestions {
 class _Scored {
     text: string,
     confidence: float,
+
+    implements baml.Clone {}
 }

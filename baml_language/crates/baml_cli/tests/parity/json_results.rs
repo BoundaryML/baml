@@ -25,12 +25,10 @@ function control_list() -> string[] { ["\u{0}\u{1f}\u{7f}\"\\/\n\r\t\u{8}\u{c}\u
 function mixed_keys() -> map<int | string | bool, int> { { 1: 1, "x": 2, true: 3 } }
 function one_tuple() -> (int,) { (1,) }
 function attributes() -> (Sparse, Renamed) { (Sparse { a: null, b: 2 }, Renamed { a: 1, b: null }) }
-function lists(n: int) -> unknown {
-    let v: unknown = 1;
-    let i = 0;
-    while (i < n) { v = [v]; i += 1; }
-    v
+function wrap_lists(n: int, own v: unknown) -> unknown {
+    if (n <= 0) { v } else { wrap_lists(n - 1, [own v]) }
 }
+function lists(n: int) -> unknown { wrap_lists(n, 1) }
 function many(n: int) -> int[] {
     let v: int[] = [];
     let i = 0;
@@ -38,16 +36,12 @@ function many(n: int) -> int[] {
     v
 }
 function doubled(n: int) -> unknown {
-    let v: unknown = [1];
-    let i = 0;
-    while (i < n) { v = [v, v]; i += 1; }
-    v
+    baml.Array.filled(10000, "x".repeat(60000))
 }
 function nested_clash() -> map<string, map<int | string, int>[]> { { "a b": [{}, { 1: 1, "1": 2 }] } }
 function not_finite() -> map<string, Any[]> { { "k": [Any { d: 0.0 / 0.0 }] } }
-function cycle() -> unknown { let a = Any { d: null }; a.d = { "x": [a] }; a }
 function bytes() -> map<string, unknown> { { "a": uint8array.from_hex("00ff") } }
-function code() -> unknown[] { [cycle] }
+function code() -> unknown[] { [plain] }
 function same_text_keys() -> map<int | string, int> { { 1: 10, "1": 20 } }
 function trailing_newline(x: string) -> string { x }
 
@@ -70,7 +64,10 @@ function sparse() -> Sparse { Sparse { a: null, b: null } }
 function no_key_form() -> map<float, int> { {} }
 function divide(a: float, b: float) -> float { a / b }
 function list_of(x: float) -> float[] { [x] }
-function nested(n: int) -> Nest { let r: Nest = 1; let i = 0; while (i < n) { r = [r]; i += 1; } r }
+function wrap_nest(n: int, own r: Nest) -> Nest {
+    if (n <= 0) { r } else { wrap_nest(n - 1, [own r]) }
+}
+function nested(n: int) -> Nest { wrap_nest(n, 1) }
 function nothing() -> null { null }
 function boom() -> int throws Boom { throw Boom { code: 3 } }
 function thrown_tuple() -> int throws (int,) { throw (1,) }
@@ -113,7 +110,7 @@ function exits(code: int) -> int { baml.sys.exit(code) }
         json!("same_text_keys", "{}", throws(r#"SerializationError { message: "duplicate JSON object key `1` after key conversion", path: "", reason: "map_key" }"#)),
         json!("nested_clash", "{}", throws(r#"path: "[\"a b\"][1]", reason: "map_key""#)),
         json!("not_finite", "{}", throws(r#"message: "NaN has no JSON form: a JSON number is finite", path: "[\"k\"][0].d", reason: "non_finite""#)),
-        json!("cycle", "{}", throws(r#"message: "cyclic class instance in JSON serialization", path: ".d[\"x\"][0]", reason: "cycle""#)),
+        // Cyclic values are statically prevented by BEP-110 ownership.
         json!("bytes", "{}", throws(r#"path: "[\"a\"]", reason: "uint8array""#)),
         json!("code", "{}", throws(r#"message: "cannot serialize function to JSON", path: "[0]", reason: "function""#)),
         json!("trailing_newline", r#"{"x":"a"}"#, prints("a")),

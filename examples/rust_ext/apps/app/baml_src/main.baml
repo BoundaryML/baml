@@ -105,9 +105,9 @@ function run_pipeline(
         },
     };
 
-    let attempt_num = 0;
-    let stored_bytes = 0;
-    let publish = pkg_callbacks.retry_with_backoff(4, 1, () -> {
+    own attempt_num = 0;
+    own stored_bytes = 0;
+    let publish = pkg_callbacks.retry_with_backoff(4, 1, () -> |mut attempt_num, mut stored_bytes| {
         attempt_num = attempt_num + 1;
         if (attempt_num == 1) {
             throw PublishTransient {
@@ -138,8 +138,8 @@ function run_pipeline(
         },
     };
 
-    let step_idx = 0;
-    let steps = pkg_callbacks.collect_steps(10, () -> {
+    own step_idx = 0;
+    let steps = pkg_callbacks.collect_steps(10, () -> |mut step_idx| {
         step_idx = step_idx + 1;
         if (step_idx > 3) {
             return "";
@@ -148,8 +148,8 @@ function run_pipeline(
         "s" + step_idx.to_string() + ":" + h
     });
 
-    let tags: string[] = [report.artifact];
-    pkg_callbacks.append_tags(tags, "stage", 2);
+    own tags: string[] = [report.artifact];
+    pkg_callbacks.append_tags(mut tags, "stage", 2);
 
     PipelineSummary {
         report: report,
@@ -157,7 +157,7 @@ function run_pipeline(
         echoed: publish.value,
         publish_attempts: publish.attempts,
         steps: steps,
-        tags: tags,
+        tags: own tags,
     }
 }
 

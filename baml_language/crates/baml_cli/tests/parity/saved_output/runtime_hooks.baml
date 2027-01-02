@@ -8,6 +8,7 @@ class P {
   implements baml.ToString {
     function to_string(self) -> string throws never { `P<${self.x}|${self.y}>` }
   }
+  implements baml.Clone {}
 }
 
 class Box<T> {

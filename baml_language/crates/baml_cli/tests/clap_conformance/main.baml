@@ -121,13 +121,13 @@ function command(name: string) -> root.clap.Command {
 function collect(
     matches: root.clap.ArgMatches,
     path: string[],
-    values: map<string, string[]>,
+    mut values: map<string, string[]>,
 ) -> null {
     for (let id in matches.args.keys()) {
         values.set(`${path.join(" ")}/${id}`, matches.get_many(id));
     }
-    if let sub: root.clap.SubCommand = matches.sub {
-        collect(sub.matches, path.concat([sub.name]), values);
+    if borrow sub: root.clap.SubCommand = matches.sub {
+        collect(sub.matches, path.concat([sub.name]), mut values);
     }
     null
 }
@@ -136,18 +136,18 @@ function outcome(name: string, args: string[]) -> Outcome {
     let parsed = command(name).try_get_matches_from(args) catch (error) {
         root.clap.Error => error,
     };
-    match (parsed) {
-        let error: root.clap.Error => {
+    match (own parsed) {
+        own error: root.clap.Error => {
             Outcome {
                 kind: error.kind.to_string(),
-                path: error.command_path,
+                path: error.command_path.clone(),
                 values: {},
                 text: error.message,
             }
         },
-        let matches: root.clap.ArgMatches => {
+        own matches: root.clap.ArgMatches => {
             let values: map<string, string[]> = {};
-            collect(matches, [], values);
+            collect(matches, [], mut values);
             Outcome { kind: "ok", path: matches.subcommand_path(), values: values, text: "" }
         },
     }

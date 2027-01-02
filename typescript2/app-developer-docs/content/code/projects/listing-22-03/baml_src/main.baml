@@ -22,7 +22,7 @@ function walk() -> string {
     let position = 0;
     let labels: string[] = [];
     while (position < 6) {
-        let Step { position: let next, label } = advance(position);
+        own Step { position: own next, label } = advance(position);
         position = next;
         labels.push(label);
     }

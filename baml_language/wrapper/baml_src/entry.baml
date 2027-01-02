@@ -73,25 +73,24 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
             throw error;
         },
     };
-    let invocation = match (parsed) {
-        let display: root.clap.Error => {
+    own invocation = match (own parsed) {
+        own display: root.clap.Error => {
             baml.io.println(display.message);
             return null;
         },
-        let invocation: WrapperInvocation => invocation,
+        own invocation: WrapperInvocation => invocation,
     };
-    invocation.telemetry = telemetry;
-    let matches = invocation.matches;
-    match (matches.sub) {
+    invocation.telemetry = telemetry?.clone();
+    match (invocation.matches.sub) {
         null => {
-            if (!matches.get_flag("version")) {
+            if (!invocation.matches.get_flag("version")) {
                 baml.io.println(ROOT_HELP);
                 return null;
             }
             invocation.print_version(forwarded.find((arg) -> bool { arg == "-V" }) ?? "--version");
             null
         },
-        let sub: root.clap.SubCommand => {
+        borrow sub: root.clap.SubCommand => {
             if (sub.matches.is_external()) {
                 let names = sub.matches.external_args();
                 if (sub.name != "help" || (names && !WRAPPER_COMMANDS.includes(names[0]))) {
@@ -109,7 +108,7 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
                     baml.io.println(WrapperCli.help_for([sub.name]));
                     null
                 },
-                let action: root.clap.SubCommand => {
+                borrow action: root.clap.SubCommand => {
                     WrapperCli.output_format(action.matches);
                     match (sub.name) {
                         "toolchain" => {

@@ -26,7 +26,7 @@ test "each provider receives image content and the receipt schema" {
         google.GeminiClient.new(model = "gemini-2.5-flash", api_key = "test-only"),
         openai.GenericClient.new(model = "test-vision", base_url = "http://localhost:8000/v1"),
     ];
-    for (let provider in clients) {
+    for (borrow provider in clients) {
         let body = preview_receipt(provider, photo);
         assert.contains(body, "aW1hZ2U=");
         assert.contains(body, "image/png");
@@ -102,7 +102,7 @@ test "Cloudflare rejects a second image instead of dropping it" {
         toolbox: spec.tools(),
         output_type: spec.output_type(),
     }) catch (error) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        borrow invalid: ai.errors.InvalidRequest => invalid.detail,
     };
     assert.equal(outcome, "Provide exactly one image, in a user message.")
 }
@@ -116,7 +116,7 @@ test "Cloudflare preview does not fetch an image URL" {
         provider,
         image.from_url("https://example.invalid/receipt.png", "image/png"),
     ) catch (error) {
-        let unsupported: ai.errors.PreviewUnsupported => unsupported.detail,
+        borrow unsupported: ai.errors.PreviewUnsupported => unsupported.detail,
     };
     assert.equal(outcome, "Use a base64 image to preview this request.")
 }
@@ -145,7 +145,7 @@ test "Cloudflare rejects unsuccessful and missing results" {
         result: null,
         errors: ["model unavailable"],
     }) catch (error) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        borrow invalid: ai.errors.InvalidRequest => invalid.detail,
     };
     assert.is_type<string>(failed);
     let missing = provider.to_turn(CloudflareResponse {
@@ -153,7 +153,7 @@ test "Cloudflare rejects unsuccessful and missing results" {
         result: null,
         errors: [],
     }) catch (error) {
-        let parse: ai.errors.ParseFailed => "missing result",
+        borrow parse: ai.errors.ParseFailed => "missing result",
     };
     assert.equal(missing, "missing result")
 }
@@ -178,19 +178,19 @@ test "array interpolation and prompt loops preserve label-image pairs" {
         ask_images_spec(photos, "Which items changed?"),
         ask_images_loop_spec(photos, "Which items changed?"),
     ];
-    for (let spec in specs) {
+    for (borrow spec in specs) {
         let messages = spec.prompt().messages();
         assert.equal(messages.length(), 2);
         assert.equal(messages[0].role, "system");
         assert.equal(messages[1].role, "user");
         let preceding_text = "";
         let image_count = 0;
-        for (let part in messages[1].parts) {
+        for (borrow part in messages[1].parts) {
             match (part) {
-                let text: string => {
+                borrow text: string => {
                     preceding_text = preceding_text + text;
                 },
-                let photo: image => {
+                borrow photo: image => {
                     assert.contains(preceding_text, labels[image_count]);
                     assert.equal(photo.url(), urls[image_count]);
                     image_count += 1;

@@ -1,10 +1,12 @@
 //! Macros in code that is compiled while the program runs. The code has macros of
 //! its own, and uses those of this package.
 
-const LOG: string[] = [];
+const LOG: baml.sync.Mutex<string[]> = baml.sync.Mutex.new<string[]>([]);
 
 function note(name: string) -> void {
-    LOG.push(name);
+    LOG.with((mut entries) -> {
+        entries.push(name);
+    });
 }
 
 class Entry {
@@ -19,7 +21,7 @@ function _shout(text: string) -> string {
 
 macro function logged(f: ast.Function) -> ast.Item[] {
     let label = _shout(f.name.to_string());
-    let body = f.body;
+    let body = f.body.clone();
     [
         f.with_body(quote {
             note($label);
@@ -37,7 +39,10 @@ macro function entry(f: ast.Function, size: int = 2) -> ast.Item[] {
         let size = $size;
         Entry { name: $name, size }
     };
-    [f, ast.Function.new(`${name}_entry`, [], returns, body)]
+    [
+        f.clone(),
+        ast.Function.new(`${name}_entry`, [], returns, body),
+    ]
 }
 
 /// Runs `main` of a package with this source, which has this package as `host`.
@@ -56,8 +61,8 @@ function errors(source: string) -> string[] throws unknown {
         run(source);
         []
     } catch (e) {
-        let error: reflect.errors.CompilationError => error.diagnostics.map((one) -> {
-            let span = one.span;
+        borrow error: reflect.errors.CompilationError => error.diagnostics.map((one) -> {
+            borrow span = one.span;
             let at = if (span == null) {
                 ""
             } else {
@@ -71,18 +76,18 @@ function errors(source: string) -> string[] throws unknown {
 test "code with its own macros" {
     let source = `
         macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
-            let body = f.body;
+            let body = f.body.clone();
             [f.with_body(quote { $before + $body + $after })]
         }
 
         macro function twice(f: ast.Function) -> ast.Item[] {
-            let body = f.body;
+            let body = f.body.clone();
             [f.with_body(quote { let one = $body; one + one })]
         }
 
         macro function renames(f: ast.Function) -> ast.Item[] {
             [f.with_body(f.body.map((n) -> {
-                if (n.is_call("old")) { n.with_callee("new") } else { n }
+                if (n.is_call("old")) { n.with_callee("new") } else { n.clone() }
             }))]
         }
 
@@ -102,12 +107,12 @@ test "code with its own macros" {
 test "what a macro makes can have a macro on it" {
     let source = `
         macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
-            [f, f.with_name(name)]
+            [f.clone(), f.with_name(name)]
         }
 
         macro function names_itself(f: ast.Function) -> ast.Item[] {
             let name = f.name.to_string();
-            let body = f.body;
+            let body = f.body.clone();
             [f.with_body(quote { $name + ":" + $body })]
         }
 
@@ -140,7 +145,9 @@ test "macros of a package that the code is given" {
         }
     `;
     assert.equal(run(source), "3 5 add 3");
-    assert.is_true(LOG.includes("add!") && LOG.includes("mark 1"));
+    assert.is_true(LOG.with((entries) -> {
+        entries.includes("add!") && entries.includes("mark 1")
+    }));
 }
 
 test "macros of a package that was compiled the same way" {
@@ -149,7 +156,7 @@ test "macros of a package that was compiled the same way" {
             function star(text: string) -> string { "*" + text + "*" }
 
             macro function starred(f: ast.Function) -> ast.Item[] {
-                let body = f.body;
+                let body = f.body.clone();
                 [f.with_body(quote { base.note("star"); star($body) })]
             }
 
@@ -164,10 +171,16 @@ test "macros of a package that was compiled the same way" {
         function main() -> string { middle.own() }
     `;
     assert.equal(run(source, packages = { "middle": middle }), "**own**");
-    assert.equal(
-        LOG.filter((name) -> { name == "star" || name == "own!" }),
-        ["star", "star", "own!"],
-    );
+    let filtered = LOG.with((entries) -> {
+        let out: string[] = [];
+        for (let name in entries) {
+            if (name == "star" || name == "own!") {
+                out.push(name);
+            }
+        }
+        out
+    });
+    assert.equal(filtered, ["star", "star", "own!"]);
 }
 
 test "errors are where the macro is used" {
@@ -213,11 +226,13 @@ test "an error in the code of a macro is where the macro is used" {
 
 test "macros keep nothing for the next ones" {
     let source = `
-        const SEEN: string[] = [];
+        const SEEN: baml.sync.Mutex<string[]> = baml.sync.Mutex.new<string[]>([]);
         macro function counts(f: ast.Function) -> ast.Item[] {
-            SEEN.push("x");
-            let seen = SEEN.length();
-            let body = f.body;
+            let seen = SEEN.with((mut entries) -> {
+                entries.push("x");
+                entries.length()
+            });
+            let body = f.body.clone();
             [f.with_body(quote { $body + $seen.to_string() })]
         }
         #[counts]
@@ -230,7 +245,7 @@ test "macros keep nothing for the next ones" {
 test "a compiled package gives its macros, but not as functions" {
     // It can have any name, also that of a parameter of the program that runs macros.
     let item = reflect.Package.compile({ "main.baml": `
-        macro function same(f: ast.Function) -> ast.Item[] { [f] }
+        macro function same(f: ast.Function) -> ast.Item[] { [f.clone()] }
         #[same]
         function one() -> int { 1 }
     ` });
@@ -252,12 +267,14 @@ test "a macro that fails in an odd way stops only itself" {
         }
         macro function odd(f: ast.Function) -> ast.Item[] { throw Odd { n: 1 } }
         macro function cancels(f: ast.Function) -> ast.Item[] {
-            let task = spawn { baml.sys.sleep(baml.time.Duration.from_seconds(5)); 1 };
-            task.cancel();
-            let _ = await task;
-            [f]
+            scope {
+                let task = spawn { baml.sys.sleep(baml.time.Duration.from_seconds(5)); 1 };
+                task.cancel();
+                let _ = await task;
+            };
+            [f.clone()]
         }
-        macro function same(f: ast.Function) -> ast.Item[] { [f] }
+        macro function same(f: ast.Function) -> ast.Item[] { [f.clone()] }
         #[same]
         function a() -> int { 1 }
         #[odd]
@@ -271,15 +288,17 @@ test "a macro that fails in an odd way stops only itself" {
 test "many are compiled at once" {
     let source = (n: int) -> string throws never { `
         macro function plus(f: ast.Function, n: int) -> ast.Item[] {
-            let body = f.body;
+            let body = f.body.clone();
             [f.with_body(quote { $n + $body })]
         }
         #[plus(${n})]
         function add() -> int { 1 }
         function main() -> string { add().to_string() }
     ` };
-    let first = spawn { run(source(1)) };
-    let second = spawn { run(source(2)) };
-    assert.equal(await first, "2");
-    assert.equal(await second, "3");
+    scope {
+        let first = spawn { run(source(1)) };
+        let second = spawn { run(source(2)) };
+        assert.equal(await first, "2");
+        assert.equal(await second, "3");
+    }
 }
