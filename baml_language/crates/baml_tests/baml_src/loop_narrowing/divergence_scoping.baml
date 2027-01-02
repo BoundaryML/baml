@@ -23,51 +23,51 @@ function ln_thrower(a: int) -> int throws string {
 // A diverging `||` right operand or catch arm may not run: the write after
 // it is seen after the loop.
 function ln_or_divergence_is_scoped(xs: int[]) -> string {
-    let x: int | LnTag = 0;
-    for let v in xs {
-        let ok = v < 5 || { return "unreachable"; };
+    own x: int | LnTag = 0;
+    for borrow v in xs {
+        own ok = v < 5 || { return "unreachable"; };
         x = LnTag { name: "tag" };
     }
     match (x) {
         int => "int",
-        let t: LnTag => t.name,
+        borrow t: LnTag => t.name,
     }
 }
 
 function ln_catch_divergence_is_scoped(xs: int[]) -> string {
-    let x: int | LnTag = 0;
-    for let v in xs {
-        let r = ln_thrower(v) catch (e) { _ => { return "caught"; } };
+    own x: int | LnTag = 0;
+    for borrow v in xs {
+        own r = ln_thrower(v) catch (e) { _ => { return "caught"; } };
         x = LnTag { name: "tag" };
     }
     match (x) {
         int => "int",
-        let t: LnTag => t.name,
+        borrow t: LnTag => t.name,
     }
 }
 
 // A write inside a skipped operand holds exactly when the operand ran.
 function ln_null_coalesce_fallback_write_joins(o: int?) -> string {
-    let x: int | LnTag = 0;
-    let r = o ?? { x = LnTag { name: "fallback" }; 0 };
+    own x: int | LnTag = 0;
+    own r = o ?? { x = LnTag { name: "fallback" }; 0 };
     match (x) {
         int => "int",
-        let t: LnTag => t.name,
+        borrow t: LnTag => t.name,
     }
 }
 
 function ln_optional_call_argument_write_joins(b: LnBox?) -> string {
-    let x: int | LnTag = 0;
-    let r = b?.m({ x = LnTag { name: "argument" }; 1 });
+    own x: int | LnTag = 0;
+    own r = b?.m({ x = LnTag { name: "argument" }; 1 });
     match (x) {
         int => "int",
-        let t: LnTag => t.name,
+        borrow t: LnTag => t.name,
     }
 }
 
 // A catch whose base and every arm diverge is the end of the flow.
 function ln_catch_with_everything_diverging() -> int {
-    let r = { throw "boom"; } catch (e) { _ => { return 2; } };
+    own r = { throw "boom"; } catch (e) { _ => { return 2; } };
 }
 
 test "a diverging right operand or catch arm does not end the body's flow" {

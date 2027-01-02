@@ -1758,6 +1758,7 @@ fn collect_type_ref_deps(
             params,
             ret,
             throws,
+            ..
         } => {
             for p in params {
                 collect_type_ref_deps(db, file, store, p.ty, deps, seen);

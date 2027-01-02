@@ -26,10 +26,10 @@ function fs_tmp(name: string) -> string {
 }
 
 function fs_open_and_read_fn() -> string {
-    let path = fs_tmp("open_and_read.txt");
+    own path = fs_tmp("open_and_read.txt");
     baml.fs.write(path, "Hello from BAML!");
-    let file = baml.fs.open(path, "r");
-    let result = file.text();
+    own file = baml.fs.open(path, "r");
+    own result = file.text();
     baml.fs.remove(path);
     result
 }
@@ -43,10 +43,10 @@ test "fs_open_and_read" {
 // ============================================================================
 
 function fs_open_and_read_bytes_fn() -> bool {
-    let path = fs_tmp("open_and_read_bytes.txt");
+    own path = fs_tmp("open_and_read_bytes.txt");
     baml.fs.write(path, "Hello from BAML!");
-    let file = baml.fs.open(path, "r");
-    let data = file.bytes();
+    own file = baml.fs.open(path, "r");
+    own data = file.bytes();
     baml.fs.remove(path);
     // "Hello from BAML!" is 16 bytes
     data.length() == 16
@@ -61,14 +61,14 @@ test "fs_open_and_read_bytes" {
 // ============================================================================
 
 function fs_file_bytes_reads_past_one_chunk_fn() -> string {
-    let path = fs_tmp("bytes_large.txt");
+    own path = fs_tmp("bytes_large.txt");
     // Longer than the 64 KiB a single `read` returns.
     baml.fs.write(path, "0123456789".repeat(20000));
-    let file = baml.fs.open(path, "r");
-    let direct = file.bytes();
+    own file = baml.fs.open(path, "r");
+    own direct = file.bytes();
     file.close();
-    let again = baml.fs.open(path, "r");
-    let through_read = again.upcast<baml.io.Read>().bytes();
+    own again = baml.fs.open(path, "r");
+    own through_read = again.upcast<baml.io.Read>().bytes();
     again.close();
     baml.fs.remove(path);
     `${direct.length()}|${through_read.length()}|${direct.to_base64() == through_read.to_base64()}`
@@ -79,12 +79,12 @@ test "fs_file_bytes_reads_past_one_chunk" {
 }
 
 function fs_file_bytes_reads_what_remains_fn() -> string {
-    let path = fs_tmp("bytes_remaining.txt");
+    own path = fs_tmp("bytes_remaining.txt");
     baml.fs.write(path, "Hello from BAML!");
-    let file = baml.fs.open(path, "r");
-    let head = file.read(6) ?? b"";
-    let rest = file.bytes();
-    let after = file.bytes();
+    own file = baml.fs.open(path, "r");
+    own head = file.read(6) ?? b"";
+    own rest = file.bytes();
+    own after = file.bytes();
     file.close();
     baml.fs.remove(path);
     `${head.length()}|${rest.length()}|${after.length()}`
@@ -96,9 +96,9 @@ test "fs_file_bytes_reads_what_remains" {
 }
 
 function fs_file_bytes_on_a_closed_file_fn() -> string {
-    let path = fs_tmp("bytes_closed.txt");
+    own path = fs_tmp("bytes_closed.txt");
     baml.fs.write(path, "x");
-    let file = baml.fs.open(path, "r");
+    own file = baml.fs.open(path, "r");
     file.close();
     baml.fs.remove(path);
     {
@@ -118,9 +118,9 @@ test "fs_file_bytes_on_a_closed_file" {
 // ============================================================================
 
 function fs_write_string_fn() -> bool {
-    let path = fs_tmp("write_string.txt");
-    let n = baml.fs.write(path, "Hello, world!");
-    let readback = baml.fs.read(path);
+    own path = fs_tmp("write_string.txt");
+    own n = baml.fs.write(path, "Hello, world!");
+    own readback = baml.fs.read(path);
     baml.fs.remove(path);
     n == 13 && readback == "Hello, world!"
 }
@@ -134,12 +134,12 @@ test "fs_write_string" {
 // ============================================================================
 
 function fs_write_bytes_fn() -> bool {
-    let src = fs_tmp("write_bytes_src.bin");
-    let dst = fs_tmp("write_bytes_dst.bin");
+    own src = fs_tmp("write_bytes_src.bin");
+    own dst = fs_tmp("write_bytes_dst.bin");
     baml.fs.write(src, "binary data");
-    let data = baml.fs.open(src, "r").bytes();
-    let n = baml.fs.write_bytes(dst, data);
-    let readback = baml.fs.open(dst, "r").bytes();
+    own data = baml.fs.open(src, "r").bytes();
+    own n = baml.fs.write_bytes(dst, data);
+    own readback = baml.fs.open(dst, "r").bytes();
     baml.fs.remove(src);
     baml.fs.remove(dst);
     // "binary data" is 11 bytes; readback should have the same length
@@ -155,9 +155,9 @@ test "fs_write_bytes" {
 // ============================================================================
 
 function fs_write_creates_parent_dirs_fn() -> bool {
-    let path = fs_tmp("write_parent") + "/nested/dir/file.txt";
-    let n = baml.fs.write(path, "nested content");
-    let readback = baml.fs.read(path);
+    own path = fs_tmp("write_parent") + "/nested/dir/file.txt";
+    own n = baml.fs.write(path, "nested content");
+    own readback = baml.fs.read(path);
     // Can only remove the file; directories cannot be removed via baml.fs.remove.
     // The path is unique so re-runs are idempotent (write overwrites).
     baml.fs.remove(path);
@@ -173,10 +173,10 @@ test "fs_write_creates_parent_dirs" {
 // ============================================================================
 
 function fs_write_overwrites_existing_fn() -> bool {
-    let path = fs_tmp("write_overwrite.txt");
+    own path = fs_tmp("write_overwrite.txt");
     baml.fs.write(path, "old content");
-    let n = baml.fs.write(path, "new content");
-    let readback = baml.fs.read(path);
+    own n = baml.fs.write(path, "new content");
+    own readback = baml.fs.read(path);
     baml.fs.remove(path);
     n == 11 && readback == "new content"
 }
@@ -190,10 +190,10 @@ test "fs_write_overwrites_existing" {
 // ============================================================================
 
 function fs_roundtrip_write_and_read_fn() -> string {
-    let path = fs_tmp("roundtrip.txt");
+    own path = fs_tmp("roundtrip.txt");
     baml.fs.write(path, "roundtrip data");
-    let f = baml.fs.open(path, "r");
-    let result = f.text();
+    own f = baml.fs.open(path, "r");
+    own result = f.text();
     baml.fs.remove(path);
     result
 }
@@ -207,11 +207,11 @@ test "fs_roundtrip_write_and_read" {
 // ============================================================================
 
 function fs_file_rw_seek_and_read_fn() -> string {
-    let path = fs_tmp("seek_and_read.txt");
+    own path = fs_tmp("seek_and_read.txt");
     baml.fs.write(path, "Hello from BAML!");
-    let file = baml.fs.open(path, "r+");
+    own file = baml.fs.open(path, "r+");
     file.seek_from("start", 6);
-    let result = file.text();
+    own result = file.text();
     baml.fs.remove(path);
     result
 }
@@ -225,13 +225,13 @@ test "fs_file_rw_seek_and_read" {
 // ============================================================================
 
 function fs_file_rw_write_and_read_back_fn() -> string {
-    let path = fs_tmp("rw_write_read.txt");
+    own path = fs_tmp("rw_write_read.txt");
     baml.fs.write(path, "Hello from BAML!");
-    let file = baml.fs.open(path, "r+");
+    own file = baml.fs.open(path, "r+");
     file.seek_from("start", 6);
     file.write("to Rust!!");
     file.seek_from("start", 0);
-    let result = file.text();
+    own result = file.text();
     baml.fs.remove(path);
     result
 }
@@ -245,16 +245,16 @@ test "fs_file_rw_write_and_read_back" {
 // ============================================================================
 
 function fs_file_rw_write_bytes_fn() -> bool {
-    let src = fs_tmp("file_write_bytes_src.bin");
-    let dst = fs_tmp("file_write_bytes_dst.bin");
+    own src = fs_tmp("file_write_bytes_src.bin");
+    own dst = fs_tmp("file_write_bytes_dst.bin");
     // source: 2 bytes "AB"
     baml.fs.write(src, "AB");
     // dest: 4 bytes we overwrite at the start
     baml.fs.write(dst, "____");
-    let bytes = baml.fs.open(src, "r").bytes();
-    let file = baml.fs.open(dst, "r+");
+    own bytes = baml.fs.open(src, "r").bytes();
+    own file = baml.fs.open(dst, "r+");
     file.seek_from("start", 0);
-    let n = file.write(bytes);
+    own n = file.write(bytes);
     baml.fs.remove(src);
     baml.fs.remove(dst);
     // "AB" is 2 bytes
@@ -270,9 +270,9 @@ test "fs_file_rw_write_bytes" {
 // ============================================================================
 
 function fs_exists_returns_true_fn() -> bool {
-    let path = fs_tmp("exists_true.txt");
+    own path = fs_tmp("exists_true.txt");
     baml.fs.write(path, "x");
-    let result = baml.fs.exists(path);
+    own result = baml.fs.exists(path);
     baml.fs.remove(path);
     result
 }
@@ -299,7 +299,7 @@ test "fs_exists_returns_false" {
 // ============================================================================
 
 function fs_remove_deletes_file_fn() -> bool {
-    let path = fs_tmp("remove_deletes.txt");
+    own path = fs_tmp("remove_deletes.txt");
     baml.fs.write(path, "bye");
     baml.fs.remove(path);
     // after remove, exists should return false
@@ -315,9 +315,9 @@ test "fs_remove_deletes_file" {
 // ============================================================================
 
 function fs_size_returns_length_fn() -> int {
-    let path = fs_tmp("size.bin");
+    own path = fs_tmp("size.bin");
     baml.fs.write(path, "0123456789");
-    let n = baml.fs.size(path);
+    own n = baml.fs.size(path);
     baml.fs.remove(path);
     n
 }
@@ -331,10 +331,10 @@ test "fs_size_returns_length" {
 // ============================================================================
 
 function fs_file_read_n_bytes_fn() -> uint8array {
-    let path = fs_tmp("read_n.txt");
+    own path = fs_tmp("read_n.txt");
     baml.fs.write(path, "Hello, world!");
-    let f = baml.fs.open(path, "r");
-    let result = f.read(5) ?? b"";
+    own f = baml.fs.open(path, "r");
+    own result = f.read(5) ?? b"";
     baml.fs.remove(path);
     result
 }
@@ -348,10 +348,10 @@ test "fs_file_read_n_bytes" {
 // ============================================================================
 
 function fs_file_read_truncates_at_eof_fn() -> uint8array {
-    let path = fs_tmp("read_eof.txt");
+    own path = fs_tmp("read_eof.txt");
     baml.fs.write(path, "abc");
-    let f = baml.fs.open(path, "r");
-    let result = f.read(100) ?? b"";
+    own f = baml.fs.open(path, "r");
+    own result = f.read(100) ?? b"";
     baml.fs.remove(path);
     result
 }
@@ -365,10 +365,10 @@ test "fs_file_read_truncates_at_eof" {
 // ============================================================================
 
 function fs_file_read_bytes_n_fn() -> bool {
-    let path = fs_tmp("read_bytes_n.bin");
+    own path = fs_tmp("read_bytes_n.bin");
     baml.fs.write(path, "ABCDE");
-    let f = baml.fs.open(path, "r");
-    let data = f.read(3) ?? b"";
+    own f = baml.fs.open(path, "r");
+    own data = f.read(3) ?? b"";
     baml.fs.remove(path);
     // should have read exactly 3 bytes
     data.length() == 3
@@ -383,11 +383,11 @@ test "fs_file_read_bytes_n" {
 // ============================================================================
 
 function fs_file_read_advances_cursor_fn() -> uint8array {
-    let path = fs_tmp("read_advances.txt");
+    own path = fs_tmp("read_advances.txt");
     baml.fs.write(path, "ABCDEFGH");
-    let f = baml.fs.open(path, "r");
+    own f = baml.fs.open(path, "r");
     f.read(3);
-    let result = f.read(3) ?? b"";
+    own result = f.read(3) ?? b"";
     baml.fs.remove(path);
     result
 }
@@ -401,11 +401,11 @@ test "fs_file_read_advances_cursor" {
 // ============================================================================
 
 function fs_open_append_creates_and_appends_fn() -> bool {
-    let path = fs_tmp("append.txt");
+    own path = fs_tmp("append.txt");
     baml.fs.write(path, "start!");
-    let f = baml.fs.open(path, "a");
-    let n = f.write("more!");
-    let readback = baml.fs.read(path);
+    own f = baml.fs.open(path, "a");
+    own n = f.write("more!");
+    own readback = baml.fs.read(path);
     baml.fs.remove(path);
     n == 5 && readback == "start!more!"
 }
@@ -419,15 +419,15 @@ test "fs_open_append_creates_and_appends" {
 // ============================================================================
 
 function fs_open_append_creates_missing_file_fn() -> bool {
-    let path = fs_tmp("append_new.txt");
+    own path = fs_tmp("append_new.txt");
     // Ensure file doesn't exist from a previous run
     // (if it does exist, this test's logic is still correct since we only
     //  check what we wrote — but let's be safe and overwrite)
-    let f = baml.fs.open(path, "w");
+    own f = baml.fs.open(path, "w");
     f.write("");
-    let f2 = baml.fs.open(path, "a");
-    let n = f2.write("hi");
-    let readback = baml.fs.read(path);
+    own f2 = baml.fs.open(path, "a");
+    own n = f2.write("hi");
+    own readback = baml.fs.read(path);
     baml.fs.remove(path);
     n == 2 && readback == "hi"
 }
@@ -441,12 +441,12 @@ test "fs_open_append_creates_missing_file" {
 // ============================================================================
 
 function fs_open_append_plus_can_read_fn() -> string {
-    let path = fs_tmp("append_plus.txt");
+    own path = fs_tmp("append_plus.txt");
     baml.fs.write(path, "existing");
-    let f = baml.fs.open(path, "a+");
+    own f = baml.fs.open(path, "a+");
     f.write(" more");
     f.seek_from("start", 0);
-    let result = f.text();
+    own result = f.text();
     baml.fs.remove(path);
     result
 }
@@ -460,9 +460,9 @@ test "fs_open_append_plus_can_read" {
 // ============================================================================
 
 function fs_file_close_is_idempotent_fn() -> void {
-    let path = fs_tmp("close_idempotent.txt");
+    own path = fs_tmp("close_idempotent.txt");
     baml.fs.write(path, "x");
-    let f = baml.fs.open(path, "r");
+    own f = baml.fs.open(path, "r");
     f.close();
     f.close();
     baml.fs.remove(path);
@@ -477,9 +477,9 @@ test "fs_file_close_is_idempotent" {
 // ============================================================================
 
 function fs_read_returns_contents_fn() -> string {
-    let path = fs_tmp("read_shorthand.txt");
+    own path = fs_tmp("read_shorthand.txt");
     baml.fs.write(path, "Hello from fs.read!");
-    let result = baml.fs.read(path);
+    own result = baml.fs.read(path);
     baml.fs.remove(path);
     result
 }
@@ -493,11 +493,11 @@ test "fs_read_returns_contents" {
 // ============================================================================
 
 function fs_open_w_truncates_existing_fn() -> bool {
-    let path = fs_tmp("open_w_truncate.txt");
+    own path = fs_tmp("open_w_truncate.txt");
     baml.fs.write(path, "original content");
-    let f = baml.fs.open(path, "w");
-    let n = f.write("new");
-    let readback = baml.fs.read(path);
+    own f = baml.fs.open(path, "w");
+    own n = f.write("new");
+    own readback = baml.fs.read(path);
     baml.fs.remove(path);
     n == 3 && readback == "new"
 }
@@ -511,10 +511,10 @@ test "fs_open_w_truncates_existing" {
 // ============================================================================
 
 function fs_open_w_creates_missing_file_fn() -> bool {
-    let path = fs_tmp("open_w_new.txt");
-    let f = baml.fs.open(path, "w");
-    let n = f.write("hi");
-    let readback = baml.fs.read(path);
+    own path = fs_tmp("open_w_new.txt");
+    own f = baml.fs.open(path, "w");
+    own n = f.write("hi");
+    own readback = baml.fs.read(path);
     baml.fs.remove(path);
     n == 2 && readback == "hi"
 }
@@ -528,12 +528,12 @@ test "fs_open_w_creates_missing_file" {
 // ============================================================================
 
 function fs_open_w_plus_reads_after_write_fn() -> string {
-    let path = fs_tmp("open_w_plus.txt");
+    own path = fs_tmp("open_w_plus.txt");
     baml.fs.write(path, "original");
-    let f = baml.fs.open(path, "w+");
+    own f = baml.fs.open(path, "w+");
     f.write("fresh");
     f.seek_from("start", 0);
-    let result = f.text();
+    own result = f.text();
     baml.fs.remove(path);
     result
 }
@@ -547,10 +547,10 @@ test "fs_open_w_plus_reads_after_write" {
 // ============================================================================
 
 function fs_open_w_creates_parent_dirs_fn() -> bool {
-    let path = fs_tmp("open_w_parent") + "/nested/dir/new.txt";
-    let f = baml.fs.open(path, "w");
-    let n = f.write("nested");
-    let readback = baml.fs.read(path);
+    own path = fs_tmp("open_w_parent") + "/nested/dir/new.txt";
+    own f = baml.fs.open(path, "w");
+    own n = f.write("nested");
+    own readback = baml.fs.read(path);
     // Can only remove the file; intermediate dirs cannot be removed via baml.fs.remove.
     // The path is unique per test so re-runs are idempotent (write overwrites).
     baml.fs.remove(path);
@@ -566,26 +566,26 @@ test "fs_open_w_creates_parent_dirs" {
 // ============================================================================
 
 function fs_read_dir_returns_entries_fn() -> bool {
-    let dir = fs_tmp("read_dir_entries");
+    own dir = fs_tmp("read_dir_entries");
     // idempotent mkdir so 2nd run succeeds
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     baml.fs.write(dir + "/a.txt", "aaa");
     baml.fs.write(dir + "/b.txt", "bbb");
     // idempotent subdir creation
     baml.fs.mkdir(dir + "/subdir", baml.fs.MkdirOptions { recursive: true });
-    let entries = baml.fs.read_dir(dir);
+    own entries = baml.fs.read_dir(dir);
     // Remove files (can't remove dirs)
     baml.fs.remove(dir + "/a.txt");
     baml.fs.remove(dir + "/b.txt");
     // 3 entries: a.txt, b.txt, subdir
-    let count_ok = entries.length() == 3;
-    let has_a = entries.some((e: baml.fs.DirEntry) -> bool {
+    own count_ok = entries.length() == 3;
+    own has_a = entries.some((e: baml.fs.DirEntry) -> bool {
         e.name == "a.txt"
     });
-    let has_b = entries.some((e: baml.fs.DirEntry) -> bool {
+    own has_b = entries.some((e: baml.fs.DirEntry) -> bool {
         e.name == "b.txt"
     });
-    let has_sub = entries.some((e: baml.fs.DirEntry) -> bool {
+    own has_sub = entries.some((e: baml.fs.DirEntry) -> bool {
         e.name == "subdir"
     });
     count_ok && has_a && has_b && has_sub
@@ -600,19 +600,19 @@ test "fs_read_dir_returns_entries" {
 // ============================================================================
 
 function fs_read_dir_type_flags_fn() -> bool {
-    let dir = fs_tmp("read_dir_flags");
+    own dir = fs_tmp("read_dir_flags");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     baml.fs.write(dir + "/file.txt", "content");
     baml.fs.mkdir(dir + "/subdir", baml.fs.MkdirOptions { recursive: true });
-    let entries = baml.fs.read_dir(dir);
+    own entries = baml.fs.read_dir(dir);
     // Remove file (can't remove dirs)
     baml.fs.remove(dir + "/file.txt");
     // Verify file.txt has is_file=true, is_dir=false, is_symlink=false
-    let file_ok = entries.some((e: baml.fs.DirEntry) -> bool {
+    own file_ok = entries.some((e: baml.fs.DirEntry) -> bool {
         e.name == "file.txt" && e.is_file && !e.is_dir && !e.is_symlink
     });
     // Verify subdir has is_dir=true, is_file=false, is_symlink=false
-    let dir_ok = entries.some((e: baml.fs.DirEntry) -> bool {
+    own dir_ok = entries.some((e: baml.fs.DirEntry) -> bool {
         e.name == "subdir" && e.is_dir && !e.is_file && !e.is_symlink
     });
     file_ok && dir_ok
@@ -627,9 +627,9 @@ test "fs_read_dir_type_flags" {
 // ============================================================================
 
 function fs_read_dir_empty_dir_fn() -> bool {
-    let dir = fs_tmp("read_dir_empty");
+    own dir = fs_tmp("read_dir_empty");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
-    let entries = baml.fs.read_dir(dir);
+    own entries = baml.fs.read_dir(dir);
     // Can't remove the dir, but it stays empty so re-runs are idempotent
     entries.length() == 0
 }
@@ -643,7 +643,7 @@ test "fs_read_dir_empty_dir" {
 // ============================================================================
 
 function fs_mkdir_creates_directory_fn() -> bool {
-    let dir = fs_tmp("mkdir_new");
+    own dir = fs_tmp("mkdir_new");
     // recursive:true so re-runs don't fail when the dir already exists
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     baml.fs.exists(dir)
@@ -658,7 +658,7 @@ test "fs_mkdir_creates_directory" {
 // ============================================================================
 
 function fs_mkdir_recursive_creates_parents_fn() -> bool {
-    let dir = fs_tmp("mkdir_recursive") + "/a/b/c";
+    own dir = fs_tmp("mkdir_recursive") + "/a/b/c";
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     baml.fs.exists(dir)
 }
@@ -672,7 +672,7 @@ test "fs_mkdir_recursive_creates_parents" {
 // ============================================================================
 
 function fs_mkdir_recursive_is_idempotent_fn() -> bool {
-    let dir = fs_tmp("mkdir_idempotent");
+    own dir = fs_tmp("mkdir_idempotent");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     // second call must not throw
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
@@ -688,7 +688,7 @@ test "fs_mkdir_recursive_is_idempotent" {
 // ============================================================================
 
 function fs_remove_dir_removes_empty_fn() -> bool {
-    let dir = fs_tmp("remove_dir_empty");
+    own dir = fs_tmp("remove_dir_empty");
     baml.fs.mkdir(dir, baml.fs.MkdirOptions { recursive: true });
     baml.fs.remove_dir(dir);
     !baml.fs.exists(dir)
@@ -703,7 +703,7 @@ test "fs_remove_dir_removes_empty" {
 // ============================================================================
 
 function fs_remove_dir_all_removes_tree_fn() -> bool {
-    let dir = fs_tmp("remove_dir_all_tree");
+    own dir = fs_tmp("remove_dir_all_tree");
     baml.fs.mkdir(dir + "/sub", baml.fs.MkdirOptions { recursive: true });
     baml.fs.write(dir + "/a.txt", "a");
     baml.fs.write(dir + "/sub/b.txt", "b");
@@ -720,7 +720,7 @@ test "fs_remove_dir_all_removes_tree" {
 // ============================================================================
 
 function fs_remove_dir_all_idempotent_fn() -> bool {
-    let dir = fs_tmp("remove_dir_all_missing");
+    own dir = fs_tmp("remove_dir_all_missing");
     // dir was never created; removing it must not throw
     baml.fs.remove_dir_all(dir);
     !baml.fs.exists(dir)
@@ -740,10 +740,10 @@ test "fs_remove_dir_all_idempotent" {
 // (tests/fs.rs::fs_chmod_sets_the_exact_mode).
 
 function fs_chmod_on_existing_file_fn() -> bool {
-    let path = fs_tmp("chmod_ok.txt");
+    own path = fs_tmp("chmod_ok.txt");
     baml.fs.write(path, "content");
     baml.fs.chmod(path, 0o644);
-    let existed = baml.fs.exists(path);
+    own existed = baml.fs.exists(path);
     baml.fs.remove(path);
     existed
 }
@@ -768,9 +768,9 @@ function fs_chmod_rejects_mode(path: string, mode: int) -> bool {
 }
 
 function fs_chmod_rejects_high_mode_fn() -> bool {
-    let path = fs_tmp("chmod_high_mode.txt");
+    own path = fs_tmp("chmod_high_mode.txt");
     baml.fs.write(path, "content");
-    let threw = fs_chmod_rejects_mode(path, 0o10000);
+    own threw = fs_chmod_rejects_mode(path, 0o10000);
     baml.fs.remove(path);
     threw
 }
@@ -780,9 +780,9 @@ test "fs_chmod_rejects_high_mode" {
 }
 
 function fs_chmod_rejects_negative_mode_fn() -> bool {
-    let path = fs_tmp("chmod_negative_mode.txt");
+    own path = fs_tmp("chmod_negative_mode.txt");
     baml.fs.write(path, "content");
-    let threw = fs_chmod_rejects_mode(path, 0 - 1);
+    own threw = fs_chmod_rejects_mode(path, 0 - 1);
     baml.fs.remove(path);
     threw
 }
@@ -794,7 +794,7 @@ test "fs_chmod_rejects_negative_mode" {
 // A missing path is an I/O failure on every platform — including Windows, where
 // the current attributes are read before they are rewritten.
 function fs_chmod_missing_path_errors_fn() -> bool {
-    let path = fs_tmp("chmod_missing.txt");
+    own path = fs_tmp("chmod_missing.txt");
     {
         baml.fs.chmod(path, 0o644);
         false
@@ -826,10 +826,10 @@ function fs_symlink_is_refused_at(path: string) -> bool {
 }
 
 function fs_symlink_onto_existing_path_errors_fn() -> bool {
-    let path = fs_tmp("symlink_taken.txt");
+    own path = fs_tmp("symlink_taken.txt");
     baml.fs.write(path, "keep me");
-    let threw = fs_symlink_is_refused_at(path);
-    let intact = baml.fs.read(path) == "keep me";
+    own threw = fs_symlink_is_refused_at(path);
+    own intact = baml.fs.read(path) == "keep me";
     baml.fs.remove(path);
     threw && intact
 }
@@ -839,38 +839,17 @@ test "fs_symlink_onto_existing_path_errors" {
 }
 
 // ============================================================================
-// a file's state is the platform's: a copy shares it
-// ============================================================================
-
-function fs_deep_copy_shares_the_open_file_fn() -> string {
-    let path = fs_tmp("deep_copy.txt");
-    baml.fs.write(path, "Hello from BAML!");
-    let file = baml.fs.open(path, "r");
-    let copy = baml.deep_copy(file);
-    copy.seek_from("start", 6);
-    let through_original = file.text();
-    // Negative control: a second open has a cursor of its own.
-    let separate = baml.fs.open(path, "r").text();
-    baml.fs.remove(path);
-    `${through_original}|${separate}`
-}
-
-test "fs_deep_copy_shares_the_open_file" {
-    assert.equal(fs_deep_copy_shares_the_open_file_fn(), "from BAML!|Hello from BAML!")
-}
-
-// ============================================================================
 // make_temp_dir
 // ============================================================================
 
 function fs_make_temp_dir_fn() -> string {
-    let first = baml.fs.make_temp_dir("baml_fs_temp_");
-    let second = baml.fs.make_temp_dir("baml_fs_temp_");
-    let parent = baml.path.parent(first) ?? "";
-    let named = baml.fs.read_dir(parent).some((e: baml.fs.DirEntry) -> bool {
+    own first = baml.fs.make_temp_dir("baml_fs_temp_");
+    own second = baml.fs.make_temp_dir("baml_fs_temp_");
+    own parent = baml.path.parent(first) ?? "";
+    own named = baml.fs.read_dir(parent).some((e: baml.fs.DirEntry) -> bool {
         e.is_dir && e.name.starts_with("baml_fs_temp_") && baml.path.join([parent, e.name]) == first
     });
-    let fresh = baml.fs.metadata(first).is_dir && baml.fs.read_dir(first).length() == 0;
+    own fresh = baml.fs.metadata(first).is_dir && baml.fs.read_dir(first).length() == 0;
     baml.fs.write(baml.path.join([first, "inside.txt"]), "x");
     baml.fs.remove_dir_all(first);
     baml.fs.remove_dir_all(second);
@@ -882,8 +861,8 @@ test "fs_make_temp_dir_creates_a_fresh_directory" {
 }
 
 function fs_make_temp_dir_rejects_a_separator_fn() -> string {
-    let _ = baml.fs.make_temp_dir("nested/prefix") catch (e) {
-        let err: baml.errors.InvalidArgument => {
+    own _ = baml.fs.make_temp_dir("nested/prefix") catch (e) {
+        own err: baml.errors.InvalidArgument => {
             return `InvalidArgument: ${err.message}`;
         },
     };

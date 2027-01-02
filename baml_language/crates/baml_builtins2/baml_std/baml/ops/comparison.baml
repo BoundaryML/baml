@@ -133,20 +133,32 @@ interface Compare requires Equals {
 
     /// Ties return `self`, so `max` is stable when two values compare `Equal`
     /// without being interchangeable.
-    function max(self, other: Self) -> Self throws never {
+    function max(self, other: Self) -> Self lends { self, other } throws never {
         match (self.cmp(other)) {
-            Ordering.Less => other,
-            Ordering.Equal => self,
-            Ordering.Greater => self,
+            Ordering.Less => {
+                lend other;
+            },
+            Ordering.Equal => {
+                lend self;
+            },
+            Ordering.Greater => {
+                lend self;
+            },
         }
     }
 
     /// Ties return `self`, matching `max`.
-    function min(self, other: Self) -> Self throws never {
+    function min(self, other: Self) -> Self lends { self, other } throws never {
         match (self.cmp(other)) {
-            Ordering.Less => self,
-            Ordering.Equal => self,
-            Ordering.Greater => other,
+            Ordering.Less => {
+                lend self;
+            },
+            Ordering.Equal => {
+                lend self;
+            },
+            Ordering.Greater => {
+                lend other;
+            },
         }
     }
 
@@ -156,8 +168,9 @@ interface Compare requires Equals {
     /// `min`, because the lower clamp runs after the upper one. Written as the
     /// `min`/`max` chain rather than a three-way match so it agrees with
     /// `int.clamp` / `float.clamp` on that degenerate input too.
-    function clamp(self, min: Self, max: Self) -> Self throws never {
-        self.min(max).max(min)
+    function clamp(self, min: Self, max: Self) -> Self lends { self, min, max } throws never {
+        borrow upper = self.min(max);
+        lend upper.max(min);
     }
 }
 
@@ -199,7 +212,7 @@ enum Ordering {
 function equals_equals(a: unknown, b: unknown) -> bool throws never {
     `
         bb0: {
-            _0 = do_not_use_heap_call equals_equals(copy _1, copy _2) -> [bb1];
+            _0 = do_not_use_heap_call equals_equals(borrow _1, borrow _2) -> [bb1];
         }
         bb1: {
             return;
@@ -319,11 +332,12 @@ implement Equals for bool {
 
 implement Compare for bool {
     function cmp(self, other: Self) -> Ordering throws never {
-        match (self, other) {
-            (let _self: false, let _other: false) => Ordering.Equal,
-            (let _self: false, let _other: true) => Ordering.Less,
-            (let _self: true, let _other: false) => Ordering.Greater,
-            (let _self: true, let _other: true) => Ordering.Equal,
+        if (self == other) {
+            Ordering.Equal
+        } else if (self) {
+            Ordering.Greater
+        } else {
+            Ordering.Less
         }
     }
 }

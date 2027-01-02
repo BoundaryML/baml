@@ -2,13 +2,13 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyExpr, AnyLiteralTypeValue, AnyType, AnyTypeArg, ArrayType, AssocTypeBinding,
-        BacktickString, FunctionType, FunctionTypeParam, FunctionTypeParamName, LiteralType,
-        OptionalType, ParenType, PathType, QualifiedPath, ThrowsClause, TupleType, TypeArgs,
-        UnionArm, UnionType,
+        BacktickString, FunctionType, FunctionTypeParam, FunctionTypeParamName, LendsClause,
+        LendsEntry, LiteralType, OptionalType, ParenType, PathType, QualifiedPath, ThrowsClause,
+        TupleType, TypeArgs, UnionArm, UnionType,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, lit, punct,
-        sets::{LiteralTypeToken, NameToken, StringToken},
+        sets::{FnTypeModifier, LiteralTypeToken, NameToken, ParamOwnershipKw, StringToken},
     },
     tree::{AnyNode as _, AnyNodeId, Id, Missing, NodeUnion as _, SepItem, TokenRange},
 };
@@ -18,7 +18,7 @@ use crate::{
     error::ParseError,
     expr::{Restrictions, at_expression_start, expr},
     function_union::{self, SigToken},
-    items::{StringSite, path_segments, string_token_diagnostics},
+    items::{StringSite, dotted_name, path_segments, string_token_diagnostics},
     parser::{Parse, Parser},
 };
 
@@ -33,8 +33,32 @@ pub(crate) const MEMBER_NAME: KindSet = Ident::KINDS.union(KindSet::new(&[
 ]));
 const _: () = assert!(MEMBER_NAME.is_subset(NameToken::KINDS));
 
-use crate::lookahead::{PATH_SEGMENT, at_throws_clause};
+use crate::lookahead::{
+    PATH_SEGMENT, at_fn_type_head, at_lends_clause, at_sig, at_throws_clause,
+    looks_like_capture_list,
+};
 const _: () = assert!(PATH_SEGMENT.is_subset(NameToken::KINDS));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TypeOpts {
+    pub(crate) allow_lends: bool,
+    pub(crate) stop_at_capture: bool,
+}
+
+impl TypeOpts {
+    pub(crate) const DEFAULT: Self = Self {
+        allow_lends: true,
+        stop_at_capture: false,
+    };
+    pub(crate) const NO_LENDS: Self = Self {
+        allow_lends: false,
+        stop_at_capture: false,
+    };
+    pub(crate) const STOP_AT_CAPTURE: Self = Self {
+        allow_lends: true,
+        stop_at_capture: true,
+    };
+}
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
 
@@ -74,33 +98,39 @@ fn type_mark(p: &Parser<'_, '_>, ty: AnyType) -> Mark {
 }
 
 pub(crate) fn any_type(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
-    let ty = type_expr(p)?;
+    any_type_with(p, TypeOpts::DEFAULT)
+}
+
+pub(crate) fn any_type_with(p: &mut Parser<'_, '_>, opts: TypeOpts) -> Result<AnyType, Missing> {
+    let ty = type_expr(p, opts)?;
     report_ambiguous_unions(p, ty);
     Ok(ty)
 }
 
 pub(crate) fn type_operand(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
-    let ty = type_postfix(p)?;
+    let ty = type_postfix(p, TypeOpts::DEFAULT)?;
     report_ambiguous_unions(p, ty);
     Ok(ty)
 }
 
-fn type_expr(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
+fn type_expr(p: &mut Parser<'_, '_>, opts: TypeOpts) -> Result<AnyType, Missing> {
     p.enter_nesting("a type")?;
-    let result = type_expr_at(p);
+    let result = type_expr_at(p, opts);
     p.leave_nesting();
     result
 }
 
-fn type_expr_at(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
-    let first = type_postfix(p)?;
-    if !p.cur.at(TokenKind::Pipe) {
+fn type_expr_at(p: &mut Parser<'_, '_>, opts: TypeOpts) -> Result<AnyType, Missing> {
+    let first = type_postfix(p, opts)?;
+    if !p.cur.at(TokenKind::Pipe) || (opts.stop_at_capture && looks_like_capture_list(p.cur)) {
         return Ok(first);
     }
     let mark = type_mark(p, first);
     let mut arms = Vec::new();
-    while let Some(pipe) = p.cur.eat::<punct::Pipe>() {
-        let ty = type_postfix(p);
+    while !(opts.stop_at_capture && looks_like_capture_list(p.cur))
+        && let Some(pipe) = p.cur.eat::<punct::Pipe>()
+    {
+        let ty = type_postfix(p, opts);
         let ended = ty.is_err();
         arms.push(UnionArm { pipe, ty });
         if ended {
@@ -115,8 +145,8 @@ fn type_expr_at(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     Ok(AnyType::Union(p.alloc(mark, UnionType { first, arms })))
 }
 
-fn type_postfix(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
-    let mut ty = type_primary(p)?;
+fn type_postfix(p: &mut Parser<'_, '_>, opts: TypeOpts) -> Result<AnyType, Missing> {
+    let mut ty = type_primary(p, opts)?;
     let mark = type_mark(p, ty);
     loop {
         if let Some(l) = p.cur.eat::<punct::LBracket>() {
@@ -130,14 +160,21 @@ fn type_postfix(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
     }
 }
 
-fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
+fn type_primary(p: &mut Parser<'_, '_>, opts: TypeOpts) -> Result<AnyType, Missing> {
     if p.cur.at(TokenKind::Less) {
         p.error_here("a function type cannot declare generic parameters");
         skip_angle_group(&mut p.cur);
         if let Some(l) = p.cur.eat::<punct::LParen>() {
-            return Ok(paren_group(p, l));
+            return Ok(paren_group(p, None, l, opts));
         }
         return Err(p.missing("function type parameter list"));
+    }
+
+    if at_fn_type_head(p.cur)
+        && let Some(modifier) = p.cur.eat_in::<FnTypeModifier>()
+        && let Some(l) = p.cur.eat::<punct::LParen>()
+    {
+        return Ok(paren_group(p, Some(modifier), l, opts));
     }
 
     if let Some(token) = p.cur.eat_in::<LiteralTypeToken>() {
@@ -191,7 +228,7 @@ fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
         return Ok(AnyType::Path(path_type(p, head)));
     }
     if let Some(l) = p.cur.eat::<punct::LParen>() {
-        return Ok(paren_group(p, l));
+        return Ok(paren_group(p, None, l, opts));
     }
     Err(p.missing("type"))
 }
@@ -246,42 +283,70 @@ fn type_arg_or_assoc_binding(p: &mut Parser<'_, '_>) -> Option<AnyTypeArg> {
         && let Some(name) = p.eat_name(Ident::KINDS)
         && let Some(eq) = p.cur.eat::<punct::Equals>()
     {
-        let ty = type_expr(p);
+        let ty = type_expr(p, TypeOpts::DEFAULT);
         let mark = p.mark_of(AnyNodeId::of(name));
         return Some(AnyTypeArg::Binding(
             p.alloc(mark, AssocTypeBinding { name, eq, ty }),
         ));
     }
-    type_expr(p).ok().map(AnyTypeArg::Type)
+    type_expr(p, TypeOpts::DEFAULT).ok().map(AnyTypeArg::Type)
 }
 
 struct GroupElement {
     mark: Mark,
     end: TokenIdx,
+    modifier: Option<Token![ParamOwnershipKw]>,
     name: Option<FunctionTypeParamName>,
     ty: Result<AnyType, Missing>,
     sep: Option<Token![","]>,
 }
 
-fn paren_group(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyType {
-    let mark = Mark::of(l);
-    match p.attempt(|p| paren_group_contents(p, l)) {
+fn paren_group(
+    p: &mut Parser<'_, '_>,
+    modifier: Option<Token![FnTypeModifier]>,
+    l: Token!["("],
+    opts: TypeOpts,
+) -> AnyType {
+    let mark = modifier.map_or(Mark::of(l), Mark::of);
+    match p.attempt(|p| paren_group_contents(p, modifier, l, opts)) {
         Ok(ty) => ty,
         Err(error) => AnyType::Bogus(p.bogus_since(mark, error)),
     }
 }
 
-fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyType, ParseError> {
-    let mark = Mark::of(l);
+fn paren_group_contents(
+    p: &mut Parser<'_, '_>,
+    modifier: Option<Token![FnTypeModifier]>,
+    l: Token!["("],
+    opts: TypeOpts,
+) -> Result<AnyType, ParseError> {
+    let mark = modifier.map_or(Mark::of(l), Mark::of);
 
     let mut elements: Vec<GroupElement> = Vec::new();
     let mut had_named = false;
+    let mut had_modifier = false;
     if !p.cur.at(TokenKind::RParen) {
         loop {
             let element_mark = p.cur.mark();
+            let is_as_projection_param = p.cur.nth_is(1, TokenKind::As)
+                && !p.cur.nth_is(2, TokenKind::Colon)
+                && !p.cur.nth_is(2, TokenKind::Question);
+            let param_modifier = if p.cur.at_in::<ParamOwnershipKw>()
+                && !at_fn_type_head(p.cur)
+                && !p.cur.nth_is(1, TokenKind::Colon)
+                && !p.cur.nth_is(1, TokenKind::Question)
+                && !is_as_projection_param
+                && is_at_type_start(at_sig(p.cur, p.cur.pos() + 1))
+            {
+                p.cur.eat_in::<ParamOwnershipKw>()
+            } else {
+                None
+            };
             let name = function_type_param_name(p);
-            let ty = type_expr(p);
+            let ty = type_expr(p, TypeOpts::DEFAULT);
             if elements.is_empty()
+                && modifier.is_none()
+                && param_modifier.is_none()
                 && name.is_none()
                 && let Ok(base) = ty
                 && let Some(as_kw) = p.cur.eat::<ctx::As>()
@@ -289,6 +354,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
                 return Ok(AnyType::Qualified(qualified_projection(p, l, base, as_kw)));
             }
             had_named |= name.is_some();
+            had_modifier |= param_modifier.is_some();
             if name.is_some() {
                 reject_function_type_default(p);
             }
@@ -298,6 +364,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
             elements.push(GroupElement {
                 mark: element_mark,
                 end,
+                modifier: param_modifier,
                 name,
                 ty,
                 sep,
@@ -318,6 +385,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
                     element.mark,
                     element.end,
                     FunctionTypeParam {
+                        modifier: element.modifier,
                         name: element.name,
                         ty: element.ty,
                     },
@@ -326,22 +394,31 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
             })
             .collect();
         let params = p.out.alloc_list(params);
-        let ret = type_expr(p);
-        let throws = eat_throws(p).map(|kw| throws_clause(p, kw));
+        let ret = type_expr(p, opts);
+        let lends = if opts.allow_lends {
+            eat_lends(p).map(|kw| LendsClause::parse(p, kw))
+        } else {
+            None
+        };
+        let throws = eat_throws(p).map(|kw| throws_clause(p, kw, opts));
         return Ok(AnyType::Function(p.alloc(
             mark,
             FunctionType {
+                modifier,
                 l,
                 params,
                 r,
                 arrow,
                 ret,
+                lends,
                 throws,
             },
         )));
     }
 
-    if let [element] = elements.as_slice()
+    if modifier.is_none()
+        && !had_modifier
+        && let [element] = elements.as_slice()
         && element.name.is_none()
         && element.sep.is_none()
     {
@@ -349,7 +426,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         return Ok(AnyType::Paren(p.alloc(mark, ParenType { l, inner, r })));
     }
 
-    if !had_named && !elements.is_empty() {
+    if modifier.is_none() && !had_modifier && !had_named && !elements.is_empty() {
         let elements = elements
             .into_iter()
             .filter_map(|element| {
@@ -363,7 +440,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
         return Ok(AnyType::Tuple(p.alloc(mark, TupleType { l, elements, r })));
     }
 
-    let message = if had_named {
+    let message = if had_named || had_modifier || modifier.is_some() {
         "Named parameters in type expression require `->` to form a function type"
     } else {
         "a parenthesized type holds one type; a parameter list needs `->` to form a function type"
@@ -382,7 +459,7 @@ fn paren_group_contents(p: &mut Parser<'_, '_>, l: Token!["("]) -> Result<AnyTyp
 /// type grammar stops earlier: `(f(x) as I).m`, `([1] as I).m`) the group is
 /// one reported `Bogus`, never a wrong node.
 pub(crate) fn qualified_path_expr(p: &mut Parser<'_, '_>, l: Token!["("]) -> AnyExpr {
-    let base = type_expr(p);
+    let base = type_expr(p, TypeOpts::DEFAULT);
     let as_kw = base.is_ok().then(|| p.cur.eat::<ctx::As>()).flatten();
     match (base, as_kw) {
         (Ok(base), Some(as_kw)) => AnyExpr::QualifiedPath(qualified_projection(p, l, base, as_kw)),
@@ -411,7 +488,7 @@ fn qualified_projection(
     base: AnyType,
     as_kw: Token!["as"],
 ) -> Id<QualifiedPath> {
-    let iface = type_expr(p);
+    let iface = type_expr(p, TypeOpts::DEFAULT);
     let r = p.expect::<punct::RParen>();
     let dot = p.expect::<punct::Dot>();
     let member = p.expect_name(MEMBER_NAME, "projected item name");
@@ -429,6 +506,57 @@ fn qualified_projection(
     )
 }
 
+/// The `lends` of a clause, if the cursor is at one.
+pub(crate) fn eat_lends(p: &mut Parser<'_, '_>) -> Option<Token![Lends]> {
+    if at_lends_clause(p.cur) {
+        p.cur.eat::<ctx::Lends>()
+    } else {
+        None
+    }
+}
+
+impl Parse for LendsClause {
+    type Head = Token![Lends];
+    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
+        let mut_kw = p.cur.eat::<ctx::Mut>();
+        let l = p.expect::<punct::LBrace>();
+        let entries = if l.is_ok() {
+            p.sep_list(TokenKind::RBrace, lends_entry)
+        } else {
+            p.out.alloc_list(Vec::new())
+        };
+        let r = match l {
+            Ok(_) => p.expect::<punct::RBrace>(),
+            Err(missing) => Err(missing),
+        };
+        p.alloc(
+            Mark::of(kw),
+            LendsClause {
+                kw,
+                mut_kw,
+                l,
+                entries,
+                r,
+            },
+        )
+    }
+}
+
+fn lends_entry(p: &mut Parser<'_, '_>) -> Option<Id<LendsEntry>> {
+    let mark = p.cur.mark();
+    let mut_kw = if p.cur.at(TokenKind::Mut) && p.cur.nth_is_ident(1) {
+        p.cur.eat::<ctx::Mut>()
+    } else {
+        None
+    };
+    let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) else {
+        p.unexpected("borrowed place");
+        return None;
+    };
+    let path = dotted_name(p, head, MEMBER_NAME, "field name after '.'");
+    Some(p.alloc(mark, LendsEntry { mut_kw, path }))
+}
+
 /// The `throws` of a clause, if the cursor is at one.
 pub(crate) fn eat_throws(p: &mut Parser<'_, '_>) -> Option<Token!["throws"]> {
     if at_throws_clause(p.cur) {
@@ -440,16 +568,24 @@ pub(crate) fn eat_throws(p: &mut Parser<'_, '_>) -> Option<Token!["throws"]> {
 
 /// `E` after a function type's `throws`: the operand is part of the type
 /// being built.
-fn throws_clause(p: &mut Parser<'_, '_>, kw: Token!["throws"]) -> Id<ThrowsClause> {
-    let ty = type_expr(p);
+fn throws_clause(p: &mut Parser<'_, '_>, kw: Token!["throws"], opts: TypeOpts) -> Id<ThrowsClause> {
+    let ty = type_expr(p, opts);
+    p.alloc(Mark::of(kw), ThrowsClause { kw, ty })
+}
+
+pub(crate) fn throws_clause_with(
+    p: &mut Parser<'_, '_>,
+    kw: Token!["throws"],
+    opts: TypeOpts,
+) -> Id<ThrowsClause> {
+    let ty = any_type_with(p, opts);
     p.alloc(Mark::of(kw), ThrowsClause { kw, ty })
 }
 
 impl Parse for ThrowsClause {
     type Head = Token!["throws"];
     fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let ty = any_type(p);
-        p.alloc(Mark::of(kw), ThrowsClause { kw, ty })
+        throws_clause_with(p, kw, TypeOpts::DEFAULT)
     }
 }
 

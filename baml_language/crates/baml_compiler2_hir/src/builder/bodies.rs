@@ -10,6 +10,7 @@ use super::{
     Hir2Diagnostic, LocalBinding, Name, PathResolution, ScopeKind, SemanticIndexBuilder, TextRange,
     TextSize, ast, repeated_names,
 };
+use crate::semantic_index::ExplicitCapture;
 
 impl<'db> SemanticIndexBuilder<'db> {
     /// Walk the body of the item whose scope is open.
@@ -150,6 +151,7 @@ impl BodyWalker<'_, '_> {
                 scrutinee,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 self.walk_expr(*scrutinee);
                 self.walk_arm(
@@ -175,6 +177,14 @@ impl BodyWalker<'_, '_> {
                         arm.guard.into_iter().chain([arm.body]),
                     );
                 }
+            }
+            ast::Expr::BindingLifetime { target } => {
+                // `binding_lifetime x` resolves `x` in `path_resolutions` so
+                // borrow checking knows which binding it names, but does not
+                // capture `x` at runtime if inside a closure.
+                let saved = self.lambda.take();
+                self.walk_expr(*target);
+                self.lambda = saved;
             }
             ast::Expr::Catch { base, clause } => {
                 self.walk_expr(*base);
@@ -249,11 +259,13 @@ impl BodyWalker<'_, '_> {
                 binding: pattern,
                 collection: scrutinee,
                 body,
+                ..
             }
             | ast::Stmt::WhileLet {
                 pattern,
                 scrutinee,
                 body,
+                ..
             } => {
                 self.walk_expr(*scrutinee);
                 let visible_from = self.source_map.expr_span(*scrutinee).end();
@@ -334,7 +346,44 @@ impl BodyWalker<'_, '_> {
 
     fn walk_lambda(&mut self, expr: ast::ExprId, lambda: &ast::LambdaDef) {
         let (body, source_map) = (self.body, self.source_map);
+        // Resolve explicit capture roots (`|mut x, own y|`) in the enclosing
+        // scope before pushing the lambda's own scope (so lambda parameters do
+        // not shadow the captured bindings).
+        let enclosing_scope = self.builder.current_scope_id();
+        let enclosing_lambda = self.lambda;
+        let explicit_captures: Vec<ExplicitCapture> = lambda
+            .captures
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let at = source_map.lambda_capture_span(expr, idx).start();
+                let root_binding = item.path.first().and_then(|root| {
+                    self.builder
+                        .index
+                        .visible_binding_at(enclosing_scope, at, root)
+                });
+                if let (Some(root), Some(binding), Some(outer_lambda)) =
+                    (item.path.first(), root_binding, enclosing_lambda)
+                {
+                    self.builder.record_capture(outer_lambda, root, binding);
+                }
+                ExplicitCapture {
+                    mode: item.mode,
+                    path: item.path.clone(),
+                    root_binding,
+                }
+            })
+            .collect();
+
         self.with_lambda_scope(expr, |this, scope| {
+            for capture in &explicit_captures {
+                if let (Some(root), Some(binding)) = (capture.path.first(), capture.root_binding) {
+                    this.builder.record_capture(scope, root, binding);
+                }
+            }
+            this.builder.index.scope_bindings[scope.index() as usize].explicit_captures =
+                explicit_captures;
+
             for param in &lambda.params {
                 this.builder.reject_root_name(&param.name, param.name_span);
                 this.builder.index.scope_bindings[scope.index() as usize]
@@ -473,9 +522,10 @@ impl<'a> BodyWalker<'a, '_> {
         let body = self.body;
         let mut names = PatternNames::new();
         let children: Vec<ast::PatId> = match &body.patterns[pattern] {
-            ast::Pattern::Wildcard | ast::Pattern::Type(_) => return names,
+            ast::Pattern::Type(_) => return names,
+            ast::Pattern::Wildcard { subpat, .. } => subpat.iter().copied().collect(),
             ast::Pattern::Or(alternatives) => return self.or_pattern_names(alternatives),
-            ast::Pattern::Bind { name, subpat } => {
+            ast::Pattern::Bind { name, subpat, .. } => {
                 names.push((name, pattern));
                 subpat.iter().copied().collect()
             }
@@ -484,13 +534,13 @@ impl<'a> BodyWalker<'a, '_> {
                 prefix,
                 rest,
                 suffix,
-                ascription: _,
+                ..
             } => {
                 let rest = rest.iter().filter_map(|rest| rest.pat);
                 let prefix = prefix.iter().copied();
                 prefix.chain(rest).chain(suffix.iter().copied()).collect()
             }
-            ast::Pattern::Tuple(elements) => elements.clone(),
+            ast::Pattern::Tuple { elements, .. } => elements.clone(),
         };
         for child in children {
             for (name, bind) in self.pattern_names(child) {

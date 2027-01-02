@@ -13,8 +13,8 @@ function first_x(points: root.qualified_literals.QualPoint[]) -> int {
 }
 
 test "qualified struct literals parse inside array literals" {
-    let via_let = root.qualified_literals.QualPoint { x: 1, y: 2 };
-    let arr = [root.qualified_literals.QualPoint { x: 3, y: 4 }, via_let];
+    own via_let = root.qualified_literals.QualPoint { x: 1, y: 2 };
+    own arr = [root.qualified_literals.QualPoint { x: 3, y: 4 }, via_let];
     assert.equal(arr.length(), 2);
     assert.equal(first_x(arr), 3);
     assert.equal(first_x([root.qualified_literals.QualPoint { x: 7, y: 8 }]), 7)

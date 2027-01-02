@@ -60,7 +60,7 @@ function env_config() -> EnvConfig {
 }
 
 test "env_namespace_and_variable" {
-    let config: root.env.EnvConfig = root.env.env_config();
+    own config: root.env.EnvConfig = root.env.env_config();
     assert.equal(config.variable, "BAML_TEST_IN_ENV_NAMESPACE")
     assert.equal(env.BAML_TEST_IN_ENV_NAMESPACE.get(), null)
 }

@@ -31,8 +31,8 @@ use rustc_hash::FxHashMap;
 use crate::{
     abi::{
         TAG_OBJ_ARRAY, TAG_OBJ_BIGINT, TAG_OBJ_BYTES, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
-        TAG_OBJ_FUTURE, TAG_OBJ_GENERIC, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TUPLE, UnwindTable,
-        value_layout,
+        TAG_OBJ_FUTURE, TAG_OBJ_GENERIC, TAG_OBJ_MAP, TAG_OBJ_SLOT_REF, TAG_OBJ_STRING,
+        TAG_OBJ_TUPLE, UnwindTable, value_layout,
     },
     static_meta::WellKnownClass,
 };
@@ -165,6 +165,7 @@ unsafe fn visit_runtime_globals(context: *const c_void, visitor: &mut dyn RootVi
 pub struct WellKnownClasses {
     pub classes: [AtomicPtr<u8>; WellKnownClass::COUNT],
     pub ordering_enum: AtomicPtr<u8>,
+    pub drop_dynamic_fn: AtomicUsize,
 }
 
 impl WellKnownClasses {
@@ -172,6 +173,7 @@ impl WellKnownClasses {
         Self {
             classes: [const { AtomicPtr::new(ptr::null_mut()) }; WellKnownClass::COUNT],
             ordering_enum: AtomicPtr::new(ptr::null_mut()),
+            drop_dynamic_fn: AtomicUsize::new(0),
         }
     }
 }
@@ -425,11 +427,13 @@ impl Runtime {
                 Some(name) => RawFunctionValueParam {
                     name: SharedStr::from(name.as_str()),
                     is_kwarg: true,
+                    ownership: 0,
                     ty: TyTemplate::Unknown,
                 },
                 None => RawFunctionValueParam {
                     name: SharedStr::from(format!("arg{i}").as_str()),
                     is_kwarg: false,
+                    ownership: 0,
                     ty: TyTemplate::Unknown,
                 },
             }))
@@ -447,6 +451,8 @@ impl Runtime {
             None,
             ArenaList::empty(),
             capture_count,
+            0,
+            false,
             0,
             false,
         ));
@@ -497,6 +503,20 @@ impl Runtime {
     #[inline]
     pub fn set_ordering_enum(&self, en: Option<ThinPtr<EnumObject>>) {
         store_enum_ptr(&self.well_known.ordering_enum, en);
+    }
+
+    #[inline]
+    pub fn drop_dynamic_fn(&self) -> Option<*const u8> {
+        let addr = self.well_known.drop_dynamic_fn.load(Ordering::Acquire);
+        (addr != 0).then_some(addr as *const u8)
+    }
+
+    #[inline]
+    pub fn set_drop_dynamic_fn(&self, f: Option<*const u8>) {
+        let addr = f.map_or(0, |p| p as usize);
+        self.well_known
+            .drop_dynamic_fn
+            .store(addr, Ordering::Release);
     }
 
     #[inline]
@@ -595,6 +615,11 @@ pub struct WorkerRuntimeHeader {
     /// loads every argument before it can allocate, suspend, or make another call. Living
     /// outside the GC heap, it may hold `Value::OMITTED`.
     pub call_args: Vec<Value>,
+    /// GC-rooted task-local queue of owned BAML values evicted or left unconsumed
+    /// by Rust runtime ops, drained in normal resumable BAML context via
+    /// `baml._drain_pending_drops`. Swapped O(1) with `BexTask::pending_drops` on
+    /// every task switch so each value is traced by GC exactly once.
+    pub pending_drops: Vec<Value>,
     pub direct_task_id: u64,
     /// What `baml_rt_eval_type_template` returned, by the program's address, the template's
     /// index in it and the address of each frame type argument it read.
@@ -632,6 +657,9 @@ impl MutatorExt for WorkerRuntimeHeader {
             visitor.visit_value(&raw mut self.transfer_ctx, false);
             visitor.visit_value(&raw mut self.async_fast_result, false);
             visitor.visit_value(&raw mut self.resume_value, false);
+            for v in &mut self.pending_drops {
+                visitor.visit_value(ptr::from_mut(v), false);
+            }
             visit_active_async_op_roots(self.active_async_op.get(), visitor);
         }
     }
@@ -825,6 +853,7 @@ impl OSWorker {
             fuel: 0,
             _pad1: 0,
             call_args: Vec::new(),
+            pending_drops: Vec::new(),
             direct_task_id: 0,
             type_template_cache: FxHashMap::default(),
             virtual_cache: FxHashMap::default(),
@@ -1056,6 +1085,12 @@ impl OSWorker {
     pub fn alloc_cell_val(&mut self, val: Value) -> Value {
         let cell = self.alloc_cell(val);
         unsafe { Value::object(TAG_OBJ_CELL, cell.cast::<Object>()) }
+    }
+
+    #[inline]
+    pub fn alloc_slot_ref_val(&mut self, kind: u64, base: Value, index: u64, key: Value) -> Value {
+        let sr = self.alloc_slot_ref(kind, base, index, key);
+        unsafe { Value::object(TAG_OBJ_SLOT_REF, sr.cast::<Object>()) }
     }
 
     #[inline]

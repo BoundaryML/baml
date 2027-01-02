@@ -28,10 +28,10 @@ type Res = Success | Failure
 
 // match_typed_pattern_second_arm: scrutinee is a local instance → helper.
 function typed_pattern_second_arm() -> string {
-    let result: Res = Failure { reason: "error" };
+    own result: Res = Failure { reason: "error" };
     match (result) {
-        let s: Success => "success: " + s.data,
-        let f: Failure => "failure: " + f.reason,
+        borrow s: Success => "success: " + s.data,
+        borrow f: Failure => "failure: " + f.reason,
     }
 }
 
@@ -82,10 +82,10 @@ class MtpCircle {
 type MtpShape = MtpPoint | MtpCircle
 
 function match_typed_pattern_with_field_access() -> int {
-    let shape: MtpShape = MtpPoint { x: 10, y: 20 };
+    own shape: MtpShape = MtpPoint { x: 10, y: 20 };
     match (shape) {
-        let p: MtpPoint => p.x + p.y,
-        let c: MtpCircle => c.radius,
+        borrow p: MtpPoint => p.x + p.y,
+        borrow c: MtpCircle => c.radius,
     }
 }
 
@@ -120,10 +120,10 @@ class Score {
 
 // match_guard_true: scrutinee is a local instance → helper.
 function guard_true() -> string {
-    let s = Score { value: 95 };
+    own s = Score { value: 95 };
     match (s) {
-        let x: Score if x.value >= 90 => "excellent",
-        let x: Score if x.value >= 70 => "good",
+        borrow x: Score if x.value >= 90 => "excellent",
+        borrow x: Score if x.value >= 70 => "good",
         Score => "needs work",
     }
 }
@@ -133,10 +133,10 @@ test "match_guard_true" {
 }
 
 function guard_fallthrough() -> string {
-    let s = Score { value: 75 };
+    own s = Score { value: 75 };
     match (s) {
-        let x: Score if x.value >= 90 => "excellent",
-        let x: Score if x.value >= 70 => "good",
+        borrow x: Score if x.value >= 90 => "excellent",
+        borrow x: Score if x.value >= 70 => "good",
         Score => "needs work",
     }
 }
@@ -146,10 +146,10 @@ test "match_guard_fallthrough" {
 }
 
 function guard_all_fail() -> string {
-    let s = Score { value: 50 };
+    own s = Score { value: 50 };
     match (s) {
-        let x: Score if x.value >= 90 => "excellent",
-        let x: Score if x.value >= 70 => "good",
+        borrow x: Score if x.value >= 90 => "excellent",
+        borrow x: Score if x.value >= 70 => "good",
         Score => "needs work",
     }
 }
@@ -212,7 +212,7 @@ function classify_mixed_lit_typed_guard(x: int, flag: bool) -> string {
     match (x) {
         0 => "zero",
         1 if flag => "one with flag",
-        let n: int => "other int"
+        borrow n: int => "other int"
     }
 }
 
@@ -226,9 +226,9 @@ test "match_mixed_literal_typed_guard_fallthrough" {
 
 function classify_guard_on_typed_field(result: Success | Failure) -> string {
     match (result) {
-        let s: Success if s.data != "" => "success with data",
-        let s: Success => "empty success",
-        let f: Failure => "failure"
+        borrow s: Success if s.data != "" => "success with data",
+        borrow s: Success => "empty success",
+        borrow f: Failure => "failure"
     }
 }
 
@@ -327,9 +327,9 @@ class Bird { name: string }
 
 function classify_animal(animal: Cat | Dog | Bird) -> string {
     match (animal) {
-        let c: Cat => "cat: " + c.name,
-        let d: Dog => "dog: " + d.name,
-        let b: Bird => "bird: " + b.name
+        borrow c: Cat => "cat: " + c.name,
+        borrow d: Dog => "dog: " + d.name,
+        borrow b: Bird => "bird: " + b.name
     }
 }
 
@@ -343,8 +343,8 @@ test "match_class_types_exhaustive_last" {
 
 function classify_animal_wildcard(animal: Cat | Dog | Bird) -> string {
     match (animal) {
-        let c: Cat => "cat: " + c.name,
-        let d: Dog => "dog: " + d.name,
+        borrow c: Cat => "cat: " + c.name,
+        borrow d: Dog => "dog: " + d.name,
         _ => "other"
     }
 }
@@ -363,10 +363,10 @@ test "match_class_types_non_exhaustive_matched" {
 
 function identify(x: int | string | bool | float) -> string {
     match (x) {
-        let n: int => "integer",
-        let s: string => "text",
-        let b: bool => "boolean",
-        let f: float => "decimal"
+        borrow n: int => "integer",
+        borrow s: string => "text",
+        borrow b: bool => "boolean",
+        borrow f: float => "decimal"
     }
 }
 
@@ -383,10 +383,10 @@ class FailureCode { code: int }
 
 function classify_result_guarded(result: SuccessCode | FailureCode, strict: bool) -> string {
     match (result) {
-        let s: SuccessCode if s.code > 200 => "redirect",
-        let s: SuccessCode if strict => "strict success",
-        let s: SuccessCode => "success",
-        let f: FailureCode => "failure"
+        borrow s: SuccessCode if s.code > 200 => "redirect",
+        borrow s: SuccessCode if strict => "strict success",
+        borrow s: SuccessCode => "success",
+        borrow f: FailureCode => "failure"
     }
 }
 
@@ -402,10 +402,10 @@ class Fish { name: string }
 
 function describe_animal(animal: Cat | Dog | Bird | Fish) -> string {
     match (animal) {
-        let c: Cat  => "cat",
-        let d: Dog  => "dog",
-        let b: Bird => "bird",
-        let f: Fish => "fish"
+        borrow c: Cat  => "cat",
+        borrow d: Dog  => "dog",
+        borrow b: Bird => "bird",
+        borrow f: Fish => "fish"
     }
 }
 
@@ -415,8 +415,8 @@ test "match_class_type_tag_jump_table" {
 
 function describe_two(animal: Cat | Dog) -> string {
     match (animal) {
-        let c: Cat => "cat",
-        let d: Dog => "dog"
+        borrow c: Cat => "cat",
+        borrow d: Dog => "dog"
     }
 }
 
@@ -428,10 +428,10 @@ class MyClass { value: int }
 
 function classify_mixed_class_primitive(x: MyClass | int | string | bool) -> string {
     match (x) {
-        let c: MyClass => "class",
-        let n: int     => "int",
-        let s: string  => "string",
-        let b: bool    => "bool"
+        borrow c: MyClass => "class",
+        borrow n: int     => "int",
+        borrow s: string  => "string",
+        borrow b: bool    => "bool"
     }
 }
 
@@ -458,10 +458,10 @@ class Filler12 { x: int }
 
 function describe_sparse(animal: Cat | Dog | Bird | Fish) -> string {
     match (animal) {
-        let c: Cat  => "cat",
-        let d: Dog  => "dog",
-        let b: Bird => "bird",
-        let f: Fish => "fish"
+        borrow c: Cat  => "cat",
+        borrow d: Dog  => "dog",
+        borrow b: Bird => "bird",
+        borrow f: Fish => "fish"
     }
 }
 
@@ -488,8 +488,8 @@ test "match_null_in_type_tag_jump_table" {
 
 function classify_null_with_class(x: Cat | Dog | null) -> string {
     match (x) {
-        let c: Cat  => "cat",
-        let d: Dog  => "dog",
+        borrow c: Cat  => "cat",
+        borrow d: Dog  => "dog",
         null => "nothing"
     }
 }

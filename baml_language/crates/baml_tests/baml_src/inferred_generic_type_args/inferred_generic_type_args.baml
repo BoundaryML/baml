@@ -37,7 +37,7 @@
 // each dispatched frame.
 // ═══════════════════════════════════════════════════════════════════════════
 
-interface Cursor<T> {
+interface Cursor<T extends baml.Clone> {
   function head(self) -> T throws never
 
   // Default method, inherited by every implementor. It constructs a generic
@@ -51,28 +51,28 @@ interface Cursor<T> {
   }
 }
 
-class ArrayCursor<T> {
+class ArrayCursor<T extends baml.Clone> {
     arr: T[],
     idx: int,
 
     // Static constructor: `T` is INFERRED from the argument, never written.
-    function of(items: T[]) -> ArrayCursor<T> {
+    function of(own items: T[]) -> ArrayCursor<T> {
         return ArrayCursor<T> { arr: items, idx: 0 };
     }
 
     implements Cursor<T> {
         function head(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
 
-class SingleCursor<T> {
+class SingleCursor<T extends baml.Clone> {
     value: T,
 
     implements Cursor<T> {
         function head(self) -> T throws never {
-            return self.value;
+            return self.value.clone();
         }
     }
 }
@@ -82,8 +82,8 @@ class SingleCursor<T> {
 // through the `Cursor<int>` interface. Exercises inferred static-ctor type args
 // AND a default method that builds a generic from the interface's `T`.
 function take_one_then_head() -> int throws never {
-    let cursor: Cursor<int> = ArrayCursor.of([10, 20, 30]);
-    let single: Cursor<int> = cursor.take_one();
+    own cursor: Cursor<int> = ArrayCursor.of([10, 20, 30]);
+    own single: Cursor<int> = cursor.take_one();
     single.head()
 }
 
@@ -104,7 +104,7 @@ interface Animal {
 class Dog<T> {
     value: T,
 
-    function make(v: T) -> Dog<T> {
+    function make(own v: T) -> Dog<T> {
         return Dog<T> { value: v };
     }
 
@@ -128,7 +128,7 @@ class Cat {
 // `Dog.make(42)` infers `Dog<int>`; dispatched through `Animal` (which `Cat`
 // also implements) it must still pick `Dog`'s method.
 function inferred_static_ctor_speak() -> string {
-    let d: Animal = Dog.make(42);
+    own d: Animal = Dog.make(42);
     d.speak()
 }
 
@@ -142,27 +142,27 @@ interface Bag<T> {
   function first(self) -> T throws never
 }
 
-class ArrBag<T> {
+class ArrBag<T extends baml.Clone> {
     arr: T[],
     idx: int,
 
-    function make(a: T[]) -> ArrBag<T> {
+    function make(own a: T[]) -> ArrBag<T> {
         return ArrBag<T> { arr: a, idx: 0 };
     }
 
     implements Bag<T> {
         function first(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
 
-class OneBag<T> {
+class OneBag<T extends baml.Clone> {
     only: T,
 
     implements Bag<T> {
         function first(self) -> T throws never {
-            return self.only;
+            return self.only.clone();
         }
     }
 }
@@ -171,7 +171,7 @@ class OneBag<T> {
 // `OneBag`) — different layouts, so the wrong arm panics rather than silently
 // returning a bad value.
 function inferred_static_ctor_first() -> int throws never {
-    let s: Bag<int> = ArrBag.make([5, 6, 7]);
+    own s: Bag<int> = ArrBag.make([5, 6, 7]);
     s.first()
 }
 
@@ -188,21 +188,21 @@ interface Named<T> {
   }
 }
 
-class ArrNamed<T> {
+class ArrNamed<T extends baml.Clone> {
     arr: T[],
     idx: int,
     implements Named<T> {
         function first(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
 
-class OneNamed<T> {
+class OneNamed<T extends baml.Clone> {
     only: T,
     implements Named<T> {
         function first(self) -> T throws never {
-            return self.only;
+            return self.only.clone();
         }
     }
 }
@@ -210,7 +210,7 @@ class OneNamed<T> {
 // `tname` is a default method dispatched through `Named<int>`; it must see
 // `T == int`, not `unknown`/`void`.
 function default_method_typevar_name() -> string throws never {
-    let s: Named<int> = ArrNamed<int> { arr: [5, 6, 7], idx: 0 };
+    own s: Named<int> = ArrNamed<int> { arr: [5, 6, 7], idx: 0 };
     s.tname()
 }
 
@@ -224,35 +224,35 @@ interface Wrap<T> {
   function first(self) -> T throws never
 }
 
-class SrcWrap<T> {
+class SrcWrap<T extends baml.Clone> {
     arr: T[],
     idx: int,
 
     // A regular class method (not an interface default) that constructs a
     // generic `Boxed<T>` from the class-level `T`.
     function boxed(self) -> Wrap<T> throws never {
-        return Boxed<T> { val: self.arr[0] };
+        return Boxed<T> { val: self.arr[0].clone() };
     }
 
     implements Wrap<T> {
         function first(self) -> T throws never {
-            return self.arr[0];
+            return self.arr[0].clone();
         }
     }
 }
 
-class Boxed<T> {
+class Boxed<T extends baml.Clone> {
     val: T,
     implements Wrap<T> {
         function first(self) -> T throws never {
-            return self.val;
+            return self.val.clone();
         }
     }
 }
 
 function class_method_builds_generic() -> int throws never {
-    let s: SrcWrap<int> = SrcWrap<int> { arr: [5, 6, 7], idx: 0 };
-    let w: Wrap<int> = s.boxed();
+    own s: SrcWrap<int> = SrcWrap<int> { arr: [5, 6, 7], idx: 0 };
+    own w: Wrap<int> = s.boxed();
     w.first()
 }
 
@@ -294,7 +294,7 @@ class StrCounter<T> {
 }
 
 function default_forward_reads_type_var() -> string {
-    let c: Counter<int> = IntCounter<int> { value: 7 };
+    own c: Counter<int> = IntCounter<int> { value: 7 };
     c.describe()
 }
 
@@ -332,7 +332,7 @@ class PlainThing {
 }
 
 function generic_behind_nongeneric_iface() -> string {
-    let d: Describable = TypedBox<int> { value: 42 };
+    own d: Describable = TypedBox<int> { value: 42 };
     d.describe()
 }
 
@@ -370,10 +370,10 @@ test "free_function_sees_inferred_type_arg" {
 // The inferred-ctor instance must pass a runtime `IsType ArrBag<int>` test —
 // NOT fall through to the wildcard arm.
 function inferred_ctor_instance_is_typed() -> int throws never {
-    let s: Bag<int> = ArrBag.make([5, 6, 7]);
+    own s: Bag<int> = ArrBag.make([5, 6, 7]);
     match (s) {
-        let a: ArrBag<int> => 1,
-        let o: OneBag<int> => 2,
+        borrow a: ArrBag<int> => 1,
+        borrow o: OneBag<int> => 2,
         _ => 9,
     }
 }
@@ -388,14 +388,14 @@ test "inferred_static_ctor_instance_carries_class_type_args" {
 // (e.g. `next` resolving to `Lone.next` against an `ArrIter` receiver)
 // yields 0 or 1 instead of 3.
 interface NextIter<T, E> {
-  function next2(self) -> T | IterDone throws E
+  function next2(mut self) -> T | IterDone throws E
 
-  function collect2(self) -> T[] throws E {
-    let out: T[] = [];
+  function collect2(mut self) -> T[] throws E {
+    own out: T[] = [];
     while (true) {
-      match (self.next2()) {
+      match (own self.next2()) {
         IterDone => { break; },
-        let x: T => { out.push(x); }
+        own x: T => { out.push(own x); }
       }
     }
     out
@@ -406,44 +406,40 @@ class IterDone {
 }
 
 class ArrIter<T> {
-    arr: T[],
-    idx: int,
+    mut arr: T[],
 
-    function of(a: T[]) -> ArrIter<T> throws never {
-        return ArrIter<T> { arr: a, idx: 0 };
+    function of(own a: T[]) -> ArrIter<T> throws never {
+        return ArrIter<T> { arr: a };
     }
 
     implements NextIter<T, never> {
-        function next2(self) -> T | IterDone throws never {
-            match (self.arr.at(self.idx)) {
+        function next2(mut self) -> T | IterDone throws never {
+            match (own self.arr.shift()) {
                 null => IterDone {  },
-                let x: T => {
-                    self.idx += 1;
-                    x
-                },
+                own x: T => x,
             }
         }
     }
 }
 
-class LoneIter<T> {
+class LoneIter<T extends baml.Clone> {
     v: T,
-    used: bool,
+    mut used: bool,
 
     implements NextIter<T, never> {
-        function next2(self) -> T | IterDone throws never {
+        function next2(mut self) -> T | IterDone throws never {
             if (self.used) {
                 IterDone {  }
             } else {
                 self.used = true;
-                self.v
+                self.v.clone()
             }
         }
     }
 }
 
 function inferred_ctor_collect_count() -> int throws never {
-    let it: NextIter<int, never> = ArrIter.of([1, 2, 3]);
+    own it: NextIter<int, never> = ArrIter.of([1, 2, 3]);
     it.collect2().length()
 }
 
@@ -490,7 +486,7 @@ class EchoB {
 }
 
 function nested_self_inferred_binding() -> string throws never {
-    let e: SelfEcho = EchoA { n: 1 };
+    own e: SelfEcho = EchoA { n: 1 };
     e.nested_self_type()
 }
 
@@ -522,8 +518,8 @@ class ProbeB {
 }
 
 function interface_dispatch_inferred_method_type_arg() -> string {
-    let p: TypeProbe = ProbeA {  };
-    let x: int = 1;
+    own p: TypeProbe = ProbeA {  };
+    own x: int = 1;
     p.seen(x)
 }
 

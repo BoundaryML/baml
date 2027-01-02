@@ -1,5 +1,7 @@
 //! Relating types: `sub`, `eq_piece`, unions and joins.
 
+use baml_type::normalize::{FunctionInterfaceKind, function_interface_kind_decl};
+
 use super::{
     ClosedTy, ExprId, Freshness, InferInterface, InferTy, InferenceContext, ScopedTypeEscapeKind,
     Ty, function_param_pairs, obligations, unify, union_of_tys, widen_fresh_literal,
@@ -20,12 +22,22 @@ fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
         }
         (
             InferTy::Function {
-                params: a_params, ..
+                kind: a_kind,
+                params: a_params,
+                lends: a_lends,
+                ..
             },
             InferTy::Function {
-                params: b_params, ..
+                kind: b_kind,
+                params: b_params,
+                lends: b_lends,
+                ..
             },
-        ) => function_param_pairs(a_params, b_params).is_some(),
+        ) => {
+            a_kind <= b_kind
+                && a_lends == b_lends
+                && function_param_pairs(a_params, b_params).is_some()
+        }
         _ => unify::invariant_child_pairs(source, target).is_some(),
     }
 }
@@ -153,52 +165,64 @@ impl InferenceContext<'_> {
                 self.defer_sub(&actual, &expected);
                 true
             }
-            // Function types: contravariant params, covariant ret/throws.
-            // The parameter lists pair by the spec's rule (required
-            // positionally, optional by name, the actual free to carry
-            // extra optionals); a pair of lists that does not fit it is
-            // the oracle's verdict below.
+            // Function types: `a_kind <= b_kind`, `a_lends == b_lends`,
+            // `Mut` params invariant (`eq_piece`), non-`Mut` params contravariant,
+            // `lends mut` return invariant else covariant, throws covariant.
             (
                 InferTy::Function {
+                    kind: a_kind,
                     params: a_params,
                     ret: a_ret,
+                    lends: a_lends,
                     throws: a_throws,
-                    ..
                 },
                 InferTy::Function {
+                    kind: b_kind,
                     params: b_params,
                     ret: b_ret,
+                    lends: b_lends,
                     throws: b_throws,
-                    ..
                 },
             ) => {
+                if a_kind > b_kind || a_lends != b_lends {
+                    return false;
+                }
                 let Some(param_pairs) = function_param_pairs(a_params, b_params) else {
                     return self.sub_residue(&actual, &expected);
                 };
                 let mut ok = true;
-                for (b, a) in param_pairs {
-                    ok &= self.sub(&b, &a);
+                for (b, a, ownership) in param_pairs {
+                    if ownership == baml_type::ParamOwnership::Mut {
+                        ok &= self.eq_piece(&b, &a);
+                    } else {
+                        ok &= self.sub(&b, &a);
+                    }
                 }
-                ok &= self.sub(a_ret, b_ret);
+                if a_lends.as_ref().is_some_and(|l| l.ret_mut) {
+                    ok &= self.eq_piece(a_ret, b_ret);
+                } else {
+                    ok &= self.sub(a_ret, b_ret);
+                }
                 ok &= self.sub(a_throws, b_throws);
                 ok
             }
-            // `reflect.AnyFunction` is compiler-derived for concrete function
-            // values, rather than an ordinary impl obligation.  When a
-            // generic consumer such as `reflect.call_any<R, E>` receives a
-            // function value directly, carry its output channels into the
-            // requested associated pins so `R`/`E` are inferred from the
-            // function signature.  The generic-interface fallback below can
-            // prove conformance, but it has no way to recover these pins and
-            // leaves the call's type arguments as `Error`.
+            // `reflect.AnyFunction` / `SharedFunction` / `MutFunction` / `OnceFunction`
+            // are compiler-derived for concrete function values, with covariant
+            // `Returns` / `Throws` pins.
             (
                 InferTy::Function {
+                    kind: actual_kind,
                     ret: actual_ret,
                     throws: actual_throws,
                     ..
                 },
                 InferTy::Interface(name, _, expected_pins),
-            ) if self.is_any_function(name) => {
+            ) if function_interface_kind_decl(self.lang(), name).is_some() => {
+                let expected_kind =
+                    function_interface_kind_decl(self.lang(), name).expect("checked above");
+                if matches!(expected_kind, FunctionInterfaceKind::Exact(ek) if *actual_kind != ek) {
+                    return false;
+                }
                 let mut ok = true;
                 for (pin, expected_pin) in expected_pins {
                     let actual_pin = match pin.as_str() {
@@ -207,6 +231,29 @@ impl InferenceContext<'_> {
                         _ => continue,
                     };
                     ok &= self.sub(actual_pin, expected_pin);
+                }
+                ok
+            }
+            // Function-interface subtyping:
+            // `SharedFunction` / `MutFunction` / `OnceFunction` each `<: AnyFunction`
+            // (and `<:` themselves) with covariant pins, and are pairwise disjoint.
+            (InferTy::Interface(a_name, _, a_pins), InferTy::Interface(b_name, _, b_pins))
+                if function_interface_kind_decl(self.lang(), a_name).is_some()
+                    && function_interface_kind_decl(self.lang(), b_name).is_some() =>
+            {
+                let a_k = function_interface_kind_decl(self.lang(), a_name).expect("checked above");
+                let b_k = function_interface_kind_decl(self.lang(), b_name).expect("checked above");
+                if !(b_k == FunctionInterfaceKind::Any || a_k == b_k) {
+                    return false;
+                }
+                let unwritten = Ty::intern(InferTy::Unknown);
+                let mut ok = true;
+                for (pin, b_pin) in b_pins {
+                    let a_pin = a_pins
+                        .iter()
+                        .find_map(|(name, ty)| (name == pin).then_some(ty))
+                        .unwrap_or(&unwritten);
+                    ok &= self.sub(a_pin, b_pin);
                 }
                 ok
             }
@@ -290,10 +337,6 @@ impl InferenceContext<'_> {
     fn defer_eq(&mut self, a: &Ty, b: &Ty) {
         self.defer_sub(a, b);
         self.defer_sub(b, a);
-    }
-
-    fn is_any_function(&self, interface: &baml_type::DeclName) -> bool {
-        interface.is_lang_root_type(self.lang(), baml_base::LangPackage::Reflect, "AnyFunction")
     }
 
     /// A var-carrying union TARGET: TypeScript's `inferToMultipleTypes`, the
@@ -422,19 +465,15 @@ impl InferenceContext<'_> {
                     .iter()
                     .find_map(|(a_pin, ty)| (a_pin == pin).then_some(ty))
             };
-            if self.is_any_function(a_name) || b_pins.iter().all(|(pin, _)| written(pin).is_some())
-            {
+            if b_pins.iter().all(|(pin, _)| written(pin).is_some()) {
                 let mut ok = true;
                 for (a, b) in a_args.iter().zip(b_args) {
                     ok &= self.eq_piece(a, b);
                 }
-                // An `AnyFunction` pin the actual side leaves unwritten
-                // reads as its declared `unknown` default (BEP-062), so
-                // a bare value binds the expectation's pin variables to
-                // `unknown` instead of stranding them.
-                let unwritten = Ty::intern(InferTy::Unknown);
                 for (pin, b) in b_pins {
-                    ok &= self.eq_piece(written(pin).unwrap_or(&unwritten), b);
+                    if let Some(a) = written(pin) {
+                        ok &= self.eq_piece(a, b);
+                    }
                 }
                 return ok;
             }
@@ -487,7 +526,7 @@ impl InferenceContext<'_> {
     /// mismatch whose two sides finalize to the same type. A pair carrying
     /// variables descends, so that every ground piece in it gets the same
     /// verdict, down to the variables the table solves.
-    fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
+    pub(super) fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
         let mut a = self.table.resolve_completely(a);
         let mut b = self.table.resolve_completely(b);
         if !a.has_infer() && !b.has_infer() {

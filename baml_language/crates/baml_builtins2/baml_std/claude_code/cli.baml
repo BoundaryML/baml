@@ -28,18 +28,18 @@ class ClaudeCodeClient {
         cwd: string? = null,
         timeout_ms: int = 240000,
         permission_mode: string = "default",
-        harness_tools: string[] = [],
-        mcp_servers: map<string, json>? = null,
+        own harness_tools: string[] = [],
+        own mcp_servers: map<string, json>? = null,
         capture_wire: bool = true,
     ) -> ClaudeCodeClient {
-        let servers: map<string, json> = {};
+        own servers: map<string, json> = {};
         ClaudeCodeClient {
             executable: executable,
             model: model,
             cwd: cwd,
             timeout_ms: timeout_ms,
             permission_mode: permission_mode,
-            harness_tools: harness_tools,
+            harness_tools: own harness_tools,
             mcp_servers: mcp_servers ?? servers,
             capture_wire: capture_wire,
         }
@@ -66,7 +66,7 @@ class ClaudeCodeClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

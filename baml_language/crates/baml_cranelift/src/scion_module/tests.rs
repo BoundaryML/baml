@@ -219,15 +219,18 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
             ],
         },
     );
+    let realized_size = std::mem::size_of::<baml_type::RealizedTy<bex2_heap_types::TypeHead>>();
+    let pkg_fixup_off = (8 + realized_size).next_multiple_of(8);
+    let class_size = pkg_fixup_off + 8;
     arena.data.define(
         class,
         Definition {
             align: 8,
-            contents: DataContents::Bytes(vec![0xbb; 72]),
+            contents: DataContents::Bytes(vec![0xbb; class_size]),
             fixups: vec![
                 (0, FixupValue::OwnTag { offset: 2 }),
                 (8, FixupValue::Realized(ty)),
-                (64, address(Symbol::Defined(package.into()))),
+                (pkg_fixup_off, address(Symbol::Defined(package.into()))),
             ],
         },
     );
@@ -240,9 +243,9 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
     assert_eq!(finished.data_address(counter), Some(in_data(0)));
     assert_eq!(finished.address(package), Ok(in_data(8)));
     assert_eq!(finished.address(class), Ok(in_data(56)));
-    assert_eq!(image.data.len(), 128);
+    assert_eq!(image.data.len(), 56 + class_size);
     assert_eq!(image.data[8..56], [0xaa; 48]);
-    assert_eq!(image.data[56..], [0xbb; 72]);
+    assert_eq!(image.data[56..], vec![0xbb; class_size]);
 
     let in_image = |at| FixupValue::Address {
         target: ImageTarget::Image(at),
@@ -269,7 +272,7 @@ fn what_is_written_into_the_arena_is_laid_out_with_what_is_compiled() {
             fixup(48, FixupValue::Arena),
             fixup(56, FixupValue::OwnTag { offset: 2 }),
             fixup(64, FixupValue::Realized(ImageTypeId(0))),
-            fixup(120, in_image(in_data(8))),
+            fixup((56 + pkg_fixup_off) as u64, in_image(in_data(8))),
         ]
     );
     assert_eq!(image.texts, ["pkg"]);

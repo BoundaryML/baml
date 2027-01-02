@@ -267,6 +267,9 @@ pub enum TokenKind {
     #[group(contextual)]
     #[word(baml_words::DROP)]
     Drop,
+    #[group(contextual)]
+    #[word(baml_words::ONCE)]
+    Once,
 
     #[group(punct)]
     #[token("{")]
@@ -608,7 +611,11 @@ pub mod sets {
 
     token_set! {
         MemberSep = Comma | Semicolon;
-        LetIntroducer = Let | Const;
+        LetIntroducer = Let | Const | Own | Borrow;
+        ParamOwnershipKw = Own | Mut | Last;
+        FnTypeModifier = Mut | Once;
+        CaptureModifier = Own | Mut;
+        PassModifier = Own | Mut;
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
         FunctionModifier = Rust | Builtin;

@@ -8,7 +8,7 @@ use baml_type::ParamTy;
 use crate::{BcuLookup, ModuleInterner, RuntimeLowering, RuntimeSignature};
 
 pub fn function_layout<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
 ) -> baml_type::CallLayout {
     baml_type::CallLayout::from_modes(
@@ -24,7 +24,7 @@ pub fn function_layout<'db>(
 /// the way the run time does for a function value; the operation's own call
 /// carries none. Lowering and the optimizer's value-call rewrite both ask.
 pub(crate) fn may_call_directly<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
     has_trace: bool,
 ) -> bool {
@@ -47,7 +47,32 @@ pub(crate) fn direct_call_operands<'db>(
         crate::Operand::Constant(crate::Constant::Function(func_id))
             if lookup
                 .resolve_function_ref(*func_id)
-                .is_some_and(|function| crate::is_io_function(lookup.db(), function))
+                .is_some_and(|function| crate::is_io_function(lookup.hir_db(), function))
+    );
+    if io {
+        let mut operands = values;
+        operands.extend(type_args);
+        (operands, 0)
+    } else {
+        let ntypeargs = type_args.len();
+        let mut operands = type_args;
+        operands.extend(values);
+        (operands, ntypeargs)
+    }
+}
+
+pub(crate) fn direct_call_operands_pre(
+    interner: &ModuleInterner<'_>,
+    callee: &baml_compiler2_borrowck::PreOperand,
+    type_args: Vec<baml_compiler2_borrowck::PreOperand>,
+    values: Vec<baml_compiler2_borrowck::PreOperand>,
+) -> (Vec<baml_compiler2_borrowck::PreOperand>, usize) {
+    let io = matches!(
+        callee,
+        baml_compiler2_borrowck::PreOperand::Constant(crate::Constant::Function(func_id))
+            if interner
+                .resolve_function_ref(*func_id)
+                .is_some_and(|function| crate::is_io_function(interner.hir_db(), function))
     );
     if io {
         let mut operands = values;
@@ -67,7 +92,7 @@ pub(crate) fn interface_method<'db>(
     method: &str,
 ) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
     use baml_compiler2_hir::loc::DeclRef;
-    let db = lookup.db();
+    let db = lookup.hir_db();
     let head = lookup.resolve_type_def(iface.name)?;
     match baml_compiler2_hir_ty::layout::interface_ref_of(db, &head)? {
         DeclRef::Source(interface) => interface_data(db, interface)
@@ -216,6 +241,13 @@ pub(crate) fn build_runtime_signature<'db>(
             .iter()
             .map(|param| param.has_default)
             .collect(),
+        param_ownership: signature
+            .params
+            .iter()
+            .map(|param| param.ownership)
+            .collect(),
+        closure_kind: baml_type::ClosureKind::Shared,
+        has_lends: signature.lends.is_some(),
         return_type: to_template(&return_type, interner),
         throws_type: compute_throws_type(db, func_loc, cache, frame, interner),
         docstring: func.docstring.clone(),

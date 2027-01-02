@@ -38,7 +38,7 @@ function desugar_via_from_str() -> string throws baml.json.SerializationError {
 }
 
 function desugar_via_method_str() -> string throws baml.json.SerializationError {
-    let u = User { name: "Ada", age: 30 };
+    own u = User { name: "Ada", age: 30 };
     baml.json.stringify(u.to_json())
 }
 
@@ -51,7 +51,7 @@ test "operator_style_to_json_desugars_to_from" {
 // `obj.to_json()` on an implementor resolves the real interface method.
 
 function point_via_method_str() -> string throws baml.json.SerializationError {
-    let p = Point { x: 1, y: 2 };
+    own p = Point { x: 1, y: 2 };
     baml.json.stringify(p.to_json())
 }
 

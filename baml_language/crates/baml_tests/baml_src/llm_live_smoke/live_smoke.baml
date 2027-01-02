@@ -45,8 +45,8 @@ function LiveSmokeOpenAi_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function LiveSmokeOpenAi(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    LiveSmokeOpenAi_spec(question = question).call(client = client, on_event = on_event)
+function LiveSmokeOpenAi(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveSmokeOpenAi_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function LiveSmokeAnthropic_spec(question: string) -> ai.FunctionSpec<string> {
@@ -63,8 +63,8 @@ function LiveSmokeAnthropic_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function LiveSmokeAnthropic(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    LiveSmokeAnthropic_spec(question = question).call(client = client, on_event = on_event)
+function LiveSmokeAnthropic(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveSmokeAnthropic_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function LiveSmokeGoogle_spec(question: string) -> ai.FunctionSpec<string> {
@@ -81,8 +81,8 @@ function LiveSmokeGoogle_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function LiveSmokeGoogle(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    LiveSmokeGoogle_spec(question = question).call(client = client, on_event = on_event)
+function LiveSmokeGoogle(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveSmokeGoogle_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 class LiveSmokeColor {
@@ -95,7 +95,7 @@ function LiveSmokeClaudeCodeImage_spec(picture: image) -> ai.FunctionSpec<LiveSm
     ai.FunctionSpec<LiveSmokeColor> {
         spec_name: "LiveSmokeClaudeCodeImage",
         target_function: LiveSmokeClaudeCodeImage,
-        args: { "picture": picture },
+        args: { "picture": picture.clone() },
         default_client: claude_code.ClaudeCodeClient.new(model = "haiku"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -106,20 +106,20 @@ function LiveSmokeClaudeCodeImage_spec(picture: image) -> ai.FunctionSpec<LiveSm
     }
 }
 
-function LiveSmokeClaudeCodeImage(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LiveSmokeColor {
-    LiveSmokeClaudeCodeImage_spec(picture = picture).call(client = client, on_event = on_event)
+function LiveSmokeClaudeCodeImage(picture: image, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LiveSmokeColor {
+    LiveSmokeClaudeCodeImage_spec(picture = picture).call(client = own client, on_event = own on_event)
 }
 
 // Codex model ids change too often to pin one here, so this leaves the model
 // to the local Codex configuration.
-const LiveSmokeCodexClient = codex.CodexClient.new();
+global LiveSmokeCodexClient = codex.CodexClient.new();
 
 function LiveSmokeCodexImage_spec(picture: image) -> ai.FunctionSpec<LiveSmokeColor> {
     ai.FunctionSpec<LiveSmokeColor> {
         spec_name: "LiveSmokeCodexImage",
         target_function: LiveSmokeCodexImage,
-        args: { "picture": picture },
-        default_client: ai.clients.resolve(LiveSmokeCodexClient),
+        args: { "picture": picture.clone() },
+        default_client: codex.CodexClient.new(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
         ${role("user")}
@@ -129,8 +129,8 @@ function LiveSmokeCodexImage_spec(picture: image) -> ai.FunctionSpec<LiveSmokeCo
     }
 }
 
-function LiveSmokeCodexImage(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LiveSmokeColor {
-    LiveSmokeCodexImage_spec(picture = picture).call(client = client, on_event = on_event)
+function LiveSmokeCodexImage(picture: image, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LiveSmokeColor {
+    LiveSmokeCodexImage_spec(picture = picture).call(client = own client, on_event = own on_event)
 }
 
 // Deliberately weak assertions: these prove the wire path (auth, request shape,
@@ -149,7 +149,7 @@ function live_google_answers() -> bool {
 
 // The one content assertion here: the color is the proof the image arrived.
 function live_claude_code_sees_image() -> bool {
-    let red = baml.media.Image.from_base64(
+    own red = baml.media.Image.from_base64(
         "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mP4z8BAEmIY1TCqYfhqAACQ+f8B8u7oVwAAAABJRU5ErkJggg==",
         "image/png",
     );
@@ -157,7 +157,7 @@ function live_claude_code_sees_image() -> bool {
 }
 
 function live_codex_sees_image() -> bool {
-    let red = baml.media.Image.from_base64(
+    own red = baml.media.Image.from_base64(
         "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mP4z8BAEmIY1TCqYfhqAACQ+f8B8u7oVwAAAABJRU5ErkJggg==",
         "image/png",
     );
@@ -167,7 +167,7 @@ function live_codex_sees_image() -> bool {
 // The Claude Code client authenticates through the local `claude` CLI, not an
 // API key, so its gate is whether that CLI runs.
 function claude_cli_available() -> bool {
-    let out = baml.sys.run("claude", args = ["--version"], capture_output = true) catch_all (e) {
+    own out = baml.sys.run("claude", args = ["--version"], capture_output = true) catch_all (e) {
         _ => {
             return false;
         },
@@ -177,7 +177,7 @@ function claude_cli_available() -> bool {
 
 // Like `claude`, the Codex client authenticates through its local CLI.
 function codex_cli_available() -> bool {
-    let out = baml.sys.run("codex", args = ["--version"], capture_output = true) catch_all (e) {
+    own out = baml.sys.run("codex", args = ["--version"], capture_output = true) catch_all (e) {
         _ => {
             return false;
         },

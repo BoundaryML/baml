@@ -1353,8 +1353,8 @@ unsafe fn format_display_depth(
             out.push_str(unsafe { &(*ev).name });
         }
         ObjectLayout::Bytes => {
-            let raw = value_as_raw_ptr(val).cast::<BytesObject>();
-            let len = unsafe { (*raw).len };
+            let raw = unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() };
+            let len = raw.as_atomic_slice().len();
             let _ = write!(out, "uint8array({len})");
         }
         ObjectLayout::Type => out.push_str("<type>"),

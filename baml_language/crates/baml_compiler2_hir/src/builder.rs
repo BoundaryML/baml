@@ -289,7 +289,10 @@ impl<'db> SemanticIndexBuilder<'db> {
         for param in &f.params {
             self.reject_root_name(&param.name, param.name_span);
         }
-        if f.body.is_none() && matches!(owner, Some(ScopeOwner::Interface(_))) {
+        if f.body.is_none()
+            && matches!(owner, Some(ScopeOwner::Interface(_)))
+            && f.params.iter().all(|param| param.default.is_none())
+        {
             return loc;
         }
 

@@ -31,9 +31,10 @@ pub(crate) use asynch::polling_worker;
 pub use asynch::{Access, AsyncBaml};
 pub use baml::{Baml, Handle, RefMut, Type};
 pub use errors::{
-    AllocFailure, AnyError, AssertionFailed, CallError, Cancelled, DivisionByZero, Exit,
+    AllocFailure, AnyError, AssertionFailed, CallError, Cancelled, Deadlock, DivisionByZero, Exit,
     HostContractViolation, HostUnavailable, IndexOutOfBounds, Integer, InvalidFieldAccess,
-    MapKeyNotFound, NegativeBitShift, Panic, SdkPanic, StackOverflow, Todo, Unreachable, UserPanic,
+    MapKeyNotFound, NegativeBitShift, Panic, ReentrantLock, SdkPanic, StackOverflow, Todo,
+    Unreachable, UserPanic,
 };
 #[doc(hidden)]
 pub use expected::Expected;

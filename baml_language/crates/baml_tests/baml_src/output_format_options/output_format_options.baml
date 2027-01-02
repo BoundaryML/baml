@@ -35,8 +35,8 @@ function OfAllLegacyOptions_spec() -> ai.FunctionSpec<OfOptionResult> {
     }
 }
 
-function OfAllLegacyOptions(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> OfOptionResult {
-    OfAllLegacyOptions_spec().call(client = client, on_event = on_event)
+function OfAllLegacyOptions(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> OfOptionResult {
+    OfAllLegacyOptions_spec().call(client = own client, on_event = own on_event)
 }
 
 function OfAllLegacyOptions_render_prompt() -> ai.Prompt {
@@ -44,7 +44,7 @@ function OfAllLegacyOptions_render_prompt() -> ai.Prompt {
 }
 
 test "declarative output format supports every legacy option" {
-    let rendered = OfAllLegacyOptions_render_prompt().text()
+    own rendered = OfAllLegacyOptions_render_prompt().text()
     assert.contains(rendered, "output_format_options.OfOptionChoice\n----\n* First\n* Second")
     assert.contains(rendered, "type output_format_options.OfOptionChild {")
     assert.contains(rendered, "type output_format_options.OfOptionResult {")
@@ -54,7 +54,7 @@ test "declarative output format supports every legacy option" {
 }
 
 function of_context() -> ai.Context {
-    let return_type = OfOptionResult.type()
+    own return_type = OfOptionResult.type()
     ai.Context {
         client: ai.ContextClient {
             name: "test",
@@ -70,15 +70,15 @@ function of_context() -> ai.Context {
 function of_render_hoist_classes(
     hoist_classes: bool | "auto" | string[],
 ) -> string {
-    let ctx = of_context()
+    own ctx = of_context()
     ctx.output_format(prefix = null, hoist_classes = hoist_classes)
 }
 
 test "output format preserves legacy hoist classes shapes" {
-    let all = of_render_hoist_classes(true)
-    let disabled = of_render_hoist_classes(false)
-    let automatic = of_render_hoist_classes("auto")
-    let subset = of_render_hoist_classes(["output_format_options.OfOptionChild"])
+    own all = of_render_hoist_classes(true)
+    own disabled = of_render_hoist_classes(false)
+    own automatic = of_render_hoist_classes("auto")
+    own subset = of_render_hoist_classes(["output_format_options.OfOptionChild"])
 
     assert.contains(all, "output_format_options.OfOptionChild {")
     assert.contains(all, "output_format_options.OfOptionResult {")
@@ -89,8 +89,8 @@ test "output format preserves legacy hoist classes shapes" {
 }
 
 test "output format distinguishes omitted options from explicit null" {
-    let defaults = of_context().output_format(always_hoist_enums = true)
-    let without_prefixes = of_context().output_format(
+    own defaults = of_context().output_format(always_hoist_enums = true)
+    own without_prefixes = of_context().output_format(
         prefix = null,
         enum_value_prefix = null,
         always_hoist_enums = true,
@@ -104,7 +104,7 @@ test "output format distinguishes omitted options from explicit null" {
 }
 
 test "output format renders explicit defaults as omitted ones" {
-    let defaults = of_context().output_format()
+    own defaults = of_context().output_format()
     assert.equal(of_context().output_format(map_style = "object"), defaults)
     assert.equal(of_context().output_format(render_null_as = null), defaults)
     assert.equal(of_context().output_format(quote_class_fields = false), defaults)

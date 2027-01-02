@@ -16,7 +16,7 @@ class Shape {
     sides: int,
     function same_kind(self, other: Shape | int) -> string {
         match (other) {
-            let s: Shape => "shape",
+            borrow s: Shape => "shape",
             _ => "other",
         }
     }
@@ -26,7 +26,7 @@ class Shape {
 }
 
 function shape_matches_shape_fn() -> string {
-    let s = Shape { sides: 3 };
+    own s = Shape { sides: 3 };
     s.same_kind(Shape { sides: 4 })
 }
 
@@ -35,7 +35,7 @@ test "self_workaround_match_captures_enclosing_type" {
 }
 
 function shape_matches_int_fn() -> string {
-    let s = Shape { sides: 3 };
+    own s = Shape { sides: 3 };
     s.same_kind(42)
 }
 
@@ -44,7 +44,7 @@ test "self_workaround_match_rejects_other_type" {
 }
 
 function shape_is_shape_fn() -> bool {
-    let s = Shape { sides: 3 };
+    own s = Shape { sides: 3 };
     s.is_shape(Shape { sides: 4 })
 }
 
@@ -53,7 +53,7 @@ test "self_workaround_is_enclosing_type" {
 }
 
 function shape_is_not_int_fn() -> bool {
-    let s = Shape { sides: 3 };
+    own s = Shape { sides: 3 };
     s.is_shape(7)
 }
 
@@ -68,7 +68,7 @@ class BoxG<T> {
     value: T,
     function same_box(self, other: BoxG<T> | int) -> string {
         match (other) {
-            let b: BoxG<T> => "box",
+            borrow b: BoxG<T> => "box",
             _ => "other",
         }
     }
@@ -78,7 +78,7 @@ class BoxG<T> {
 }
 
 function box_matches_own_instantiation_fn() -> string {
-    let b: BoxG<int> = BoxG { value: 3 };
+    own b: BoxG<int> = BoxG { value: 3 };
     b.same_box(BoxG { value: 4 })
 }
 
@@ -87,7 +87,7 @@ test "self_workaround_generic_match_captures_own_instantiation" {
 }
 
 function box_matches_int_fn() -> string {
-    let b: BoxG<int> = BoxG { value: 3 };
+    own b: BoxG<int> = BoxG { value: 3 };
     b.same_box(42)
 }
 
@@ -96,7 +96,7 @@ test "self_workaround_generic_match_rejects_other_type" {
 }
 
 function box_is_own_instantiation_fn() -> bool {
-    let b: BoxG<int> = BoxG { value: 3 };
+    own b: BoxG<int> = BoxG { value: 3 };
     b.is_own_instantiation(BoxG { value: 4 })
 }
 
@@ -105,7 +105,7 @@ test "self_workaround_generic_is_own_instantiation" {
 }
 
 function box_is_other_instantiation_fn() -> bool {
-    let b: BoxG<int> = BoxG { value: 3 };
+    own b: BoxG<int> = BoxG { value: 3 };
     b.is_own_instantiation(BoxG { value: "s" })
 }
 
@@ -114,7 +114,7 @@ test "self_workaround_generic_is_rejects_other_instantiation" {
 }
 
 function box_is_not_int_fn() -> bool {
-    let b: BoxG<int> = BoxG { value: 3 };
+    own b: BoxG<int> = BoxG { value: 3 };
     b.is_own_instantiation(7)
 }
 

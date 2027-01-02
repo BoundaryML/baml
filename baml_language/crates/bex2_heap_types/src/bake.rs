@@ -794,6 +794,8 @@ mod tests {
                 capture_count: 2,
                 body_required_type_args: 1,
                 is_macro: false,
+                closure_kind: 0,
+                has_lends: false,
             },
             &mut arena,
         );

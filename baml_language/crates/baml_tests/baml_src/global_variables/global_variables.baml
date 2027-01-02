@@ -5,24 +5,24 @@
 // change it made, not an absolute value.
 
 /// How many times to retry.
-const MAX_RETRIES = 3;
-const GREETING: string = "hello";
-const NAMES: string[] = ["ada", "grace"];
-const SCORES = { "ada": 1, "grace": 2 };
-const MESSAGE = `${GREETING}, ${NAMES[0]}`;
-const OPTIONAL_LIMIT: int? = null;
-const EITHER: int | string = "text";
-const RATIO: float = 1.5;
+global MAX_RETRIES = 3;
+global GREETING: string = "hello";
+global NAMES: baml.sync.Mutex<string[]> = baml.sync.Mutex.new(["ada", "grace"]);
+global SCORES = { "ada": 1, "grace": 2 };
+global MESSAGE = `${GREETING}, ${NAMES.with((g) -> { g[0] })}`;
+global OPTIONAL_LIMIT: int? = null;
+global EITHER: int | string = "text";
+global RATIO: float = 1.5;
 
 // Initialized in dependency order, not source order: `FORWARD` reads `LATER`,
 // declared below it, and `THROUGH_HELPER` reads `HELPER_INPUT` through a
 // function's body.
-const FORWARD = LATER + 1;
-const LATER = 41;
-const THROUGH_HELPER = helper_reads_global();
-const HELPER_INPUT = 5;
-const THROUGH_DEFAULT = default_reads_global();
-const DEFAULT_INPUT = 7;
+global FORWARD = LATER + 1;
+global LATER = 41;
+global THROUGH_HELPER = helper_reads_global();
+global HELPER_INPUT = 5;
+global THROUGH_DEFAULT = default_reads_global();
+global DEFAULT_INPUT = 7;
 
 function helper_reads_global() -> int {
     HELPER_INPUT * 2
@@ -36,15 +36,15 @@ function double(x: int) -> int {
     x * 2
 }
 
-const DOUBLED = double(MAX_RETRIES);
+global DOUBLED = double(MAX_RETRIES);
 
 // A function value: the lambda body reads a global when it is called.
-const ADD_RETRIES = (x: int) -> int {
+global ADD_RETRIES = (x: int) -> int {
     x + MAX_RETRIES
 };
 
 class Counter {
-    n: int,
+    mut n: int,
 }
 
 enum Shade {
@@ -52,41 +52,45 @@ enum Shade {
     Dark,
 }
 
-const COUNTER = Counter { n: 0 };
-const FAVORITE_SHADE = Shade.Dark;
+global COUNTER = baml.sync.Mutex.new(Counter { n: 0 });
+global FAVORITE_SHADE = Shade.Dark;
 
 // A handled throw: the initializer's value is the catch arm's.
 function fails() -> int throws string {
     throw "nope"
 }
 
-const RECOVERED = fails() catch (e) {
+global RECOVERED = fails() catch (e) {
     string => -1
 };
 
 // A global named `registry`, the name the synthetic test collector once took,
 // stays reachable from tests.
-const registry = "user registry";
+global registry = "user registry";
 
 // A global named like a type does not capture that type's statics.
-const float = 2;
+global float = 2;
 
 // Reflection handles are ordinary values.
-const INT_TYPE = reflect.Type.of<int>();
-const CURRENT_PACKAGE = reflect.Package.current();
+global INT_TYPE = reflect.Type.of<int>();
+global CURRENT_PACKAGE = reflect.Package.current();
 
 function bump_counter() -> int {
-    COUNTER.n += 1;
-    COUNTER.n
+    COUNTER.with((g) -> {
+    g.n += 1;
+    g.n
+    })
 }
 
 function push_name_and_count(name: string) -> int {
-    NAMES.push(name);
-    NAMES.length()
+    NAMES.with((g) -> {
+    g.push(name);
+    g.length()
+    })
 }
 
 function shadowed_by_local() -> int {
-    let MAX_RETRIES = 100;
+    own MAX_RETRIES = 100;
     MAX_RETRIES
 }
 
@@ -95,38 +99,42 @@ function shadowed_by_parameter(MAX_RETRIES: int) -> int {
 }
 
 function shadowed_in_lambda() -> int {
-    let read = (MAX_RETRIES: int) -> int {
+    own read = (MAX_RETRIES: int) -> int {
         MAX_RETRIES
     };
     read(9)
 }
 
 function local_copy_is_independent() -> int {
-    let copy = MAX_RETRIES;
+    own copy = MAX_RETRIES;
     copy += 10;
     copy
 }
 
 function generic_method_on_global() -> int[] {
-    NAMES.map((name: string) -> int {
+    NAMES.with((g) -> {
+    g.map((name: string) -> int {
         name.length()
+    })
     })
 }
 
 function reflected_function_through_global() -> int {
-    let f = CURRENT_PACKAGE.get_function<(x: int) -> int>("global_variables.double")
+    own f = CURRENT_PACKAGE.get_function<(x: int) -> int>("global_variables.double")
         ?? throw "missing double";
     f(21)
 }
 
 function spawned_task_reads_global() -> int {
-    let task = spawn { MAX_RETRIES * 10 };
-    await task
+    scope {
+        own task = spawn { MAX_RETRIES * 10 };
+        await task
+    }
 }
 
 // `float.nan` names the static, not a member of the global `float`.
 function type_static_through_global_name() -> bool {
-    let make_nan = float.nan;
+    own make_nan = float.nan;
     make_nan().is_nan()
 }
 
@@ -139,8 +147,10 @@ function qualified_function_value_call() -> int {
 }
 
 function qualified_field_mutation() -> int {
-    root.global_variables.settings.STATE.n += 1;
-    root.global_variables.settings.STATE.n
+    root.global_variables.settings.STATE.with((g) -> {
+    g.n += 1;
+    g.n
+    })
 }
 
 function optional_chain_on_qualified_global() -> int {
@@ -152,18 +162,18 @@ function root_qualified_global() -> int {
 }
 
 function compiled_package_globals() -> int {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "main.baml": "const BASE = 40;\nconst DERIVED = BASE + 2;\nfunction get() -> int { DERIVED }",
         },
     );
-    let get = package.get_function<() -> int>("get") ?? throw "missing get";
+    own get = package.get_function<() -> int>("get") ?? throw "missing get";
     get()
 }
 
 function compiled_package_initializer_throw_reaches_the_caller() -> string {
-    let source = "function boom() -> int throws string { throw \"init failed\" }\nconst X = boom();";
-    let outcome = reflect.Package.compile({ "main.baml": source }) catch (e) {
+    own source = "function boom() -> int throws string { throw \"init failed\" }\nconst X = boom();";
+    own outcome = reflect.Package.compile({ "main.baml": source }) catch (e) {
         string => {
             return e;
         }
@@ -175,9 +185,9 @@ function compiled_package_initializer_throw_reaches_the_caller() -> string {
 // first interpolation.
 //baml:tagged_string
 function first_value(body: (name: string) -> baml.TaggedString) -> string {
-    let t = body("tag parameter");
+    own t = body("tag parameter");
     match (t.values[0]) {
-        let s: string => s,
+        borrow s: string => s,
         _ => "?",
     }
 }
@@ -238,14 +248,14 @@ testset "global_variables" {
     }
 
     test "a global's contents are shared and mutable" {
-        let before = COUNTER.n;
-        let after = bump_counter();
+        own before = COUNTER.with((g) -> { g.n });
+        own after = bump_counter();
         assert.equal(after, before + 1);
-        assert.equal(COUNTER.n, after)
+        assert.equal(COUNTER.with((g) -> { g.n }), after)
     }
 
     test "a global array can grow" {
-        let before = NAMES.length();
+        own before = NAMES.with((g) -> { g.length() });
         assert.equal(push_name_and_count("katherine"), before + 1)
     }
 
@@ -287,7 +297,7 @@ testset "global_variables" {
     }
 
     test "a qualified global's contents are shared and mutable" {
-        let before = root.global_variables.settings.STATE.n;
+        own before = root.global_variables.settings.STATE.with((g) -> { g.n });
         assert.equal(qualified_field_mutation(), before + 1)
     }
 

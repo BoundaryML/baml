@@ -20,25 +20,25 @@ function Quorum(n: int, m: int) -> TestRunner {
         null
     }
 
-    return (run_once) -> TestReportThunk {
-        () -> TestReport {
-            let runs: RunReport[] = [];
-            let passes = 0;
-            for (let i = 0; i < n; i += 1) {
-                let report = run_once();
-                for (let run in report.runs) {
-                    runs.push(run)
+    return (own run_once) -> TestReportThunk {
+        () -> TestReport |own run_once| {
+            own all_runs: RunReport[] = [];
+            own passes = 0;
+            for (own i = 0; i < n; i += 1) {
+                own TestReport { outcome, runs } = run_once();
+                for (own run in runs) {
+                    all_runs.push(own run)
                 }
-                if (report.outcome == "pass") {
+                if (outcome == "pass") {
                     passes += 1;
                 } else {
                     null
                 }
             }
-            let outcome: Outcome = if (passes >= m) { "pass" } else { "fail" };
+            own final_outcome: Outcome = if (passes >= m) { "pass" } else { "fail" };
             TestReport {
-                outcome: outcome,
-                runs: runs,
+                outcome: final_outcome,
+                runs: own all_runs,
             }
         }
     };
@@ -53,27 +53,27 @@ function Retry(max_attempts: int) -> TestRunner {
         null
     }
 
-    return (run_once) -> TestReportThunk {
-        () -> TestReport {
-            let runs: RunReport[] = [];
-            let passed = false;
-            let attempts = 0;
+    return (own run_once) -> TestReportThunk {
+        () -> TestReport |own run_once| {
+            own all_runs: RunReport[] = [];
+            own passed = false;
+            own attempts = 0;
             while (attempts < max_attempts && !passed) {
-                let report = run_once();
+                own TestReport { outcome, runs } = run_once();
                 attempts += 1;
-                for (let run in report.runs) {
-                    runs.push(run)
+                for (own run in runs) {
+                    all_runs.push(own run)
                 }
-                if (report.outcome == "pass") {
+                if (outcome == "pass") {
                     passed = true;
                 } else {
                     null
                 }
             }
-            let outcome: Outcome = if (passed) { "pass" } else { "fail" };
+            own final_outcome: Outcome = if (passed) { "pass" } else { "fail" };
             TestReport {
-                outcome: outcome,
-                runs: runs,
+                outcome: final_outcome,
+                runs: own all_runs,
             }
         }
     };
@@ -88,22 +88,30 @@ function PassRate(threshold: float) -> TestSetRunner {
     }
 
     return (children) -> TestSetReport {
-        let report = root._run_children_parallel(children);
-        let outcome: Outcome = if (report.total == 0) {
+        own TestSetReport {
+            outcome: _,
+            passed,
+            failed,
+            total,
+            failed_names,
+            results,
+            result_names,
+        } = root._run_children_parallel(children);
+        own outcome: Outcome = if (total == 0) {
             "pass"
-        } else if ((report.passed + 0.0) / (report.total + 0.0) >= threshold) {
+        } else if ((passed + 0.0) / (total + 0.0) >= threshold) {
             "pass"
         } else {
             "fail"
         };
         TestSetReport {
             outcome: outcome,
-            passed: report.passed,
-            failed: report.failed,
-            total: report.total,
-            failed_names: report.failed_names,
-            results: report.results,
-            result_names: report.result_names,
+            passed: passed,
+            failed: failed,
+            total: total,
+            failed_names: own failed_names,
+            results: own results,
+            result_names: own result_names,
         }
     };
 }
@@ -123,12 +131,13 @@ function FailFast() -> TestSetRunner {
 }
 
 function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> TestSetReport {
-    let named_results: _NamedChildReport[] = [];
-    for (let child in children) {
+    own named_results: _NamedChildReport[] = [];
+    for (own i = 0; i < children.length(); i += 1) {
+        borrow child = children[i];
         // A leaf holds one of the run's slots while it runs, as under the
         // parallel dispatcher, so `--max-concurrency` holds across testsets.
-        let run = child.test_run;
-        let leaf = !child.is_container;
+        borrow run = child.test_run;
+        own leaf = !child.is_container;
         if (leaf) {
             if (!run.schedule.admits()) {
                 continue;
@@ -142,12 +151,12 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
         } else if (!(child.admit)()) {
             continue;
         }
-        let report = (child.run)();
-        let outcome = match (report) {
-            let r: TestReport => r.outcome,
-            let r: TestSetReport => r.outcome,
+        own report = (child.run)();
+        own outcome = match (report) {
+            borrow r: TestReport => r.outcome,
+            borrow r: TestSetReport => r.outcome,
         };
-        let stop = fail_fast && outcome != "pass" && outcome != "skip";
+        own stop = fail_fast && outcome != "pass" && outcome != "skip";
         if (leaf) {
             run.release();
         }
@@ -156,10 +165,10 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
         }
         named_results.push((child.name, report));
         if (stop) {
-            return root._aggregate_reports(named_results);
+            return root._aggregate_reports(own named_results);
         } else {
             null
         }
     }
-    root._aggregate_reports(named_results)
+    root._aggregate_reports(own named_results)
 }

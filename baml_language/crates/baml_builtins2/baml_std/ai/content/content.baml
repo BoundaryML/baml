@@ -2,16 +2,29 @@
 /// envelope.
 class Text {
     text: string,
+    implements baml.Clone {}
 }
 
 class Reasoning {
     summary: string,
+    implements baml.Clone {}
 }
 
 class ToolUse {
     id: string,
     name: string,
     args: map<string, unknown>,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            own cloned: map<string, unknown> = baml.internal.clone_unknown_map(self.args);
+            ToolUse {
+                id: self.id,
+                name: self.name,
+                args: own cloned,
+            }
+        }
+    }
 }
 
 /// A media payload: a screenshot a runner attaches to a user turn, a file a
@@ -26,6 +39,8 @@ class Media {
     provider_id: string?,
     revised_prompt: string?,
 
+    implements baml.Clone {}
+
     /// The payload's media kind by its MIME type: "image", "audio", "video",
     /// or "pdf" ("" for a MIME type that names none of them).
     function kind(self) -> string {
@@ -34,12 +49,12 @@ class Media {
 
     /// Wrap a media value a client just built from a provider payload.
     function new(
-        value: image | audio | video | pdf,
+        own value: image | audio | video | pdf,
         provider_id: string? = null,
         revised_prompt: string? = null,
     ) -> Media {
         Media {
-            media: value,
+            media: own value,
             provider_id: provider_id,
             revised_prompt: revised_prompt,
         }
@@ -57,20 +72,20 @@ type ModelBlock = Block | Reasoning | ToolUse;
 /// `image` / `audio` / `video` / `pdf` becomes `Media` with null provenance, and
 /// a block already built passes through. The one constructor behind
 /// `ai.events.UserMessage.of` and `ai.events.ToolCompleted.of`.
-function blocks(items: (string | image | audio | video | pdf | Text | Media)[]) -> Block[] {
-    let out: Block[] = [];
-    for (let item in items) {
-        match (item) {
-            let text: string => {
+function blocks(own items: (string | image | audio | video | pdf | Text | Media)[]) -> Block[] {
+    own out: Block[] = [];
+    for (own item in items) {
+        match (own item) {
+            own text: string => {
                 out.push(Text { text: text });
                 null
             },
-            let block: Block => {
-                out.push(block);
+            own block: Block => {
+                out.push(own block);
                 null
             },
-            let media: image | audio | video | pdf => {
-                out.push(Media.new(media));
+            own media: image | audio | video | pdf => {
+                out.push(Media.new(own media));
                 null
             },
         };
@@ -81,14 +96,14 @@ function blocks(items: (string | image | audio | video | pdf | Text | Media)[]) 
 /// The readable projection of a block list: `Text` blocks as written, each
 /// `Media` block as a `[image]`-style placeholder, joined in order.
 function text(content: Block[]) -> string {
-    let out = "";
-    for (let block in content) {
+    own out = "";
+    for (borrow block in content) {
         match (block) {
-            let t: Text => {
+            borrow t: Text => {
                 out = `${out}${t.text}`;
                 null
             },
-            let m: Media => {
+            borrow m: Media => {
                 out = `${out}[${m.kind()}]`;
                 null
             },

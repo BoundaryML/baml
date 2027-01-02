@@ -5,15 +5,15 @@
 class DtsOops {
     code: int
 
-    function raise(self) -> int throws Self {
+    function raise(own self) -> int throws Self {
         throw self
     }
 }
 
 function dts_caught() -> int {
-    let oops = DtsOops { code: 7 };
+    own oops = DtsOops { code: 7 };
     oops.raise() catch (e) {
-        let caught: DtsOops => caught.code
+        own caught: DtsOops => caught.code
     }
 }
 

@@ -1,6 +1,6 @@
 use super::{
-    AnyPattern, AnyStmt, AnyType, BacktickString, DottedName, FileTree, GenericArgs, ParamList,
-    QualifiedPath, ThrowsClause, TypeAscription, WithClause,
+    AnyPattern, AnyStmt, AnyType, BacktickString, BindingIntroducer, DottedName, FileTree,
+    GenericArgs, ParamList, QualifiedPath, ThrowsClause, TypeAscription, WithClause,
 };
 use crate::{
     AnyNode, Node, Walk,
@@ -32,6 +32,8 @@ pub enum AnyExpr {
     Unary(Id<UnaryExpr>),
     Await(Id<AwaitExpr>),
     Spawn(Id<SpawnExpr>),
+    GlobalSpawn(Id<GlobalSpawnExpr>),
+    BindingLifetime(Id<BindingLifetimeExpr>),
     Catch(Id<CatchExpr>),
     Throw(Id<ThrowExpr>),
     Return(Id<ReturnExpr>),
@@ -137,6 +139,7 @@ pub struct ArgList {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Arg {
     pub label: Option<ArgLabel>,
+    pub pass: Option<Token![PassModifier]>,
     pub value: Result<AnyExpr, Missing>,
 }
 
@@ -203,11 +206,40 @@ pub struct AwaitExpr {
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureList {
+    pub l: Token!["|"],
+    pub items: Sep<Id<CaptureItem>, punct::Comma>,
+    pub r: Result<Token!["|"], Missing>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureItem {
+    pub modifier: Option<Token![CaptureModifier]>,
+    pub path: Id<DottedName>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpawnExpr {
     pub kw: Token!["spawn"],
+    pub captures: Option<Id<CaptureList>>,
     pub name: Option<AnyExpr>,
     pub with: Option<Id<WithClause>>,
     pub body: Result<Id<Block>, Missing>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlobalSpawnExpr {
+    pub kw: Token![GlobalSpawn],
+    pub captures: Option<Id<CaptureList>>,
+    pub name: Option<AnyExpr>,
+    pub with: Option<Id<WithClause>>,
+    pub body: Result<Id<Block>, Missing>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindingLifetimeExpr {
+    pub kw: Token![BindingLifetime],
+    pub operand: Result<AnyExpr, Missing>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -304,10 +336,12 @@ pub enum AnyElse {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IfLetExpr {
     pub kw: Token!["if"],
-    pub introducer: Token![LetIntroducer],
+    pub l: Option<Token!["("]>,
+    pub introducer: BindingIntroducer,
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub scrutinee: Result<AnyExpr, Missing>,
+    pub r: Option<Result<Token![")"], Missing>>,
     pub then_branch: Result<Id<Block>, Missing>,
     pub else_branch: Option<ElseBranch>,
 }
@@ -331,6 +365,7 @@ pub enum AnyMatchScrutinee {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MatchParen {
     pub l: Token!["("],
+    pub introducer: Option<BindingIntroducer>,
     pub expr: Result<AnyExpr, Missing>,
     pub ascription: Option<Id<TypeAscription>>,
     pub r: Result<Token![")"], Missing>,
@@ -358,6 +393,7 @@ pub struct LambdaExpr {
     pub arrow: Result<Token![AnyArrow], Missing>,
     pub ret: Option<AnyType>,
     pub throws: Option<Id<ThrowsClause>>,
+    pub captures: Option<Id<CaptureList>>,
     pub body: Result<Id<Block>, Missing>,
 }
 
@@ -416,8 +452,15 @@ pub struct ArrayElement {
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyArrayElement {
     Expr(AnyExpr),
+    Pass(Id<PassElement>),
     Spread(Id<SpreadElement>),
     Bogus(Id<Bogus>),
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PassElement {
+    pub pass: Token![PassModifier],
+    pub value: Result<AnyExpr, Missing>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -439,6 +482,7 @@ pub enum AnyMapMember {
 pub struct MapEntry {
     pub key: AnyExpr,
     pub colon: Result<Token![":"], Missing>,
+    pub pass: Option<Token![PassModifier]>,
     pub value: Result<AnyExpr, Missing>,
     pub comma: Option<Token![","]>,
 }
@@ -467,6 +511,7 @@ pub enum AnyObjectMember {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectField {
+    pub pass: Option<Token![PassModifier]>,
     pub key: AnyObjectKey,
     pub value: Option<FieldValue>,
     pub comma: Option<Token![","]>,
@@ -481,6 +526,7 @@ pub enum AnyObjectKey {
 #[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldValue {
     pub colon: Token![":"],
+    pub pass: Option<Token![PassModifier]>,
     pub value: Result<AnyExpr, Missing>,
 }
 

@@ -3,8 +3,8 @@
 /// loop variable's slot, so every tool would proxy the last catalog entry;
 /// a parameter is a fresh binding per call.
 function _proxy(
-    conn: root.mcp.Connection,
+    own conn: root.mcp.Connection,
     name: string,
 ) -> (map<string, unknown>) -> string throws unknown {
-    (args: map<string, unknown>) -> { conn.call_tool(name, args) }
+    (args: map<string, unknown>) -> |own conn, own name| { conn.call_tool(name, args) }
 }

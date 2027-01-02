@@ -600,30 +600,51 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 None => continue,
             };
             let result = baml_compiler2_hir_ty::infer::infer_body(db, owner);
-            if result.diagnostics.is_empty() {
-                continue;
-            }
-            let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
-            let type_ref_spans = baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
-            for diagnostic in &result.diagnostics {
-                let rendered = diagnostic.render(db, file, source_map, type_ref_spans.as_ref());
-                // Inside a parse-tainted scope's span, inference findings
-                // are cascades of the syntax error and stay suppressed -
-                // but an UNRESOLVED TYPE still surfaces (a broken lambda's
-                // mis-parsed annotation names its unknown type rather than
-                // vanishing with the whole body). Unresolved NAMES stay
-                // suppressed with the rest: recovery routinely rereads
-                // stray tokens as value paths, and reporting those reads
-                // as missing names is noise, not signal.
-                if owner_tainted
-                    && !matches!(
-                        rendered.error,
-                        baml_compiler2_hir_ty::diagnostics::TirTypeError::UnresolvedType { .. }
-                    )
-                {
-                    continue;
+            let mut tir_error_ranges: HashSet<TextRange> = HashSet::new();
+            if !result.diagnostics.is_empty() {
+                let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
+                let type_ref_spans =
+                    baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
+                for diagnostic in &result.diagnostics {
+                    let rendered = diagnostic.render(db, file, source_map, type_ref_spans.as_ref());
+                    // Inside a parse-tainted scope's span, inference findings
+                    // are cascades of the syntax error and stay suppressed -
+                    // but an UNRESOLVED TYPE still surfaces (a broken lambda's
+                    // mis-parsed annotation names its unknown type rather than
+                    // vanishing with the whole body). Unresolved NAMES stay
+                    // suppressed with the rest: recovery routinely rereads
+                    // stray tokens as value paths, and reporting those reads
+                    // as missing names is noise, not signal.
+                    if owner_tainted
+                        && !matches!(
+                            rendered.error,
+                            baml_compiler2_hir_ty::diagnostics::TirTypeError::UnresolvedType { .. }
+                        )
+                    {
+                        continue;
+                    }
+                    if rendered.severity == DiagnosticSeverity::Error {
+                        tir_error_ranges.insert(rendered.range);
+                    }
+                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
                 }
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+            }
+            if !owner_tainted {
+                let borrow = baml_compiler2_mir::check_body_borrows(db, owner);
+                if borrow.has_errors() {
+                    for diag in
+                        baml_compiler2_borrowck::render_borrow_diagnostics(db, file, owner, borrow)
+                    {
+                        // Avoid duplicating an error that TIR already reported on the exact same range.
+                        if diag
+                            .primary_span()
+                            .is_some_and(|s| tir_error_ranges.contains(&s.range))
+                        {
+                            continue;
+                        }
+                        diagnostics.push(diag);
+                    }
+                }
             }
         }
         for (error, range) in
@@ -1273,7 +1294,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::ExplicitDropCall => DiagnosticId::ExplicitDropCall,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
         TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::OrderingDifferentTypes { .. }
@@ -1392,6 +1412,11 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
         TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
+        TirTypeError::InvalidLastModifier => DiagnosticId::InvalidLastModifier,
+        TirTypeError::InvalidAutoClone { .. } => DiagnosticId::InvalidAutoClone,
+        TirTypeError::LendWithoutLendsClause => DiagnosticId::LendWithoutLendsClause,
+        TirTypeError::CallAnyFunctionDirectly => DiagnosticId::CallAnyFunctionDirectly,
+        TirTypeError::MutBorrowTypeMismatch { .. } => DiagnosticId::MutBorrowTypeMismatch,
         // Interface impl conformance (BEP-044, E0113–E0139): hir_ty owns these and
         // check.rs surfaces them via `check_interfaces`.
         TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,

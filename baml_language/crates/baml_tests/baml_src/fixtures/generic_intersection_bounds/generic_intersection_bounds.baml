@@ -58,7 +58,7 @@ function shout(text: string) -> string {
 }
 
 function field_into_call_arg<T extends Named & Sized>(item: T) -> string {
-    let out = shout(item.name)
+    own out = shout(item.name)
     out
 }
 
@@ -106,10 +106,10 @@ class Registered {
 }
 
 function main() -> string {
-    let both = Both { name: "b" }
-    let holder = Holder<Both> { item: both }
-    let printable: Printable = both
-    let registry = Registered { items: [both] }
+    own both = Both { name: "b" }
+    borrow holder = Holder<Both> { item: both }
+    borrow printable: Printable = both
+    borrow registry = Registered { items: [both] }
     describe<Both>(both)
         + "/"
         + field_into_call_arg<Both>(both)

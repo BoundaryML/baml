@@ -144,6 +144,7 @@ fn interpolation(p: &mut Parser<'_, '_>, open: Token!["${"]) -> AnyTemplatePart 
     let mark = Mark::of(open);
     let first = if p.cur.at(TokenKind::If)
         && !binding_intro_at(p.cur, 1)
+        && !(p.cur.nth_is(1, TokenKind::LParen) && binding_intro_at(p.cur, 2))
         && let Some(kw) = p.cur.eat::<kw::If>()
     {
         let cond = if at_expression_start(p.cur) {

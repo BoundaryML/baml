@@ -16,6 +16,7 @@ use bex2_heap_types::{
 
 use crate::{
     ops::{alloc_num_bigint, array_push, bigint_to_num, read_str},
+    owned_value::OwnedValue,
     reflect::{
         alloc_instance_with_fields, alloc_kind_view, alloc_type_val,
         callable::alloc_realized_fn_val,
@@ -490,10 +491,11 @@ pub unsafe extern "C" fn reflect_class_get_field(
         return;
     }
 
-    unsafe { write_out(out, field_val) };
+    // Mark `BORROWED = 1` on non-Copy values because the parent instance retains ownership.
+    unsafe { write_out(out, crate::ops::mark_borrowed_value(field_val)) };
 }
 
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_11_instantiate")]
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_13__uinstantiate")]
 pub unsafe extern "C" fn reflect_class_instantiate(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -543,6 +545,21 @@ pub unsafe extern "C" fn reflect_class_instantiate(
             w,
             &format!(
                 "reflect.Class.instantiate cannot build `{class_ty}`: its state is the runtime's own, which only the class's own functions create"
+            ),
+        );
+        return;
+    }
+    if cls_ref.package().is_some_and(|p| {
+        matches!(
+            unsafe { p.as_ref().kind },
+            bex2_heap_types::PackageKind::Language(_)
+        )
+    }) && cls_ref.fields().iter().any(|f| f.name.starts_with('_'))
+    {
+        throw_invalid_argument(
+            w,
+            &format!(
+                "reflect.Class.instantiate cannot build `{class_ty}`: it has private runtime fields and must be constructed through its own functions"
             ),
         );
         return;
@@ -629,6 +646,7 @@ pub unsafe extern "C" fn reflect_class_instantiate(
     }
 
     let mark = w.root_mark();
+    let r_fields_map = w.push_root(fields_map);
     let field_roots: Vec<usize> = field_vals.iter().map(|&v| w.push_root(v)).collect();
     let mut ta_roots = Vec::with_capacity(type_args.len());
     for ta in type_args {
@@ -636,11 +654,19 @@ pub unsafe extern "C" fn reflect_class_instantiate(
         ta_roots.push(w.push_root(tv));
     }
     let rooted_tas: Vec<Value> = ta_roots.iter().map(|&r| w.get_root(r)).collect();
-    let rooted_fields: Vec<Value> = field_roots.iter().map(|&r| w.get_root(r)).collect();
+    let rooted_fields: Vec<Value> = field_roots
+        .iter()
+        .map(|&r| OwnedValue::new(w.get_root(r)).store_into())
+        .collect();
     let inst = alloc_instance_with_fields(w, cls_ptr, &rooted_tas, &rooted_fields);
+    let r_inst = w.push_root(inst);
+    // All validation passed and values are now owned by `inst`; clear `fields_map`
+    // so the caller's `own fields` drop does not double-drop the transferred values.
+    unsafe { crate::ops::map_clear(w, w.get_root(r_fields_map)) };
+    let live_inst = OwnedValue::new(w.get_root(r_inst));
     w.pop_roots_to(mark);
 
-    unsafe { write_out(out, inst) };
+    unsafe { write_out(out, live_inst.into_return()) };
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_12_GenericClass_17_declaration_uname")]
@@ -1131,9 +1157,11 @@ fn alloc_tag_builders_array(w: &mut OSWorker, tags: &[TagEntry], pos_iface_name:
     let elem_ty = w.alloc_type(
         None,
         RealizedTy::Function {
+            kind: baml_type::ClosureKind::Shared,
             params: Box::new([]),
             ret: Box::new(ret_ty),
             throws: Box::new(RealizedTy::Never),
+            lends: None,
         },
     );
     let arr = w.alloc_array_val(tags.len(), elem_ty);
@@ -2108,7 +2136,7 @@ pub unsafe extern "C" fn reflect_tuple_new(
     unsafe { write_out(out, view) };
 }
 
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_11_instantiate")]
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_13__uinstantiate")]
 pub unsafe extern "C" fn reflect_tuple_instantiate(
     worker: *mut OSWorker,
     argv: *const Value,
@@ -2168,6 +2196,7 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
     }
 
     let mark = w.root_mark();
+    let r_values_arr = w.push_root(values_arr);
     let val_roots: Vec<usize> = values.iter().map(|&v| w.push_root(v)).collect();
     let mut ty_roots = Vec::with_capacity(elem_tys.len());
     for ety in elem_tys {
@@ -2179,13 +2208,18 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
         .zip(val_roots.iter())
         .map(|(&tr, &vr)| {
             let tptr = type_val_to_ptr(w.get_root(tr)).expect("allocated TypeObject");
-            (tptr, w.get_root(vr))
+            (tptr, OwnedValue::new(w.get_root(vr)).store_into())
         })
         .collect();
     let tup_val = w.alloc_tuple_val(&pairs);
+    let r_tup = w.push_root(tup_val);
+    // All validation passed and elements are now owned by `tup_val`; clear `values_arr`
+    // so the caller's `own values` drop does not double-drop the transferred values.
+    unsafe { crate::ops::array_clear(w, w.get_root(r_values_arr)) };
+    let live_tup = OwnedValue::new(w.get_root(r_tup));
     w.pop_roots_to(mark);
 
-    unsafe { write_out(out, tup_val) };
+    unsafe { write_out(out, live_tup.into_return()) };
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_12_get_uelement")]
@@ -2229,7 +2263,8 @@ pub unsafe extern "C" fn reflect_tuple_get_element(
     }
     let slots = unsafe { tuple_data_ptr(raw) };
     let elem = unsafe { (*slots.add(slot_idx)).value };
-    unsafe { write_out(out, elem) };
+    // Mark `BORROWED = 1` on non-Copy values because the parent tuple retains ownership.
+    unsafe { write_out(out, crate::ops::mark_borrowed_value(elem)) };
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_14_element_utypes")]

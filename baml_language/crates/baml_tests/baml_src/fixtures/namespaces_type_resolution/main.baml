@@ -26,7 +26,7 @@ type ConfigAlias = Config
 // ── Bare name usage from root ───────────────────────────────────
 
 // Param + return types: bare Config/Status must be root.fixtures.namespaces_type_resolution.Config/root.fixtures.namespaces_type_resolution.Status
-function RootIdentity(cfg: Config) -> Config {
+function RootIdentity(own cfg: Config) -> Config {
     cfg
 }
 

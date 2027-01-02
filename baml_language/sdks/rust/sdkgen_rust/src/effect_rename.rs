@@ -135,19 +135,24 @@ fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
             args.iter().map(|t| rename_typevars(t, renames)).collect(),
         ),
         Ty::Function {
+            kind,
             params,
             ret,
+            lends,
             throws,
         } => Ty::Function {
+            kind: *kind,
             params: params
                 .iter()
                 .map(|p| CallableParam {
                     name: p.name.clone(),
                     ty: rename_typevars(&p.ty, renames),
                     mode: p.mode,
+                    ownership: p.ownership,
                 })
                 .collect(),
             ret: Box::new(rename_typevars(ret, renames)),
+            lends: lends.clone(),
             throws: Box::new(rename_typevars(throws, renames)),
         },
         Ty::Future(value, error) => Ty::Future(

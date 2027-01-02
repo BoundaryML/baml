@@ -56,6 +56,10 @@ macro_rules! heap_op_table {
                 TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
                 OsThreadIsCurrent = os_thread_is_current(thread) => [os_thread_is_current(V(0))];
                 OsThreadEq = os_thread_eq(lhs, rhs) => [os_thread_eq(V(0), V(1))];
+                MarkBorrowed = mark_borrowed(val) escape IDENTITY => [mark_borrowed(V(0))];
+                ClearBorrowed = clear_borrowed(val) escape IDENTITY => [clear_borrowed(V(0))];
+                IsOwned = is_owned(val) escape READS => [is_owned(V(0))];
+                FieldIsOwned = field_is_owned(obj, name) escape READS => [field_is_owned(V(0), V(1))];
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
@@ -76,11 +80,18 @@ macro_rules! heap_op_table {
                 CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken))];
                 CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0))];
                 ChannelNew = channel_new(capacity, elem_ty) => [channel_new(M, Class(Channel), I(0), V(1))];
+                ChannelClone = channel_clone(ch) => [channel_clone(M, V(0))];
                 TaskIdCurrent = task_id_current() => [task_id_current(M, Class(TaskId))];
                 TaskIdHash = task_id_hash(id) => [task_id_hash(M, V(0))];
                 TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
                 OsThreadHash = os_thread_hash(thread) => [os_thread_hash(M, V(0))];
+                SlotRefNewCell = slot_ref_new_cell(cell) => [slot_ref_new_cell(M, V(0))];
+                SlotRefNewField = slot_ref_new_field(obj, field_idx) => [slot_ref_new_field(M, V(0), I(1))];
+                SlotRefNewMapEntry = slot_ref_new_map_entry(map, key) => [slot_ref_new_map_entry(M, V(0), V(1))];
+                SlotRefNewMutex = slot_ref_new_mutex(mutex) => [slot_ref_new_mutex(M, V(0))];
+                MutexNew = mutex_new(init, elem_ty) => [mutex_new(M, Class(Mutex), Payload(1), V(0))];
+                MutexClone = mutex_clone(mutex) => [mutex_clone(M, V(0))];
             }
             /// In-place mutation, zero GC allocation, infallible.
             ///
@@ -89,6 +100,7 @@ macro_rules! heap_op_table {
             InPlaceMut(InPlaceMutHeapOp) {
                 ArrayPop = array_pop(arr) escape ELEMENT => [array_pop(M, V(0))];
                 ArrayClear = array_clear(arr) escape READS => [array_clear(M, V(0))];
+                ArrayReverseInPlace = array_reverse_in_place(arr) escape READS => [array_reverse_in_place(M, V(0))];
                 ArrayRemoveAt = array_remove_at(arr, idx) escape ELEMENT => [array_remove_at(M, V(0), I(1))];
                 MapClear = map_clear(map) escape READS => [map_clear(M, V(0))];
                 BytesSort = bytes_sort(bytes) escape READS => [bytes_sort(M, V(0))];
@@ -96,16 +108,26 @@ macro_rules! heap_op_table {
                 CancelTokenCancel = cancel_token_cancel(tok) => [cancel_token_cancel(M, V(0))];
                 PermitRelease = permit_release(permit) => [permit_release(M, V(0))];
                 ChannelClose = channel_close(ch) => [channel_close(M, V(0))];
+                ChannelSenderInc = channel_sender_inc(ch) => [channel_sender_inc(V(0))];
+                ChannelSenderDec = channel_sender_dec(ch) => [channel_sender_dec(M, V(0))];
                 ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
                 DropBegin = drop_begin(obj) => [drop_begin(V(0))];
+                DropFinish = drop_finish(obj) => [drop_finish(V(0))];
+                ClosureMarkDropThunk = closure_mark_drop_thunk(closure) => [closure_mark_drop_thunk(V(0))];
+                ClosureTakeDropThunk = closure_take_drop_thunk(closure) => [closure_take_drop_thunk(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
+                MutexUnlock = mutex_unlock(mutex) => [mutex_unlock(M, V(0))];
+                HasPendingDrops = has_pending_drops() => [has_pending_drops(M)];
+                PopPendingDrop = pop_pending_drop() => [pop_pending_drop(M)];
             }
             /// In-place mutation that may also allocate on the GC heap; never throws on its own.
             ///
             /// Has observable side effects and may trigger GC (and thus `baml.Drop` hooks).
             InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
                 ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
+                BytesTakeAll = bytes_take_all(bytes) escape FRESH => [bytes_take_all(M, V(0))];
                 SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0))];
+                DropStep = drop_step(val, stack) => [drop_step(M, V(0), V(1))];
             }
         }
         /// Fallible or suspending heap operation required to live in [`super::Terminator::HeapCall`].
@@ -145,6 +167,9 @@ macro_rules! heap_op_table {
                 DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
                 OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
                 OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
+                SlotRefNewArrayElem = slot_ref_new_array_elem(arr, idx) => [slot_ref_new_array_elem(M, V(0), I(1))];
+                SlotRefLoad = slot_ref_load(slot_ref) => [slot_ref_load(M, V(0))];
+                SlotRefStore = slot_ref_store(slot_ref, val) => [slot_ref_store(M, V(0), V(1))];
             }
             /// Suspending heap/scheduler operation that may yield the current task.
             ///
@@ -157,6 +182,7 @@ macro_rules! heap_op_table {
                 ChannelSend = channel_send(ch, val, timeout_ns) => [channel_send];
                 ChannelRecv = channel_recv(ch) => [channel_recv];
                 ChannelRecvTimeout = channel_recv_timeout(ch, timeout_ns, duration) => [channel_recv_timeout];
+                MutexLock = mutex_lock(mutex) => [mutex_lock];
                 SysSleep = sys_sleep(ms) => [sleep(V(0), Shielded)];
                 SysCollectGarbage = sys_collect_garbage() => [collect_garbage(Shielded)];
                 CallHostValue = call_host_value(handle, args) => [unimplemented];
@@ -308,9 +334,18 @@ impl InlineHeapOp {
     }
 
     /// True iff this op can raise despite being inline: `deep_copy` panics when a
-    /// copied map key cannot be rehashed.
+    /// copied map key cannot be rehashed, `slot_ref_new_field` panics on a non-instance
+    /// receiver or OOB field index, and `mutex_clone`/`channel_clone` panic on an invalid receiver.
     pub const fn may_throw(self) -> bool {
-        matches!(self, Self::Alloc(AllocHeapOp::DeepCopy))
+        matches!(
+            self,
+            Self::Alloc(
+                AllocHeapOp::DeepCopy
+                    | AllocHeapOp::SlotRefNewField
+                    | AllocHeapOp::MutexClone
+                    | AllocHeapOp::ChannelClone
+            )
+        )
     }
 }
 
@@ -318,11 +353,30 @@ impl CallHeapOp {
     pub const fn may_suspend(self) -> bool {
         matches!(self, Self::Suspend(_))
     }
+
+    /// True iff the Rust runtime implementation of this op may queue evicted or
+    /// unconsumed owned values onto the worker's `pending_drops` drop sink.
+    pub const fn can_push_pending_drops(self) -> bool {
+        matches!(
+            self,
+            Self::Fallible(
+                FallibleHeapOp::MapSet
+                    | FallibleHeapOp::MapDelete
+                    | FallibleHeapOp::MapGetOrInsert
+                    | FallibleHeapOp::ArrayInsert
+                    | FallibleHeapOp::ArraySplice
+                    | FallibleHeapOp::JsonDecode
+                    | FallibleHeapOp::JsonTo
+                    | FallibleHeapOp::FromJsonStructuralDefault
+            )
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeapEscapeReturn {
     Nothing,
+    Receiver,
     Element,
     /// Returns a fresh container holding `args[0]`'s contents plus the contents
     /// of each extra container argument index listed here.
@@ -361,6 +415,8 @@ impl HeapEscapeEffect {
     }
 
     pub const READS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, false);
+    /// Returns `args[0]` itself (e.g. toggling its `BORROWED` tag bit).
+    pub const IDENTITY: Self = Self::new(&[], HeapEscapeReturn::Receiver, false, false);
     /// Compares its arguments.
     pub const COMPARES: Self = Self {
         compares_args: true,
@@ -437,12 +493,35 @@ mod tests {
         assert!(!InlineHeapOp::Pure(PureHeapOp::StringLen).has_side_effects());
         assert!(InlineHeapOp::Alloc(AllocHeapOp::CancelTokenNew).may_gc());
         assert!(!InlineHeapOp::Alloc(AllocHeapOp::CancelTokenNew).has_side_effects());
+        assert!(!InlineHeapOp::Alloc(AllocHeapOp::CancelTokenNew).may_throw());
+        assert!(InlineHeapOp::Alloc(AllocHeapOp::DeepCopy).may_throw());
+        assert!(InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewField).may_throw());
+        assert!(InlineHeapOp::Alloc(AllocHeapOp::MutexClone).may_throw());
+        assert!(InlineHeapOp::Alloc(AllocHeapOp::ChannelClone).may_throw());
         assert!(!InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::ArrayClear).may_gc());
         assert!(InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::ArrayClear).has_side_effects());
         assert!(InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush).may_gc());
         assert!(InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush).has_side_effects());
         assert!(!CallHeapOp::Fallible(FallibleHeapOp::JsonDecode).may_suspend());
         assert!(CallHeapOp::Suspend(SuspendHeapOp::SysSleep).may_suspend());
+        assert!(InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::HasPendingDrops).has_side_effects());
+        assert!(!InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::HasPendingDrops).may_gc());
+        assert!(InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::PopPendingDrop).has_side_effects());
+        assert!(!InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::PopPendingDrop).may_gc());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::MapSet).can_push_pending_drops());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::MapDelete).can_push_pending_drops());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::MapGetOrInsert).can_push_pending_drops());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::ArrayInsert).can_push_pending_drops());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::ArraySplice).can_push_pending_drops());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::JsonDecode).can_push_pending_drops());
+        assert!(CallHeapOp::Fallible(FallibleHeapOp::JsonTo).can_push_pending_drops());
+        assert!(
+            CallHeapOp::Fallible(FallibleHeapOp::FromJsonStructuralDefault)
+                .can_push_pending_drops()
+        );
+        assert!(!CallHeapOp::Fallible(FallibleHeapOp::MapHas).can_push_pending_drops());
+        assert!(!CallHeapOp::Fallible(FallibleHeapOp::MapGet).can_push_pending_drops());
+        assert!(!CallHeapOp::Suspend(SuspendHeapOp::SysSleep).can_push_pending_drops());
     }
 
     #[test]

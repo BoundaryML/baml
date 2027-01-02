@@ -4,8 +4,8 @@
 // come later.
 
 function mca_wildcard_before_the_push() -> int {
-    let xs = [];
-    let n = match (xs) {
+    own xs = [];
+    own n = match (xs) {
         _ => 0,
     };
     xs.push(1);
@@ -17,12 +17,12 @@ test "a wildcard-only match leaves an open scrutinee to be settled later" {
 }
 
 function mca_binding_before_the_push() -> int {
-    let xs = [];
-    let first = match (xs) {
-        let whole => whole,
+    own xs = [];
+    own first = match (own xs) {
+        own whole => whole,
     };
-    xs.push("s");
-    first.length() + xs.length()
+    first.push("s");
+    first.length() + first.length()
 }
 
 test "a binding arm takes the open scrutinee as it is" {
@@ -30,10 +30,10 @@ test "a binding arm takes the open scrutinee as it is" {
 }
 
 function mca_guarded(x: int) -> string {
-    let xs = [];
-    let kind = match (xs) {
+    own xs = [];
+    own kind = match (xs) {
         _ if x > 0 => "positive",
-        let whole => "other",
+        borrow whole => "other",
     };
     xs.push(x);
     kind

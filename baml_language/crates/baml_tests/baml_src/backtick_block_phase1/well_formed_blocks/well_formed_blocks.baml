@@ -5,12 +5,12 @@ function G_spec() -> ai.FunctionSpec<string> {
         args: {},
         default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: root.spec_support.prompt_template`${for (let x in [1, 2])}${x}${endfor}${if (true)}a${else if (false)}b${else}c${endif}`,
+        prompt_template: root.spec_support.prompt_template`${for (borrow x in [1, 2])}${x}${endfor}${if (true)}a${else if (false)}b${else}c${endif}`,
     }
 }
 
-function G(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    G_spec().call(client = client, on_event = on_event)
+function G(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    G_spec().call(client = own client, on_event = own on_event)
 }
 
 test "well_formed_blocks_have_no_structural_diagnostic" {

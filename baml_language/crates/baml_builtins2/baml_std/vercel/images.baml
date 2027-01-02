@@ -66,31 +66,31 @@ class AiGatewayImageClient {
     /// request is built.
     function new(
         model: string = "openai/gpt-image-1",
-        api_key: ai.Credential? = null,
-        base_url: ai.Credential? = null,
+        own api_key: ai.Credential? = null,
+        own base_url: ai.Credential? = null,
         n: int? = null,
         size: string? = null,
         aspect_ratio: string? = null,
         seed: int? = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         capture_wire: bool = true,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
     ) -> AiGatewayImageClient {
         AiGatewayImageClient {
             model: model,
-            api_key: api_key,
-            base_url: base_url,
+            api_key: own api_key,
+            base_url: own base_url,
             n: n,
             size: size,
             aspect_ratio: aspect_ratio,
             seed: seed,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: own timeout,
         }
     }
 
@@ -100,7 +100,7 @@ class AiGatewayImageClient {
     /// A missing credential is a catchable ai.errors.InvalidRequest rather than
     /// a panic, so the caller's `catch_all` can fall back to another client.
     function resolved_api_key(self) -> string {
-        if let key: string = ai.wire.resolve_credential(self.api_key, "AI_GATEWAY_API_KEY") {
+        if own key: string = ai.wire.resolve_credential(self.api_key, "AI_GATEWAY_API_KEY") {
             return key;
         }
         throw ai.errors.InvalidRequest {
@@ -127,13 +127,13 @@ class AiGatewayImageClient {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.gateway_images_render(self, input, preview = true) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.gateway_images_invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

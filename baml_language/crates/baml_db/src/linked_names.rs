@@ -180,6 +180,7 @@ impl<'db> BcuLookup<'db> for LinkedLookup<'_, '_, 'db> {
             | ResolvedFunc::GlobalInit(_)
             | ResolvedFunc::PackageInit(_)
             | ResolvedFunc::FunctionTagThunk { .. }
+            | ResolvedFunc::AutoClone { .. }
             | ResolvedFunc::OpaqueImport => resolved,
         })
     }

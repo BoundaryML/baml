@@ -20,10 +20,22 @@ pub enum AnyItem {
     Interface(Id<InterfaceDef>),
     ImplementsFor(Id<ImplementsFor>),
     TypeAlias(Id<TypeAliasDef>),
+    Global(Id<GlobalDef>),
     Let(Id<LetItem>),
     TypeBinding(Id<TypeBindingStmt>),
     Test(Id<TestDef>),
     Bogus(Id<Bogus>),
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlobalDef {
+    pub docs: List<AnyDoc>,
+    pub kw: Token![Global],
+    pub name: Result<Id<Name>, Missing>,
+    pub ascription: Option<Id<TypeAscription>>,
+    pub eq: Result<Token!["="], Missing>,
+    pub init: Result<AnyExpr, Missing>,
+    pub semi: Option<Token![";"]>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +56,7 @@ pub struct FunctionDef {
     pub generics: Option<Id<GenericParamList>>,
     pub params: Result<Id<ParamList>, Missing>,
     pub ret: Result<Id<ReturnType>, Missing>,
+    pub lends: Option<Id<LendsClause>>,
     pub throws: Option<Id<ThrowsClause>>,
     pub body: Option<Result<AnyFunctionBody, Missing>>,
 }
@@ -52,6 +65,21 @@ pub struct FunctionDef {
 pub struct ReturnType {
     pub arrow: Token![AnyArrow],
     pub ty: Result<AnyType, Missing>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LendsClause {
+    pub kw: Token![Lends],
+    pub mut_kw: Option<Token![Mut]>,
+    pub l: Result<Token!["{"], Missing>,
+    pub entries: Sep<Id<LendsEntry>, punct::Comma>,
+    pub r: Result<Token!["}"], Missing>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LendsEntry {
+    pub mut_kw: Option<Token![Mut]>,
+    pub path: Id<DottedName>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,6 +118,7 @@ pub enum AnyClassMember {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub docs: List<AnyDoc>,
+    pub mut_kw: Option<Token![Mut]>,
     pub name: Id<Name>,
     pub colon: Result<Token![":"], Missing>,
     pub ty: Result<AnyType, Missing>,
@@ -155,6 +184,7 @@ pub struct MethodSig {
     pub generics: Option<Id<GenericParamList>>,
     pub params: Result<Id<ParamList>, Missing>,
     pub ret: Result<Id<ReturnType>, Missing>,
+    pub lends: Option<Id<LendsClause>>,
     pub throws: Option<Id<ThrowsClause>>,
     pub semi: Option<Token![";"]>,
 }
@@ -322,6 +352,7 @@ pub struct ParamList {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Param {
+    pub modifier: Option<Token![ParamOwnershipKw]>,
     pub name: Id<Name>,
     pub ascription: Option<Id<TypeAscription>>,
     pub default: Option<Id<DefaultValue>>,

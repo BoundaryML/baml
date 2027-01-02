@@ -31,7 +31,7 @@ test "one_tuple_and_grouping" {
 }
 
 function tp_nested() -> string {
-    let t = ((1, "inner"), true);
+    own t = ((1, "inner"), true);
     t.0.1
 }
 
@@ -40,7 +40,7 @@ test "nested_element_access" {
 }
 
 function tp_tail_after_call() -> (int, int) {
-    let a = tp_first()
+    own a = tp_first()
     (a, a)
 }
 
@@ -58,12 +58,12 @@ function tp_fresh_literal_at_wider_slots() -> bool {
 }
 
 function tp_rebuilt_at_wider_slots() -> bool {
-    let t: (int, string) = (1, "a");
+    own t: (int, string) = (1, "a");
     tp_takes_optional((t.0, t.1))
 }
 
 function tp_fresh_literal_carries_expected() -> bool {
-    let t: (int?, string) = (1, "a");
+    own t: (int?, string) = (1, "a");
     t is (int?, string)
 }
 
@@ -78,8 +78,8 @@ function tp_list_of_pairs() -> (string, int)[] {
 }
 
 function tp_sum_seconds() -> int {
-    let total = 0;
-    for (let p in tp_list_of_pairs()) {
+    own total = 0;
+    for (borrow p in tp_list_of_pairs()) {
         total = total + p.1;
     }
     total
@@ -103,7 +103,7 @@ class TpSpan {
 }
 
 function tp_span_width() -> int {
-    let s = TpSpan { range: (3, 10), label: "x" };
+    own s = TpSpan { range: (3, 10), label: "x" };
     s.range.1 - s.range.0
 }
 
@@ -112,8 +112,8 @@ test "tuple_class_field" {
 }
 
 function tp_union_slot(flag: bool) -> int | string {
-    let t: (int, bool) | (string, bool) = if (flag) { (1, true) } else { ("s", false) };
-    match t { (let first, _) => first }
+    own t: (int, bool) | (string, bool) = if (flag) { (1, true) } else { ("s", false) };
+    match (own t) { (own first, _) => first }
 }
 
 test "union_of_tuples_slot_access" {
@@ -122,11 +122,12 @@ test "union_of_tuples_slot_access" {
 }
 
 
-function tp_swap<A, B>(t: (A, B)) -> (B, A) {
-    (t.1, t.0)
+function tp_swap<A, B>(own t: (A, B)) -> (B, A) {
+    own (own a, own b) = t;
+    (b, a)
 }
 
-function tp_identity<T>(x: T) -> T {
+function tp_identity<T>(own x: T) -> T {
     x
 }
 
@@ -137,7 +138,7 @@ test "generic_tuple_functions" {
 
 
 function tp_destructure() -> int {
-    let (let a, let b) = (3, 4);
+    own (own a, own b) = (3, 4);
     a * b
 }
 
@@ -147,10 +148,10 @@ test "let_destructuring" {
 
 function tp_bool_cmp(a: bool, b: bool) -> int {
     match (a, b) {
-        (true, let _x: true) => 0,
-        (true, let _x: false) => 1,
-        (false, let _x: true) => -1,
-        (false, let _x: false) => 0,
+        (true, borrow _x: true) => 0,
+        (true, borrow _x: false) => 1,
+        (false, borrow _x: true) => -1,
+        (false, borrow _x: false) => 0,
     }
 }
 
@@ -163,8 +164,8 @@ test "match_on_tuple_scrutinee" {
 function tp_classify(t: (int, string)) -> string {
     match (t) {
         (0, _) => "zero",
-        (let n, "x") => "x" + n.to_string(),
-        (_, let s) => s,
+        (borrow n, "x") => "x" + n.to_string(),
+        (_, borrow s) => s,
     }
 }
 
@@ -176,8 +177,8 @@ test "tuple_patterns_with_bindings" {
 
 function tp_union_match(v: (int, string) | (string, int) | int) -> string {
     match (v) {
-        (let a, let b) => "pair",
-        let n: int => "int",
+        (borrow a, borrow b) => "pair",
+        borrow n: int => "int",
     }
 }
 
@@ -248,8 +249,8 @@ function tp_decode_tree() -> (int, string) {
 
 function tp_decode_by_arity() -> int {
     match (baml.json.decode<(int,) | (int, int)>(`[4, 5]`)) {
-        (let a,) => a,
-        (let a, let b) => a + b,
+        (borrow a,) => a,
+        (borrow a, borrow b) => a + b,
     }
 }
 
@@ -273,7 +274,7 @@ test "tuple_json_round_trip" {
 function tp_reflect_arity() -> int {
     match (reflect.Type.of<(int, string)>().as_tuple()) {
         null => -1,
-        let view: reflect.Tuple => view.element_types().length(),
+        borrow view: reflect.Tuple => view.element_types().length(),
     }
 }
 
@@ -292,15 +293,15 @@ function tp_sap_pair(raw: string) -> (int, string) {
 }
 
 function tp_sap_pairs_inhabit(raw: string) -> bool {
-    let parsed: unknown = sap.parse<(int, string)[]>(raw);
+    own parsed: unknown = sap.parse<(int, string)[]>(raw);
     match (parsed) {
-        let _pairs: (int, string)[] => true,
+        borrow _pairs: (int, string)[] => true,
         _ => false,
     }
 }
 
 test "tuple_sap_parse" {
-    let pair = tp_sap_pair(`[1, "a"]`);
+    own pair = tp_sap_pair(`[1, "a"]`);
     assert.equal(pair.0, 1)
     assert.equal(pair.1, "a")
     assert.equal(tp_sap_pair(`[2, "b", "extra"]`).1, "b")
@@ -318,7 +319,7 @@ test "tuple_sap_missing_element_throws" {
 
 
 function tp_bind_whole() -> int {
-    let whole: (let first, _) = (1, 2);
+    own whole: (own first, _) = (1, 2);
     first * 10 + whole.1
 }
 
@@ -328,7 +329,7 @@ test "tuple_destructure_beneath_a_binding" {
 
 
 class TpBox {
-    x: int,
+    mut x: int,
 }
 
 function tp_optional_index(t: (int, string)?) -> string? {
@@ -336,13 +337,14 @@ function tp_optional_index(t: (int, string)?) -> string? {
 }
 
 function tp_assign_through_element() -> int {
-    let t = (TpBox { x: 1 }, 2);
-    t.0.x = 5;
-    t.0.x
+    own t = (TpBox { x: 1 }, 2);
+    own (own box, own _n) = t;
+    box.x = 5;
+    box.x
 }
 
 function tp_union_index(t: (int, string) | (string, string)) -> string {
-    match t { (let _, let label) => label }
+    match (t) { (_, borrow label) => label }
 }
 
 test "tuple_indexing" {
@@ -357,7 +359,7 @@ function tp_is_of<T>(v: unknown) -> bool {
     v is T
 }
 
-function tp_wrap<T>(x: T) -> (T,) {
+function tp_wrap<T>(own x: T) -> (T,) {
     (x,)
 }
 
@@ -366,12 +368,12 @@ function tp_wrap_optional_is() -> bool {
 }
 
 function tp_wrap_optional_is_not_int() -> bool {
-    let w: unknown = tp_wrap<int?>(1);
+    own w: unknown = tp_wrap<int?>(1);
     w is (int,)
 }
 
 function tp_wrap_optional_element_is_int() -> bool {
-    tp_wrap<int?>(1) is (let _x: int,)
+    tp_wrap<int?>(1) is (own _x: int,)
 }
 
 function tp_wrap_optional_is_int() -> bool {
@@ -397,18 +399,18 @@ test "generic_construction_carries_the_realized_type_argument" {
 }
 
 function tp_broad() -> unknown {
-    let broad: (string,) = ("foo",);
+    own broad: (string,) = ("foo",);
     broad
 }
 
 function tp_exact() -> unknown {
-    let exact: ("foo",) = ("foo",);
+    own exact: ("foo",) = ("foo",);
     exact
 }
 
 function tp_literal_slots() -> string {
-    let broad = tp_broad();
-    let exact = tp_exact();
+    own broad = tp_broad();
+    own exact = tp_exact();
     tp_is_of<("foo",)>(broad).to_string()
         + " " + tp_is_of<("foo",)>(exact).to_string()
         + " " + tp_is_of<(string,)>(broad).to_string()
@@ -434,8 +436,8 @@ test "an_uncontextual_tuple_carries_widened_slot_types" {
 }
 
 function tp_union_slot_carried() -> bool {
-    let t: (int | string, bool) = (1, true);
-    let held: unknown = t;
+    own t: (int | string, bool) = (1, true);
+    own held: unknown = t;
     reflect.Type.of_value(held) == reflect.Type.of<(int | string, bool)>()
         && !tp_is_of<(int, bool)>(held)
 }
@@ -452,18 +454,8 @@ test "equality_ignores_carried_slot_types" {
     assert.is_true(tp_equal_across_slot_types())
 }
 
-function tp_deep_copy_type() -> bool {
-    let t: (int?, string[]) = (1, ["a"]);
-    let copied: unknown = baml.deep_copy(t);
-    reflect.Type.of_value(copied) == reflect.Type.of<(int?, string[])>()
-}
-
-test "deep_copy_keeps_carried_slot_types" {
-    assert.is_true(tp_deep_copy_type())
-}
-
 function tp_decoded_slot_type() -> bool {
-    let decoded: unknown = baml.json.decode<("a" | "b", int?)>(`["a", 1]`);
+    own decoded: unknown = baml.json.decode<("a" | "b", int?)>(`["a", 1]`);
     reflect.Type.of_value(decoded) == reflect.Type.of<("a" | "b", int?)>()
         && !tp_is_of<("a", int)>(decoded)
 }
@@ -472,13 +464,13 @@ test "decoded_tuple_carries_its_target_slot_types" {
     assert.is_true(tp_decoded_slot_type())
 }
 
-function tp_swap_by_pattern<A, B>(t: (A, B)) -> (B, A) {
-    let (let a, let b) = t;
+function tp_swap_by_pattern<A, B>(own t: (A, B)) -> (B, A) {
+    own (own a, own b) = t;
     (b, a)
 }
 
 function tp_swap_by_pattern_type() -> bool {
-    let swapped: unknown = tp_swap_by_pattern<int, string?>((1, "a"));
+    own swapped: unknown = tp_swap_by_pattern<int, string?>((1, "a"));
     reflect.Type.of_value(swapped) == reflect.Type.of<(string?, int)>()
 }
 

@@ -10,7 +10,11 @@ use baml_compiler2_hir_ty::extern_loc::ClassRef;
 /// Whether an instance of `class` built in `caller` may have a finalizer.
 /// Read from source only in `caller` and the stdlib, so a user dependency
 /// answers the same mounted or not: anything else may.
-pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &ClassRef<'_>) -> bool {
+pub(crate) fn may_finalize(
+    db: &dyn baml_compiler2_hir::Db,
+    caller: SourceRoot,
+    class: &ClassRef<'_>,
+) -> bool {
     let DeclRef::Source(class) = *class else {
         return true;
     };

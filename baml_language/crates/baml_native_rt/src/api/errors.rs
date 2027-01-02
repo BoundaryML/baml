@@ -280,6 +280,8 @@ panics! { $
         language: Option<BamlStr>
     }
     Todo { message: BamlStr }
+    ReentrantLock { message: BamlStr }
+    Deadlock { message: BamlStr }
 }
 
 #[cfg(test)]

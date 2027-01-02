@@ -110,6 +110,16 @@ impl FnCx<'_, '_> {
             Lowering::ChannelRecvTimeout => {
                 return self.lower_channel_recv(args[0], Some((args[1], args[2])), check_exc);
             }
+            Lowering::MutexLock => {
+                let sh = Operand::I32(i32::from(self.cur_shielded));
+                return self
+                    .rt_call(
+                        RtImport::MutexLock,
+                        &[A::W, A::V(args[0]), A::I32(sh)],
+                        check_exc,
+                    )
+                    .map(|_| self.null_val());
+            }
             Lowering::Unimplemented(name) => {
                 return self.emit_unimplemented_builtin(name);
             }
@@ -126,7 +136,7 @@ impl FnCx<'_, '_> {
             let a = match opnd {
                 Opnd::M => A::W,
                 Opnd::V(i) => A::V(args[i]),
-                Opnd::I(i) => match expected_param {
+                Opnd::I(i) | Opnd::Payload(i) => match expected_param {
                     Some(AbiType::I32 | AbiType::I8 | AbiType::Usize | AbiType::Ptr) => {
                         self.get(args[i].payload);
                         self.i(I::I32WrapI64);

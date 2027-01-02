@@ -3,24 +3,24 @@ function greet(name: string, excited: bool = false) -> string throws never {
 }
 
 function main() -> int throws never {
-    let f: reflect.AnyFunction<Returns = string, Throws = never> = greet;
-    let missing = reflect.call_any(f, {}) catch (e) {
+    own f: reflect.SharedFunction<Returns = string, Throws = never> = greet;
+    own missing = f.call_dynamic({}) catch (e) {
         reflect.InvalidArgumentError => 1,
         reflect.errors.CompilationError => 100,
     };
-    let ty = reflect.call_any(f, { "name": 42 }) catch (e) {
+    own ty = f.call_dynamic({ "name": 42 }) catch (e) {
         reflect.InvalidArgumentError => 1,
         reflect.errors.CompilationError => 100,
     };
-    let key = reflect.call_any(f, { "name": "x", "volume": 11 }) catch (e) {
+    own key = f.call_dynamic({ "name": "x", "volume": 11 }) catch (e) {
         reflect.InvalidArgumentError => 1,
         reflect.errors.CompilationError => 100,
     };
-    let opt_ty = reflect.call_any(f, { "name": "x", "excited": "yes" }) catch (e) {
+    own opt_ty = f.call_dynamic({ "name": "x", "excited": "yes" }) catch (e) {
         reflect.InvalidArgumentError => 1,
         reflect.errors.CompilationError => 100,
     };
-    let failures = 0;
+    own failures = 0;
     if (missing is int) {
         failures = failures + missing
     }

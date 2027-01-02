@@ -201,6 +201,7 @@ fn collect_self_projections(store: &TypeRefStore, ty: TypeRefId, found: &mut Vec
             params,
             ret,
             throws,
+            ..
         } => each(
             &mut params
                 .iter()

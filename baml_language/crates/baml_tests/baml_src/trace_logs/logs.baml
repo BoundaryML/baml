@@ -14,12 +14,12 @@ function span_log() -> void {
     log.info("span", event_name = "span");
 }
 
-function name_first(order: int[]) -> string {
+function name_first(mut order: int[]) -> string {
     order.push(1);
     "ordered"
 }
 
-function data_second(order: int[]) -> int {
+function data_second(mut order: int[]) -> int {
     order.push(2);
     99
 }
@@ -27,7 +27,7 @@ function data_second(order: int[]) -> int {
 function log_sequence(long_name: string) -> int {
     (
         () -> {
-            let mutable = [1, 2];
+            own mutable = [1, 2];
             log.info(mutable, event_name = "mutable");
             mutable.push(3);
             log.info(
@@ -41,16 +41,20 @@ function log_sequence(long_name: string) -> int {
                     log.error("empty name", event_name = "");
                     log.info(LogValue { value: 7 }, event_name = "class");
                     log.info(LogChoice.First, event_name = "enum");
-                    let cycle: map<string, unknown> = {};
-                    cycle["self"] = cycle;
+                    own cycle: baml.sync.Mutex<map<string, unknown>> = baml.sync.Mutex.new({});
+                    cycle.with((g) -> {
+                        g["self"] = cycle.clone();
+                    });
                     log.info(cycle, event_name = "cycle");
                     hidden_log($trace = trace.hidden().context(metadata = { "phase": "hidden" }));
-                    let task = spawn {
-                        log.info("spawn", event_name = "spawned");
-                    };
-                    await task;
-                    let order: int[] = [];
-                    log.info(event_name = name_first(order), data = data_second(order));
+                    scope {
+                        own task = spawn {
+                            log.info("spawn", event_name = "spawned");
+                        };
+                        await task;
+                    }
+                    own order: int[] = [];
+                    log.info(event_name = name_first(mut order), data = data_second(mut order));
                     assert.equal(order, [1, 2]);
                     log.info("long", event_name = long_name);
                     span_log($trace = trace.span(inputs = false, output = false, error = false));

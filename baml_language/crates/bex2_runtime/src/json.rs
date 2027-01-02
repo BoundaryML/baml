@@ -26,6 +26,7 @@ use crate::{
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, substitute_template_ty, unwrap_cells,
     },
+    owned_value::{OwnedValue, worker_drop_sink},
     reflect::type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
     static_materialize::MaterializedProgram,
 };
@@ -1231,6 +1232,8 @@ pub(crate) fn empty_value_for_ty(
             for (i, field) in fields.iter().enumerate() {
                 let fty = realize_json_ty(w, JsonTy::Template(&field.ty), type_args);
                 let Some(fval) = empty_value_for_ty(w, &fty, within) else {
+                    let partial = w.get_root(r_inst);
+                    unsafe { drop_partial_class_fields(w, class, partial) };
                     w.pop_roots_to(mark);
                     within.pop();
                     return None;
@@ -2086,6 +2089,62 @@ pub(crate) fn decode_literal_value(
     }
 }
 
+/// Queues all already-populated droppable field values of a partially-constructed
+/// class instance onto `worker_drop_sink` WITHOUT dropping `inst` itself (so the
+/// class's own `baml.Drop` hook never runs on a half-initialized object).
+pub(crate) unsafe fn drop_partial_class_fields(
+    worker: &mut OSWorker,
+    class: ThinPtr<ClassObject>,
+    inst: Value,
+) {
+    let cls_ref = unsafe { class.as_ref() };
+    let ta_count = usize::from(*cls_ref.type_args());
+    let field_count = cls_ref.fields().len();
+    let raw = value_as_raw_ptr(inst);
+    // Disarm the half-constructed instance's own `baml.Drop` hook / drop-sanitizer
+    // tracking so GC never runs `drop(last self)` on uninitialized fields or flags
+    // an aborted allocation as a missed drop.
+    let header = unsafe { &*raw.cast::<bex2_heap_types::ObjectHeader>() };
+    let _ = header.try_dispatch_drop_hook();
+    header.mark_dropped();
+    let mut sink = worker_drop_sink(worker);
+    for i in (0..field_count).rev() {
+        let fv =
+            unsafe { (*instance_slots_ptr(raw).add(ta_count + i)).swap_unbarriered(Value::NULL) };
+        OwnedValue::new(fv).drop_with(&mut sink);
+    }
+}
+
+/// Queues all already-populated droppable elements of a partially-constructed array
+/// onto `worker_drop_sink`.
+pub(crate) unsafe fn drop_partial_array_elems(worker: &mut OSWorker, arr: Value) {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        return;
+    }
+    let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
+    let (len, st) = unsafe { snapshot_array_len_and_storage(obj) };
+    if len == 0 {
+        return;
+    }
+    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+    let mut sink = worker_drop_sink(worker);
+    for i in (0..len).rev() {
+        let elem = unsafe { (*data.add(i)).get_relaxed() };
+        OwnedValue::new(elem).drop_with(&mut sink);
+    }
+}
+
+/// Queues all already-inserted droppable entries (values and keys) of a partially-constructed
+/// map rooted at `r_map` onto `worker_drop_sink`.
+pub(crate) unsafe fn drop_partial_map_entries(worker: &mut OSWorker, r_map: usize) {
+    let entries = unsafe { snapshot_map_entries_rooted(worker, r_map) };
+    let mut sink = worker_drop_sink(worker);
+    for (k, v, _) in entries.into_iter().rev() {
+        OwnedValue::new(v).drop_with(&mut sink);
+        OwnedValue::new(k).drop_with(&mut sink);
+    }
+}
+
 unsafe fn decode_class_fast(
     worker: &mut OSWorker,
     node: &JsonNode,
@@ -2145,6 +2204,8 @@ unsafe fn decode_class_fast(
                     realize_json_ty(worker, JsonTy::Template(&field.ty), child_type_args);
                 let mut within = Vec::new();
                 let Some(empty_val) = empty_value_for_ty(worker, &realized_fty, &mut within) else {
+                    let partial = worker.get_root(r_inst);
+                    unsafe { drop_partial_class_fields(worker, class, partial) };
                     worker.pop_roots_to(mark);
                     return Err(DecodeErr::new(format!(
                         "fallback class `{}` field `{}` has no default value",
@@ -2200,6 +2261,8 @@ unsafe fn decode_class_fast(
             let Some(empty_val) = empty_value_for_ty(worker, &realized_fty, &mut within) else {
                 let cls_head =
                     unsafe { TypeHead::new(*cls_ref.type_tag(), class.cast::<Object>()) };
+                let partial = worker.get_root(r_inst);
+                unsafe { drop_partial_class_fields(worker, class, partial) };
                 worker.pop_roots_to(mark);
                 return Err(DecodeErr::new(format!(
                     "field `{}.{}` is `@sap.Skip`, so JSON leaves it out, and its type has no empty value to hold",
@@ -2233,10 +2296,14 @@ unsafe fn decode_class_fast(
             } {
                 Ok(v) => v,
                 Err(FastDecodeErr::Decode(e)) => {
+                    let partial = worker.get_root(r_inst);
+                    unsafe { drop_partial_class_fields(worker, class, partial) };
                     worker.pop_roots_to(mark);
                     return Err(FastDecodeErr::Decode(e.prepend_field(lookup_name)));
                 }
                 Err(FastDecodeErr::NeedsResumable) => {
+                    let partial = worker.get_root(r_inst);
+                    unsafe { drop_partial_class_fields(worker, class, partial) };
                     worker.pop_roots_to(mark);
                     return Err(FastDecodeErr::NeedsResumable);
                 }
@@ -2244,6 +2311,8 @@ unsafe fn decode_class_fast(
         } else if ty_accepts_null(worker, field_ty, child_type_args) {
             Value::NULL
         } else {
+            let partial = worker.get_root(r_inst);
+            unsafe { drop_partial_class_fields(worker, class, partial) };
             worker.pop_roots_to(mark);
             return Err(DecodeErr::new(format!("missing required field `{lookup_name}`")).into());
         };
@@ -2297,10 +2366,14 @@ unsafe fn decode_array_fast(
         } {
             Ok(v) => v,
             Err(FastDecodeErr::Decode(e)) => {
+                let partial = worker.get_root(r_arr);
+                unsafe { drop_partial_array_elems(worker, partial) };
                 worker.pop_roots_to(mark);
                 return Err(FastDecodeErr::Decode(e.prepend_index(i)));
             }
             Err(FastDecodeErr::NeedsResumable) => {
+                let partial = worker.get_root(r_arr);
+                unsafe { drop_partial_array_elems(worker, partial) };
                 worker.pop_roots_to(mark);
                 return Err(FastDecodeErr::NeedsResumable);
             }
@@ -2346,6 +2419,7 @@ unsafe fn decode_map_fast(
             match unsafe { parse_json_map_key(worker, k, key_ty, type_args, opts.aliased) } {
                 Ok(kv) => kv,
                 Err(e) => {
+                    unsafe { drop_partial_map_entries(worker, r_map) };
                     worker.pop_roots_to(mark);
                     return Err(DecodeErr::new(e).prepend_key(k).into());
                 }
@@ -2357,10 +2431,16 @@ unsafe fn decode_map_fast(
         } {
             Ok(vv) => vv,
             Err(FastDecodeErr::Decode(e)) => {
+                let cur_key = worker.get_root(r_key);
+                OwnedValue::new(cur_key).drop_with(&mut worker_drop_sink(worker));
+                unsafe { drop_partial_map_entries(worker, r_map) };
                 worker.pop_roots_to(mark);
                 return Err(FastDecodeErr::Decode(e.prepend_key(k)));
             }
             Err(FastDecodeErr::NeedsResumable) => {
+                let cur_key = worker.get_root(r_key);
+                OwnedValue::new(cur_key).drop_with(&mut worker_drop_sink(worker));
+                unsafe { drop_partial_map_entries(worker, r_map) };
                 worker.pop_roots_to(mark);
                 return Err(FastDecodeErr::NeedsResumable);
             }
@@ -2371,6 +2451,7 @@ unsafe fn decode_map_fast(
         if let Some((exc, _)) = worker.take_exception() {
             let msg = unsafe { crate::ops::format_value_fast(worker, exc, false) }
                 .unwrap_or_else(|_| "map key insertion failed".to_string());
+            unsafe { drop_partial_map_entries(worker, r_map) };
             worker.pop_roots_to(mark);
             return Err(DecodeErr::new(msg).prepend_key(k).into());
         }
@@ -2426,10 +2507,18 @@ unsafe fn decode_tuple_fast(
         } {
             Ok(v) => v,
             Err(FastDecodeErr::Decode(e)) => {
+                for &r in elem_roots.iter().rev() {
+                    let elem = worker.get_root(r);
+                    OwnedValue::new(elem).drop_with(&mut worker_drop_sink(worker));
+                }
                 worker.pop_roots_to(mark);
                 return Err(FastDecodeErr::Decode(e.prepend_index(i)));
             }
             Err(FastDecodeErr::NeedsResumable) => {
+                for &r in elem_roots.iter().rev() {
+                    let elem = worker.get_root(r);
+                    OwnedValue::new(elem).drop_with(&mut worker_drop_sink(worker));
+                }
                 worker.pop_roots_to(mark);
                 return Err(FastDecodeErr::NeedsResumable);
             }
@@ -2508,6 +2597,7 @@ unsafe fn decode_union_fast(
     }?;
     if !opts.structural_only && type_reaches_from_json_hook(worker, members[chosen_idx], type_args)
     {
+        OwnedValue::new(structural_val).drop_with(&mut worker_drop_sink(worker));
         return unsafe {
             parse_json_node_depth_fast_inner(
                 worker,

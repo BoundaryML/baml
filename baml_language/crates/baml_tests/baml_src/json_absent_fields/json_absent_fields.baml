@@ -24,11 +24,11 @@ class AbsentKinds {
 function required_payloads(
     text: string,
 ) -> string throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError {
-    let decoded = baml.json.decode<Required>(text);
-    let converted = baml.json.to<Required>(baml.json.parse(text));
-    let member = baml.json.decode<Required | int>(text);
-    let member_payload = match (member) {
-        let r: Required => baml.json.stringify(r.payload),
+    own decoded = baml.json.decode<Required>(text);
+    own converted = baml.json.to<Required>(baml.json.parse(text));
+    own member = baml.json.decode<Required | int>(text);
+    own member_payload = match (member) {
+        borrow r: Required => baml.json.stringify(r.payload),
         _ => "int",
     };
     baml.json.stringify(decoded.payload)
@@ -47,13 +47,13 @@ function absent_kinds(
     text: string,
     naming: baml.json.Naming,
 ) -> string throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError {
-    let decoded = baml.json.decode<AbsentKinds>(text, naming = naming);
-    let converted = baml.json.to<AbsentKinds>(baml.json.parse(text), naming = naming);
+    own decoded = baml.json.decode<AbsentKinds>(text, naming = naming);
+    own converted = baml.json.to<AbsentKinds>(baml.json.parse(text), naming = naming);
     baml.json.stringify(decoded) + "|" + baml.json.stringify(converted)
 }
 
 test "missing fields of every type that admits null decode to null" {
-    let expected = "{\"id\":\"x\",\"payload\":null,\"extra\":null,\"nothing\":null,\"maybe\":null}";
+    own expected = "{\"id\":\"x\",\"payload\":null,\"extra\":null,\"nothing\":null,\"maybe\":null}";
     assert.equal(
         absent_kinds("{\"id\":\"x\"}", baml.json.Naming.Declared),
         expected + "|" + expected,
@@ -66,7 +66,7 @@ test "missing fields of every type that admits null decode to null" {
 
 function missing_id(text: string, naming: baml.json.Naming) -> string {
     {
-        let _ = baml.json.decode<AbsentKinds>(text, naming = naming);
+        own _ = baml.json.decode<AbsentKinds>(text, naming = naming);
         "decoded"
     } catch (e) {
         baml.json.DecodeError => e.message,
@@ -98,7 +98,7 @@ class AbsentWithOverride {
 }
 
 test "a missing json field decodes to null when an override is in reach" {
-    let decoded = baml.json.decode<AbsentWithOverride>("{\"tag\":{}}");
+    own decoded = baml.json.decode<AbsentWithOverride>("{\"tag\":{}}");
     assert.equal(baml.json.stringify(decoded.payload), "null");
     assert.equal(decoded.tag.label, "from override")
 }
@@ -117,9 +117,9 @@ function round_trip(
     value: OmitNulls,
     naming: baml.json.Naming,
 ) -> string throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError {
-    let text = baml.json.stringify(value, naming = naming, omit_nulls = true);
-    let decoded = baml.json.decode<OmitNulls>(text, naming = naming);
-    let converted = baml.json.to<OmitNulls>(
+    own text = baml.json.stringify(value, naming = naming, omit_nulls = true);
+    own decoded = baml.json.decode<OmitNulls>(text, naming = naming);
+    own converted = baml.json.to<OmitNulls>(
         baml.json.from(value, naming = naming, omit_nulls = true),
         naming = naming,
     );
@@ -127,8 +127,8 @@ function round_trip(
 }
 
 test "a value written without its nulls reads back the same" {
-    let value = OmitNulls { name: "Ada", payload: null, extra: null, nickname: null, tags: null };
-    let full = "{\"name\":\"Ada\",\"payload\":null,\"extra\":null,\"nickname\":null,\"tags\":null}";
+    own value = OmitNulls { name: "Ada", payload: null, extra: null, nickname: null, tags: null };
+    own full = "{\"name\":\"Ada\",\"payload\":null,\"extra\":null,\"nickname\":null,\"tags\":null}";
     assert.equal(
         round_trip(value, baml.json.Naming.Declared),
         "{\"name\":\"Ada\"}|" + full + "|" + full,
@@ -148,7 +148,7 @@ class SchemaAbsent {
 }
 
 test "a json field is not required in the schema" {
-    let schema = baml.json.schema(SchemaAbsent.type());
+    own schema = baml.json.schema(SchemaAbsent.type());
     assert.equal(baml.json.path<string[]>(schema, ".required"), ["id"])
 }
 
@@ -159,6 +159,6 @@ class LiteralAbsent {
 }
 
 test "a class literal may leave out unknown and json fields" {
-    let literal = LiteralAbsent { a: 1 };
+    own literal = LiteralAbsent { a: 1 };
     assert.equal(baml.json.stringify(literal), "{\"a\":1,\"extra\":null,\"payload\":null}")
 }

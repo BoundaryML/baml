@@ -39,7 +39,7 @@ rust "baml_runtime" class CancelToken {
     function any(tokens: CancelToken[]) -> CancelToken throws never {
         `
             bb0: {
-                _0 = heap.cancel_token_any(copy _1);
+                _0 = heap.cancel_token_any(borrow _1);
                 return;
             }
         `
@@ -51,7 +51,7 @@ rust "baml_runtime" class CancelToken {
     function cancel(self) -> int throws never {
         `
             bb0: {
-                _0 = heap.cancel_token_cancel(copy _1);
+                _0 = heap.cancel_token_cancel(borrow _1);
                 return;
             }
         `
@@ -62,10 +62,17 @@ rust "baml_runtime" class CancelToken {
     function is_cancelled(self) -> bool throws never {
         `
             bb0: {
-                _0 = heap.cancel_token_is_cancelled(copy _1);
+                _0 = heap.cancel_token_is_cancelled(borrow _1);
                 return;
             }
         `
+    }
+
+    implements root.Clone {
+        /// Returns another handle to the same cancellation token.
+        function clone(self) -> Self throws never {
+            root.internal.clone_handle(self)
+        }
     }
 }
 
@@ -85,7 +92,8 @@ interface Modifier<T, E> {
     type ApplyError = never;
 
     /// Returns `plan` transformed by this modifier.
-    function apply(self, plan: Plan<T, E>) -> Plan<Self.Output, Self.Error> throws Self.ApplyError;
+    function apply(self, own plan: Plan<T, E>) -> Plan<Self.Output, Self.Error>
+        throws Self.ApplyError;
 }
 
 /// What a `spawn` starts: the task's body, and what its modifiers have added
@@ -95,7 +103,7 @@ interface Modifier<T, E> {
 /// `with` modifier in turn, and starts the plan the last one returns.
 class Plan<T, E> {
     /// What the task runs.
-    body: () -> T throws E,
+    body: once () -> T throws E,
     /// The task's name in traces and error reports.
     name: string?,
     /// The semaphores the task waits on. It starts once every one of them
@@ -110,9 +118,9 @@ class Plan<T, E> {
     os_thread: root.sys.OsThread?,
 
     /// A plan that runs `body`, with nothing added to it.
-    function new(body: () -> T throws E, name: string? = null) -> Plan<T, E> throws never {
+    function new(own body: once () -> T throws E, name: string? = null) -> Plan<T, E> throws never {
         Plan {
-            body: body,
+            body: own body,
             name: name,
             semaphores: [],
             cancel_tokens: [],
@@ -129,17 +137,18 @@ class Plan<T, E> {
     /// plan.wrap((body: () -> int throws E) -> int throws E { body() * 2 })
     /// ```
     function wrap<Output, Error>(
-        self,
-        wrapper: (body: () -> T throws E) -> Output throws Error,
+        own self,
+        own wrapper: once (own body: once () -> T throws E) -> Output throws Error,
     ) -> Plan<Output, Error> throws never {
-        let body = self.body;
+        own is_root = self.root;
+        own Plan<T, E> { body, name, semaphores, cancel_tokens, root: _, os_thread } = self;
         Plan<Output, Error> {
-            body: () -> Output throws Error { wrapper(body) },
-            name: self.name,
-            semaphores: self.semaphores,
-            cancel_tokens: self.cancel_tokens,
-            root: self.root,
-            os_thread: self.os_thread,
+            body: () -> Output throws Error |own wrapper, own body| { wrapper(own body) },
+            name: name,
+            semaphores: own semaphores,
+            cancel_tokens: own cancel_tokens,
+            root: is_root,
+            os_thread: own os_thread,
         }
     }
 
@@ -149,10 +158,10 @@ class Plan<T, E> {
     ///
     /// Whatever `modifier.apply` throws.
     function with<Output, Error, ApplyError>(
-        self,
+        own self,
         modifier: Modifier<T, E, Output = Output, Error = Error, ApplyError = ApplyError>,
     ) -> Plan<Output, Error> throws ApplyError {
-        modifier.apply(self)
+        modifier.apply(own self)
     }
 }
 
@@ -169,7 +178,7 @@ class Root {
 }
 
 implement<T, E> Modifier<T, E> for Root {
-    function apply(self, plan: Plan<T, E>) -> Plan<T, E> throws never {
+    function apply(self, own plan: Plan<T, E>) -> Plan<T, E> throws never {
         Plan {
             ...plan,
             root: true,
@@ -178,15 +187,31 @@ implement<T, E> Modifier<T, E> for Root {
 }
 
 implement<T, E> Modifier<T, E> for CancelToken {
-    function apply(self, plan: Plan<T, E>) -> Plan<T, E> throws never {
+    function apply(self, own plan: Plan<T, E>) -> Plan<T, E> throws never {
+        own tokens = plan.cancel_tokens.concat([self]);
         Plan {
             ...plan,
-            cancel_tokens: plan.cancel_tokens.concat([self]),
+            cancel_tokens: own tokens,
         }
     }
 }
 
-builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> throws never
+builtin function __spawn<T, E>(own plan: Plan<T, E>) -> root.future.Future<T, E> throws never
+
+/// (internal) Rethrows the error of an already-settled failed future without
+/// taking ownership of the `tasks` list.
+//baml:internal
+//baml:trust_me_bro(suspend)
+function _rethrow_failed(task: root.future.Future<unknown, unknown>) -> unknown throws unknown {
+    `
+        bb0: {
+            _0 = await _1 -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// (internal) The end of a `scope` that no error is leaving: waits for each of
 /// its `tasks`, in the order they were spawned, and throws the error of the
@@ -195,11 +220,12 @@ builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> thr
 ///
 /// When this throws, an error of a task or this task's own cancellation, tasks
 /// may still be running: the compiler calls [`_scope_abandon`] next.
+//baml:internal
 function _scope_join(tasks: root.future.Future<unknown, unknown>[]) -> void throws unknown {
-    for (let task in tasks) {
-        let _ = root.future.__await_any([task]);
+    for (borrow task in tasks) {
+        own _ = root.future.__await_any([task]);
         if (task._failed_unobserved()) {
-            let _ = await task;
+            own _ = _rethrow_failed(task);
         }
     }
 }
@@ -207,12 +233,13 @@ function _scope_join(tasks: root.future.Future<unknown, unknown>[]) -> void thro
 /// (internal) The end of a `scope` that an error is leaving: cancels its
 /// `tasks` and waits for every one of them. The compiler calls it shielded, as
 /// it runs a `defer`, so a cancellation does not cut the wait short.
+//baml:internal
 function _scope_abandon(tasks: root.future.Future<unknown, unknown>[]) -> void throws never {
-    for (let task in tasks) {
-        let _ = task.cancel();
+    for (borrow task in tasks) {
+        own _ = task.cancel();
     }
-    for (let task in tasks) {
-        let _ = root.future.__await_any([task]);
+    for (borrow task in tasks) {
+        own _ = root.future.__await_any([task]);
     }
 }
 
@@ -232,6 +259,12 @@ rust "baml_runtime" class TaskId {
                 return;
             }
         `
+    }
+
+    implements root.Clone {
+        function clone(self) -> Self throws never {
+            root.internal.clone_handle(self)
+        }
     }
 
     implements root.ops.Equals {
@@ -255,7 +288,7 @@ rust "baml_runtime" class TaskId {
 function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
     `
         bb0: {
-            _0 = heap.task_id_eq(copy _1, copy _2);
+            _0 = heap.task_id_eq(borrow _1, borrow _2);
             return;
         }
     `
@@ -265,7 +298,7 @@ function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
 function _task_id_hash(id: TaskId) -> uint8array throws never {
     `
         bb0: {
-            _0 = heap.task_id_hash(copy _1);
+            _0 = heap.task_id_hash(borrow _1);
             return;
         }
     `
@@ -275,7 +308,7 @@ function _task_id_hash(id: TaskId) -> uint8array throws never {
 function _task_id_to_string(id: TaskId) -> string throws never {
     `
         bb0: {
-            _0 = heap.task_id_to_string(copy _1);
+            _0 = heap.task_id_to_string(borrow _1);
             return;
         }
     `

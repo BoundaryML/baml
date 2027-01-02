@@ -3,8 +3,8 @@
 // back edge, or the collector waits forever; a hang here is the failure mode.
 
 function stwh_tight_hog(iters: int) -> int throws never {
-    let acc = 0;
-    let i = 0;
+    own acc = 0;
+    own i = 0;
     while (i < iters) {
         acc = (acc * 31 + i) & 1073741823;
         i += 1;
@@ -13,10 +13,10 @@ function stwh_tight_hog(iters: int) -> int throws never {
 }
 
 function stwh_alloc_gc_storm(rounds: int) -> int throws never {
-    let last = 0;
-    let r = 0;
+    own last = 0;
+    own r = 0;
     while (r < rounds) {
-        let s = `round_${r}_payload_data`;
+        own s = `round_${r}_payload_data`;
         last += s.length();
         if (r % 5 == 0) {
             baml.sys.collect_garbage();
@@ -33,15 +33,17 @@ class StwhResult {
 }
 
 function stwh_run() -> StwhResult throws never {
-    let hog1 = spawn { stwh_tight_hog(5000000) };
-    let hog2 = spawn { stwh_tight_hog(5000000) };
-    let gc1 = spawn { stwh_alloc_gc_storm(200) };
-    let gc2 = spawn { stwh_alloc_gc_storm(200) };
-    let r1 = await hog1;
-    let r2 = await hog2;
-    let g1 = await gc1;
-    let g2 = await gc2;
-    StwhResult { hogs_equal: r1 == r2, storms_equal: g1 == g2, storm_total: g1 }
+    scope {
+        own hog1 = spawn { stwh_tight_hog(5000000) };
+        own hog2 = spawn { stwh_tight_hog(5000000) };
+        own gc1 = spawn { stwh_alloc_gc_storm(200) };
+        own gc2 = spawn { stwh_alloc_gc_storm(200) };
+        own r1 = await hog1;
+        own r2 = await hog2;
+        own g1 = await gc1;
+        own g2 = await gc2;
+        StwhResult { hogs_equal: r1 == r2, storms_equal: g1 == g2, storm_total: g1 }
+    }
 }
 
 test "tight_loops_finish_and_agree_while_collections_run" {

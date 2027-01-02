@@ -225,3 +225,175 @@ pub fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'
 pub fn file_symbol_contributions(db: &dyn Db, file: SourceFile) -> &FileSymbolContributions<'_> {
     &file_semantic_index(db, file).symbol_contributions
 }
+
+#[cfg(test)]
+mod ownership_tests {
+    use baml_base::{
+        FileId, Name, SourceFile, SourcePath, SourceRoot, SourceRootKind, SourceRootTable,
+    };
+    use baml_compiler2_ast as ast;
+    use salsa::Setter;
+
+    use crate::{
+        Db, file_semantic_index,
+        item_data::{class_data, file_classes, file_functions, file_lets, function_data, let_data},
+        semantic_index::{ExprMetadataKey, ExprMetadataScope, PathResolution},
+    };
+
+    #[salsa::db]
+    struct TestDb {
+        storage: salsa::Storage<TestDb>,
+        roots: Option<SourceRootTable>,
+    }
+
+    impl Default for TestDb {
+        fn default() -> Self {
+            let mut db = Self {
+                storage: salsa::Storage::default(),
+                roots: None,
+            };
+            db.roots = Some(SourceRootTable::new(&db, Vec::new()));
+            db
+        }
+    }
+
+    #[salsa::db]
+    impl salsa::Database for TestDb {}
+
+    #[salsa::db]
+    impl Db for TestDb {
+        fn source_roots(&self) -> SourceRootTable {
+            self.roots.expect("table present")
+        }
+    }
+
+    #[test]
+    fn hir_propagates_ownership_metadata_and_capture_resolution() {
+        let mut db = TestDb::default();
+        let root = SourceRoot::new(
+            &db,
+            SourceRootKind::Workspace,
+            Some(Name::new("app")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+
+        let src = r#"
+global LIMIT: int = 10;
+
+class Store {
+  mut items: int[]
+  name: string
+}
+
+function work(own s: Store, mut n: int) -> int lends { s.name } {
+  own local_s = s;
+  borrow mut ref_n = n;
+  borrow Store { mut items, name } = local_s;
+  let cb = () -> |mut local_s| {
+    let _ = binding_lifetime ref_n;
+    local_s.items
+  };
+  lend local_s.name;
+}
+"#;
+        let file = SourceFile::new(
+            &db,
+            src.to_string(),
+            SourcePath::new("main.baml").unwrap(),
+            FileId::new(0),
+            root,
+        );
+        root.set_files(&mut db).to(vec![file]);
+        let table = db.roots.unwrap();
+        table.set_roots(&mut db).to(vec![root]);
+
+        // Global LetData
+        let lets = file_lets(&db, file);
+        assert_eq!(lets.len(), 1);
+        let gd = let_data(&db, lets[0]);
+        assert_eq!(gd.origin, ast::LetOrigin::Global);
+
+        // Class FieldData.is_mut
+        let classes = file_classes(&db, file);
+        let cd = class_data(&db, classes[0]);
+        assert!(cd.fields[0].is_mut);
+        assert!(!cd.fields[1].is_mut);
+
+        // Function FunctionParamData.ownership & FunctionData.lends
+        let funcs = file_functions(&db, file);
+        let fd = function_data(&db, funcs[0]);
+        assert_eq!(fd.params[0].ownership, ast::ParamOwnership::Own);
+        assert_eq!(fd.params[1].ownership, ast::ParamOwnership::Mut);
+        assert!(fd.lends.is_some());
+
+        // SemanticIndex: local bindings, explicit captures,
+        // and binding_lifetime resolves path without adding a closure capture.
+        let index = file_semantic_index(&db, file);
+        let fn_scope = index
+            .scopes
+            .iter()
+            .position(|s| s.name.as_deref() == Some("work"))
+            .expect("work scope");
+        let fn_bindings = &index.scope_bindings[fn_scope].bindings;
+        for name in ["local_s", "ref_n", "items", "name"] {
+            assert!(
+                fn_bindings.iter().any(|b| b.name.as_str() == name),
+                "expected local binding `{name}`"
+            );
+        }
+
+        // Find the lambda scope and check its explicit captures & runtime captures.
+        let (lambda_idx, _) = index
+            .scopes
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.kind == crate::scope::ScopeKind::Lambda)
+            .expect("lambda scope");
+        let lambda_bindings = &index.scope_bindings[lambda_idx];
+        assert_eq!(lambda_bindings.explicit_captures.len(), 1);
+        assert_eq!(
+            lambda_bindings.explicit_captures[0].mode,
+            ast::CaptureMode::Mut
+        );
+        assert!(lambda_bindings.explicit_captures[0].root_binding.is_some());
+        // `local_s` is captured, `ref_n` (only inside `binding_lifetime`) is NOT captured!
+        assert!(
+            lambda_bindings
+                .captures
+                .iter()
+                .any(|(name, _)| name.as_str() == "local_s")
+        );
+        assert!(
+            !lambda_bindings
+                .captures
+                .iter()
+                .any(|(name, _)| name.as_str() == "ref_n"),
+            "binding_lifetime must not pollute closure runtime captures"
+        );
+
+        // Still, the path inside `binding_lifetime ref_n` MUST resolve to Local(...)!
+        let crate::body::FunctionBody::Expr(expr_body) = crate::body::function_body(&db, funcs[0])
+        else {
+            panic!("expected expr body");
+        };
+        let bl_target = expr_body
+            .exprs
+            .iter()
+            .find_map(|(_, e)| match e {
+                ast::Expr::BindingLifetime { target } => Some(*target),
+                _ => None,
+            })
+            .expect("binding_lifetime expr");
+        let lambda_scope_id = crate::scope::FileScopeId::new(u32::try_from(lambda_idx).unwrap());
+        let res = index.path_resolution(ExprMetadataKey::new(
+            ExprMetadataScope::Body(lambda_scope_id),
+            bl_target,
+        ));
+        assert!(
+            matches!(res, Some(PathResolution::Local(_))),
+            "binding_lifetime target must resolve to Local binding, got {res:?}"
+        );
+    }
+}

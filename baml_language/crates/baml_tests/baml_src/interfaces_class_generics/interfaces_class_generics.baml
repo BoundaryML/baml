@@ -76,31 +76,32 @@ class McapIntDriver {
 }
 
 test "method_associated_projection_preserves_class_generic" {
-    let task = McapTask<int> { value: 42 }
+    own task = McapTask<int> { value: 42 }
     assert.equal(task.drive(McapIntDriver {}), "ok")
 }
 
 interface AemEq<T> {
-    function get(self) -> T throws never
+    function get(own self) -> T throws never
 }
 
 interface AemEcho<T> {
-    function echo<U, V extends AemEq<U>>(self, value: V) -> U throws never
+    function echo<U, V extends AemEq<U>>(self, own value: V) -> U throws never
 }
 
 class AemValue<T> {
     value: T
 
     implements AemEq<T> {
-        function get(self) -> T {
-            self.value
+        function get(own self) -> T {
+            own AemValue<T> { value } = self;
+            value
         }
     }
 }
 
 class AemEchoer {
     implements AemEcho<int> {
-        function echo<A, B extends AemEq<A>>(self, value: B) -> A {
+        function echo<A, B extends AemEq<A>>(self, own value: B) -> A {
             value.get()
         }
     }

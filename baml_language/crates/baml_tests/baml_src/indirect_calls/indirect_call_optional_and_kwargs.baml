@@ -36,13 +36,14 @@ test "named_arguments_follow_the_callee_order" {
 }
 
 test "closure_through_a_narrow_function_type" {
-    let offset = 50;
-    let clo = (x: int) -> int throws never { offset + x };
+    own offset = 50;
+    own clo = (x: int) -> int throws never { offset + x };
     assert.equal(ic_call_narrow(clo), 51)
 }
 
 test "bound_method_with_an_optional_parameter" {
-    let bm = (IcAcc { base: 20 }).add;
+    own acc = IcAcc { base: 20 };
+    borrow bm = acc.add;
     assert.equal(ic_call_default(bm), 26);
     assert.equal(ic_call_named(bm), 23);
     assert.equal(ic_call_swapped(bm), 23)

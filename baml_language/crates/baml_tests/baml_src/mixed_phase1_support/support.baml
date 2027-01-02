@@ -7,28 +7,28 @@ function compile(source: string) -> reflect.Package {
 }
 
 function call(source: string, entry: string) -> unknown {
-    let package = compile(source);
-    let function_ = package.get_function<() -> unknown>(entry);
+    own package = compile(source);
+    own function_ = package.get_function<() -> unknown>(entry);
     function_()
 }
 
 function string_result(value: unknown) -> string {
-    let result: string = value else {
+    borrow result: string = value else {
         throw "expected string result"
     };
-    result
+    result.clone()
 }
 
 function int_result(value: unknown) -> int {
-    let result: int = value else {
+    borrow result: int = value else {
         throw "expected int result"
     };
-    result
+    result.clone()
 }
 
 function bool_result(value: unknown) -> bool {
-    let result: bool = value else {
+    borrow result: bool = value else {
         throw "expected bool result"
     };
-    result
+    result.clone()
 }

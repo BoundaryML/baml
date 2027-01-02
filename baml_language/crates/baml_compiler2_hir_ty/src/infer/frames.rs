@@ -14,10 +14,15 @@ pub(super) struct ControlFrame {
 }
 
 impl ControlFrame {
-    pub(super) fn owner(return_ty: Option<Ty>, scope: Option<FileScopeId>) -> ControlFrame {
+    pub(super) fn owner(
+        return_ty: Option<Ty>,
+        lends: Option<baml_type::LendsClauseTy>,
+        scope: Option<FileScopeId>,
+    ) -> ControlFrame {
         ControlFrame::open(FrameKind::Callable {
             returns: ReturnFrame {
                 expected: return_ty,
+                lends,
                 candidates: Vec::new(),
                 scoped_bindings_floor: 0,
             },
@@ -65,6 +70,7 @@ pub(super) enum FrameKind {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ReturnFrame {
     pub expected: Option<Ty>,
+    pub lends: Option<baml_type::LendsClauseTy>,
     pub candidates: Vec<Returned>,
     /// Depth of the scoped-binding stack when the frame opened. A binding at
     /// or past it belongs to this frame and closes before the frame's value

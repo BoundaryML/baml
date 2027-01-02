@@ -49,18 +49,18 @@ type RaisedInClient = InvokeError
 ///   baml.json.ParseError / baml.json.DecodeError -> InvalidResponse
 ///     (malformed provider wire payload)
 ///   Timeout / CompilationError / Failure / UnknownError -> as-is
-function normalize(error: RaisedInClient) -> InvokeError throws never {
-    match (error) {
-        let failure: Failure => failure,
-        let unknown_error: baml.errors.UnknownError => {
+function normalize(own error: RaisedInClient) -> InvokeError throws never {
+    match (own error) {
+        own failure: Failure => failure,
+        own unknown_error: baml.errors.UnknownError => {
             // A host boundary may have wrapped a genuinely typed Failure;
             // `from<Failure>` unwraps exactly that case (and never
             // double-wraps), so typedness survives the host round-trip.
-            baml.errors.UnknownError.from<Failure>(unknown_error)
+            baml.errors.UnknownError.from<Failure>(own unknown_error)
         },
-        let timeout: baml.errors.Timeout => timeout,
-        let compilation: reflect.errors.CompilationError => compilation,
-        let invalid: baml.errors.InvalidArgument => {
+        own timeout: baml.errors.Timeout => timeout,
+        own compilation: reflect.errors.CompilationError => compilation,
+        borrow invalid: baml.errors.InvalidArgument => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -68,7 +68,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let invalid: reflect.errors.InvalidArgument => {
+        borrow invalid: reflect.errors.InvalidArgument => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -76,7 +76,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let parse: baml.errors.ParseError => {
+        borrow parse: baml.errors.ParseError => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -84,7 +84,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let serialize: baml.json.SerializationError => {
+        borrow serialize: baml.json.SerializationError => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -92,7 +92,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let access: baml.errors.AccessError => {
+        borrow access: baml.errors.AccessError => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -100,7 +100,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let unsupported: baml.errors.Unsupported => {
+        borrow unsupported: baml.errors.Unsupported => {
             InvalidRequest {
                 provider: "client",
                 status_code: null,
@@ -108,7 +108,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let io: baml.errors.Io => {
+        borrow io: baml.errors.Io => {
             NetworkFailure {
                 status_code: null,
                 provider: "client",
@@ -116,7 +116,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 raw_body: null,
             }
         },
-        let json_parse: baml.json.ParseError => {
+        borrow json_parse: baml.json.ParseError => {
             InvalidResponse {
                 provider: "client",
                 message: json_parse.message,
@@ -124,7 +124,7 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
                 status_code: null,
             }
         },
-        let json_decode: baml.json.DecodeError => {
+        borrow json_decode: baml.json.DecodeError => {
             InvalidResponse {
                 provider: "client",
                 message: json_decode.message,
@@ -136,8 +136,8 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
 }
 
 /// Kept as a named boundary for the invoke-path call sites; identical gate.
-function normalize_invoke(error: RaisedInClient) -> InvokeError throws never {
-    normalize(error)
+function normalize_invoke(own error: RaisedInClient) -> InvokeError throws never {
+    normalize(own error)
 }
 
 class RateLimited {
@@ -145,6 +145,7 @@ class RateLimited {
     retry_after_ms: int?,
     status_code: int?,
     raw_body: string?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -157,6 +158,7 @@ class NetworkFailure {
     detail: string,
     status_code: int?,
     raw_body: string?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -169,6 +171,7 @@ class InvalidRequest {
     status_code: int?,
     detail: string,
     raw_body: string?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -183,6 +186,18 @@ class InvalidRequest {
 class PromptRenderError {
     message: string,
     cause: unknown,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            own cloned_cause: unknown = match (self.cause) {
+                borrow c: baml.Clone => c.clone(),
+                _ => self.cause.to_string(),
+            };
+            PromptRenderError {
+                message: self.message,
+                cause: own cloned_cause,
+            }
+        }
+    }
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -196,6 +211,7 @@ class PromptRenderError {
 class PreviewUnsupported {
     provider: string,
     detail: string,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -207,6 +223,7 @@ class Refused {
     provider: string,
     reason: string,
     raw_body: string?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -221,6 +238,7 @@ class ParseFailed {
     provider: string,
     raw_output: string,
     message: string?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -235,6 +253,7 @@ class InvalidResponse {
     message: string,
     raw_body: string?,
     status_code: int?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -252,6 +271,7 @@ class ProviderError {
     error_code: string?,
     raw_body: string?,
     status_code: int?,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -268,6 +288,15 @@ class FinishReasonError {
     provider: string,
     finish_reason: root.content.StopReason,
     raw_output: string,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            FinishReasonError {
+                provider: self.provider,
+                finish_reason: self.finish_reason,
+                raw_output: self.raw_output,
+            }
+        }
+    }
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe
@@ -281,6 +310,7 @@ class FinishReasonError {
 /// replay is not safe.
 class StepBudgetExceeded {
     steps: int,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Unsafe
@@ -297,6 +327,26 @@ class ToolFailedError {
     name: string,
     message: string,
     cause: Failure?,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            own cloned_cause: Failure? = match (self.cause) {
+                borrow c: Failure => match (c) {
+                    borrow cl: baml.Clone => match (own cl.clone()) {
+                        own f: Failure => f,
+                        _ => null,
+                    },
+                    _ => null,
+                },
+                null => null,
+            };
+            ToolFailedError {
+                id: self.id,
+                name: self.name,
+                message: self.message,
+                cause: own cloned_cause,
+            }
+        }
+    }
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Unsafe
@@ -310,6 +360,7 @@ class ToolFailedError {
 /// site by its StreamingClient type).
 class StreamingUnsupported {
     requested_model: string,
+    implements baml.Clone {}
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Safe

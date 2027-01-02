@@ -8,7 +8,7 @@
 // against literal instances. Locals go through top-level helper functions
 // (test-block local-boxing VM bug).
 
-const ParseCompanionsTestClient = openai.ResponsesClient.new(
+global ParseCompanionsTestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -25,14 +25,18 @@ function ParseCompanionsParseOptPayload_spec() -> ai.FunctionSpec<ParseCompanion
         spec_name: "ParseCompanionsParseOptPayload",
         target_function: ParseCompanionsParseOptPayload,
         args: {},
-        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function ParseCompanionsParseOptPayload(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsOptPayload {
-    ParseCompanionsParseOptPayload_spec().call(client = client, on_event = on_event)
+function ParseCompanionsParseOptPayload(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsOptPayload {
+    ParseCompanionsParseOptPayload_spec().call(client = own client, on_event = own on_event)
 }
 
 function ParseCompanionsParseOptPayload_parse(json: string) -> ParseCompanionsOptPayload {
@@ -40,7 +44,7 @@ function ParseCompanionsParseOptPayload_parse(json: string) -> ParseCompanionsOp
 }
 
 function parse_companions_missing_optional_fn() -> bool {
-    let parsed = ParseCompanionsParseOptPayload_parse("{}");
+    own parsed = ParseCompanionsParseOptPayload_parse("{}");
     parsed == ParseCompanionsOptPayload { text: null }
 }
 
@@ -65,14 +69,18 @@ function ParseCompanionsParseAliasPayload_spec() -> ai.FunctionSpec<ParseCompani
         spec_name: "ParseCompanionsParseAliasPayload",
         target_function: ParseCompanionsParseAliasPayload,
         args: {},
-        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function ParseCompanionsParseAliasPayload(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsAliasPayload {
-    ParseCompanionsParseAliasPayload_spec().call(client = client, on_event = on_event)
+function ParseCompanionsParseAliasPayload(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsAliasPayload {
+    ParseCompanionsParseAliasPayload_spec().call(client = own client, on_event = own on_event)
 }
 
 function ParseCompanionsParseAliasPayload_parse(json: string) -> ParseCompanionsAliasPayload {
@@ -80,7 +88,7 @@ function ParseCompanionsParseAliasPayload_parse(json: string) -> ParseCompanions
 }
 
 function parse_companions_missing_alias_fn() -> bool {
-    let parsed = ParseCompanionsParseAliasPayload_parse("{}");
+    own parsed = ParseCompanionsParseAliasPayload_parse("{}");
     parsed == ParseCompanionsAliasPayload { text: null }
 }
 
@@ -95,14 +103,18 @@ function ParseCompanionsParseString_spec() -> ai.FunctionSpec<string> {
         spec_name: "ParseCompanionsParseString",
         target_function: ParseCompanionsParseString,
         args: {},
-        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function ParseCompanionsParseString(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ParseCompanionsParseString_spec().call(client = client, on_event = on_event)
+function ParseCompanionsParseString(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ParseCompanionsParseString_spec().call(client = own client, on_event = own on_event)
 }
 
 function ParseCompanionsParseString_parse(json: string) -> string {
@@ -124,14 +136,18 @@ function ParseCompanionsParseInvoice_spec() -> ai.FunctionSpec<ParseCompanionsIn
         spec_name: "ParseCompanionsParseInvoice",
         target_function: ParseCompanionsParseInvoice,
         args: {},
-        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function ParseCompanionsParseInvoice(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsInvoice {
-    ParseCompanionsParseInvoice_spec().call(client = client, on_event = on_event)
+function ParseCompanionsParseInvoice(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsInvoice {
+    ParseCompanionsParseInvoice_spec().call(client = own client, on_event = own on_event)
 }
 
 function ParseCompanionsParseInvoice_parse(json: string) -> ParseCompanionsInvoice {
@@ -147,7 +163,7 @@ test "sap_parse_preserves_plain_llm_text" {
 }
 
 test "sap_parse_shape_failures_are_catchable_as_parse_errors" {
-    let result = ParseCompanionsParseInvoice_parse(`{"currency":"GBP","amount":10}`).currency.to_string() catch (_) {
+    own result = ParseCompanionsParseInvoice_parse(`{"currency":"GBP","amount":10}`).currency.to_string() catch (_) {
         baml.errors.ParseError => "parse-error",
         _ => "wrong-error",
     };
@@ -173,7 +189,7 @@ class ParseCompanionsDayEntry {
 }
 
 test "sap_parse_matches_an_enum_variant_by_its_description" {
-    let parsed = sap.parse<ParseCompanionsDayEntry>(`{"day": "MONDAY", "note": "rest"}`);
+    own parsed = sap.parse<ParseCompanionsDayEntry>(`{"day": "MONDAY", "note": "rest"}`);
     assert.equal(parsed, ParseCompanionsDayEntry { day: ParseCompanionsDay.ONE, note: "rest" })
 }
 
@@ -186,7 +202,7 @@ test "sap_parse_matches_a_rendered_enum_line" {
 }
 
 test "sap_parse_keeps_list_elements_whose_enum_is_named_by_description" {
-    let parsed = sap.parse<ParseCompanionsDayEntry[]>(
+    own parsed = sap.parse<ParseCompanionsDayEntry[]>(
         `[{"day": "MONDAY", "note": "rest"}, {"day": "TWO", "note": "run"}]`,
     );
     assert.equal(
@@ -214,14 +230,18 @@ function ParseCompanionsParseMeal_spec() -> ai.FunctionSpec<ParseCompanionsMeal>
         spec_name: "ParseCompanionsParseMeal",
         target_function: ParseCompanionsParseMeal,
         args: {},
-        default_client: ai.clients.resolve(ParseCompanionsTestClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function ParseCompanionsParseMeal(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsMeal {
-    ParseCompanionsParseMeal_spec().call(client = client, on_event = on_event)
+function ParseCompanionsParseMeal(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ParseCompanionsMeal {
+    ParseCompanionsParseMeal_spec().call(client = own client, on_event = own on_event)
 }
 
 function ParseCompanionsParseMeal_render_prompt() -> ai.Prompt {
@@ -241,7 +261,7 @@ test "sap_parse_matches_the_description_and_docstring_as_rendered" {
 }
 
 test "sap_parse_matches_the_enum_lines_the_prompt_renders" {
-    let prompt = ParseCompanionsParseMeal_render_prompt().text();
+    own prompt = ParseCompanionsParseMeal_render_prompt().text();
     assert.is_true(prompt.includes("- A: eaten in the morning"));
     assert.is_true(prompt.includes("- B: LUNCH eaten at noon"))
 }
@@ -282,7 +302,7 @@ class ParseCompanionsSkipPerson {
 }
 
 function parse_companions_skipped_fields_fn() -> bool {
-    let parsed = sap.parse<ParseCompanionsSkipPerson>("{\"name\": \"Ada\", \"age\": 37}");
+    own parsed = sap.parse<ParseCompanionsSkipPerson>("{\"name\": \"Ada\", \"age\": 37}");
     parsed == ParseCompanionsSkipPerson {
         name: "Ada",
         age: 0,

@@ -85,7 +85,7 @@ pub(crate) struct Arm<'db> {
 /// accepted the call, so it found one. That panics here rather than leaving
 /// the dispatch for the run time.
 pub(crate) fn decide<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     params: &[ParamTy],
     receiver: &Ty<DeclName>,
     iface_tn: &DeclName,
@@ -145,7 +145,7 @@ fn collect_members(ty: &Ty<DeclName>, members: &mut Vec<Ty<DeclName>>) {
 }
 
 fn decide_member<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     params: &[ParamTy],
     member: &Ty<DeclName>,
     iface_tn: &DeclName,
@@ -164,6 +164,15 @@ fn decide_member<'db>(
         }) if !generic || unbounded_explicit => Decision::Direct(resolved),
         Some(_) => Decision::Stays,
         None if generic => Decision::Stays,
+        None if method.as_str() == baml_words::CLONE_METHOD
+            && baml_compiler2_hir_ty::layout::clone_interface_head(db).as_ref()
+                == Some(iface_tn) =>
+        {
+            // Auto-derived `implements Clone {}` has no source `FunctionLoc`;
+            // keep `VirtualCall` here so the linker/runtime dispatches to the
+            // synthesized `ImplRule` method.
+            Decision::Stays
+        }
         None => panic!(
             "internal compiler error: `{member:?}` has exactly one run-time type, but no \
              implementation of `{iface_tn:?}.{method}` is selected for it"
@@ -216,7 +225,7 @@ fn exact(params: &[ParamTy], member: &Ty<DeclName>) -> bool {
 /// directly only where `ty` is a closed builtin type; this is not a dispatch
 /// the checker accepted, so no selection is not a compiler bug.
 pub(crate) fn default_impl_fallback<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     ty: &Ty<DeclName>,
     iface_tn: &DeclName,
     method: &Name,
@@ -239,7 +248,7 @@ pub(crate) fn default_impl_fallback<'db>(
 /// matter: a package served from its interface is resolved like one compiled
 /// from source.
 fn resolve_interface_method<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     self_ty: &Ty<DeclName>,
     iface_tn: &DeclName,
     iface_args: &[Ty<DeclName>],
@@ -313,6 +322,41 @@ fn resolve_interface_method<'db>(
                 is_default_impl: true,
             })
         }
+        ResolvedImplementation::DerivedEnumClone => {
+            let func = baml_compiler2_hir_ty::callable::lang_function(
+                db,
+                baml_base::LangPackage::Baml,
+                &[],
+                "_clone_copy",
+            )?;
+            Some(Selection {
+                resolved: Resolved {
+                    func,
+                    frame: vec![self_ty.clone()],
+                },
+                unbounded_explicit: false,
+                is_default_impl: true,
+            })
+        }
+        ResolvedImplementation::DerivedTupleClone => {
+            let func = baml_compiler2_hir_ty::callable::lang_function(
+                db,
+                baml_base::LangPackage::Baml,
+                &[],
+                "_clone_tuple",
+            )?;
+            Some(Selection {
+                resolved: Resolved {
+                    func,
+                    frame: vec![self_ty.clone()],
+                },
+                unbounded_explicit: false,
+                is_default_impl: true,
+            })
+        }
+        // A union's `Clone` dispatches virtually at runtime to whichever concrete arm
+        // is actually held; no single static function handles every arm.
+        ResolvedImplementation::DerivedUnionClone => None,
     }
 }
 
@@ -408,12 +452,62 @@ fn frame_ty<'db>(
 /// or map value, a class field declared without the class's type
 /// parameters, or a constant's (a global's is its declared type). `None`
 /// where no declaration says ([`place_ty`]) and for a function constant.
+pub(crate) fn operand_ty_pre(
+    interner: &crate::ModuleInterner<'_>,
+    declared: Declared<'_, baml_compiler2_borrowck::PreMir>,
+    operand: &baml_compiler2_borrowck::PreOperand,
+) -> Option<DeclRuntimeTy> {
+    let db = interner.hir_db();
+    match operand {
+        baml_compiler2_borrowck::PreOperand::Place { place, .. } => place_ty_hir(
+            db,
+            interner.root(),
+            &|ty| interner.resolve_runtime_ty_hir(ty),
+            declared,
+            place,
+        ),
+        baml_compiler2_borrowck::PreOperand::Constant(constant) => match constant {
+            Constant::Int(_) => Some(DeclRuntimeTy::Int),
+            Constant::Bigint(_) => Some(DeclRuntimeTy::Bigint),
+            Constant::Float(_) => Some(DeclRuntimeTy::Float),
+            Constant::String(_) => Some(DeclRuntimeTy::String),
+            Constant::Bool(_) => Some(DeclRuntimeTy::Bool),
+            Constant::Null => Some(DeclRuntimeTy::Null),
+            Constant::EnumVariant { enum_ref, .. } => {
+                Some(DeclRuntimeTy::Enum(interner.resolve_type_def(*enum_ref)?))
+            }
+            Constant::GlobalItem(global_id) => {
+                let global = interner.resolve_global(*global_id)?;
+                let (ty, package) = match global {
+                    baml_compiler2_hir::loc::DeclRef::Source(binding) => (
+                        baml_compiler2_hir_ty::globals::global_value_type(db, binding)?,
+                        binding.file(db).source_root(db),
+                    ),
+                    baml_compiler2_hir::loc::DeclRef::External(binding) => (
+                        baml_compiler2_hir_ty::extern_loc::extern_let_row(db, binding)
+                            .ty
+                            .clone(),
+                        binding.head(db).root(),
+                    ),
+                };
+                let facts = baml_compiler2_hir_ty::facts::Facts::new(db, package);
+                let normalized = baml_type::normalize::normalize(&ty, &facts);
+                Some(RuntimeLowering::of(db, package).convert(&normalized))
+            }
+            Constant::Function(_)
+            | Constant::GenericFunction { .. }
+            | Constant::GlobalInitializer(_)
+            | Constant::OmittedArg => None,
+        },
+    }
+}
+
 pub(crate) fn operand_ty<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     declared: Declared<'_>,
     operand: &Operand,
 ) -> Option<DeclRuntimeTy> {
-    let db = lookup.db();
+    let db = lookup.hir_db();
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_ty(lookup, declared, place),
         Operand::Constant(constant) => match constant {
@@ -464,17 +558,32 @@ pub(crate) fn place_ty<'db>(
     declared: Declared<'_>,
     place: &Place,
 ) -> Option<DeclRuntimeTy> {
+    place_ty_hir(
+        lookup.hir_db(),
+        lookup.root(),
+        &|ty| lookup.resolve_runtime_ty(ty),
+        declared,
+        place,
+    )
+}
+
+/// Phase-generic `place_ty` usable with `&dyn baml_compiler2_hir::Db` (including
+/// during Stage 1 `PreMir` lowering).
+pub(crate) fn place_ty_hir<'db, P: baml_bcu::mir::MirPhase>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    resolve_ty: &dyn Fn(&baml_bcu::mir::RuntimeTy) -> DeclRuntimeTy,
+    declared: Declared<'_, P>,
+    place: &Place,
+) -> Option<DeclRuntimeTy> {
     use baml_compiler2_hir_ty::layout;
-    let db = lookup.db();
     match place {
         Place::Local(local) | Place::Deref(CellId::Local(local)) => {
-            Some(lookup.resolve_runtime_ty(&declared.locals[local.0].ty))
+            Some(resolve_ty(&declared.locals[local.0].ty))
         }
-        Place::Deref(CellId::Capture(capture)) => declared
-            .captures
-            .get(*capture)?
-            .as_ref()
-            .map(|ty| lookup.resolve_runtime_ty(ty)),
+        Place::Deref(CellId::Capture(capture)) => {
+            declared.captures.get(*capture)?.as_ref().map(resolve_ty)
+        }
         Place::Capture(_) => None,
         Place::Index { base, .. } => {
             let element = |container: &DeclRuntimeTy| match container {
@@ -483,52 +592,57 @@ pub(crate) fn place_ty<'db>(
                 DeclRuntimeTy::Uint8Array => Some(DeclRuntimeTy::Int),
                 _ => None,
             };
-            match place_ty(lookup, declared, base)? {
+            match place_ty_hir(db, root, resolve_ty, declared, base)? {
                 DeclRuntimeTy::Union(containers) => {
                     let elements: Option<Vec<_>> = containers.iter().map(element).collect();
-                    let facts = baml_compiler2_hir_ty::facts::Facts::new(db, lookup.root());
+                    let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
                     Some(crate::ir::union_of(&facts, elements?))
                 }
                 container => element(&container),
             }
         }
-        Place::Field { base, field } => match place_ty(lookup, declared, base)?.strip_null() {
-            DeclRuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
-            DeclRuntimeTy::Class(head, args) => {
-                let class = layout::class_ref_of(db, &head)?;
-                let (_, declared) = layout::class_fields(db, class).into_iter().nth(*field)?;
-                let generics = layout::class_generic_params(db, class);
-                let through_parameter = baml_type::contains_ty_where(
-                    &declared,
-                    &|ty| matches!(ty, Ty::TypeVar(param) if generics.contains(param)),
-                );
-                // A field's declaration may name an alias, which its package expands.
-                let aliases = &crate::resolved_aliases_for_package(db, head.root()).0;
-                if !through_parameter {
-                    return baml_type::lower_to_runtime(&declared, aliases).ok();
+        Place::Field { base, field } => {
+            match place_ty_hir(db, root, resolve_ty, declared, base)?.strip_null() {
+                DeclRuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
+                DeclRuntimeTy::Class(head, args) => {
+                    let class = layout::class_ref_of(db, &head)?;
+                    let (_, declared) = layout::class_fields(db, class).into_iter().nth(*field)?;
+                    let generics = layout::class_generic_params(db, class);
+                    let through_parameter = baml_type::contains_ty_where(
+                        &declared,
+                        &|ty| matches!(ty, Ty::TypeVar(param) if generics.contains(param)),
+                    );
+                    // A field's declaration may name an alias, which its package expands.
+                    let aliases = &crate::resolved_aliases_for_package(db, head.root()).0;
+                    if !through_parameter {
+                        return baml_type::lower_to_runtime(&declared, aliases).ok();
+                    }
+                    if args.len() != generics.len() {
+                        return None;
+                    }
+                    let bindings = baml_type::unify::bind_type_vars(
+                        &generics,
+                        &args.iter().map(Ty::from).collect::<Vec<_>>(),
+                    );
+                    baml_type::lower_to_runtime(
+                        &baml_type::unify::substitute_ty(&declared, &bindings),
+                        aliases,
+                    )
+                    .ok()
                 }
-                if args.len() != generics.len() {
-                    return None;
-                }
-                let bindings = baml_type::unify::bind_type_vars(
-                    &generics,
-                    &args.iter().map(Ty::from).collect::<Vec<_>>(),
-                );
-                baml_type::lower_to_runtime(
-                    &baml_type::unify::substitute_ty(&declared, &bindings),
-                    aliases,
-                )
-                .ok()
+                _ => None,
             }
-            _ => None,
-        },
+        }
     }
 }
 
 /// The type parameters the frame of `root` has a slot for, in slot order:
 /// a function's (a lambda's frame is its enclosing function's), or none for
 /// a global initializer.
-pub(crate) fn frame_params(db: &dyn crate::Db, root: Option<FunctionLoc<'_>>) -> Vec<ParamTy> {
+pub(crate) fn frame_params(
+    db: &dyn baml_compiler2_hir::Db,
+    root: Option<FunctionLoc<'_>>,
+) -> Vec<ParamTy> {
     root.map_or_else(Vec::new, |root| {
         baml_type::RuntimeGenericLayout::new(&baml_compiler2_hir_ty::lower::function_generic_frame(
             db, root,

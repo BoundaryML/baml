@@ -543,6 +543,41 @@ pub unsafe fn future_settle_with_release(
     true
 }
 
+/// After settling `future` with `FUTURE_READY` or `FUTURE_ERROR`, checks
+/// whether the owning handle was already dropped (`FutureFlags::HANDLE_DROPPED`)
+/// without being observed (`FutureFlags::OBSERVED`). If so, atomically claims
+/// `FutureFlags::PAYLOAD_DROPPED`, swaps `future.value` to `Value::NULL`, and
+/// returns `Some(value)` so the settling worker can deterministically drop it.
+///
+/// Must be called AFTER `future_settle_with_release` has transitioned `state`
+/// with `SeqCst` ordering so the Dekker pair with `baml_rt_drop_step`'s
+/// `SeqCst` `fetch_or(HANDLE_DROPPED)` + `load(state)` cannot miss a drop.
+///
+/// # Safety
+/// `future` must be a valid `FutureObject` pointer that has already transitioned
+/// to a terminal `FUTURE_READY` or `FUTURE_ERROR` state.
+#[inline]
+pub unsafe fn future_take_dropped_handle_payload(future: *mut FutureObject) -> Option<Value> {
+    // SAFETY: Caller guarantees `future` is a valid settled `FutureObject`.
+    let flags = unsafe { (*future).flags.load(Ordering::SeqCst) };
+    if (flags & FutureFlags::HANDLE_DROPPED.bits()) == 0
+        || (flags & (FutureFlags::OBSERVED.bits() | FutureFlags::PAYLOAD_DROPPED.bits())) != 0
+    {
+        return None;
+    }
+    // SAFETY: Atomically claim the payload so a racing `baml_rt_drop_step` cannot double-drop.
+    let prev = unsafe {
+        (*future)
+            .flags
+            .fetch_or(FutureFlags::PAYLOAD_DROPPED.bits(), Ordering::AcqRel)
+    };
+    if (prev & (FutureFlags::OBSERVED.bits() | FutureFlags::PAYLOAD_DROPPED.bits())) != 0 {
+        return None;
+    }
+    // SAFETY: writing `Value::NULL` (non-object) requires no GC write barrier.
+    Some(unsafe { (*future).value.swap_unbarriered(Value::NULL) })
+}
+
 pub unsafe fn future_settle(
     heap: &Heap,
     future: *mut FutureObject,
@@ -725,5 +760,86 @@ mod tests {
 
         // SAFETY: `fut` was allocated via `Box::into_raw` above.
         unsafe { drop(Box::from_raw(fut)) };
+    }
+
+    #[test]
+    fn future_take_dropped_handle_payload_claims_once_when_handle_dropped_before_settle() {
+        let heap = Heap::new();
+        let pool = WaiterPool::new();
+        let fut = Box::into_raw(Box::new(FutureObject::new(0)));
+
+        // Simulate `baml_rt_drop_step` dropping the pending handle before settlement.
+        unsafe {
+            (*fut)
+                .flags
+                .fetch_or(FutureFlags::HANDLE_DROPPED.bits(), Ordering::SeqCst);
+        }
+
+        let settled = unsafe {
+            future_settle(
+                &heap,
+                fut,
+                FUTURE_READY,
+                Value::int(99),
+                Value::NULL,
+                &pool,
+                |_, _| {},
+            )
+        };
+        assert!(settled);
+
+        let claimed = unsafe { future_take_dropped_handle_payload(fut) };
+        assert_eq!(claimed.and_then(Value::as_int), Some(99));
+        // Second claim must return None (preventing double-drop).
+        assert!(unsafe { future_take_dropped_handle_payload(fut) }.is_none());
+        // Value slot must have been cleared to NULL.
+        assert!(unsafe { (*fut).value.get_relaxed() }.is_null());
+
+        // SAFETY: `fut` was allocated via `Box::into_raw` above.
+        unsafe { drop(Box::from_raw(fut)) };
+    }
+
+    #[test]
+    fn future_take_dropped_handle_payload_skips_observed_and_live_handles() {
+        let heap = Heap::new();
+        let pool = WaiterPool::new();
+
+        // Live (not dropped) handle: must not claim payload.
+        let fut_live = Box::into_raw(Box::new(FutureObject::new(0)));
+        assert!(unsafe {
+            future_settle(
+                &heap,
+                fut_live,
+                FUTURE_READY,
+                Value::int(11),
+                Value::NULL,
+                &pool,
+                |_, _| {},
+            )
+        });
+        assert!(unsafe { future_take_dropped_handle_payload(fut_live) }.is_none());
+        unsafe { drop(Box::from_raw(fut_live)) };
+
+        // Observed handle even if HANDLE_DROPPED is also set: must not claim payload.
+        let fut_obs = Box::into_raw(Box::new(FutureObject::new(0)));
+        unsafe {
+            (*fut_obs).flags.fetch_or(
+                FutureFlags::OBSERVED.bits() | FutureFlags::HANDLE_DROPPED.bits(),
+                Ordering::SeqCst,
+            );
+        }
+        assert!(unsafe {
+            future_settle(
+                &heap,
+                fut_obs,
+                FUTURE_READY,
+                Value::int(22),
+                Value::NULL,
+                &pool,
+                |_, _| {},
+            )
+        });
+        assert!(unsafe { future_take_dropped_handle_payload(fut_obs) }.is_none());
+        unsafe { drop(Box::from_raw(fut_obs)) };
     }
 }

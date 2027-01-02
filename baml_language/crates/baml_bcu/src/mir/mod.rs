@@ -9,19 +9,24 @@ pub mod cfg;
 pub mod heap_op;
 pub mod memory;
 pub mod passes;
+pub mod phase;
+mod phase_impls;
 pub mod text;
 pub mod visit;
 
 use std::fmt;
 
 use baml_base::{Name, RustDirectives};
-pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, FunctionParamMode};
+pub use baml_type::{
+    BuiltinKind, CallLayout, ClassCrossing, ClosureKind, FunctionParamMode, ParamOwnership,
+};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
     AllocHeapOp, CallEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
     InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, NATIVE_ESCAPE_EFFECTS, PureHeapOp,
     SuspendHeapOp,
 };
+pub use phase::{AccessMode, LocalKind, MirPhase, RuntimeMir};
 pub use visit::{BlockUse, FuncUse, GlobalUse, LocalUse, MirVisitor, MirVisitorMut, PlaceUse};
 
 use crate::ids::{BcuSpan, FuncId, GlobalId, TypeDefId};
@@ -201,47 +206,39 @@ pub struct Landing {
     pub context_local: Local,
 }
 
-#[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-pub struct MirFunctionBody {
-    #[borsh(deserialize_with = "numbered_blocks")]
-    pub blocks: Vec<BasicBlock>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirBody<P: MirPhase = RuntimeMir> {
+    pub blocks: Vec<BasicBlock<P>>,
     pub entry: BlockId,
-    pub locals: Vec<LocalDecl>,
+    pub locals: Vec<LocalDecl<P>>,
     pub captures: Vec<Option<RuntimeTy>>,
 }
 
-/// Decodes a body's blocks, giving each the id of its position.
-fn numbered_blocks<R: std::io::Read>(reader: &mut R) -> std::io::Result<Vec<BasicBlock>> {
-    let mut blocks = Vec::<BasicBlock>::deserialize_reader(reader)?;
-    for (index, block) in blocks.iter_mut().enumerate() {
-        block.id = BlockId(index);
-    }
-    Ok(blocks)
-}
+pub type MirFunctionBody = MirBody<RuntimeMir>;
 
-#[derive(Clone, Copy)]
-pub struct Declared<'a> {
-    pub locals: &'a [LocalDecl],
+#[derive(Copy, Clone)]
+pub struct Declared<'a, P: MirPhase = RuntimeMir> {
+    pub locals: &'a [LocalDecl<P>],
     pub captures: &'a [Option<RuntimeTy>],
 }
 
-impl Declared<'static> {
+impl<P: MirPhase> Declared<'static, P> {
     pub const NONE: Self = Declared {
         locals: &[],
         captures: &[],
     };
 }
 
-impl MirFunctionBody {
-    pub fn block(&self, id: BlockId) -> &BasicBlock {
+impl<P: MirPhase> MirBody<P> {
+    pub fn block(&self, id: BlockId) -> &BasicBlock<P> {
         &self.blocks[id.0]
     }
 
-    pub fn local(&self, id: Local) -> &LocalDecl {
+    pub fn local(&self, id: Local) -> &LocalDecl<P> {
         &self.locals[id.0]
     }
 
-    pub fn declared(&self) -> Declared<'_> {
+    pub fn declared(&self) -> Declared<'_, P> {
         Declared {
             locals: &self.locals,
             captures: &self.captures,
@@ -285,6 +282,9 @@ pub struct RuntimeSignature {
     pub param_names: Vec<String>,
     pub param_types: Vec<TyTemplate>,
     pub param_has_default: Vec<bool>,
+    pub param_ownership: Vec<ParamOwnership>,
+    pub closure_kind: ClosureKind,
+    pub has_lends: bool,
     pub return_type: TyTemplate,
     pub throws_type: TyTemplate,
     pub docstring: Option<String>,
@@ -408,24 +408,26 @@ pub struct InlineScope {
     pub parent: Option<InlineScopeId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct LocalDecl {
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalDecl<P: MirPhase = RuntimeMir> {
     pub name: Option<Name>,
     pub ty: RuntimeTy,
     pub is_captured: bool,
     pub maybe_omitted: bool,
     pub checked_unknown: bool,
+    pub meta: P::LocalMeta,
 }
 
-#[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-pub struct BasicBlock {
-    /// The block's index in [`MirFunctionBody::blocks`]. It is not stored:
+impl<P: MirPhase> Eq for LocalDecl<P> where P::LocalMeta: Eq {}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BasicBlock<P: MirPhase = RuntimeMir> {
+    /// The block's index in [`MirBody::blocks`]. It is not stored:
     /// decoding a body numbers its blocks.
-    #[borsh(skip)]
     pub id: BlockId,
-    pub statements: Vec<Statement>,
-    pub terminator: Option<Terminator>,
-    pub terminator_span: Option<BcuSpan>,
+    pub statements: Vec<Statement<P>>,
+    pub terminator: Option<Terminator<P>>,
+    pub terminator_span: P::Loc,
     pub unwind: Option<BlockId>,
     /// Innermost handler whose body this block is lexically part of.
     pub handling: Option<BlockId>,
@@ -435,13 +437,16 @@ pub struct BasicBlock {
     pub inline: Option<InlineScopeId>,
 }
 
-impl BasicBlock {
+impl<P: MirPhase> BasicBlock<P>
+where
+    P::Loc: Default,
+{
     pub fn new(id: BlockId) -> Self {
         Self {
             id,
             statements: Vec::new(),
             terminator: None,
-            terminator_span: None,
+            terminator_span: Default::default(),
             unwind: None,
             handling: None,
             landing: None,
@@ -449,16 +454,18 @@ impl BasicBlock {
             inline: None,
         }
     }
+}
 
+impl<P: MirPhase> BasicBlock<P> {
     pub fn is_terminated(&self) -> bool {
         self.terminator.is_some()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-pub struct Statement {
-    pub kind: StatementKind,
-    pub span: Option<BcuSpan>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct Statement<P: MirPhase = RuntimeMir> {
+    pub kind: StatementKind<P>,
+    pub span: P::Loc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
@@ -484,15 +491,9 @@ pub enum BuiltinTraceHook {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum IntrinsicOp {
-    BindType {
-        slot: u32,
-        param: u32,
-    },
+    BindType { slot: u32, param: u32 },
     ApplyTraceHook,
     BuiltinTraceHook(BuiltinTraceHook),
-    /// Keep the operand's GC root alive in stack maps until this program point
-    /// (lexical scope exit for locals that may hold a `baml.Drop` instance).
-    KeepAlive,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -508,17 +509,16 @@ impl IntrinsicOp {
             IntrinsicOp::BindType { .. } => vec![param("type", RuntimeTy::Type)],
             IntrinsicOp::ApplyTraceHook => vec![param("hook_result", RuntimeTy::Unknown)],
             IntrinsicOp::BuiltinTraceHook(_) => Vec::new(),
-            IntrinsicOp::KeepAlive => vec![param("value", RuntimeTy::Unknown)],
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
-pub enum StatementKind {
+pub enum StatementKind<P: MirPhase = RuntimeMir> {
     Assign {
         destination: Place,
-        value: Rvalue,
+        value: Rvalue<P>,
     },
 
     FreshCell {
@@ -528,26 +528,28 @@ pub enum StatementKind {
 
     Intrinsic {
         op: IntrinsicOp,
-        args: Vec<Operand>,
+        args: Vec<P::Operand>,
     },
 
     VirtualFieldStore {
         iface: TyTemplateInterface,
-        receiver: Operand,
+        receiver: P::Operand,
         field_index: u32,
         field: Name,
-        value: Operand,
+        value: P::Operand,
     },
 
     StoreGlobal {
         global: GlobalId,
-        value: Operand,
+        value: P::Operand,
     },
 
     Nop,
+
+    Phase(P::PhaseStmt),
 }
 
-impl StatementKind {
+impl<P: MirPhase> StatementKind<P> {
     /// Whether this is the `trace.hidden` hook: all it does is leave the
     /// running frame out of the trace, so a function with no other hook means
     /// the same copied into its caller without it. The copy must drop it, or
@@ -591,20 +593,35 @@ impl TypeTest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-pub enum Terminator {
+#[derive(Debug, Clone, PartialEq)]
+pub enum DynamicCallKind<P: MirPhase = RuntimeMir> {
+    /// Named dynamic call (`f.call_dynamic(args_map, allow_coercion)`).
+    Named {
+        args_map: P::Operand,
+        allow_coercion: P::Operand,
+        ret_ty: Option<P::Operand>,
+    },
+    /// Direct positional dynamic call on a dynamic callable interface.
+    Positional {
+        args_array: P::Operand,
+        marks_array: P::Operand,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Terminator<P: MirPhase = RuntimeMir> {
     Goto {
         target: BlockId,
     },
 
     Branch {
-        condition: Operand,
+        condition: P::Operand,
         then_block: BlockId,
         else_block: BlockId,
     },
 
     NarrowBind {
-        source: Operand,
+        source: P::Operand,
         test: TypeTest,
         destination: Local,
         then_block: BlockId,
@@ -612,7 +629,7 @@ pub enum Terminator {
     },
 
     Switch {
-        discriminant: Operand,
+        discriminant: P::Operand,
         arms: Vec<(SwitchKey, BlockId)>,
         otherwise: BlockId,
         exhaustive: bool,
@@ -623,8 +640,8 @@ pub enum Terminator {
 
     Call {
         has_trace: bool,
-        callee: Operand,
-        args: Vec<Operand>,
+        callee: P::Operand,
+        args: Vec<P::Operand>,
         ntypeargs: usize,
         destination: Place,
         target: BlockId,
@@ -634,8 +651,16 @@ pub enum Terminator {
     CallValue {
         has_trace: bool,
         layout: CallLayout,
-        callee: Operand,
-        args: Vec<Operand>,
+        callee: P::Operand,
+        args: Vec<P::Operand>,
+        destination: Place,
+        target: BlockId,
+        unwind: Option<BlockId>,
+    },
+
+    CallDynamic {
+        callee: P::Operand,
+        kind: DynamicCallKind<P>,
         destination: Place,
         target: BlockId,
         unwind: Option<BlockId>,
@@ -646,7 +671,7 @@ pub enum Terminator {
         layout: CallLayout,
         iface: TyTemplateInterface,
         method: String,
-        args: Vec<Operand>,
+        args: Vec<P::Operand>,
         ntypeargs: usize,
         self_arg: usize,
         destination: Place,
@@ -657,9 +682,10 @@ pub enum Terminator {
     Unreachable,
 
     Spawn {
-        plan: Operand,
+        plan: P::Operand,
         future: Place,
         resume: BlockId,
+        is_global: bool,
     },
 
     Await {
@@ -670,25 +696,27 @@ pub enum Terminator {
     },
 
     Throw {
-        value: Operand,
+        value: P::Operand,
     },
 
     Rethrow {
-        value: Operand,
-        context: Operand,
+        value: P::Operand,
+        context: P::Operand,
     },
 
     HeapCall {
         op: CallHeapOp,
-        type_args: Vec<Operand>,
-        args: Vec<Operand>,
+        type_args: Vec<P::Operand>,
+        args: Vec<P::Operand>,
         destination: Place,
         target: BlockId,
         unwind: Option<BlockId>,
     },
+
+    Phase(P::PhaseTerm),
 }
 
-impl Terminator {
+impl Terminator<RuntimeMir> {
     pub fn direct_callee(&self) -> Option<FuncId> {
         match self {
             Terminator::Call {
@@ -703,7 +731,9 @@ impl Terminator {
             _ => None,
         }
     }
+}
 
+impl<P: MirPhase> Terminator<P> {
     pub fn successors(&self) -> Vec<BlockId> {
         match self {
             Terminator::Goto { target } => vec![*target],
@@ -731,6 +761,7 @@ impl Terminator {
             Terminator::Spawn { resume, .. } => vec![*resume],
             Terminator::Call { target, unwind, .. }
             | Terminator::CallValue { target, unwind, .. }
+            | Terminator::CallDynamic { target, unwind, .. }
             | Terminator::VirtualCall { target, unwind, .. }
             | Terminator::Await { target, unwind, .. }
             | Terminator::HeapCall { target, unwind, .. } => {
@@ -740,6 +771,7 @@ impl Terminator {
                 }
                 succs
             }
+            Terminator::Phase(term) => P::phase_term_successors(term),
         }
     }
 }
@@ -850,17 +882,17 @@ pub enum BoundFrame {
     Explicit(Vec<TyTemplate>),
 }
 
-#[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-pub enum Rvalue {
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rvalue<P: MirPhase = RuntimeMir> {
     TraceHookSettings {
         with_settings: bool,
     },
 
-    Use(Operand),
+    Use(P::Operand),
 
-    Narrow(Operand),
+    Narrow(P::Operand),
 
-    Widen(Operand),
+    Widen(P::Operand),
 
     IsOmitted(Place),
 
@@ -869,32 +901,32 @@ pub enum Rvalue {
     BinaryOp {
         op: BinOp,
         kind: OperandKind,
-        left: Operand,
-        right: Operand,
+        left: P::Operand,
+        right: P::Operand,
     },
 
     UnaryOp {
         op: UnaryOp,
-        operand: Operand,
+        operand: P::Operand,
     },
 
     Convert {
         from: OperandKind,
         to: OperandKind,
-        operand: Operand,
+        operand: P::Operand,
     },
 
-    ConcatStrings(Vec<Operand>),
+    ConcatStrings(Vec<P::Operand>),
 
-    Array(TyTemplate, Vec<Operand>),
+    Array(TyTemplate, Vec<P::Operand>),
 
     Uint8Array(Vec<u8>),
 
-    Map(TyTemplate, TyTemplate, Vec<(Operand, Operand)>),
+    Map(TyTemplate, TyTemplate, Vec<(P::Operand, P::Operand)>),
 
     Aggregate {
         kind: AggregateKind,
-        fields: Vec<Operand>,
+        fields: Vec<P::Operand>,
     },
 
     Discriminant(Place),
@@ -904,36 +936,36 @@ pub enum Rvalue {
     Len(Place),
 
     IsType {
-        operand: Operand,
+        operand: P::Operand,
         test: TypeTest,
     },
 
     IsTypeTag {
-        operand: Operand,
+        operand: P::Operand,
         tag: i64,
     },
 
     SatisfiesBound {
-        ty: Operand,
+        ty: P::Operand,
         bound: TyTemplateInterface,
     },
 
     MakeClosure {
         lambda_idx: usize,
-        captures: Vec<Operand>,
+        captures: Vec<P::Operand>,
         type_arg_templates: Vec<TyTemplate>,
     },
 
     MakeBoundMethod {
         func: FuncId,
-        receiver: Operand,
+        receiver: P::Operand,
         frame: BoundFrame,
     },
 
     MakeVirtualBoundMethod {
         iface: TyTemplateInterface,
         method: String,
-        receiver: Operand,
+        receiver: P::Operand,
         type_args: Vec<TyTemplate>,
     },
 
@@ -941,12 +973,12 @@ pub enum Rvalue {
         self_ty: TyTemplate,
         iface: TyTemplateInterface,
         method: String,
-        type_args: Vec<Operand>,
+        type_args: Vec<P::Operand>,
     },
 
     VirtualFieldAccess {
         iface: TyTemplateInterface,
-        receiver: Operand,
+        receiver: P::Operand,
         field_index: u32,
         field: Name,
     },
@@ -957,7 +989,7 @@ pub enum Rvalue {
     },
 
     MakeGenericFunctionFromValue {
-        value: Operand,
+        value: P::Operand,
         type_arg_templates: Vec<TyTemplate>,
     },
 
@@ -980,11 +1012,23 @@ pub enum Rvalue {
 
     Heap {
         op: InlineHeapOp,
-        args: Vec<Operand>,
+        args: Vec<P::Operand>,
     },
 }
 
-impl Rvalue {
+impl<P: MirPhase> Rvalue<P> {
+    pub fn null_test(&self) -> Option<&P::Operand> {
+        match self {
+            Self::IsType {
+                operand,
+                test: TypeTest::Template(TyTemplate::Null),
+            } => Some(operand),
+            _ => None,
+        }
+    }
+}
+
+impl Rvalue<RuntimeMir> {
     pub fn moved_local(&self) -> Option<Local> {
         match self {
             Rvalue::Use(
@@ -996,16 +1040,6 @@ impl Rvalue {
             | Rvalue::Widen(
                 Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
             ) => Some(*source),
-            _ => None,
-        }
-    }
-
-    pub fn null_test(&self) -> Option<&Operand> {
-        match self {
-            Self::IsType {
-                operand,
-                test: TypeTest::Template(TyTemplate::Null),
-            } => Some(operand),
             _ => None,
         }
     }
@@ -1057,9 +1091,8 @@ impl Rvalue {
             | Self::Aggregate {
                 fields: elements, ..
             } => elements.iter().all(operand),
-            Self::Map(_, _, entries) => entries
-                .iter()
-                .all(|(key, value)| operand(key) && operand(value)),
+            // Map construction can invoke user `Hash`/`Equals` with side effects or panics.
+            Self::Map(..) => false,
             Self::MakeClosure { captures, .. } => captures.iter().all(operand),
             Self::MakeBoundMethod { receiver, .. } | Self::VirtualFieldAccess { receiver, .. } => {
                 operand(receiver)
@@ -1067,11 +1100,9 @@ impl Rvalue {
             Self::MakeVirtualBoundMethod { .. }
             | Self::MakeVirtualFunction { .. }
             | Self::MakeGenericFunctionFromValue { .. } => false,
-            Self::Heap {
-                op: InlineHeapOp::Alloc(AllocHeapOp::DeepCopy),
-                ..
-            } => false,
-            Self::Heap { op, args } => !op.has_side_effects() && args.iter().all(operand),
+            Self::Heap { op, args } => {
+                !op.has_side_effects() && !op.may_throw() && args.iter().all(operand)
+            }
         }
     }
 }

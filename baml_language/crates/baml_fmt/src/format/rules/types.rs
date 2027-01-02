@@ -83,12 +83,16 @@ impl FormatNode for FunctionType {
             AnyNodeId::of,
             |param| f.node(param),
         );
+        let params = match node.modifier {
+            Some(modifier) => d.concat([f.token(modifier), Doc::SPACE, params]),
+            None => params,
+        };
         let ret = d.concat([
             f.token(node.arrow),
             Doc::SPACE,
             f.alt(f.tree.present(node.ret)),
         ]);
-        super::items::signature(f, params, Doc::NIL, ret, Doc::NIL, node.throws).0
+        super::items::signature(f, params, Doc::NIL, ret, Doc::NIL, node.lends, node.throws).0
     }
 }
 
@@ -97,7 +101,10 @@ impl FormatNode for FunctionTypeParam {
         let node = f.tree.get(id);
         let d = f.docs;
         let ty = f.tree.present(node.ty);
-        match node.name {
+        let modifier = node
+            .modifier
+            .map_or(Doc::NIL, |m| d.concat([f.token(m), Doc::SPACE]));
+        let rest = match node.name {
             Some(name) => d.concat([
                 f.node(name.name),
                 name.question.map_or(Doc::NIL, |question| f.token(question)),
@@ -105,7 +112,8 @@ impl FormatNode for FunctionTypeParam {
                 f.after_operator([name.colon.idx], ty),
             ]),
             None => f.alt(ty),
-        }
+        };
+        d.concat([modifier, rest])
     }
 }
 

@@ -36,6 +36,7 @@ pub(crate) fn lower_generic_params(
 /// A field of a class or an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldData {
+    pub is_mut: bool,
     pub name: Name,
     /// Always present. A field written without a type is reported by the parser and
     /// recovers as [`TypeRefKind::Error`](crate::type_ref::TypeRefKind::Error),

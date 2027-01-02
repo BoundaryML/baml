@@ -18,6 +18,7 @@ use bex2_heap_types::{
     ArrayObject, BoundMethodObject, ClassObject, ClosureObject, EnumVariantObject,
     HostClosureObject, InstanceObject, MapObject, Object, ObjectLayout, RawFunctionObject,
     RealizedFunctionObject, RustInstanceObject, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
+    closure_kind_from_u8, param_ownership_from_u8,
 };
 
 use crate::{
@@ -575,14 +576,17 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
                     name: None,
                     ty: unsafe { p.as_ref().ty.clone() },
                     mode: FunctionParamMode::Required,
+                    ownership: baml_type::ParamOwnership::Look,
                 })
                 .collect();
             let ret = unsafe { hc_ref.return_ty().as_ref().ty.clone() };
             let throws = unsafe { hc_ref.throws_ty().as_ref().ty.clone() };
             Some(RealizedTy::Function {
+                kind: baml_type::ClosureKind::Shared,
                 params,
                 ret: Box::new(ret),
                 throws: Box::new(throws),
+                lends: None,
             })
         }
         _ => None,
@@ -611,14 +615,20 @@ fn reconstruct_raw_fn_ty(
             } else {
                 FunctionParamMode::Required
             },
+            ownership: param_ownership_from_u8(p.ownership),
         });
     }
     let ret = sig.ret_ty.substitute(bound_type_args, &ctx).ok()?;
     let throws = sig.throws_ty.substitute(bound_type_args, &ctx).ok()?;
     Some(RealizedTy::Function {
+        kind: closure_kind_from_u8(func.closure_kind),
         params: params.into_boxed_slice(),
         ret: Box::new(ret),
         throws: Box::new(throws),
+        lends: func.has_lends.then(|| baml_type::LendsClauseTy {
+            ret_mut: false,
+            places: Box::new([]),
+        }),
     })
 }
 

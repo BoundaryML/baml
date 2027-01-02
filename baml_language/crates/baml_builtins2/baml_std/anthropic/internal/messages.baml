@@ -24,6 +24,7 @@ class AnthSource {
     media_type: string?,
     data: string?,
     url: string?,
+    implements baml.Clone {}
 }
 
 class AnthTextBlock {
@@ -32,13 +33,15 @@ class AnthTextBlock {
     // Prompt-caching directive: {"type":"ephemeral"}, or with a lifetime
     // {"type":"ephemeral","ttl":"1h"}. Deliberately untyped: it is the `args`
     // of a `${cache(args)}` in the prompt, sent as written.
-    cache_control: baml.json.json?,
+    mut cache_control: baml.json.json?,
+    implements baml.Clone {}
 }
 
 class AnthMediaBlock {
     type: string,
     source: AnthSource,
-    cache_control: baml.json.json?,
+    mut cache_control: baml.json.json?,
+    implements baml.Clone {}
 }
 
 class AnthToolUseBlock {
@@ -46,7 +49,8 @@ class AnthToolUseBlock {
     id: string,
     name: string,
     input: baml.json.json,
-    cache_control: baml.json.json?,
+    mut cache_control: baml.json.json?,
+    implements baml.Clone {}
 }
 
 class AnthToolResultBlock {
@@ -54,14 +58,25 @@ class AnthToolResultBlock {
     tool_use_id: string,
     content: string | AnthBlock[],
     is_error: bool,
-    cache_control: baml.json.json?,
+    mut cache_control: baml.json.json?,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            AnthToolResultBlock {
+                type: self.type,
+                tool_use_id: self.tool_use_id,
+                content: self.content.clone(),
+                is_error: self.is_error,
+                cache_control: self.cache_control.clone(),
+            }
+        }
+    }
 }
 
 type AnthBlock = AnthTextBlock | AnthMediaBlock | AnthToolUseBlock | AnthToolResultBlock;
 
 class AnthMessageParam {
     role: string,
-    content: AnthBlock[],
+    mut content: AnthBlock[],
 }
 
 class AnthToolParam {
@@ -172,41 +187,42 @@ function _anth_verbatim_subtree(key: string) -> bool {
     key == "input" || key == "input_schema" || key == "cache_control"
 }
 
-function _anth_drop_nulls(j: baml.json.json) -> baml.json.json {
-    match (j) {
-        let obj: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let value) in obj.entries()) {
+function _anth_drop_nulls(own j: baml.json.json) -> baml.json.json {
+    match (own j) {
+        own obj: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, value) in obj.entries()) {
                 match (value) {
                     null => null,
                     _ => {
-                        let kept = if (_anth_verbatim_subtree(key)) {
+                        own kept = if (_anth_verbatim_subtree(key)) {
                             value
                         } else {
-                            _anth_drop_nulls(value)
+                            _anth_drop_nulls(own value)
                         };
-                        let _ = out.set(key, kept);
+                        own _ = out.set(key, own kept);
                         null
                     },
                 };
             }
             out
         },
-        let arr: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let element in arr) {
-                out.push(_anth_drop_nulls(element));
+        own arr: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (own element in arr) {
+                out.push(_anth_drop_nulls(own element));
             }
             out
         },
-        _ => j,
+        own other => other,
     }
 }
 
 class Message {
     role: string,
     tool_results: bool,
-    blocks: AnthBlock[],
+    mut blocks: AnthBlock[],
+    implements baml.Clone {}
 }
 
 class Prompt {
@@ -223,22 +239,25 @@ class Prompt {
 /// Nothing is set when `blocks` is empty (there is no content before the
 /// delimiter in its message) or when `args` is null. A second delimiter with no
 /// block in between overwrites the first.
-function _anth_apply_cache_control(blocks: AnthBlock[], cache_control: baml.json.json?) -> void {
+function _anth_apply_cache_control(
+    mut blocks: AnthBlock[],
+    own cache_control: baml.json.json?,
+) -> void {
     match (cache_control) {
         null => null,
         _ => {
-            if let last: AnthBlock = blocks.at(blocks.length() - 1) {
-                match (last) {
-                    let text: AnthTextBlock => {
+            if (blocks.length() > 0) {
+                match (borrow mut blocks[blocks.length() - 1]) {
+                    borrow mut text: AnthTextBlock => {
                         text.cache_control = cache_control;
                     },
-                    let media: AnthMediaBlock => {
+                    borrow mut media: AnthMediaBlock => {
                         media.cache_control = cache_control;
                     },
-                    let use: AnthToolUseBlock => {
+                    borrow mut use: AnthToolUseBlock => {
                         use.cache_control = cache_control;
                     },
-                    let result: AnthToolResultBlock => {
+                    borrow mut result: AnthToolResultBlock => {
                         result.cache_control = cache_control;
                     },
                 };
@@ -258,7 +277,7 @@ function _anth_apply_cache_control(blocks: AnthBlock[], cache_control: baml.json
 /// extension. Checking here keeps the error client-side and specific; the check
 /// is per-provider because the allowed set is.
 function _anth_supported_image_mime(mime: string) -> bool {
-    let m = mime.to_lower_case();
+    own m = mime.to_lower_case();
     m == "image/jpeg" || m == "image/png" || m == "image/gif" || m == "image/webp"
 }
 
@@ -267,12 +286,12 @@ function _media_block(
     block_type: string,
     preview: bool = false,
 ) -> AnthMediaBlock {
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(media)
     } else {
         ai.wire.resolve_media(media, false)
     };
-    let source = if let url: string = resolved.url {
+    own source = if own url: string = resolved.url {
         // A URL source carries no media_type: Anthropic fetches and sniffs the
         // bytes itself, so the guessed mime never reaches the wire.
         AnthSource {
@@ -296,7 +315,7 @@ function _media_block(
     };
     AnthMediaBlock {
         type: block_type,
-        source: source,
+        source: own source,
         cache_control: null,
     }
 }
@@ -320,7 +339,7 @@ function _lower_block(
     preview: bool = false,
 ) -> AnthBlock? {
     match (block) {
-        let text: ai.content.Text => {
+        borrow text: ai.content.Text => {
             // The API rejects empty and whitespace-only text blocks, and a
             // rendered prompt routinely produces them around media parts.
             if (text.text.trim() == "") {
@@ -333,8 +352,8 @@ function _lower_block(
                 }
             }
         },
-        let media: ai.content.Media => {
-            let block_type = match (media.kind()) {
+        borrow media: ai.content.Media => {
+            own block_type = match (media.kind()) {
                 "image" => "image",
                 "pdf" => "document",
                 "audio" => {
@@ -361,10 +380,10 @@ function _lower_blocks(
     position: string,
     preview: bool = false,
 ) -> AnthBlock[] {
-    let out: AnthBlock[] = [];
-    for (let block in blocks) {
-        if let lowered: AnthBlock = _lower_block(block, position, preview = preview) {
-            out.push(lowered);
+    own out: AnthBlock[] = [];
+    for (borrow block in blocks) {
+        if own lowered: AnthBlock = _lower_block(block, position, preview = preview) {
+            out.push(own lowered);
         }
     }
     out
@@ -376,28 +395,28 @@ function _prompt_blocks(
     default_cache_args: baml.json.json,
     preview: bool = false,
 ) -> AnthBlock[] {
-    let blocks: AnthBlock[] = [];
-    for (let part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
-        match (part) {
-            let text: string => {
-                let block = ai.content.Text { text: text };
-                if let lowered: AnthBlock = _lower_block(block, position, preview = preview) {
-                    blocks.push(lowered);
+    own blocks: AnthBlock[] = [];
+    for (own part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
+        match (own part) {
+            own text: string => {
+                own block = ai.content.Text { text: text };
+                if own lowered: AnthBlock = _lower_block(block, position, preview = preview) {
+                    blocks.push(own lowered);
                 }
                 null
             },
-            let delimiter: ai.CacheDelimiter => {
-                _anth_apply_cache_control(blocks, delimiter.args);
+            own delimiter: ai.CacheDelimiter => {
+                _anth_apply_cache_control(mut blocks, delimiter.args.clone());
                 null
             },
-            let media: ai.MediaPart => {
-                let block = ai.content.Media {
-                    media: media,
+            own media: ai.MediaPart => {
+                own block = ai.content.Media {
+                    media: own media,
                     provider_id: null,
                     revised_prompt: null,
                 };
-                if let lowered: AnthBlock = _lower_block(block, position, preview = preview) {
-                    blocks.push(lowered);
+                if own lowered: AnthBlock = _lower_block(block, position, preview = preview) {
+                    blocks.push(own lowered);
                 }
                 null
             },
@@ -411,37 +430,37 @@ function _lower_prompt(
     default_cache_args: baml.json.json,
     preview: bool = false,
 ) -> Prompt {
-    let system: AnthBlock[] = [];
-    let messages: Message[] = [];
-    for (let message in prompt.messages()) {
+    own system: AnthBlock[] = [];
+    own messages: Message[] = [];
+    for (borrow message in prompt.messages()) {
         if (message.role == "system") {
-            let blocks = _prompt_blocks(message, "system", default_cache_args, preview = preview);
-            for (let block in blocks) {
-                system.push(block);
+            own blocks = _prompt_blocks(message, "system", default_cache_args, preview = preview);
+            for (own block in blocks) {
+                system.push(own block);
             }
             null
         } else {
-            let role = if (message.role == "assistant") {
+            own role = if (message.role == "assistant") {
                 "assistant"
             } else {
                 "user"
             };
-            let blocks = _prompt_blocks(message, role, default_cache_args, preview = preview);
+            own blocks = _prompt_blocks(message, role, default_cache_args, preview = preview);
             // A message that lowered to nothing (all-whitespace text) is
             // dropped: `content: []` is a 400.
             if (blocks.length() > 0) {
                 messages.push(Message {
                     role: role,
                     tool_results: false,
-                    blocks: blocks,
+                    blocks: own blocks,
                 });
             }
             null
         };
     }
     Prompt {
-        system: system,
-        messages: messages,
+        system: own system,
+        messages: own messages,
     }
 }
 
@@ -450,12 +469,12 @@ function _lower_prompt(
 // tool_result blocks in a user message immediately after the assistant
 // tool_use message, so consecutive tool results group into ONE user message.
 
-function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
+function _tool_result_content(own blocks: AnthBlock[]) -> string | AnthBlock[] {
     if (blocks.length() == 0) {
         return "";
     }
     if (blocks.length() == 1) {
-        if let text: AnthTextBlock = blocks.at(0) {
+        if borrow text: AnthTextBlock = blocks.at(0) {
             return text.text;
         }
     }
@@ -463,33 +482,25 @@ function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
 }
 
 function _push_tool_result(
-    msgs: Message[],
+    mut msgs: Message[],
     id: string,
-    content: string | AnthBlock[],
+    own content: string | AnthBlock[],
     is_error: bool,
 ) -> void {
-    let block = AnthToolResultBlock {
+    own block = AnthToolResultBlock {
         type: "tool_result",
         tool_use_id: id,
-        content: content,
+        content: own content,
         is_error: is_error,
         cache_control: null,
     };
-    if let m: Message = msgs.at(msgs.length() - 1) {
-        if (m.tool_results) {
-            m.blocks.push(block);
-        } else {
-            msgs.push(Message {
-                role: "user",
-                tool_results: true,
-                blocks: [block],
-            });
-        }
+    if (msgs.length() > 0 && msgs[msgs.length() - 1].tool_results) {
+        msgs[msgs.length() - 1].blocks.push(own block);
     } else {
         msgs.push(Message {
             role: "user",
             tool_results: true,
-            blocks: [block],
+            blocks: [own block],
         });
     }
 }
@@ -497,35 +508,35 @@ function _push_tool_result(
 /// (internal) ai.RunStarted/ai.ToolRequested/ai.Usage/ai.FinalProduced are not promptable and skip;
 /// skipped events never close an open tool_result group.
 function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
-    let msgs: Message[] = [];
-    for (let e in j.entries()) {
+    own msgs: Message[] = [];
+    for (borrow e in j.entries()) {
         match (e) {
-            let m: ai.events.UserMessage => {
-                let blocks = _lower_blocks(m.content, "user", preview = preview);
+            borrow m: ai.events.UserMessage => {
+                own blocks = _lower_blocks(m.content, "user", preview = preview);
                 if (blocks.length() > 0) {
                     msgs.push(Message {
                         role: "user",
                         tool_results: false,
-                        blocks: blocks,
+                        blocks: own blocks,
                     });
                 }
                 null
             },
-            let m: ai.events.AssistantMessage => {
-                let blocks: AnthBlock[] = [];
-                for (let b in m.content) {
+            borrow m: ai.events.AssistantMessage => {
+                own blocks: AnthBlock[] = [];
+                for (borrow b in m.content) {
                     match (b) {
-                        let content: ai.content.Block => {
-                            if let lowered: AnthBlock = _lower_block(
+                        borrow content: ai.content.Block => {
+                            if own lowered: AnthBlock = _lower_block(
                                 content,
                                 "assistant",
                                 preview = preview,
                             ) {
-                                blocks.push(lowered);
+                                blocks.push(own lowered);
                             }
                             null
                         },
-                        let u: ai.content.ToolUse => {
+                        borrow u: ai.content.ToolUse => {
                             blocks.push(AnthToolUseBlock {
                                 type: "tool_use",
                                 id: u.id,
@@ -539,7 +550,7 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
                         // rejected by the API, and ai.content.Reasoning has no
                         // signature field. ai.wire.sanitize_for_client already
                         // drops foreign-client reasoning; this drops the rest.
-                        let r: ai.content.Reasoning => null,
+                        borrow r: ai.content.Reasoning => null,
                     };
                 }
                 // An assistant turn that lowers to nothing is dropped rather
@@ -550,14 +561,14 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
                     msgs.push(Message {
                         role: "assistant",
                         tool_results: false,
-                        blocks: blocks,
+                        blocks: own blocks,
                     });
                 }
                 null
             },
-            let c: ai.events.ToolCompleted => {
+            borrow c: ai.events.ToolCompleted => {
                 _push_tool_result(
-                    msgs,
+                    mut msgs,
                     c.id,
                     _tool_result_content(
                         _lower_blocks(c.content, "tool_result", preview = preview),
@@ -565,8 +576,8 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
                     false,
                 );
             },
-            let f: ai.events.ToolFailed => {
-                _push_tool_result(msgs, f.id, f.message, true);
+            borrow f: ai.events.ToolFailed => {
+                _push_tool_result(mut msgs, f.id, f.message, true);
             },
             _ => null,
         };
@@ -586,19 +597,17 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
 /// `cache_control` marker still sits on exactly the block it was placed on.
 /// `_push_tool_result`'s grouping becomes a special case of this.
 function _render_messages(msgs: Message[]) -> AnthMessageParam[] {
-    let out: AnthMessageParam[] = [];
-    for (let m in msgs) {
-        if let last: AnthMessageParam = out.at(out.length() - 1) {
-            if (last.role == m.role) {
-                for (let block in m.blocks) {
-                    last.content.push(block);
-                }
-                continue;
+    own out: AnthMessageParam[] = [];
+    for (borrow m in msgs) {
+        if (out.length() > 0 && out[out.length() - 1].role == m.role) {
+            for (borrow block in m.blocks) {
+                out[out.length() - 1].content.push(block.clone());
             }
+            continue;
         }
         out.push(AnthMessageParam {
             role: m.role,
-            content: m.blocks.concat([]),
+            content: m.blocks.clone(),
         });
     }
     out
@@ -633,18 +642,18 @@ function _body_params(c: root.Client) -> BodyParams {
         temperature: c.temperature,
         top_p: c.top_p,
         top_k: c.top_k,
-        stop_sequences: c.stop_sequences,
-        thinking: c.thinking,
-        tool_choice: c.tool_choice,
-        request_body: c.request_body,
+        stop_sequences: c.stop_sequences.clone(),
+        thinking: c.thinking.clone(),
+        tool_choice: c.tool_choice.clone(),
+        request_body: c.request_body.clone(),
         provider: "anthropic",
         default_cache_args: c.default_cache_args(),
     }
 }
 
 function _tool_params(toolbox: ai.tools.Toolbox) -> AnthToolParam[] {
-    let out: AnthToolParam[] = [];
-    for (let t in toolbox.list()) {
+    own out: AnthToolParam[] = [];
+    for (borrow t in toolbox.list()) {
         out.push(AnthToolParam {
             name: t.name,
             description: t.description,
@@ -662,7 +671,7 @@ function _tool_choice_param(choice: root.ToolChoice?) -> AnthToolChoiceParam {
             name: null,
             disable_parallel_tool_use: null,
         },
-        let c: root.ToolChoice => {
+        borrow c: root.ToolChoice => {
             AnthToolChoiceParam {
                 type: c.type,
                 name: c.name,
@@ -675,7 +684,7 @@ function _tool_choice_param(choice: root.ToolChoice?) -> AnthToolChoiceParam {
 function _thinking_param(thinking: root.ThinkingConfig?) -> AnthThinkingParam? {
     match (thinking) {
         null => null,
-        let t: root.ThinkingConfig => {
+        borrow t: root.ThinkingConfig => {
             AnthThinkingParam {
                 type: t.type,
                 budget_tokens: t.budget_tokens,
@@ -690,39 +699,38 @@ function messages_request(
     stream: bool,
     preview: bool = false,
 ) -> MessagesRequest {
-    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let lowered_prompt = _lower_prompt(prompt, params.default_cache_args, preview = preview);
-    let system = lowered_prompt.system;
-    let lowered = lowered_prompt.messages;
+    own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own Prompt { system, messages: own lowered } =
+        _lower_prompt(prompt, params.default_cache_args, preview = preview);
     // Sanitize BEFORE lowering: foreign-client reasoning, empty turns and
     // orphaned tool calls are repaired once, in ai.wire, for every provider.
     for (
-        let message in _lower_journal(
+        own message in _lower_journal(
             ai.wire.sanitize_for_client(input.journal, params.provider, params.model),
             preview = preview,
         )
     ) {
-        lowered.push(message);
+        lowered.push(own message);
     }
 
     // The API requires a non-empty message list that starts with a user
     // message. Normal role-less prompts already lower to user; these two flags
     // cover the shapes that do not.
-    let first_role = lowered.at(0)?.role ?? "";
+    own first_role = lowered.at(0)?.role ?? "";
     // System-only (or assistant-first WITH system content): promote the system
     // blocks into a leading user message — the old first-turn fallback — rather
     // than flattening an otherwise well-formed prompt.
-    let promote_system = first_role != "user" && system.length() > 0;
+    own promote_system = first_role != "user" && system.length() > 0;
     // Assistant-first with NO system content: there is nothing to promote, so
     // synthesize the leading user turn the API insists on. Without this the
     // request is a guaranteed 400.
-    let synthesize_user = lowered.length() > 0 && first_role != "user" && system.length() == 0;
-    let ordered: Message[] = if (promote_system) {
+    own synthesize_user = lowered.length() > 0 && first_role != "user" && system.length() == 0;
+    own ordered: Message[] = if (promote_system) {
         [
             Message {
                 role: "user",
                 tool_results: false,
-                blocks: system,
+                blocks: system.clone(),
             },
         ]
         .concat(lowered)
@@ -744,7 +752,7 @@ function messages_request(
     } else {
         lowered
     };
-    let messages = _render_messages(ordered);
+    own messages = _render_messages(ordered);
     if (messages.length() == 0) {
         throw ai.errors.InvalidRequest {
             provider: "anthropic",
@@ -754,34 +762,34 @@ function messages_request(
         };
     }
 
-    let system_param: AnthBlock[]? = if (promote_system || system.length() == 0) {
+    own system_param: AnthBlock[]? = if (promote_system || system.length() == 0) {
         null
     } else {
         system
     };
-    let has_tools = !input.toolbox.is_empty();
-    let tool_params: AnthToolParam[]? = if (has_tools) {
+    own has_tools = !input.toolbox.is_empty();
+    own tool_params: AnthToolParam[]? = if (has_tools) {
         _tool_params(input.toolbox)
     } else {
         null
     };
-    let choice: AnthToolChoiceParam? = if (has_tools) {
+    own choice: AnthToolChoiceParam? = if (has_tools) {
         _tool_choice_param(params.tool_choice)
     } else {
         null
     };
-    let stream_flag: bool? = if (stream) { true } else { null };
+    own stream_flag: bool? = if (stream) { true } else { null };
     MessagesRequest {
         model: params.model,
         max_tokens: params.max_tokens,
-        system: system_param,
-        messages: messages,
-        tools: tool_params,
-        tool_choice: choice,
+        system: own system_param,
+        messages: own messages,
+        tools: own tool_params,
+        tool_choice: own choice,
         temperature: params.temperature,
         top_p: params.top_p,
         top_k: params.top_k,
-        stop_sequences: params.stop_sequences,
+        stop_sequences: params.stop_sequences.clone(),
         thinking: _thinking_param(params.thinking),
         stream: stream_flag,
     }
@@ -793,17 +801,17 @@ function messages_body(
     stream: bool,
     preview: bool = false,
 ) -> string {
-    let request = messages_request(params, input, stream, preview = preview);
-    let base = _anth_drop_nulls(baml.json.from(request));
+    own request = messages_request(params, input, stream, preview = preview);
+    own base = _anth_drop_nulls(baml.json.from(request));
     baml.json.stringify(ai.wire.merge_request_body(base, params.request_body))
 }
 
 function _query_suffix(query_params: map<string, string>?) -> string {
     match (query_params) {
         null => "",
-        let params: map<string, string> => {
-            let pairs: string[] = [];
-            for (let (let key, let entry_value) in params.entries()) {
+        borrow params: map<string, string> => {
+            own pairs: string[] = [];
+            for (own (key, entry_value) in params.entries()) {
                 pairs.push(`${key}=${entry_value}`);
             }
             if (pairs.length() > 0) {
@@ -820,17 +828,17 @@ function _query_suffix(query_params: map<string, string>?) -> string {
 /// WASM playground needs) are reachable and `anthropic-version` is overridable;
 /// `x-api-key` is applied last so a stray header cannot break authentication.
 function _headers(c: root.Client, preview: bool = false) -> map<string, string> {
-    let headers: map<string, string> = {
+    own headers: map<string, string> = {
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     };
-    if let extra: map<string, string> = c.headers {
-        for (let (let key, let entry_value) in extra.entries()) {
-            let _ = headers.set(key.to_lower_case(), entry_value);
+    if borrow extra: map<string, string> = c.headers {
+        for (own (key, entry_value) in extra.entries()) {
+            own _ = headers.set(key.to_lower_case(), entry_value);
         }
     }
     if (!preview) {
-        let _ = headers.set("x-api-key", c.resolved_api_key());
+        own _ = headers.set("x-api-key", c.resolved_api_key());
     }
     headers
 }
@@ -841,7 +849,7 @@ function _request(
     stream: bool,
     preview: bool = false,
 ) -> baml.http.Request {
-    let base = c.resolved_base_url() ?? "https://api.anthropic.com";
+    own base = c.resolved_base_url() ?? "https://api.anthropic.com";
     baml.http.Request {
         method: "POST",
         url: `${base}/v1/messages${_query_suffix(c.query_params)}`,
@@ -875,8 +883,8 @@ function _stop_reason(s: string) -> ai.content.StopReason {
 }
 
 function parse(resp: Response) -> ai.ModelTurn {
-    let content: ai.content.ModelBlock[] = [];
-    for (let b in resp.content) {
+    own content: ai.content.ModelBlock[] = [];
+    for (borrow b in resp.content) {
         match (b.type) {
             "text" => {
                 content.push(ai.content.Text { text: b.text ?? "" });
@@ -889,11 +897,15 @@ function parse(resp: Response) -> ai.ModelTurn {
                 null
             },
             "tool_use" => {
-                let empty_args: map<string, unknown> = {};
+                own args: map<string, unknown> = if borrow input: map<string, unknown> = b.input {
+                    baml.internal.clone_unknown_map(input)
+                } else {
+                    {}
+                };
                 content.push(ai.content.ToolUse {
                     id: b.id ?? "",
                     name: b.name ?? "",
-                    args: b.input ?? empty_args,
+                    args: own args,
                 });
                 null
             },
@@ -901,22 +913,22 @@ function parse(resp: Response) -> ai.ModelTurn {
         };
     }
 
-    let stop = match (resp.stop_reason) {
+    own stop = match (resp.stop_reason) {
         null => ai.content.StopReason.Complete,
-        let s: string => _stop_reason(s),
+        borrow s: string => _stop_reason(s),
     };
 
     ai.ModelTurn {
         calls: [],
         child_turns: [],
-        content: content,
+        content: own content,
         stop_reason: stop,
     }
 }
 
 function usage(resp: Response) -> ai.events.Usage? {
     match (resp.usage) {
-        let u: Usage => {
+        borrow u: Usage => {
             _events_usage(
                 u.input_tokens,
                 u.output_tokens,
@@ -947,9 +959,9 @@ function _events_usage(
 }
 
 function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let req =
+    own req =
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(_request(c, input, false, preview = false));
-    let sent = ai.wire.send_as_with_wire<Response>(
+    own sent = ai.wire.send_as_with_wire<Response>(
         req,
         ai.events.ModelKey {
             provider: c.provider(),
@@ -959,7 +971,7 @@ function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
     );
     ai.internal.with_own_call(
         parse(sent.value),
-        sent.call,
+        sent.call.clone(),
         usage(sent.value),
         c.model,
         sent.value.model,
@@ -994,7 +1006,7 @@ function _anth_stream_meta(
         stop_reason: stop,
         resolved_model: resolved_model,
         usage: match (usage) {
-            let u: AnthStreamUsage => {
+            borrow u: AnthStreamUsage => {
                 _events_usage(
                     u.input_tokens,
                     u.output_tokens,
@@ -1052,15 +1064,15 @@ class AnthStreamToolCall {
     index: int,
     id: string,
     name: string,
-    args_json: string,
+    mut args_json: string,
 }
 
 class AnthStreamState {
-    thinking: string,
-    signature: string,
-    tool_calls: AnthStreamToolCall[],
-    stop_reason_raw: string?,
-    model: string?,
+    mut thinking: string,
+    mut signature: string,
+    mut tool_calls: AnthStreamToolCall[],
+    mut stop_reason_raw: string?,
+    mut model: string?,
 
     function new() -> AnthStreamState {
         AnthStreamState {
@@ -1076,38 +1088,44 @@ class AnthStreamState {
     /// fragment stream that never completed decodes as an empty argument map
     /// rather than throwing.
     function tool_uses(self) -> ai.content.ToolUse[] {
-        let out: ai.content.ToolUse[] = [];
-        for (let call in self.tool_calls) {
-            let empty: map<string, unknown> = {};
-            let args = if (call.args_json.trim() == "") {
-                empty
+        own out: ai.content.ToolUse[] = [];
+        for (borrow call in self.tool_calls) {
+            own args: map<string, unknown> = if (call.args_json.trim() == "") {
+                {}
             } else {
                 baml.json.decode<map<string, unknown>>(call.args_json) catch_all (e) {
-                    _ => empty,
+                    _ => {
+                        own empty: map<string, unknown> = {};
+                        empty
+                    },
                 }
             };
             out.push(ai.content.ToolUse {
                 id: call.id,
                 name: call.name,
-                args: args,
+                args: own args,
             });
         }
         out
     }
 }
 
-function _anth_stream_call_at(state: AnthStreamState, index: int?) -> AnthStreamToolCall? {
-    let wanted = index ?? -1;
-    for (let call in state.tool_calls) {
+function _anth_stream_append_tool_args(
+    mut state: AnthStreamState,
+    index: int?,
+    partial_json: string,
+) -> void {
+    own wanted = index ?? -1;
+    for (borrow mut call in state.tool_calls) {
         if (call.index == wanted) {
-            return call;
+            call.args_json = `${call.args_json}${partial_json}`;
+            return;
         }
     }
-    null
 }
 
 function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors.Failure {
-    if let reported: AnthStreamError = error {
+    if borrow reported: AnthStreamError = error {
         ai.errors.ProviderError {
             provider: "anthropic",
             message: reported.message ?? reported.type ?? "the Anthropic request failed",
@@ -1126,15 +1144,15 @@ function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors
     }
 }
 
-function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[] {
-    let out: ai.stream.Event[] = [];
-    for (let raw in ai.stream.decode_sse_batch(batch)) {
-        if let data: string = raw.data {
+function decode_batch(batch: string, mut state: AnthStreamState) -> ai.stream.Event[] {
+    own out: ai.stream.Event[] = [];
+    for (borrow raw in ai.stream.decode_sse_batch(batch)) {
+        if own data: string = raw.data {
             if (data.trim() == "") {
                 continue;
             }
-            let ev = baml.json.decode<AnthStreamEvent>(data) catch_all (e) {
-                let parse => {
+            own ev = baml.json.decode<AnthStreamEvent>(data) catch_all (e) {
+                borrow parse => {
                     throw ai.errors.InvalidResponse {
                         provider: "anthropic",
                         message: parse.to_string(),
@@ -1143,14 +1161,14 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                     };
                 },
             };
-            if let event: AnthStreamEvent = ev {
-                let t = event.type ?? raw.event ?? "";
+            if borrow event: AnthStreamEvent = ev {
+                own t = event.type ?? raw.event ?? "";
                 match (t) {
                     "error" => {
                         throw _anth_stream_failure(event.error, data);
                     },
                     "message_start" => {
-                        if let message: AnthStreamMessage = event.message {
+                        if borrow message: AnthStreamMessage = event.message {
                             state.model = message.model;
                         }
                         out.push(_anth_stream_meta(
@@ -1161,8 +1179,8 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                         null
                     },
                     "content_block_start" => {
-                        if let block: AnthStreamContentBlock = event.content_block {
-                            let kind = block.type ?? "";
+                        if borrow block: AnthStreamContentBlock = event.content_block {
+                            own kind = block.type ?? "";
                             match (kind) {
                                 "tool_use" => {
                                     state.tool_calls.push(AnthStreamToolCall {
@@ -1182,7 +1200,7 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                                 },
                                 _ => {
                                     // A text block may open with content already in it.
-                                    if let text: string = block.text {
+                                    if own text: string = block.text {
                                         if (text != "") {
                                             out.push(ai.stream.TextDelta { text: text });
                                         }
@@ -1197,22 +1215,21 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                         null
                     },
                     "content_block_delta" => {
-                        if let d: AnthStreamDelta = event.delta {
-                            let kind = d.type ?? "";
+                        if borrow d: AnthStreamDelta = event.delta {
+                            own kind = d.type ?? "";
                             match (kind) {
                                 "text_delta" => {
-                                    if let text: string = d.text {
+                                    if own text: string = d.text {
                                         out.push(ai.stream.TextDelta { text: text });
                                     }
                                     null
                                 },
                                 "input_json_delta" => {
-                                    if let call: AnthStreamToolCall = _anth_stream_call_at(
-                                        state,
+                                    _anth_stream_append_tool_args(
+                                        mut state,
                                         event.index,
-                                    ) {
-                                        call.args_json = `${call.args_json}${d.partial_json ?? ""}`;
-                                    }
+                                        d.partial_json ?? "",
+                                    );
                                     // Tool input is content with no TextDelta.
                                     if ((d.partial_json ?? "") != "") {
                                         out.push(ai.stream.ContentSeen {});
@@ -1241,9 +1258,9 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                         null
                     },
                     "message_delta" => {
-                        let stop: ai.content.StopReason? = match (event.delta?.stop_reason) {
+                        own stop: ai.content.StopReason? = match (event.delta?.stop_reason) {
                             null => null,
-                            let s: string => {
+                            borrow s: string => {
                                 state.stop_reason_raw = s;
                                 _stop_reason(s)
                             },
@@ -1269,46 +1286,50 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
     out
 }
 
-function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> never {
-    match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let io: baml.errors.Io => throw ai.wire.sse_failure("anthropic", io),
+function _stream_open_failure(own error: baml.errors.Io | baml.errors.Timeout) -> never {
+    match (own error) {
+        own timeout: baml.errors.Timeout => throw timeout,
+        borrow io: baml.errors.Io => throw ai.wire.sse_failure("anthropic", io),
     }
 }
 
 function invoke_stream(c: root.Client, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-    let limits = ai.LlmTimeoutOptions._resolve(c.timeout);
-    let req = limits._apply(_request(c, input, true, preview = false));
-    let started = baml.time.Instant.now();
-    let sse = baml.http.send_sse(req) catch (e) {
-        baml.errors.Io => _stream_open_failure(e),
-        baml.errors.Timeout => _stream_open_failure(e),
+    own limits = ai.LlmTimeoutOptions._resolve(c.timeout);
+    own req = limits._apply(_request(c, input, true, preview = false));
+    own started = baml.time.Instant.now();
+    own sse = baml.http.send_sse(req) catch (e) {
+        baml.errors.Io => _stream_open_failure(own e),
+        baml.errors.Timeout => _stream_open_failure(own e),
     };
-    let state = AnthStreamState.new();
+    own sse_status = sse.status_code;
+    own sse_headers = sse.headers.clone();
+    own state = baml.sync.Mutex.new(AnthStreamState.new());
     // `require_terminal`: the Messages stream ends with an explicit
     // `message_stop`, which the decoder yields as TurnDone. A connection that
     // closes before it (proxy timeout, dropped socket, provider killing the
     // response mid-generation) is a TRUNCATED turn, and without this opt-in the
     // stream would report the partial text as a successful, complete answer.
-    let stream = ai.stream.TurnStream.from_sse(
-        sse,
-        (batch: string) -> {
-            decode_batch(batch, state) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
-            }
+    own stream = ai.stream.TurnStream.from_sse(
+        own sse,
+        (batch: string) -> ai.stream.Event[] |own state| {
+            state.with((mut s) -> {
+                decode_batch(batch, mut s) catch_all (e) {
+                    _ => throw ai.errors.normalize(own e),
+                }
+            })
         },
         require_terminal = "anthropic",
         timeout_options = limits,
         dispatched = started,
     );
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),
             model: c.model,
         },
         usage: null,
         timing: ai.events.Timing {
-            start_time: started,
+            start_time: started.clone(),
             duration: null,
             ttft: null,
         },
@@ -1323,8 +1344,8 @@ function invoke_stream(c: root.Client, input: ai.ModelTurnInput) -> ai.stream.Tu
             null
         },
         http_response: ai.events.HttpResponse {
-            status: sse.status_code,
-            headers: sse.headers,
+            status: sse_status,
+            headers: own sse_headers,
             body: null,
         },
         sse_responses: if (c.capture_wire) { [] } else { null },

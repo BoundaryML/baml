@@ -7,16 +7,16 @@ class Counter {
 }
 
 function main() -> string throws never {
-    let c = Counter { base: 40 };
-    let m: reflect.AnyFunction = c.bump;
-    let sig = reflect.signature(m);
-    let method_name = "unnamed";
-    let n = sig.name;
+    own c = Counter { base: 40 };
+    borrow m: reflect.AnyFunction = c.bump;
+    own sig = reflect.signature(m);
+    own method_name = "unnamed";
+    own n = sig.name;
     if (n != null) {
         method_name = n
     }
     // A lambda has no source-level name, so it reports none.
-    let lambda_name = "some";
+    own lambda_name = "some";
     if (
         reflect
             .signature((x: int) -> int throws never {

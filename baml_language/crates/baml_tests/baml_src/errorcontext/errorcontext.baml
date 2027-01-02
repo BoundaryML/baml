@@ -22,8 +22,9 @@ function ec_single_boom() -> string {
 function ec_single_main() -> string {
     ec_single_boom() catch (e, ctx) {
         _ => {
-            match (ctx.root_cause().error) {
-                let s: string => s,
+            borrow rc = ctx.root_cause();
+            match (rc.error) {
+                borrow s: string => s,
                 _ => "unexpected non-string error",
             }
         }
@@ -52,8 +53,9 @@ function ec_nested_main() -> string {
             // B is thrown while A is being handled -> B.cause == A.
             ec_nested_fail_b() catch (e2, ctx2) {
                 _ => {
-                    match (ctx2.root_cause().error) {
-                        let s: string => s,
+                    borrow rc = ctx2.root_cause();
+                    match (rc.error) {
+                        borrow s: string => s,
                         _ => "no cause found",
                     }
                 }
@@ -88,8 +90,9 @@ function ec_hazard_a_main() -> string {
             defer { }
             ec_hazard_a_fail_inner() catch (e2, ctx2) {
                 _ => {
-                    match (ctx2.root_cause().error) {
-                        let s: string => s,
+                    borrow rc = ctx2.root_cause();
+                    match (rc.error) {
+                        borrow s: string => s,
                         _ => "MISSED: enclosing handled error not found in chain",
                     }
                 }
@@ -129,7 +132,7 @@ function ec_rethrow_main() -> string {
         _ => {
             match (ctx2.cause) {
                 null => "no cause",
-                let c: baml.errors.Context => "MISCHAINED: rethrow self-linked",
+                borrow c: baml.errors.Context => "MISCHAINED: rethrow self-linked",
             }
         }
     }
@@ -157,7 +160,7 @@ function ec_gap_fail_c() -> string {
 }
 
 function ec_gap_main() -> string {
-    let recovered = ec_gap_fail_a() catch (e, ctx) {
+    own recovered = ec_gap_fail_a() catch (e, ctx) {
         _ => {
             defer { }
             "recovered"
@@ -169,7 +172,7 @@ function ec_gap_main() -> string {
         _ => {
             match (ctx2.cause) {
                 null => recovered,
-                let c: baml.errors.Context => "MISCHAINED: gap over-covered",
+                borrow c: baml.errors.Context => "MISCHAINED: gap over-covered",
             }
         }
     }
@@ -196,8 +199,9 @@ function ec_sibling_scope() -> string {
 function ec_sibling_main() -> string {
     ec_sibling_scope() catch (e, ctx) {
         _ => {
-            match (ctx.root_cause().error) {
-                let s: string => s,
+            borrow rc = ctx.root_cause();
+            match (rc.error) {
+                borrow s: string => s,
                 _ => "no root cause found",
             }
         }
@@ -225,13 +229,14 @@ function ec_hazard_b_fail_inner() -> string {
 function ec_hazard_b_main() -> string {
     ec_hazard_b_fail_outer() catch (e, ctx) {
         _ => {
-            let a = 1 + 2;
-            let b = a * a;
-            let c = b + a;
+            own a = 1 + 2;
+            own b = a * a;
+            own c = b + a;
             ec_hazard_b_fail_inner() catch (e2, ctx2) {
                 _ => {
-                    match (ctx2.root_cause().error) {
-                        let s: string => s,
+                    borrow rc = ctx2.root_cause();
+                    match (rc.error) {
+                        borrow s: string => s,
                         _ => "GARBAGE: outer context slot was recolored before the inner throw",
                     }
                 }
@@ -269,8 +274,9 @@ function ec_deferunwind_mid() -> string {
 function ec_deferunwind_main() -> string {
     ec_deferunwind_mid() catch (e, ctx) {
         _ => {
-            match (ctx.root_cause().error) {
-                let s: string => s,
+            borrow rc = ctx.root_cause();
+            match (rc.error) {
+                borrow s: string => s,
                 _ => "LOST: cause chain wiped by the defer re-raise",
             }
         }
@@ -304,11 +310,11 @@ function ec_tostring_main() -> string {
 }
 
 function ec_tostring_check() -> bool {
-    let rendered = ec_tostring_main();
+    own rendered = ec_tostring_main();
     // missing chain separator => the defer re-raise dropped the cause
-    let has_sep = rendered.includes("During handling of the above error, another error occurred");
-    let has_origin = rendered.includes("origin");
-    let has_wrap = rendered.includes("wrap");
+    own has_sep = rendered.includes("During handling of the above error, another error occurred");
+    own has_origin = rendered.includes("origin");
+    own has_wrap = rendered.includes("wrap");
     has_sep && has_origin && has_wrap
 }
 
@@ -327,7 +333,7 @@ function ec_deferbody_fail_low() -> string {
 }
 
 function ec_deferbody_mid() -> string {
-    let marker = "start";
+    own marker = "start";
     defer { marker = marker + "-cleanup" }
     ec_deferbody_fail_low() catch (e, ctx) {
         _ => throw "wrap"
@@ -337,8 +343,9 @@ function ec_deferbody_mid() -> string {
 function ec_deferbody_main() -> string {
     ec_deferbody_mid() catch (e, ctx) {
         _ => {
-            match (ctx.root_cause().error) {
-                let s: string => s,
+            borrow rc = ctx.root_cause();
+            match (rc.error) {
+                borrow s: string => s,
                 _ => "LOST: cause chain wiped by the defer re-raise",
             }
         }
@@ -368,8 +375,9 @@ function ec_stackdefers_mid() -> string {
 function ec_stackdefers_main() -> string {
     ec_stackdefers_mid() catch (e, ctx) {
         _ => {
-            match (ctx.root_cause().error) {
-                let s: string => s,
+            borrow rc = ctx.root_cause();
+            match (rc.error) {
+                borrow s: string => s,
                 _ => "LOST: cause chain wiped by a stacked defer re-raise",
             }
         }
@@ -407,15 +415,15 @@ function ec_deferthrow_main() -> string {
 }
 
 function ec_deferthrow_check() -> bool {
-    let rendered = ec_deferthrow_main();
+    own rendered = ec_deferthrow_main();
     // Oldest -> newest: origin, wrap, cleanup — all three present, in order.
-    let origin_at = rendered.index_of("origin") ?? -1;
-    let wrap_at = rendered.index_of("wrap") ?? -1;
-    let cleanup_at = rendered.index_of("cleanup") ?? -1;
-    let all_present = origin_at >= 0 && wrap_at >= 0 && cleanup_at >= 0;
-    let ordered = origin_at < wrap_at && wrap_at < cleanup_at;
+    own origin_at = rendered.index_of("origin") ?? -1;
+    own wrap_at = rendered.index_of("wrap") ?? -1;
+    own cleanup_at = rendered.index_of("cleanup") ?? -1;
+    own all_present = origin_at >= 0 && wrap_at >= 0 && cleanup_at >= 0;
+    own ordered = origin_at < wrap_at && wrap_at < cleanup_at;
     // Two chain separators (origin->wrap->cleanup) => split yields 3 pieces.
-    let pieces = rendered.split("During handling of the above error, another error occurred").length();
+    own pieces = rendered.split("During handling of the above error, another error occurred").length();
     all_present && ordered && pieces == 3
 }
 
@@ -458,7 +466,7 @@ function ec_render_class_error() -> string {
 }
 
 test "class error rendering keeps identity and structural fields" {
-    let rendered = ec_render_class_error();
+    own rendered = ec_render_class_error();
     assert.contains(
         rendered,
         `user.errorcontext.EcRenderAppError { message: "boom", detail: user.errorcontext.EcRenderDetail { label: "visible" } }`,
@@ -473,7 +481,7 @@ function ec_render_map_error() -> string {
 }
 
 test "non-class error rendering is structural" {
-    let rendered = ec_render_map_error();
+    own rendered = ec_render_map_error();
     assert.contains(rendered, `{"first": "alpha", "second": "beta"}`);
     assert.is_true(!rendered.includes("<error>"))
 }
@@ -483,7 +491,7 @@ class EcRecursiveError {
 }
 
 function ec_render_recursive_error() -> string {
-    let error = EcRecursiveError { next: null };
+    own error = EcRecursiveError { next: null };
     error.next = error;
     (throw error) catch (e, ctx) {
         _ => ctx.to_string(),
@@ -498,24 +506,24 @@ class EcBudgetLink {
     next: EcBudgetLink?,
 }
 
-function ec_render_deep_error() -> string {
-    let first_link = EcBudgetLink { next: null };
-    let current = first_link;
-    let i = 0;
-    while (i < 40) {
-        let next = EcBudgetLink { next: null };
-        current.next = next;
-        current = next;
-        i += 1;
+function ec_make_budget_chain(depth: int) -> EcBudgetLink {
+    if (depth <= 0) {
+        EcBudgetLink { next: null }
+    } else {
+        EcBudgetLink { next: ec_make_budget_chain(depth - 1) }
     }
+}
+
+function ec_render_deep_error() -> string {
+    own first_link = ec_make_budget_chain(40);
     (throw first_link) catch (e, ctx) {
         _ => ctx.to_string(),
     }
 }
 
 function ec_render_wide_error() -> string {
-    let values: int[] = [];
-    let i = 0;
+    own values: int[] = [];
+    own i = 0;
     while (i < 300) {
         values.push(i);
         i += 1;
@@ -526,8 +534,8 @@ function ec_render_wide_error() -> string {
 }
 
 test "structural error rendering enforces depth and node budgets" {
-    let deep = ec_render_deep_error();
-    let wide = ec_render_wide_error();
+    own deep = ec_render_deep_error();
+    own wide = ec_render_wide_error();
     assert.contains(deep, "…");
     assert.contains(wide, "…");
     assert.equal(wide.split("…").length(), 2);
@@ -541,24 +549,24 @@ test "structural error rendering enforces depth and node budgets" {
 // rethrown error's trace nor becomes its cause.
 
 function ec_last_line(ctx: baml.errors.Context) -> int {
-    let frames = ctx.stack_trace.frames;
+    borrow frames = ctx.stack_trace.frames;
     frames[frames.length() - 1].line
 }
 
 function ec_last_function(ctx: baml.errors.Context) -> string {
-    let frames = ctx.stack_trace.frames;
+    borrow frames = ctx.stack_trace.frames;
     frames[frames.length() - 1].function_name
 }
 
 function ec_cause_error(ctx: baml.errors.Context) -> string {
     match (ctx.cause) {
         null => "none",
-        let c: baml.errors.Context => `${c.error}`,
+        borrow c: baml.errors.Context => string.from(c.error),
     }
 }
 
 function ec_same_literal_rethrow() -> string {
-    let first = -1;
+    own first = -1;
     {
         {
             throw "same"
@@ -603,15 +611,15 @@ test "a rethrow does not become its own cause when its site throws again" {
 // A closure capturing the caught error keeps it in a cell; throwing it is
 // still a rethrow.
 function ec_captured_rethrow() -> string {
-    let first = -1;
+    own first = -1;
     {
         {
             throw "captured"
         } catch (e, ctx) {
             _ => {
                 first = ec_last_line(ctx);
-                let peek = () -> string { e };
-                let _ = peek();
+                own peek = () -> string { e };
+                own _ = peek();
                 throw e
             }
         }
@@ -685,7 +693,7 @@ function ec_reassigned_rethrow() -> string {
         };
         "not thrown"
     } catch (e, ctx) {
-        _ => `${ctx.error} caused by ${ec_cause_error(ctx)}`,
+        _ => `${string.from(ctx.error)} caused by ${ec_cause_error(ctx)}`,
     }
 }
 
@@ -700,8 +708,8 @@ function ec_lambda_throw_chain() -> string {
     {
         ec_throw_named("caught") catch (e) {
             _ => {
-                let fail = () -> void throws string {
-                    let own = "from lambda";
+                own fail = () -> void throws string {
+                    own own = "from lambda";
                     throw own
                 };
                 fail()
@@ -709,7 +717,7 @@ function ec_lambda_throw_chain() -> string {
         };
         "not thrown"
     } catch (e, ctx) {
-        _ => `${ctx.error} caused by ${ec_cause_error(ctx)}`,
+        _ => `${string.from(ctx.error)} caused by ${ec_cause_error(ctx)}`,
     }
 }
 

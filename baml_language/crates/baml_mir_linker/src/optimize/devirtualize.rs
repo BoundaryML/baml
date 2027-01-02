@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 
-use baml_base::Name;
+use baml_base::{LangPackage, Name};
 use baml_bcu::{
     FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
@@ -26,18 +26,70 @@ use baml_bcu::{
         Rvalue, Statement, StatementKind, Terminator, TyTemplate, TyTemplateInterface,
     },
 };
-use baml_type::Literal;
+use baml_type::{Literal, normalize::WellKnownHead};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use super::{defines, predecessors, terminator_defines, terminator_unwind};
-use crate::types::PackageIdx;
+use super::{
+    defines, predecessors, scalar_replace::WellKnownTypes, terminator_defines, terminator_unwind,
+};
+use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 
 const MAX_TRACE: usize = 64;
 
 const MAX_COPIES: usize = 8;
 
 const MAX_BOUND_DEPTH: usize = 16;
+
+#[derive(Clone, Debug)]
+pub(crate) struct DerivedCloneTargets {
+    pub(crate) iface: TypeDefId,
+    method: Name,
+    pub(crate) copy_fn: Option<FuncId>,
+    pub(crate) tuple_fn: Option<FuncId>,
+}
+
+impl DerivedCloneTargets {
+    pub(crate) fn extract(
+        well_known: WellKnownTypes,
+        packages: &[LinkedPackage],
+        type_defs: &[(PackageIdx, LocalTypeDef)],
+        funcs: &[(PackageIdx, LocalFunc)],
+    ) -> Option<Self> {
+        let iface = well_known.get(WellKnownHead::Clone)?;
+        let LocalTypeDecl::Interface(decl) = &type_defs.get(iface.as_usize())?.1.decl else {
+            return None;
+        };
+        let method = decl.methods.first()?.name.clone();
+        let mut copy_fn = None;
+        let mut tuple_fn = None;
+        for pkg in packages {
+            if pkg.kind != PackageKind::Language(LangPackage::Baml) {
+                continue;
+            }
+            let fn_start = pkg.func_range.start as usize;
+            let fn_end = pkg.func_range.end as usize;
+            for (offset, (_, lf)) in funcs[fn_start..fn_end].iter().enumerate() {
+                if let FuncKey::Free(wire) = &lf.key
+                    && wire.namespace().is_empty()
+                {
+                    let fid = FuncId::new(u32::try_from(fn_start + offset).expect("func id fits"));
+                    if wire.name().as_str() == "_clone_copy" {
+                        copy_fn = Some(fid);
+                    } else if wire.name().as_str() == "_clone_tuple" {
+                        tuple_fn = Some(fid);
+                    }
+                }
+            }
+        }
+        Some(Self {
+            iface,
+            method,
+            copy_fn,
+            tuple_fn,
+        })
+    }
+}
 
 pub(crate) struct ImplIndex<'a> {
     by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>>,
@@ -47,6 +99,8 @@ pub(crate) struct ImplIndex<'a> {
     /// stubs: explicit `impl_rules` from mounted packages are omitted, so a
     /// miss in `by_interface` cannot prove absence of an explicit override.
     has_stub_packages: bool,
+    well_known: WellKnownTypes,
+    derived_clone: Option<DerivedCloneTargets>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +180,8 @@ impl<'a> ImplIndex<'a> {
         type_defs: &'a [(PackageIdx, LocalTypeDef)],
         func_layouts: Vec<CallLayout>,
         has_stub_packages: bool,
+        well_known: WellKnownTypes,
+        derived_clone: Option<DerivedCloneTargets>,
     ) -> Self {
         let mut by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>> = FxHashMap::default();
         for (_, rule) in impl_rules {
@@ -136,6 +192,43 @@ impl<'a> ImplIndex<'a> {
             type_defs,
             func_layouts,
             has_stub_packages,
+            well_known,
+            derived_clone,
+        }
+    }
+
+    pub(crate) fn resolve_derived_clone(
+        &self,
+        ty: &RuntimeTy,
+        iface: &TyTemplateInterface,
+        method: &str,
+    ) -> Option<ResolvedMethod> {
+        let targets = self.derived_clone.as_ref()?;
+        if iface.name != targets.iface
+            || !iface.generics.is_empty()
+            || !iface.associated_types.is_empty()
+            || method != targets.method.as_str()
+        {
+            return None;
+        }
+        match ty {
+            RuntimeTy::Enum(e) | RuntimeTy::EnumVariant(e, _) => Some(ResolvedMethod {
+                func_id: targets.copy_fn?,
+                owner_frame: vec![TyTemplate::Enum(*e)],
+            }),
+            RuntimeTy::Tuple(elems) => {
+                let realized_elems: Vec<RealizedTy> = elems
+                    .iter()
+                    .map(|e| RealizedTy::try_from(e.clone()).ok())
+                    .collect::<Option<_>>()?;
+                Some(ResolvedMethod {
+                    func_id: targets.tuple_fn?,
+                    owner_frame: vec![TyTemplate::from(RealizedTy::Tuple(
+                        realized_elems.into_boxed_slice(),
+                    ))],
+                })
+            }
+            _ => None,
         }
     }
 
@@ -300,13 +393,8 @@ impl<'a> ImplIndex<'a> {
             return true;
         }
         if matches!(param_ty, RealizedTy::Class(..))
-            && self
-                .type_defs
-                .get(bound_iface.as_usize())
-                .is_some_and(|(_, td)| {
-                    matches!(&td.decl, LocalTypeDecl::Interface(_))
-                        && (td.name.as_str() == "AnyClass" || td.name.as_str() == "AnyFunction")
-                })
+            && (self.well_known.get(WellKnownHead::AnyClass) == Some(bound_iface)
+                || self.well_known.get(WellKnownHead::AnyFunction) == Some(bound_iface))
         {
             return true;
         }
@@ -609,6 +697,7 @@ pub(crate) fn devirtualize_block(
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
+                meta: (),
             });
             let span = body.blocks[block.0].statements[stmt_idx].span;
             let same_ty = matches!(
@@ -680,8 +769,16 @@ pub(crate) fn devirtualize_call_terminator(
     }
     let receiver = args.get(ntypeargs.checked_add(self_arg)?)?;
     let at = (block, body.blocks[block.0].statements.len());
-    let class = trace_concrete_class(body, arity, at, receiver, preds_cache)?;
-    let resolved = index.resolve_method(&class, &iface, &method)?;
+    let (resolved, is_derived_clone) =
+        if let Some(class) = trace_concrete_class(body, arity, at, receiver, preds_cache) {
+            (index.resolve_method(&class, &iface, &method)?, false)
+        } else {
+            let recv_ty = trace_concrete_non_class_ty(body, at, receiver, preds_cache)?;
+            (
+                index.resolve_derived_clone(&recv_ty, &iface, &method)?,
+                true,
+            )
+        };
     let target_layout = index.func_layout(resolved.func_id)?;
 
     let value_slice = &args[ntypeargs..];
@@ -694,14 +791,21 @@ pub(crate) fn devirtualize_call_terminator(
     if values.len() != layout.len() {
         return None;
     }
-    let slot_map = layout.map_to(target_layout).ok()?;
-    let mut direct_values: Vec<Operand> = slot_map
-        .into_iter()
-        .map(|slot| match slot {
-            Some(i) => values[i].clone(),
-            None => Operand::Constant(Constant::OmittedArg),
-        })
-        .collect();
+    let mut direct_values: Vec<Operand> = if is_derived_clone {
+        if values.len() != 1 || target_layout.len() != 1 {
+            return None;
+        }
+        values.to_vec()
+    } else {
+        let slot_map = layout.map_to(target_layout).ok()?;
+        slot_map
+            .into_iter()
+            .map(|slot| match slot {
+                Some(i) => values[i].clone(),
+                None => Operand::Constant(Constant::OmittedArg),
+            })
+            .collect()
+    };
     if let Some(trace) = trace_arg {
         direct_values.push(trace);
     }
@@ -716,6 +820,7 @@ pub(crate) fn devirtualize_call_terminator(
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
+            meta: (),
         });
         body.blocks[block.0].statements.push(Statement {
             kind: StatementKind::Assign {
@@ -803,6 +908,104 @@ fn concrete_class_from_rvalue(value: &Rvalue) -> Option<KnownClass> {
         class: *class,
         args,
     })
+}
+
+fn concrete_non_class_from_local_ty(decl: &LocalDecl) -> Option<RuntimeTy> {
+    match &decl.ty {
+        RuntimeTy::Enum(_) | RuntimeTy::EnumVariant(..) | RuntimeTy::Tuple(_) => {
+            Some(decl.ty.clone())
+        }
+        _ => None,
+    }
+}
+
+fn trace_concrete_non_class_ty(
+    body: &MirFunctionBody,
+    (mut block, mut end): (BlockId, usize),
+    receiver: &Operand,
+    preds_cache: &mut Option<Vec<Vec<BlockId>>>,
+) -> Option<RuntimeTy> {
+    let mut local = match receiver {
+        Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => *l,
+        _ => return None,
+    };
+    if let Some(ty) = body
+        .locals
+        .get(local.0)
+        .and_then(concrete_non_class_from_local_ty)
+    {
+        return Some(ty);
+    }
+    let preds = preds_cache.get_or_insert_with(|| predecessors(body));
+    let mut visited = vec![block];
+    for _ in 0..MAX_TRACE {
+        if let Some(ty) = body
+            .locals
+            .get(local.0)
+            .and_then(concrete_non_class_from_local_ty)
+        {
+            return Some(ty);
+        }
+        let statements = &body.blocks[block.0].statements[..end];
+        if let Some(index) = statements
+            .iter()
+            .rposition(|stmt| defines(&stmt.kind, local))
+        {
+            let StatementKind::Assign {
+                destination: Place::Local(_),
+                value,
+            } = &statements[index].kind
+            else {
+                return None;
+            };
+            if let Some(source) = value.moved_local() {
+                local = source;
+                end = index;
+                continue;
+            }
+            if let Rvalue::Aggregate {
+                kind: AggregateKind::Tuple { element_templates },
+                ..
+            } = value
+            {
+                let elems: Vec<RuntimeTy> = element_templates
+                    .iter()
+                    .map(|t| RealizedTy::try_from(t.clone()).ok().map(RuntimeTy::from))
+                    .collect::<Option<_>>()?;
+                return Some(RuntimeTy::Tuple(elems.into_boxed_slice()));
+            }
+            return None;
+        }
+        if body.blocks[block.0]
+            .landing
+            .is_some_and(|l| l.error_local == local || l.context_local == local)
+        {
+            return None;
+        }
+        match preds[block.0].as_slice() {
+            [only] if !visited.contains(only) => {
+                let pred_block = &body.blocks[only.0];
+                let reaches_via_unwind = pred_block.unwind == Some(block)
+                    || pred_block
+                        .terminator
+                        .as_ref()
+                        .is_some_and(|t| terminator_unwind(t) == Some(block));
+                if reaches_via_unwind
+                    || pred_block
+                        .terminator
+                        .as_ref()
+                        .is_some_and(|t| terminator_defines(t, local))
+                {
+                    return None;
+                }
+                block = *only;
+                end = body.blocks[block.0].statements.len();
+                visited.push(block);
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn trace_along_chain(
@@ -1005,23 +1208,30 @@ fn match_template(
         // The run time matches the optional parameters by name.
         (
             TyTemplate::Function {
+                kind: pk,
                 params: pp,
                 ret: pr,
                 throws: pt,
+                lends: pl,
             },
             RealizedTy::Function {
+                kind: ck,
                 params: cp,
                 ret: cr,
                 throws: ct,
+                lends: cl,
             },
         ) => {
-            if pp.len() != cp.len() {
+            if pk != ck || pl != cl || pp.len() != cp.len() {
                 return TypeMatch::Refuted;
             }
             let required = baml_type::FunctionParamMode::Required;
             let in_order = |bindings: &mut [Option<RealizedTy>]| {
                 TypeMatch::all(pp.iter().zip(cp).map(|(p, c)| {
-                    if p.mode == c.mode && (p.mode == required || p.name == c.name) {
+                    if p.mode == c.mode
+                        && p.ownership == c.ownership
+                        && (p.mode == required || p.name == c.name)
+                    {
                         match_template(&p.ty, &c.ty, bindings)
                     } else {
                         TypeMatch::Refuted

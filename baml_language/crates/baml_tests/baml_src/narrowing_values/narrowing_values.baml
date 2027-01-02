@@ -39,25 +39,25 @@ function na_bool_is_else(b: bool) -> false {
 function na_bool_match_rest(b: bool) -> false {
     match (b) {
         true => false,
-        let rest => rest,
+        borrow rest => rest,
     }
 }
 
 function na_bool_truthy(b: bool) -> string {
     if (b) {
-        let t: true = b;
+        own t: true = b;
         return `${t}`;
     }
-    let f: false = b;
+    own f: false = b;
     `${f}`
 }
 
 function na_optional_bool_truthy(b: bool?) -> string {
     if (b) {
-        let t: true = b;
+        own t: true = b;
         return `${t}`;
     }
-    let rest: false | null = b;
+    own rest: false | null = b;
     `${rest ?? "null"}`
 }
 
@@ -65,7 +65,7 @@ function na_enum_is_else(c: NaColor) -> string {
     if (c is NaColor.Red) {
         return "red";
     }
-    let rest: NaColor.Green | NaColor.Blue = c;
+    own rest: NaColor.Green | NaColor.Blue = c;
     match (rest) {
         NaColor.Green => "green",
         NaColor.Blue => "blue",
@@ -75,8 +75,8 @@ function na_enum_is_else(c: NaColor) -> string {
 function na_enum_match_rest(c: NaColor) -> string {
     match (c) {
         NaColor.Red => "red",
-        let rest => {
-            let other: NaColor.Green | NaColor.Blue = rest;
+        borrow rest => {
+            own other: NaColor.Green | NaColor.Blue = rest;
             "other"
         },
     }
@@ -116,7 +116,7 @@ test "conjunction_meets_both_tests" {
 function na_typed_arm_after_null(x: NaBox | NaPair | null) -> int {
     match (x) {
         null => 0,
-        let b: NaBox | null => x.v,
+        borrow b: NaBox | null => x.v,
         _ => 1,
     }
 }
@@ -132,12 +132,12 @@ function na_after_match(x: NaBox | null) -> int {
     x.v
 }
 
-function na_after_match_assigns(x: NaBox | NaPair, fallback: NaBox) -> int {
+function na_after_match_assigns(own x: NaBox | NaPair, own fallback: NaBox) -> int {
     match (x) {
-        let b: NaBox => {
-            x = b;
+        NaBox => {
+            x = NaBox { v: x.v };
         },
-        let p: NaPair => {
+        NaPair => {
             x = fallback;
         },
     }
@@ -157,14 +157,14 @@ test "match_narrows_arms_and_after" {
 // -- let ... else ------------------------------------------------------------
 
 function na_let_else(x: NaBox | null) -> int {
-    let b: NaBox = x else {
+    borrow b: NaBox = x else {
         return 0;
     };
     b.v + x.v
 }
 
 function na_let_else_residual(x: NaBox | NaPair) -> int {
-    let b: NaBox = x else {
+    borrow b: NaBox = x else {
         return x.w;
     };
     b.v
@@ -188,7 +188,7 @@ function na_risky(fail: bool) -> int throws NaOops {
 
 // The base completes only where its own facts hold.
 function na_after_catch(x: NaBox | null, fail: bool) -> int {
-    let n = {
+    own n = {
         if (x == null) {
             return 0;
         }
@@ -222,7 +222,7 @@ function na_risky_two(n: int) -> int throws NaOops | NaOther {
 }
 
 // Arms exclude each other: what one arm writes is nothing to another.
-function na_catch_sibling_write(x: NaBox | null, n: int) -> int {
+function na_catch_sibling_write(own x: NaBox | null, n: int) -> int {
     if (x == null) {
         return 0;
     }
@@ -244,12 +244,12 @@ test "catch_arms_do_not_see_each_others_writes" {
 // -- match guards --------------------------------------------------------------
 
 // A guard runs before the arms after it, not before those above it.
-function na_guard_writes_later(x: NaBox | NaPair, y: NaBox | null, c: bool) -> int {
+function na_guard_writes_later(x: NaBox | NaPair, own y: NaBox | null, c: bool) -> int {
     if (y == null) {
         return 0;
     }
     match (x) {
-        let b: NaBox => b.v + y.v,
+        borrow b: NaBox => b.v + y.v,
         _ if ({
             y = null;
             c
@@ -328,7 +328,7 @@ test "tests_see_through_aliases" {
 // `true` is.
 function na_bool_binding_widens(b: bool) -> bool {
     if (b) {
-        let v = b;
+        own v = b;
         v = false;
         return v;
     }
@@ -337,7 +337,7 @@ function na_bool_binding_widens(b: bool) -> bool {
 
 function na_bool_list_widens(b: bool) -> int {
     if (b) {
-        let xs = [b];
+        own xs = [b];
         xs.push(false);
         return xs.length();
     }
@@ -384,7 +384,7 @@ function na_or_false_side(a: bool, b: bool) -> false {
 // Instances, variants and `0n` decide their truthiness by type.
 function na_falsy_drops_instances(x: NaBox | null) -> int {
     if (!x) {
-        let n: null = x;
+        borrow n: null = x;
         return 0;
     }
     x.v
@@ -392,7 +392,7 @@ function na_falsy_drops_instances(x: NaBox | null) -> int {
 
 function na_falsy_drops_variants(c: 0 | NaColor) -> int {
     if (!c) {
-        let zero: 0 = c;
+        own zero: 0 = c;
         return zero;
     }
     1
@@ -400,7 +400,7 @@ function na_falsy_drops_variants(c: 0 | NaColor) -> int {
 
 function na_truthy_drops_bigint_zero(x: 0n | NaBox) -> int {
     if (x) {
-        let b: NaBox = x;
+        borrow b: NaBox = x;
         return b.v;
     }
     -1
@@ -472,7 +472,7 @@ function na_not_value(b: bool) -> bool {
 function na_int_match_rest(x: 1 | 2 | 3) -> int {
     match (x) {
         1 | 2 => 0,
-        let rest => na_need_three(rest),
+        borrow rest => na_need_three(rest),
     }
 }
 
@@ -496,7 +496,7 @@ function na_need_green_blue(c: NaColor.Green | NaColor.Blue) -> int {
 function na_catch_variant_rest(c: NaColor) -> int {
     na_throw_color(c) catch (e) {
         NaColor.Red => 0,
-        let rest => na_need_green_blue(rest),
+        borrow rest => na_need_green_blue(rest),
     }
 }
 
@@ -529,7 +529,7 @@ implement baml.ops.Equals for NaLoose {
 // `x == S` is the test `x is S`.
 function na_eq_bool(b: bool) -> false {
     if (b == true) {
-        let t: true = b;
+        own t: true = b;
         return false;
     }
     b
@@ -561,7 +561,7 @@ function na_eq_enum_in_union(x: int | NaColor) -> int {
         return 0;
     }
     match (x) {
-        let i: int => i,
+        borrow i: int => i,
         NaColor.Green => 1,
         NaColor.Blue => 2,
     }
@@ -590,9 +590,8 @@ function na_eq_mixed_numbers(x: int | float) -> int {
 }
 
 // The tested operand is read before the other one writes it.
-function na_eq_reads_first(n: int?, c: NaColor) -> bool[] {
-    let write = () -> NaColor.Red {
-        c = NaColor.Blue;
+function na_eq_reads_first(own n: int?, own c: NaColor) -> bool[] {
+    own write = () -> NaColor.Red {
         NaColor.Red
     };
     [
@@ -600,14 +599,17 @@ function na_eq_reads_first(n: int?, c: NaColor) -> bool[] {
             n = 5;
             null
         },
-        c == write(),
+        c == {
+            c = NaColor.Blue;
+            write()
+        },
     ]
 }
 
 function na_eq_generic<T>(x: T | bool) -> bool {
     if (x == true) {
-        let t: true = x;
-        return t;
+        borrow t: true = x;
+        return t && true;
     }
     false
 }
@@ -644,26 +646,26 @@ test "equality_with_a_single_value_is_a_test" {
 
 // A written variant widens to its enum where a written `1` widens to `int`.
 function na_variant_binding() -> NaColor {
-    let v = NaColor.Red;
+    own v = NaColor.Red;
     v = NaColor.Blue;
     v
 }
 
 function na_variant_join_binding(b: bool) -> NaColor {
-    let v = if (b) { NaColor.Red } else { NaColor.Green };
+    own v = if (b) { NaColor.Red } else { NaColor.Green };
     v = NaColor.Blue;
     v
 }
 
 function na_variant_list() -> NaColor[] {
-    let xs = [NaColor.Red];
+    own xs = [NaColor.Red];
     xs.push(NaColor.Blue);
     xs
 }
 
 function na_narrowed_variant_binding(c: NaColor) -> NaColor {
     if (c is NaColor.Red) {
-        let v = c;
+        own v = c;
         v = NaColor.Blue;
         return v;
     }
@@ -672,7 +674,7 @@ function na_narrowed_variant_binding(c: NaColor) -> NaColor {
 
 function na_narrowed_int_binding(n: int) -> int {
     if (n is 1) {
-        let v = n;
+        own v = n;
         v = 5;
         return v;
     }
@@ -681,8 +683,8 @@ function na_narrowed_int_binding(n: int) -> int {
 
 // A variant a type names does not widen.
 function na_annotated_variants(c: NaColor.Red | NaColor.Green) -> NaColor.Red | NaColor.Green {
-    let v = c;
-    let read = () -> NaColor.Red | NaColor.Green { v };
+    own v = c;
+    own read = () -> NaColor.Red | NaColor.Green { v };
     read()
 }
 
@@ -702,7 +704,7 @@ function na_only(o: NaOnly) -> NaOnly.Only {
     o
 }
 
-function na_only_list(o: NaOnly[]) -> NaOnly.Only[] {
+function na_only_list(own o: NaOnly[]) -> NaOnly.Only[] {
     o
 }
 
@@ -736,7 +738,7 @@ class NaSwitch {
 
 // No arm takes all of `NaSwitch` by type, but together they cover it, so no
 // path skips both assignments.
-function na_after_shape_match(g: NaSwitch, x: NaBox | null) -> int {
+function na_after_shape_match(g: NaSwitch, own x: NaBox | null) -> int {
     match (g) {
         NaSwitch { on: true } => {
             x = NaBox { v: 1 };
@@ -813,7 +815,7 @@ function na_catch_overlapping(c: NaColor) -> int throws never {
 function na_catch_across_errors(c: NaColor, oops: bool) -> int throws never {
     na_throw_color_or_oops(c, oops) catch (e) {
         NaColor.Red | NaOops => 0,
-        let rest => na_need_green_blue(rest),
+        borrow rest => na_need_green_blue(rest),
     }
 }
 
@@ -829,9 +831,9 @@ test "catch_arms_take_the_values_they_share" {
 // -- let-else keeps what was known ---------------------------------------------
 
 // The bound copy widens, the tested local does not.
-function na_let_else_keeps_value(b: bool) -> true {
+function na_let_else_keeps_value(own b: bool) -> true {
     b = true;
-    let copy = b else {
+    own copy = b else {
         return true;
     };
     b
@@ -842,8 +844,8 @@ function na_let_else_rest(c: NaColor) -> int {
     if (c is NaColor.Blue) {
         return 3;
     }
-    let red: NaColor.Red = c else {
-        let green: NaColor.Green = c;
+    own red: NaColor.Red = c else {
+        own green: NaColor.Green = c;
         return 2;
     };
     1
@@ -860,44 +862,44 @@ test "let_else_keeps_earlier_facts" {
 
 // `b` holds a fresh `true` after the assignment, so a `let` of it is a `bool`.
 // A test that `b` passes says nothing to change that.
-function na_fresh_after_is(b: bool) -> bool {
+function na_fresh_after_is(own b: bool) -> bool {
     b = true;
     if (b is bool) {
-        let later = b;
+        own later = b;
         later = false;
         return later;
     }
     true
 }
 
-function na_fresh_after_let_else(b: bool) -> bool {
+function na_fresh_after_let_else(own b: bool) -> bool {
     b = true;
-    let copy = b else {
+    own copy = b else {
         return true;
     };
-    let later = b;
+    own later = b;
     later = false;
     later
 }
 
-function na_fresh_in_match_arm(c: NaColor) -> NaColor {
+function na_fresh_in_match_arm(own c: NaColor) -> NaColor {
     c = NaColor.Red;
     match (c) {
         _ => {
-            let later = c;
+            own later = c;
             later = NaColor.Blue;
             later
         },
     }
 }
 
-function na_fresh_after_match(b: bool, n: int) -> bool {
+function na_fresh_after_match(own b: bool, n: int) -> bool {
     b = true;
     match (b) {
-        let same: bool if (n == 1) => {},
+        borrow same: bool if (n == 1) => {},
         _ => {},
     }
-    let later = b;
+    own later = b;
     later = false;
     later
 }

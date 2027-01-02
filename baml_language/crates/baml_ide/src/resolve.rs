@@ -927,6 +927,7 @@ pub(crate) fn template_position_at(
                 binding,
                 collection,
                 body,
+                ..
             } => {
                 hit(source_map.pattern_span(*binding))
                     || hit(source_map.expr_span(*collection))

@@ -1008,6 +1008,13 @@ impl<'db> InferenceContext<'db> {
         let owner_file = owner.file(db);
         let owner_scope =
             baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
+        let owner_lends = match owner {
+            BodyOwnerId::Function(func) => baml_compiler2_hir::item_data::function_data(db, func)
+                .lends
+                .as_ref()
+                .map(crate::lower::lower_lends_clause),
+            _ => None,
+        };
         InferenceContext {
             db,
             facts: lower.facts(),
@@ -1020,7 +1027,11 @@ impl<'db> InferenceContext<'db> {
             owner,
             param_tys,
             type_refs: baml_compiler2_hir::body_type_refs::body_type_refs(db, owner),
-            frames: nunny::Vec::of(frames::ControlFrame::owner(return_ty, owner_scope)),
+            frames: nunny::Vec::of(frames::ControlFrame::owner(
+                return_ty,
+                owner_lends,
+                owner_scope,
+            )),
             throws_channels: vec![ThrowsChannel {
                 clause,
                 contributions: Vec::new(),
@@ -1198,20 +1209,31 @@ fn collect_infer_vars(ty: &Ty, out: &mut Vec<baml_type::interned::InferVar>) {
 fn function_param_pairs(
     actual: &[baml_type::interned::InferFunctionParamTy],
     expected: &[baml_type::interned::InferFunctionParamTy],
-) -> Option<Vec<(Ty, Ty)>> {
+) -> Option<Vec<(Ty, Ty, baml_type::ParamOwnership)>> {
     use baml_type::FunctionParamMode;
-    let required = |params: &[baml_type::interned::InferFunctionParamTy]| {
-        params
-            .iter()
-            .filter(|param| param.mode == FunctionParamMode::Required)
-            .map(|param| param.ty.clone())
-            .collect::<Vec<Ty>>()
-    };
-    let (actual_required, expected_required) = (required(actual), required(expected));
+    let actual_required: Vec<_> = actual
+        .iter()
+        .filter(|param| param.mode == FunctionParamMode::Required)
+        .collect();
+    let expected_required: Vec<_> = expected
+        .iter()
+        .filter(|param| param.mode == FunctionParamMode::Required)
+        .collect();
     if actual_required.len() != expected_required.len() {
         return None;
     }
-    let mut pairs: Vec<(Ty, Ty)> = expected_required.into_iter().zip(actual_required).collect();
+    let mut pairs: Vec<(Ty, Ty, baml_type::ParamOwnership)> =
+        Vec::with_capacity(expected_required.len());
+    for (expected_param, actual_param) in expected_required.into_iter().zip(actual_required) {
+        if actual_param.ownership != expected_param.ownership {
+            return None;
+        }
+        pairs.push((
+            expected_param.ty.clone(),
+            actual_param.ty.clone(),
+            expected_param.ownership,
+        ));
+    }
     for expected_param in expected
         .iter()
         .filter(|param| param.mode == FunctionParamMode::Optional)
@@ -1220,7 +1242,14 @@ fn function_param_pairs(
         let actual_param = actual.iter().find(|param| {
             param.mode == FunctionParamMode::Optional && param.name == expected_param.name
         })?;
-        pairs.push((expected_param.ty.clone(), actual_param.ty.clone()));
+        if actual_param.ownership != expected_param.ownership {
+            return None;
+        }
+        pairs.push((
+            expected_param.ty.clone(),
+            actual_param.ty.clone(),
+            expected_param.ownership,
+        ));
     }
     Some(pairs)
 }
@@ -1287,6 +1316,7 @@ fn mentions_param_as_value(ty: &Ty, param: &baml_type::ParamTy) -> bool {
             params,
             ret,
             throws,
+            ..
         } => {
             params
                 .iter()
@@ -1436,21 +1466,40 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
             )
         }
         Plain::Function {
+            kind,
             params,
             ret,
+            lends,
             throws,
-        } => Plain::Function {
-            params: params
-                .iter()
-                .map(|param| baml_type::FunctionParamTy {
-                    name: param.name.clone(),
-                    ty: nearest_scoped_relaxation(&param.ty, variance.flip()),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: Box::new(nearest_scoped_relaxation(ret, variance)),
-            throws: Box::new(nearest_scoped_relaxation(throws, variance)),
-        },
+        } => {
+            // `mut` parameters and `lends mut` returns are invariant, so a
+            // scoped parameter in either position cannot be relaxed with
+            // covariant/contravariant substitution — collapse the whole
+            // function type to the direction's bound.
+            let invariant_mention = params.iter().any(|param| {
+                param.ownership == baml_type::ParamOwnership::Mut
+                    && mentions_scoped_param(&param.ty)
+            }) || (lends.as_ref().is_some_and(|l| l.ret_mut)
+                && mentions_scoped_param(ret));
+            if invariant_mention {
+                return variance.bound();
+            }
+            Plain::Function {
+                kind: *kind,
+                params: params
+                    .iter()
+                    .map(|param| baml_type::FunctionParamTy {
+                        name: param.name.clone(),
+                        ty: nearest_scoped_relaxation(&param.ty, variance.flip()),
+                        mode: param.mode,
+                        ownership: param.ownership,
+                    })
+                    .collect(),
+                ret: Box::new(nearest_scoped_relaxation(ret, variance)),
+                lends: lends.clone(),
+                throws: Box::new(nearest_scoped_relaxation(throws, variance)),
+            }
+        }
         _ => variance.bound(),
     }
 }
@@ -1485,8 +1534,10 @@ fn first_scoped_param(
 
 fn bind_receiver(fn_ty: Ty) -> Ty {
     let InferTy::Function {
+        kind,
         params,
         ret,
+        lends,
         throws,
     } = fn_ty.kind()
     else {
@@ -1502,8 +1553,10 @@ fn bind_receiver(fn_ty: Ty) -> Ty {
         return fn_ty;
     }
     Ty::intern(InferTy::Function {
+        kind: *kind,
         params: params[1..].to_vec().into_boxed_slice(),
         ret: ret.clone(),
+        lends: lends.clone(),
         throws: throws.clone(),
     })
 }
@@ -1605,33 +1658,6 @@ fn diagnostic_example_ty(ty: &Ty) -> Ty {
     match ty.kind() {
         InferTy::Error => Ty::int(),
         kind => Ty::intern(kind.map_children(diagnostic_example_ty)),
-    }
-}
-
-fn is_drop_method_resolution<'db, T>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    resolution: &MemberResolution<'db, T>,
-) -> bool {
-    match resolution {
-        MemberResolution::Method {
-            callee: MethodCallee::Virtual {
-                interface, method, ..
-            },
-            ..
-        } => {
-            method.as_str() == baml_words::DROP_METHOD
-                && crate::layout::interface_is_drop(db, *interface)
-        }
-        MemberResolution::Method {
-            callee: MethodCallee::Concrete {
-                impl_block, func, ..
-            },
-            ..
-        } => {
-            crate::callable::callable_display_name(db, *func).as_str() == baml_words::DROP_METHOD
-                && crate::layout::impl_is_drop(db, *impl_block)
-        }
-        _ => false,
     }
 }
 
@@ -1983,5 +2009,1562 @@ function check_fn(v: I<int, Item = string>) -> int {{
                 .any(|e| matches!(e, crate::diagnostics::TirTypeError::TypeMismatch { .. })),
             "bad_direct: expected TypeMismatch when Item disagrees with T, got {direct_errors:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod ownership_frontend_tests {
+    use super::*;
+    use crate::diagnostics::TirTypeError;
+
+    #[salsa::db]
+    #[derive(Clone)]
+    struct OwnershipTestDb {
+        storage: salsa::Storage<Self>,
+        roots: Option<baml_base::SourceRootTable>,
+        lang: Option<baml_compiler2_hir::inputs::LangRootsInput>,
+    }
+
+    #[salsa::db]
+    impl salsa::Database for OwnershipTestDb {}
+
+    #[salsa::db]
+    impl baml_compiler2_hir::Db for OwnershipTestDb {
+        fn source_roots(&self) -> baml_base::SourceRootTable {
+            self.roots.expect("roots set")
+        }
+
+        fn lang_roots_input(&self) -> Option<baml_compiler2_hir::inputs::LangRootsInput> {
+            self.lang
+        }
+    }
+
+    fn make_ownership_db(source: &str) -> (OwnershipTestDb, baml_base::SourceRoot) {
+        use salsa::Setter as _;
+
+        let mut db = OwnershipTestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+            lang: None,
+        };
+
+        let baml_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Stdlib,
+            Some(Name::new("baml")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let baml_core = baml_base::SourceFile::new(
+            &db,
+            "\
+interface Drop {
+    function drop(last self) -> void throws never;
+}
+interface Clone {
+    function clone(self) -> Self throws never;
+}
+implement Clone for int {
+    function clone(self) -> Self throws never { self }
+}
+implement Clone for string {
+    function clone(self) -> Self throws never { self }
+}
+implement Clone for bool {
+    function clone(self) -> Self throws never { self }
+}
+implement<T extends Clone> Clone for T[] {
+    function clone(self) -> Self throws never { self }
+}
+"
+            .to_string(),
+            baml_base::SourcePath::new("core.baml").unwrap(),
+            baml_base::FileId::new(0),
+            baml_root,
+        );
+        let baml_future = baml_base::SourceFile::new(
+            &db,
+            "class Future<T, E> {}\n".to_string(),
+            baml_base::SourcePath::new("future/future.baml").unwrap(),
+            baml_base::FileId::new(1),
+            baml_root,
+        );
+        let baml_spawn = baml_base::SourceFile::new(
+            &db,
+            "\
+class Plan<T, E> {}
+interface Modifier<T, E> {
+    type Output = T;
+    type Error = E;
+    type ApplyError = never;
+    function apply(self, own plan: Plan<T, E>) -> Plan<Self.Output, Self.Error>
+        throws Self.ApplyError;
+}
+class Root {
+    function new() -> Root throws never {
+        Root {}
+    }
+}
+implement<T, E> Modifier<T, E> for Root {
+    function apply(self, own plan: Plan<T, E>) -> Plan<T, E> throws never {
+        own plan
+    }
+}
+class CancelToken {
+    function new() -> CancelToken throws never {
+        CancelToken {}
+    }
+}
+implement<T, E> Modifier<T, E> for CancelToken {
+    function apply(self, own plan: Plan<T, E>) -> Plan<T, E> throws never {
+        own plan
+    }
+}
+"
+            .to_string(),
+            baml_base::SourcePath::new("spawn/spawn.baml").unwrap(),
+            baml_base::FileId::new(4),
+            baml_root,
+        );
+        baml_root
+            .set_files(&mut db)
+            .to(vec![baml_core, baml_future, baml_spawn]);
+
+        let reflect_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Stdlib,
+            Some(Name::new("reflect")),
+            Vec::new(),
+            None,
+            vec![baml_base::Dependency {
+                name: Name::new("baml"),
+                root: baml_root,
+            }],
+        );
+        let reflect_file = baml_base::SourceFile::new(
+            &db,
+            "\
+enum BindingLevel {
+    Value,
+    Local,
+}
+class BindingLifetime {
+    level: BindingLevel,
+    depends_on: string[],
+    reason: string?,
+}
+interface AnyFunction {
+    type Returns = unknown;
+    type Throws = unknown;
+}
+interface SharedFunction {
+    type Returns = unknown;
+    type Throws = unknown;
+}
+interface MutFunction {
+    type Returns = unknown;
+    type Throws = unknown;
+}
+interface OnceFunction {
+    type Returns = unknown;
+    type Throws = unknown;
+}
+class InvalidArgumentError {
+    message: string,
+}
+"
+            .to_string(),
+            baml_base::SourcePath::new("reflect.baml").unwrap(),
+            baml_base::FileId::new(2),
+            reflect_root,
+        );
+        reflect_root.set_files(&mut db).to(vec![reflect_file]);
+
+        let user_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            vec![
+                baml_base::Dependency {
+                    name: Name::new("baml"),
+                    root: baml_root,
+                },
+                baml_base::Dependency {
+                    name: Name::new("reflect"),
+                    root: reflect_root,
+                },
+            ],
+        );
+        let user_file = baml_base::SourceFile::new(
+            &db,
+            source.to_string(),
+            baml_base::SourcePath::new("main.baml").unwrap(),
+            baml_base::FileId::new(3),
+            user_root,
+        );
+        user_root.set_files(&mut db).to(vec![user_file]);
+
+        db.roots = Some(baml_base::SourceRootTable::new(
+            &db,
+            vec![baml_root, reflect_root, user_root],
+        ));
+        let lang_roots = baml_base::LangRoots::default()
+            .with(baml_base::LangPackage::Baml, baml_root)
+            .with(baml_base::LangPackage::Reflect, reflect_root);
+        db.lang = Some(baml_compiler2_hir::inputs::LangRootsInput::new(
+            &db, lang_roots,
+        ));
+        (db, user_root)
+    }
+
+    fn all_function_errors(
+        db: &OwnershipTestDb,
+        root: baml_base::SourceRoot,
+        fn_name: &str,
+    ) -> Vec<TirTypeError> {
+        let func = crate::lower::test_find_function(db, root, fn_name);
+        let mut errors: Vec<TirTypeError> = crate::lower::signature_lowering_diagnostics(db, func)
+            .iter()
+            .map(|(_, err)| err.clone())
+            .collect();
+        errors.extend(
+            infer_body(db, BodyOwnerId::Function(func))
+                .diagnostics
+                .iter()
+                .map(|d| d.error.clone()),
+        );
+        errors
+    }
+
+    fn all_impl_errors(db: &OwnershipTestDb, root: baml_base::SourceRoot) -> Vec<TirTypeError> {
+        let mut errors = Vec::new();
+        for &file in root.files(db) {
+            for &imp in baml_compiler2_hir::item_data::file_impls(db, file) {
+                let structural = match crate::interfaces::impl_data(db, imp).as_ref() {
+                    Ok(data) => &data.diagnostics,
+                    Err(diagnostics) => diagnostics,
+                };
+                let signatures = crate::interfaces::validate_impl_signatures(db, imp);
+                for (err, _) in structural.iter().chain(signatures) {
+                    errors.push(err.clone());
+                }
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn auto_derive_clone_valid_and_clone_call_resolves() {
+        let source = "\
+class Address {
+    city: string,
+    implements baml.Clone {}
+}
+class Home {
+    addr: Address,
+    rooms: int,
+    implements baml.Clone {}
+}
+function dup(h: Home) -> Home {
+    own copy: Home = h.clone();
+    copy
+}
+function match_clone(v: Home | int) -> Home | int {
+    match (v) {
+        borrow c: baml.Clone => {
+            own kept = c.clone();
+            v
+        }
+    }
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let impl_errs = all_impl_errors(&db, root);
+        assert!(
+            impl_errs.is_empty(),
+            "expected no impl errors, got {impl_errs:?}"
+        );
+        let dup_errs = all_function_errors(&db, root, "dup");
+        assert!(
+            dup_errs.is_empty(),
+            "expected no errors in dup, got {dup_errs:?}"
+        );
+        let match_errs = all_function_errors(&db, root, "match_clone");
+        assert!(
+            match_errs.is_empty(),
+            "expected no errors in match_clone, got {match_errs:?}"
+        );
+    }
+
+    #[test]
+    fn auto_derive_clone_rejected_on_drop_class_and_non_clone_field() {
+        let source = "\
+class RawHandle {
+    id: int,
+}
+class HasDrop {
+    id: int,
+    implements baml.Drop {
+        function drop(last self) -> void throws never {}
+    }
+    implements baml.Clone {}
+}
+class HasNonCloneField {
+    handle: RawHandle,
+    implements baml.Clone {}
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let impl_errs = all_impl_errors(&db, root);
+        let auto_clone_count = impl_errs
+            .iter()
+            .filter(|e| matches!(e, TirTypeError::InvalidAutoClone { .. }))
+            .count();
+        assert_eq!(
+            auto_clone_count, 2,
+            "expected 2 InvalidAutoClone diagnostics (HasDrop and HasNonCloneField), got {impl_errs:?}"
+        );
+    }
+
+    #[test]
+    fn enum_and_tuple_clone_valid_and_non_clone_tuple_rejected() {
+        let source = "\
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+class Box1 {
+    c: Color,
+    implements baml.Clone {}
+}
+class Box2 {
+    pair: (int, string),
+    mut nested: (int[], Color),
+    implements baml.Clone {}
+}
+class Ticket {
+    id: int,
+}
+class BadBox {
+    bad: (Ticket, int),
+    implements baml.Clone {}
+}
+function clone_generic<T extends baml.Clone>(x: T) -> T throws never {
+    x.clone()
+}
+function valid_clones(c: Color, pair: (int, string), nested: (int[], Color)) -> (Color, (int, string), (int[], Color)) throws never {
+    own c1: Color = c.clone();
+    own c2: Color = Color.Red.clone();
+    own c3: Color = clone_generic(c);
+    own c4: Color = clone_generic(Color.Green);
+    own p1: (int, string) = pair.clone();
+    own p2: (int, string) = (1, \"hi\").clone();
+    own p3: (int, string) = clone_generic(pair);
+    own n1: (int[], Color) = nested.clone();
+    own n2: (int[], Color) = ([1, 2], Color.Blue).clone();
+    own n3: (int[], Color) = clone_generic(nested);
+    own b1: Box1 = (Box1 { c: c1 }).clone();
+    own b2: Box2 = (Box2 { pair: p1, nested: n1 }).clone();
+    (b1.c, b2.pair, b2.nested)
+}
+function bad_tuple_generic(t: Ticket) -> (Ticket, int) throws never {
+    clone_generic((t, 1))
+}
+function bad_tuple_method(p: (Ticket, int)) -> (Ticket, int) throws never {
+    p.clone()
+}
+function bad_unbounded_tuple<T>(p: (T, Color)) -> (T, Color) throws never {
+    p.clone()
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let impl_errs = all_impl_errors(&db, root);
+        let auto_clone_errs: Vec<_> = impl_errs
+            .iter()
+            .filter(|e| matches!(e, TirTypeError::InvalidAutoClone { .. }))
+            .collect();
+        assert_eq!(
+            auto_clone_errs.len(),
+            1,
+            "expected exactly 1 InvalidAutoClone diagnostic (for BadBox only, not Box1/Box2), got {impl_errs:?}"
+        );
+        let valid_errs = all_function_errors(&db, root, "valid_clones");
+        assert!(
+            valid_errs.is_empty(),
+            "expected no errors in valid_clones, got {valid_errs:?}"
+        );
+        let bad_gen_errs = all_function_errors(&db, root, "bad_tuple_generic");
+        assert!(
+            !bad_gen_errs.is_empty(),
+            "expected error for clone_generic((Ticket, int))"
+        );
+        let bad_method_errs = all_function_errors(&db, root, "bad_tuple_method");
+        assert!(
+            !bad_method_errs.is_empty(),
+            "expected error for (Ticket, int).clone()"
+        );
+        let bad_unbounded_errs = all_function_errors(&db, root, "bad_unbounded_tuple");
+        assert!(
+            !bad_unbounded_errs.is_empty(),
+            "expected error for (T, Color).clone() when T has no Clone bound"
+        );
+    }
+
+    #[test]
+    fn drop_with_last_self_and_explicit_drop_call_vs_invalid_last() {
+        let source = "\
+class Log {
+    id: int,
+    implements baml.Drop {
+        function drop(last self) -> void throws never {}
+    }
+}
+function close_log(own log: Log) -> void throws never {
+    log.drop();
+}
+function bad_last_param(last x: int) -> void throws never {}
+function bad_last_fn_type(f: (last int) -> void) -> void throws never {}
+function bad_last_lambda() -> void throws never {
+    own f = (last x: int) -> { x };
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let impl_errs = all_impl_errors(&db, root);
+        assert!(
+            impl_errs.is_empty(),
+            "expected valid Drop impl, got {impl_errs:?}"
+        );
+
+        let close_errs = all_function_errors(&db, root, "close_log");
+        assert!(
+            close_errs.is_empty(),
+            "expected explicit `log.drop()` to be allowed, got {close_errs:?}"
+        );
+
+        for name in ["bad_last_param", "bad_last_fn_type", "bad_last_lambda"] {
+            let errs = all_function_errors(&db, root, name);
+            assert!(
+                errs.iter()
+                    .any(|e| matches!(e, TirTypeError::InvalidLastModifier)),
+                "expected InvalidLastModifier in `{name}`, got {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn binding_lifetime_types_to_reflect_binding_lifetime() {
+        let source = "\
+function inspect(x: string) -> reflect.BindingLifetime throws never {
+    binding_lifetime x
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let errs = all_function_errors(&db, root, "inspect");
+        assert!(errs.is_empty(), "expected no errors, got {errs:?}");
+    }
+
+    #[test]
+    fn any_function_call_rejected_vs_kinded_function_interfaces_and_exhaustive_match() {
+        let source = "\
+function call_any(f: reflect.AnyFunction) -> unknown {
+    f()
+}
+function call_shared(f: reflect.SharedFunction<Returns = int, Throws = never>) -> int throws reflect.InvalidArgumentError {
+    f()
+}
+function call_mut(mut f: reflect.MutFunction<Returns = string, Throws = never>) -> string throws reflect.InvalidArgumentError {
+    f()
+}
+function call_once(own f: reflect.OnceFunction<Returns = bool, Throws = never>) -> bool throws reflect.InvalidArgumentError {
+    f()
+}
+function classify(f: reflect.AnyFunction) -> int throws never {
+    match (f) {
+        reflect.SharedFunction => 1
+        reflect.MutFunction => 2
+        reflect.OnceFunction => 3
+    }
+}
+function classify_bound(f: reflect.AnyFunction) -> int throws never {
+    match (f) {
+        borrow _s: reflect.SharedFunction => 1
+        borrow mut _m: reflect.MutFunction => 2
+        own _o: reflect.OnceFunction => 3
+    }
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        let any_errs = all_function_errors(&db, root, "call_any");
+        assert!(
+            any_errs
+                .iter()
+                .any(|e| matches!(e, TirTypeError::CallAnyFunctionDirectly)),
+            "expected CallAnyFunctionDirectly, got {any_errs:?}"
+        );
+
+        for name in [
+            "call_shared",
+            "call_mut",
+            "call_once",
+            "classify",
+            "classify_bound",
+        ] {
+            let errs = all_function_errors(&db, root, name);
+            assert!(
+                errs.is_empty(),
+                "expected no errors in `{name}`, got {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_spawn_types_to_void() {
+        let source = "\
+function launch(flag: bool) -> void throws never {
+    own _: null = global_spawn {
+        if (flag) { throw \"err\"; }
+        42
+    };
+}
+function bad_await_global_spawn() -> int throws never {
+    await global_spawn { 42 }
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let errs = all_function_errors(&db, root, "launch");
+        assert!(
+            errs.is_empty(),
+            "expected no errors in launch (void return, throws isolated), got {errs:?}"
+        );
+        let await_errs = all_function_errors(&db, root, "bad_await_global_spawn");
+        assert!(
+            !await_errs.is_empty(),
+            "expected type error awaiting fire-and-forget global_spawn"
+        );
+    }
+
+    #[test]
+    fn match_own_in_closure_infers_once_kind() {
+        let source = "\
+function takes_once(f: once () -> int) -> int throws never {
+    f()
+}
+function takes_shared(f: () -> int) -> int throws never {
+    f()
+}
+function test_match_own() -> int throws never {
+    own xs = [1, 2];
+    own ys = [3, 4];
+    own a = takes_once(() -> |own xs| {
+        match (own xs) {
+            _ => 1
+        }
+    });
+    own _ = takes_shared(() -> |own ys| {
+        match (own ys) {
+            _ => 2
+        }
+    });
+    a
+}
+";
+        let (db, root) = make_ownership_db(source);
+        let errs = all_function_errors(&db, root, "test_match_own");
+        assert!(
+            errs.len() == 1,
+            "expected exactly 1 error (Once closure passed to Shared parameter), got {errs:?}"
+        );
+    }
+
+    #[test]
+    fn lend_typing_and_without_lends_clause() {
+        let source = "\
+class Boxed {
+    x: int,
+}
+function read_field(b: Boxed) -> int | string lends { b } throws never {
+    lend b.x;
+}
+function mut_field(mut b: Boxed) -> int lends mut { mut b } throws never {
+    lend b.x;
+}
+function bad_mut_widen(mut b: Boxed) -> int | string lends mut { mut b } throws never {
+    lend b.x;
+}
+function bad_lend_no_clause(b: Boxed) -> int throws never {
+    lend b.x;
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        for ok_name in ["read_field", "mut_field"] {
+            let errs = all_function_errors(&db, root, ok_name);
+            assert!(
+                errs.is_empty(),
+                "expected no errors in `{ok_name}`, got {errs:?}"
+            );
+        }
+
+        let widen_errs = all_function_errors(&db, root, "bad_mut_widen");
+        assert!(
+            widen_errs
+                .iter()
+                .any(|e| matches!(e, TirTypeError::MutBorrowTypeMismatch { .. })),
+            "expected MutBorrowTypeMismatch in bad_mut_widen, got {widen_errs:?}"
+        );
+
+        let no_clause_errs = all_function_errors(&db, root, "bad_lend_no_clause");
+        assert!(
+            no_clause_errs
+                .iter()
+                .any(|e| matches!(e, TirTypeError::LendWithoutLendsClause)),
+            "expected LendWithoutLendsClause in bad_lend_no_clause, got {no_clause_errs:?}"
+        );
+    }
+
+    #[test]
+    fn lambda_closure_kind_and_mut_param_invariance_vs_rvalue_adaptation() {
+        let source = "\
+class Bag {
+    count: int,
+}
+function read_bag(b: Bag) -> int throws never { b.count }
+function consume_bag(own b: Bag) -> void throws never {}
+function take_shared(f: () -> int throws never) -> int throws never { f() }
+function take_mut(mut f: mut () -> void throws never) -> void throws never { f() }
+function take_once(own f: once () -> void throws never) -> void throws never { f() }
+function push_union(mut xs: (int | string)[]) -> void throws never {}
+
+function check_kinds(own b1: Bag, own b2: Bag) -> int throws never {
+    own shared_fn = () -> |own b1| { read_bag(b1) };
+    let r = take_shared(shared_fn);
+
+    own n = 0;
+    own mut_fn = () -> |mut n| { n = 1; };
+    take_mut(mut mut_fn);
+
+    take_mut(() -> {});
+
+    own once_fn = () -> |own b2| { consume_bag(own b2); };
+    take_once(own once_fn);
+
+    r
+}
+
+function bad_once_as_shared(own b: Bag) -> void throws never {
+    own once_fn = () -> |own b| { consume_bag(own b); };
+    let f: () -> void throws never = once_fn;
+}
+
+function bad_mut_place_widen(mut nums: int[]) -> void throws never {
+    push_union(mut nums);
+}
+
+function bad_mut_place_closure_widen() -> void throws never {
+    own show = () -> {};
+    take_mut(mut show);
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        let ok_errs = all_function_errors(&db, root, "check_kinds");
+        assert!(
+            ok_errs.is_empty(),
+            "expected no errors in check_kinds, got {ok_errs:?}"
+        );
+
+        let once_errs = all_function_errors(&db, root, "bad_once_as_shared");
+        assert!(
+            !once_errs.is_empty(),
+            "expected type mismatch passing Once closure as Shared, got none"
+        );
+
+        let widen_errs = all_function_errors(&db, root, "bad_mut_place_widen");
+        assert!(
+            widen_errs
+                .iter()
+                .any(|e| matches!(e, TirTypeError::MutBorrowTypeMismatch { .. })),
+            "expected MutBorrowTypeMismatch passing `mut int[]` to `mut (int | string)[]`, got {widen_errs:?}"
+        );
+
+        let closure_widen_errs = all_function_errors(&db, root, "bad_mut_place_closure_widen");
+        assert!(
+            closure_widen_errs
+                .iter()
+                .any(|e| matches!(e, TirTypeError::MutBorrowTypeMismatch { .. })),
+            "expected MutBorrowTypeMismatch passing `mut show` (Shared) to `mut () -> void` (Mut), got {closure_widen_errs:?}"
+        );
+    }
+
+    #[test]
+    fn non_escaping_once_callback_mut_param_inference_and_throws_polymorphism() {
+        let source = "\
+class ErrA {}
+class ErrB {}
+class Item {
+    id: int,
+}
+class Cart {
+    mut count: int,
+    mut last_id: int,
+}
+class FakeMutex<T> {
+    mut inner: T,
+    function with<R, E>(mut self, f: once (mut T) -> R throws E) -> R throws E {
+        f(mut self.inner)
+    }
+}
+function consume_item(own item: Item) -> int throws never {
+    item.id
+}
+function combine(a: int, b: int, c: int) -> int throws never {
+    a
+}
+
+function unannotated_mut_param(mut sold: FakeMutex<int>) -> int throws never {
+    sold.with((count) -> {
+        count = 1;
+        count
+    })
+}
+
+function explicit_mut_param(mut sold: FakeMutex<int>) -> int throws never {
+    sold.with((mut count) -> {
+        count = 1;
+        count
+    })
+}
+
+function shared_mut_once_lambdas_to_bare_once(
+    mut sold: FakeMutex<int>,
+    mut cart_m: FakeMutex<Cart>,
+    own item: Item,
+) -> int throws never {
+    // Shared lambda
+    own a = sold.with((count) -> { count });
+    // Mut lambda (captures `mut total`)
+    own total = 0;
+    own b = sold.with((count) -> |mut total| {
+        count = 1;
+        total = count;
+        total
+    });
+    // Inline borrowing Once lambda (captures `own item` and `mut moved`)
+    own moved = false;
+    own c = cart_m.with((mut cart) -> |own item, mut moved| {
+        cart.last_id = consume_item(own item);
+        cart.count = 1;
+        moved = true;
+        cart.count
+    });
+    combine(a, b, c)
+}
+
+function throws_concrete(mut sold: FakeMutex<int>, flag: bool) -> int throws ErrA {
+    sold.with((count) -> {
+        if (flag) { throw ErrA {}; }
+        count = 1;
+        count
+    })
+}
+
+function throws_union(mut sold: FakeMutex<int>, mode: int) -> int throws ErrA | ErrB {
+    sold.with((count) -> {
+        if (mode == 1) { throw ErrA {}; }
+        if (mode == 2) { throw ErrB {}; }
+        count
+    })
+}
+
+function throws_generic<E>(
+    mut sold: FakeMutex<int>,
+    cb: once (mut int) -> int throws E,
+) -> int throws E {
+    sold.with(cb)
+}
+
+function bad_explicit_own_param(mut sold: FakeMutex<int>) -> int throws never {
+    sold.with((own count) -> { count })
+}
+
+function bad_explicit_typed_look_param(mut sold: FakeMutex<int>) -> int throws never {
+    sold.with((count: int) -> { count })
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        for ok_fn in [
+            "unannotated_mut_param",
+            "explicit_mut_param",
+            "shared_mut_once_lambdas_to_bare_once",
+            "throws_concrete",
+            "throws_union",
+            "throws_generic",
+        ] {
+            let errs = all_function_errors(&db, root, ok_fn);
+            assert!(
+                errs.is_empty(),
+                "expected no errors in `{ok_fn}`, got {errs:?}"
+            );
+        }
+
+        // Verify `InferenceResult::type_of_expr` stores `ParamOwnership::Mut` on the
+        // unannotated lambda's `Ty::Function` so borrowck can read it directly.
+        let func = crate::lower::test_find_function(&db, root, "unannotated_mut_param");
+        let inf = infer_body(&db, BodyOwnerId::Function(func));
+        let lambda_fn_ty = inf
+            .type_of_expr
+            .values()
+            .find(|ty| matches!(ty, baml_type::Ty::Function { params, .. } if params.len() == 1 && params[0].name.as_deref() == Some("count")))
+            .expect("lambda Ty::Function recorded in type_of_expr");
+        match lambda_fn_ty {
+            baml_type::Ty::Function { params, .. } => {
+                assert_eq!(
+                    params[0].ownership,
+                    baml_type::ParamOwnership::Mut,
+                    "unannotated lambda parameter should inherit ParamOwnership::Mut"
+                );
+            }
+            other => panic!("expected Ty::Function, got {other:?}"),
+        }
+
+        for bad_fn in ["bad_explicit_own_param", "bad_explicit_typed_look_param"] {
+            let errs = all_function_errors(&db, root, bad_fn);
+            assert!(
+                !errs.is_empty(),
+                "expected type error in `{bad_fn}`, got none"
+            );
+        }
+    }
+
+    #[test]
+    fn mounted_package_preserves_field_is_mut_and_auto_derive_clone() {
+        use salsa::Setter as _;
+
+        let lib_source = "\
+interface Named {
+    id: int,
+    mut label: string,
+}
+class Entry {
+    id: int,
+    mut count: int,
+    implements baml.Clone {}
+}
+";
+        let (export_db, export_root) = make_ownership_db(lib_source);
+
+        // Source-lane check via `layout::resolve_any_class_fields` & `resolve_any_interface_fields`.
+        let entry_head = baml_type::DeclName::in_root(export_root, Vec::new(), Name::new("Entry"));
+        let source_fields = crate::layout::resolve_any_class_fields(&export_db, &entry_head)
+            .expect("source Entry fields");
+        assert_eq!(
+            source_fields,
+            vec![
+                (Name::new("id"), false, baml_type::Ty::Int),
+                (Name::new("count"), true, baml_type::Ty::Int),
+            ]
+        );
+        let named_head = baml_type::DeclName::in_root(export_root, Vec::new(), Name::new("Named"));
+        let source_iface_fields =
+            crate::layout::resolve_any_interface_fields(&export_db, &named_head)
+                .expect("source Named fields");
+        assert_eq!(
+            source_iface_fields,
+            vec![
+                (Name::new("id"), false, baml_type::Ty::Int),
+                (Name::new("label"), true, baml_type::Ty::String),
+            ]
+        );
+
+        // Export to BcuMeta wire bytes.
+        let lib_bytes = crate::package_interface::export_interface(&export_db, export_root)
+            .encode_artifact()
+            .expect("encode lib interface");
+
+        // Mount into a fresh database with the same `baml` stdlib and verify
+        // `import_interface` succeeds (no MissingImplMethod for auto-derived Clone!)
+        // and external-lane `resolve_any_class_fields` / `resolve_any_interface_fields`
+        // preserve `is_mut`.
+        let (mut db, user_root) = make_ownership_db("function dummy() -> int { 0 }\n");
+        let baml_root = baml_compiler2_hir::package::lang_roots(&db)
+            .get(baml_base::LangPackage::Baml)
+            .expect("baml root");
+        let mounted_lib = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Dependency,
+            Some(Name::new("lib")),
+            Vec::new(),
+            Some(lib_bytes),
+            vec![baml_base::Dependency {
+                name: Name::new("baml"),
+                root: baml_root,
+            }],
+        );
+        let mut all_roots = db.roots.unwrap().roots(&db).clone();
+        all_roots.push(mounted_lib);
+        db.roots = Some(baml_base::SourceRootTable::new(&db, all_roots));
+        let mut user_deps = user_root.dependencies(&db).clone();
+        user_deps.push(baml_base::Dependency {
+            name: Name::new("lib"),
+            root: mounted_lib,
+        });
+        user_root.set_dependencies(&mut db).to(user_deps);
+
+        // Trigger full import + conformance validation of the mounted package.
+        let iface = crate::package_interface::package_interface(&db, mounted_lib);
+        assert_eq!(iface.impls.len(), 1, "expected 1 exported Clone impl");
+        assert_eq!(
+            iface.impls[0].methods.len(),
+            1,
+            "auto-derived Clone impl must export synthesized `clone` method"
+        );
+        assert_eq!(
+            iface.impls[0].methods[0].name.as_str(),
+            baml_words::CLONE_METHOD
+        );
+        assert_eq!(
+            iface.impls[0].methods[0].origin,
+            baml_bcu::mir::FunctionOrigin::AutoDerive
+        );
+
+        let mounted_entry =
+            baml_type::DeclName::in_root(mounted_lib, Vec::new(), Name::new("Entry"));
+        let mounted_fields = crate::layout::resolve_any_class_fields(&db, &mounted_entry)
+            .expect("mounted Entry fields");
+        assert_eq!(
+            mounted_fields,
+            vec![
+                (Name::new("id"), false, baml_type::Ty::Int),
+                (Name::new("count"), true, baml_type::Ty::Int),
+            ]
+        );
+        let mounted_named =
+            baml_type::DeclName::in_root(mounted_lib, Vec::new(), Name::new("Named"));
+        let mounted_iface_fields = crate::layout::resolve_any_interface_fields(&db, &mounted_named)
+            .expect("mounted Named fields");
+        assert_eq!(
+            mounted_iface_fields,
+            vec![
+                (Name::new("id"), false, baml_type::Ty::Int),
+                (Name::new("label"), true, baml_type::Ty::String),
+            ]
+        );
+    }
+
+    #[test]
+    fn frontend_ownership_bug_fixes() {
+        let source = "\
+class Bag { count: int }
+class Holder { inner: Bag }
+class Sinker {
+    function take(self, label: string, own b: Bag) -> int throws never { b.count }
+}
+class DropBag {
+    count: int,
+    implements baml.Drop {
+        function drop(last self) -> void throws never {}
+    }
+}
+class Wrapper<T> { value: T }
+implement<T extends baml.Clone> baml.Clone for Wrapper<T> {}
+
+function mutate_union(mut v: int | string) -> void throws never { v = \"s\"; }
+function mutate_int(mut n: int) -> void throws never { n = 1; }
+function take_shared(f: () -> Holder throws never) -> Holder throws never { f() }
+
+function implicit_once_capture(own once_fn: once () -> void throws never) -> () -> void throws never {
+    () -> { once_fn() }
+}
+function object_shared_field_stays_shared(own b: Bag) -> Holder throws never {
+    own f = () -> |own b| { Holder { inner: b } };
+    take_shared(f)
+}
+function method_named_own_arg_is_once(s: Sinker, own b: Bag) -> () -> int throws never {
+    () -> |own b| { s.take(b = b, label = \"x\") }
+}
+function drop_method_is_once(own d: DropBag) -> () -> void throws never {
+    () -> |own d| { d.drop() }
+}
+function mut_arg_invalidates_narrowing(mut x: int | string) -> int throws never {
+    if (x is int) {
+        mutate_union(mut x);
+        return x + 1;
+    }
+    0
+}
+function mut_arg_checks_declared_storage_type(mut x: int | string) -> void throws never {
+    if (x is int) {
+        mutate_int(mut x);
+    }
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        // Auto-derived `implement<T extends baml.Clone> baml.Clone for Wrapper<T> {}` has no errors.
+        let file = root.files(&db)[0];
+        let impl_errs: Vec<_> = baml_compiler2_hir::item_data::file_impls(&db, file)
+            .iter()
+            .flat_map(|&imp| match crate::interfaces::impl_data(&db, imp) {
+                Ok(data) => data
+                    .diagnostics
+                    .iter()
+                    .map(|(e, _)| e.clone())
+                    .collect::<Vec<_>>(),
+                Err(errs) => errs.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>(),
+            })
+            .collect();
+        assert!(
+            impl_errs.is_empty(),
+            "expected no impl errors, got {impl_errs:?}"
+        );
+
+        // Shared field borrow in object literal stays Shared (accepted by `take_shared`).
+        let shared_errs = all_function_errors(&db, root, "object_shared_field_stays_shared");
+        assert!(
+            shared_errs.is_empty(),
+            "expected no errors, got {shared_errs:?}"
+        );
+
+        // Implicitly captured `once` callable, named `own` method arg, and `.drop()` all infer `Once`
+        // (and thus fail when returned as a `Shared` `() -> ...`).
+        for fn_name in [
+            "implicit_once_capture",
+            "method_named_own_arg_is_once",
+            "drop_method_is_once",
+        ] {
+            let errs = all_function_errors(&db, root, fn_name);
+            assert!(
+                !errs.is_empty(),
+                "expected Once->Shared mismatch in `{fn_name}`"
+            );
+        }
+
+        // Passing `mut x` invalidates `x is int`, so `x + 1` fails after `mutate_union(mut x)`.
+        let inv_errs = all_function_errors(&db, root, "mut_arg_invalidates_narrowing");
+        assert!(
+            !inv_errs.is_empty(),
+            "expected stale narrowing error after `mutate_union(mut x)`"
+        );
+
+        // Passing `mut x` checks declared `int | string` (not narrowed `int`) against `mut int`.
+        let storage_errs = all_function_errors(&db, root, "mut_arg_checks_declared_storage_type");
+        assert!(
+            storage_errs.iter().any(|e| matches!(
+                e,
+                TirTypeError::MutBorrowTypeMismatch {
+                    site: crate::diagnostics::MutBorrowSite::Param,
+                    ..
+                }
+            )),
+            "expected MutBorrowTypeMismatch, got {storage_errs:?}"
+        );
+
+        // `scoped_type_relaxation` collapses invariant `mut` param and `lends mut` return to `unknown`.
+        let scoped = baml_type::ParamTy::new(SCOPED_PARAM_BIT | 1, Name::new("T"));
+        let mut_param_fn = baml_type::Ty::Function {
+            kind: baml_type::ClosureKind::Shared,
+            params: Box::new([baml_type::FunctionParamTy {
+                name: None,
+                ty: baml_type::Ty::TypeVar(scoped.clone()),
+                mode: baml_type::FunctionParamMode::Required,
+                ownership: baml_type::ParamOwnership::Mut,
+            }]),
+            ret: Box::new(baml_type::Ty::Null),
+            lends: None,
+            throws: Box::new(baml_type::Ty::Never),
+        };
+        assert_eq!(
+            scoped_type_relaxation(&mut_param_fn),
+            baml_type::Ty::Unknown
+        );
+
+        let lends_mut_fn = baml_type::Ty::Function {
+            kind: baml_type::ClosureKind::Shared,
+            params: Box::new([]),
+            ret: Box::new(baml_type::Ty::TypeVar(scoped)),
+            lends: Some(baml_type::LendsClauseTy {
+                ret_mut: true,
+                places: Box::new([]),
+            }),
+            throws: Box::new(baml_type::Ty::Never),
+        };
+        assert_eq!(
+            scoped_type_relaxation(&lends_mut_fn),
+            baml_type::Ty::Unknown
+        );
+
+        // `MutBorrowTypeMismatch { site: Lend, .. }` renders `lends mut`, not `mut parameter`.
+        let vp = crate::render::Viewpoint::for_file(&db, file);
+        let lend_msg = TirTypeError::MutBorrowTypeMismatch {
+            expected: baml_type::Ty::Int,
+            got: baml_type::Ty::String,
+            site: crate::diagnostics::MutBorrowSite::Lend,
+        }
+        .render(&vp);
+        assert!(
+            lend_msg.contains("lends mut") && !lend_msg.contains("parameter"),
+            "unexpected lends mut message: {lend_msg}"
+        );
+
+        let binding_msg = TirTypeError::MutBorrowTypeMismatch {
+            expected: baml_type::Ty::Int,
+            got: baml_type::Ty::String,
+            site: crate::diagnostics::MutBorrowSite::Binding,
+        }
+        .render(&vp);
+        assert!(
+            binding_msg.contains("borrow mut") && !binding_msg.contains("parameter"),
+            "unexpected borrow mut message: {binding_msg}"
+        );
+    }
+
+    #[test]
+    fn borrow_mut_local_and_pattern_invariance() {
+        let source = "\
+class Boxed {
+    mut x: int,
+}
+function get_mut_x(mut b: Boxed) -> int lends mut { mut b } throws never {
+    lend b.x;
+}
+
+// --- Invalid: widening local `borrow mut` bindings ---
+function bad_widen_union() -> void throws never {
+    own x: int = 1;
+    borrow mut y: int | string = x;
+}
+function bad_widen_closure() -> void throws never {
+    own show: (int) -> void throws never = (n: int) -> {};
+    borrow mut step: mut (int) -> void throws never = show;
+}
+function bad_widen_lends_mut(mut b: Boxed) -> void throws never {
+    borrow mut y: int | string = get_mut_x(mut b);
+}
+function bad_borrow_mut_narrowed_local(mut x: int | string) -> void throws never {
+    if (x is int) {
+        borrow mut y: int = x;
+    }
+}
+function bad_if_borrow_mut_widen() -> void throws never {
+    own x: int = 1;
+    if (borrow mut y: int | string = x) {
+        y = \"hi\";
+    }
+}
+function bad_while_borrow_mut_widen() -> void throws never {
+    own x: int = 1;
+    while borrow mut y: int | string = x {
+        y = \"hi\";
+        break;
+    }
+}
+function bad_let_else_borrow_mut_widen() -> void throws never {
+    own x: int = 1;
+    borrow mut y: int | string = x else { return; };
+    y = \"hi\";
+}
+function bad_match_borrow_mut_widen() -> void throws never {
+    own x: int = 1;
+    match (borrow mut x) {
+        borrow mut y: int | string => { y = \"hi\"; }
+    }
+}
+function bad_for_borrow_mut_widen(mut xs: int[]) -> void throws never {
+    for (borrow mut y: int | string in xs) {
+        y = \"hi\";
+    }
+}
+
+// --- Valid: immutable borrow/own widening, exact borrow mut, fresh rvalues, refutable narrowing ---
+function ok_cases() -> void throws never {
+    own a: int = 1;
+    borrow b: int | string = a;
+    own c: int | string = a;
+
+    own u: int | string = 1;
+    borrow mut u_ref: int | string = u;
+    u_ref = \"ok\";
+
+    own xs: int[] = [];
+    borrow mut ys: int[] = xs;
+
+    borrow mut fresh_arr: int[] = [];
+    borrow mut fresh_lit: int | string = 1;
+    borrow mut fresh_fn: mut (int) -> void throws never = (n) -> {};
+
+    if (borrow mut narrowed: int = u) {
+        narrowed = 2;
+    }
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        for bad_name in [
+            "bad_widen_union",
+            "bad_widen_closure",
+            "bad_widen_lends_mut",
+            "bad_borrow_mut_narrowed_local",
+            "bad_if_borrow_mut_widen",
+            "bad_while_borrow_mut_widen",
+            "bad_let_else_borrow_mut_widen",
+            "bad_match_borrow_mut_widen",
+            "bad_for_borrow_mut_widen",
+        ] {
+            let errs = all_function_errors(&db, root, bad_name);
+            assert!(
+                errs.iter().any(|e| matches!(
+                    e,
+                    TirTypeError::MutBorrowTypeMismatch {
+                        site: crate::diagnostics::MutBorrowSite::Binding,
+                        ..
+                    }
+                )),
+                "expected MutBorrowTypeMismatch(Binding) in `{bad_name}`, got {errs:?}"
+            );
+        }
+
+        let ok_errs = all_function_errors(&db, root, "ok_cases");
+        assert!(
+            ok_errs.is_empty(),
+            "expected no errors in ok_cases, got {ok_errs:?}"
+        );
+    }
+
+    #[test]
+    fn direct_dynamic_function_call_records_invalid_argument_error() {
+        let source = "\
+function bad_unpinned_shared(f: reflect.SharedFunction) -> void throws never {
+    f();
+}
+function bad_pinned_shared(f: reflect.SharedFunction<Returns = int, Throws = never>) -> int throws never {
+    f()
+}
+function bad_pinned_mut(mut f: reflect.MutFunction<Returns = string, Throws = never>) -> string throws never {
+    f()
+}
+function bad_pinned_once(own f: reflect.OnceFunction<Returns = bool, Throws = never>) -> bool throws never {
+    f()
+}
+function ok_declares_iae(f: reflect.SharedFunction<Returns = int, Throws = never>) -> int throws reflect.InvalidArgumentError {
+    f()
+}
+function ok_catches_iae(f: reflect.SharedFunction<Returns = int, Throws = never>) -> int throws never {
+    f() catch (e) {
+        reflect.InvalidArgumentError => 0
+    }
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        for bad_name in [
+            "bad_unpinned_shared",
+            "bad_pinned_shared",
+            "bad_pinned_mut",
+            "bad_pinned_once",
+        ] {
+            let errs = all_function_errors(&db, root, bad_name);
+            assert!(
+                errs.iter()
+                    .any(|e| matches!(e, TirTypeError::ThrowsContractViolation { .. })),
+                "expected ThrowsContractViolation in `{bad_name}`, got {errs:?}"
+            );
+        }
+
+        for ok_name in ["ok_declares_iae", "ok_catches_iae"] {
+            let errs = all_function_errors(&db, root, ok_name);
+            assert!(
+                errs.is_empty(),
+                "expected no errors in `{ok_name}`, got {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_spawn_with_modifiers_checked_against_modifier_interface() {
+        let source = "\
+class ApplyErr {}
+class FailingModifier {}
+implement<T, E> baml.spawn.Modifier<T, E> for FailingModifier {
+    type Output = T;
+    type Error = E;
+    type ApplyError = ApplyErr;
+    function apply(self, own plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws ApplyErr {
+        throw ApplyErr {};
+    }
+}
+
+function bad_int_modifier() -> void throws never {
+    global_spawn with 123 {
+        42
+    };
+}
+function bad_unhandled_apply_error() -> void throws never {
+    global_spawn with FailingModifier {} {
+        42
+    };
+}
+function ok_root_and_token_modifiers() -> void throws never {
+    own token = baml.spawn.CancelToken.new();
+    global_spawn with baml.spawn.Root.new(), token {
+        42
+    };
+}
+function ok_handled_apply_error() -> void throws ApplyErr {
+    global_spawn with FailingModifier {} {
+        42
+    };
+}
+";
+        let (db, root) = make_ownership_db(source);
+
+        let bad_int = all_function_errors(&db, root, "bad_int_modifier");
+        assert!(
+            !bad_int.is_empty(),
+            "expected type error for `global_spawn with 123`, got none"
+        );
+
+        let bad_apply = all_function_errors(&db, root, "bad_unhandled_apply_error");
+        assert!(
+            bad_apply
+                .iter()
+                .any(|e| matches!(e, TirTypeError::ThrowsContractViolation { .. })),
+            "expected ThrowsContractViolation for unhandled modifier ApplyError, got {bad_apply:?}"
+        );
+
+        for ok_name in ["ok_root_and_token_modifiers", "ok_handled_apply_error"] {
+            let errs = all_function_errors(&db, root, ok_name);
+            assert!(
+                errs.is_empty(),
+                "expected no errors in `{ok_name}`, got {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn language_internal_visibility_blocks_user_code_and_allows_stdlib() {
+        use salsa::Setter as _;
+
+        #[salsa::db]
+        #[derive(Clone, Default)]
+        struct MultiRootDb {
+            storage: salsa::Storage<Self>,
+            roots: Option<baml_base::SourceRootTable>,
+            lang: Option<baml_compiler2_hir::inputs::LangRootsInput>,
+        }
+        #[salsa::db]
+        impl salsa::Database for MultiRootDb {}
+        #[salsa::db]
+        impl baml_compiler2_hir::Db for MultiRootDb {
+            fn source_roots(&self) -> baml_base::SourceRootTable {
+                self.roots.expect("roots set")
+            }
+            fn lang_roots_input(&self) -> Option<baml_compiler2_hir::inputs::LangRootsInput> {
+                self.lang
+            }
+        }
+
+        let mut db = MultiRootDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+            lang: None,
+        };
+        let baml_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Stdlib,
+            Some(Name::new("baml")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let baml_file = baml_base::SourceFile::new(
+            &db,
+            "\
+//baml:internal
+function _internal_free() -> int { 1 }
+
+function public_free() -> int { _internal_free() }
+
+interface SecretIface {
+    //baml:internal
+    function _internal_iface(self) -> int { 2 }
+    function public_iface(self) -> int { 3 }
+}
+
+class Boxed {
+    value int
+
+    //baml:internal
+    function _internal_method(self) -> int { self.value }
+
+    //baml:internal
+    function _internal_static() -> int { 4 }
+
+    function public_method(self) -> int {
+        let a = self._internal_method();
+        let b = Boxed._internal_static();
+        a
+    }
+
+    implements SecretIface {}
+}
+
+function stdlib_same_pkg_calls() -> int {
+    let b = Boxed { value: 10 };
+    let a = _internal_free();
+    let c = b._internal_method();
+    let d = Boxed._internal_method(b);
+    let e = Boxed._internal_static();
+    let f = b._internal_iface();
+    let g = SecretIface._internal_iface(b);
+    let h = (Boxed as SecretIface)._internal_iface(b);
+    h
+}
+"
+            .to_string(),
+            baml_base::SourcePath::new("baml.baml").unwrap(),
+            baml_base::FileId::new(0),
+            baml_root,
+        );
+        baml_root.set_files(&mut db).to(vec![baml_file]);
+
+        let ai_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Stdlib,
+            Some(Name::new("ai")),
+            Vec::new(),
+            None,
+            vec![baml_base::Dependency {
+                name: Name::new("baml"),
+                root: baml_root,
+            }],
+        );
+        let ai_file = baml_base::SourceFile::new(
+            &db,
+            "\
+function stdlib_cross_pkg_calls() -> int {
+    let b = baml.Boxed { value: 20 };
+    let a = baml._internal_free();
+    let c = b._internal_method();
+    let d = baml.Boxed._internal_method(b);
+    let e = baml.Boxed._internal_static();
+    let f = b._internal_iface();
+    let g = baml.SecretIface._internal_iface(b);
+    let h = (baml.Boxed as baml.SecretIface)._internal_iface(b);
+    h
+}
+"
+            .to_string(),
+            baml_base::SourcePath::new("ai.baml").unwrap(),
+            baml_base::FileId::new(1),
+            ai_root,
+        );
+        ai_root.set_files(&mut db).to(vec![ai_file]);
+
+        let user_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            vec![baml_base::Dependency {
+                name: Name::new("baml"),
+                root: baml_root,
+            }],
+        );
+        let user_file = baml_base::SourceFile::new(
+            &db,
+            "\
+function user_public_ok() -> int {
+    let b = baml.Boxed { value: 5 };
+    let a = baml.public_free();
+    let c = b.public_method();
+    b.public_iface()
+}
+function user_calls_internal_free() -> int {
+    baml._internal_free()
+}
+function user_calls_internal_instance_method() -> int {
+    let b = baml.Boxed { value: 5 };
+    b._internal_method()
+}
+function user_calls_internal_class_ufcs() -> int {
+    let b = baml.Boxed { value: 5 };
+    baml.Boxed._internal_method(b)
+}
+function user_calls_internal_class_static() -> int {
+    baml.Boxed._internal_static()
+}
+function user_calls_internal_iface_instance() -> int {
+    let b = baml.Boxed { value: 5 };
+    b._internal_iface()
+}
+function user_calls_internal_iface_static() -> int {
+    let b = baml.Boxed { value: 5 };
+    baml.SecretIface._internal_iface(b)
+}
+function user_calls_internal_iface_qualified() -> int {
+    let b = baml.Boxed { value: 5 };
+    (baml.Boxed as baml.SecretIface)._internal_iface(b)
+}
+"
+            .to_string(),
+            baml_base::SourcePath::new("main.baml").unwrap(),
+            baml_base::FileId::new(2),
+            user_root,
+        );
+        user_root.set_files(&mut db).to(vec![user_file]);
+        db.roots = Some(baml_base::SourceRootTable::new(
+            &db,
+            vec![baml_root, ai_root, user_root],
+        ));
+        let lang_roots = baml_base::LangRoots::default()
+            .with(baml_base::LangPackage::Baml, baml_root)
+            .with(baml_base::LangPackage::Ai, ai_root);
+        db.lang = Some(baml_compiler2_hir::inputs::LangRootsInput::new(
+            &db, lang_roots,
+        ));
+
+        let check_ok = |root, name| {
+            let func = crate::lower::test_find_function(&db, root, name);
+            let errors: Vec<_> = infer_body(&db, BodyOwnerId::Function(func))
+                .diagnostics
+                .iter()
+                .map(|d| d.error.clone())
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "`{name}` should succeed, got: {errors:?}"
+            );
+        };
+        check_ok(baml_root, "stdlib_same_pkg_calls");
+        check_ok(ai_root, "stdlib_cross_pkg_calls");
+        check_ok(user_root, "user_public_ok");
+
+        for blocked in [
+            "user_calls_internal_free",
+            "user_calls_internal_instance_method",
+            "user_calls_internal_class_ufcs",
+            "user_calls_internal_class_static",
+            "user_calls_internal_iface_instance",
+            "user_calls_internal_iface_static",
+            "user_calls_internal_iface_qualified",
+        ] {
+            let func = crate::lower::test_find_function(&db, user_root, blocked);
+            let errors: Vec<_> = infer_body(&db, BodyOwnerId::Function(func))
+                .diagnostics
+                .iter()
+                .map(|d| d.error.clone())
+                .collect();
+            assert!(
+                !errors.is_empty(),
+                "`{blocked}` must be rejected because target is `//baml:internal`, got no errors"
+            );
+        }
     }
 }

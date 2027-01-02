@@ -287,7 +287,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                     }
                     write!(self.f, ")")?;
                 }
-                IntrinsicOp::ApplyTraceHook | IntrinsicOp::KeepAlive => {
+                IntrinsicOp::ApplyTraceHook => {
                     let name = intrinsic_name(*op).expect("a named intrinsic");
                     write!(self.f, "intrinsic {name}(")?;
                     self.operands(args)?;
@@ -295,6 +295,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 }
             },
             StatementKind::Nop => write!(self.f, "nop")?,
+            StatementKind::Phase(never) => match *never {},
         }
         write!(self.f, ";")
     }
@@ -421,6 +422,44 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 self.value_args(args, layout)?;
                 self.targets(target, *unwind)
             }
+            Terminator::CallDynamic {
+                callee,
+                kind,
+                destination,
+                target,
+                unwind,
+            } => {
+                write!(self.f, "{destination} = call_dynamic ")?;
+                self.operand(callee)?;
+                match kind {
+                    super::DynamicCallKind::Named {
+                        args_map,
+                        allow_coercion,
+                        ret_ty,
+                    } => {
+                        write!(self.f, "(")?;
+                        self.operand(args_map)?;
+                        write!(self.f, ", ")?;
+                        self.operand(allow_coercion)?;
+                        if let Some(rt) = ret_ty {
+                            write!(self.f, ", ")?;
+                            self.operand(rt)?;
+                        }
+                        write!(self.f, ")")?;
+                    }
+                    super::DynamicCallKind::Positional {
+                        args_array,
+                        marks_array,
+                    } => {
+                        write!(self.f, "[")?;
+                        self.operand(args_array)?;
+                        write!(self.f, ", ")?;
+                        self.operand(marks_array)?;
+                        write!(self.f, "]")?;
+                    }
+                }
+                self.targets(target, *unwind)
+            }
             Terminator::VirtualCall {
                 iface,
                 method,
@@ -450,8 +489,13 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 plan,
                 future,
                 resume,
+                is_global,
             } => {
-                write!(self.f, "{future} = spawn ")?;
+                if *is_global {
+                    write!(self.f, "{future} = {} ", baml_words::GLOBAL_SPAWN)?;
+                } else {
+                    write!(self.f, "{future} = spawn ")?;
+                }
                 self.operand(plan)?;
                 write!(self.f, " -> {resume};")
             }
@@ -491,6 +535,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 write!(self.f, ")")?;
                 self.targets(target, *unwind)
             }
+            Terminator::Phase(never) => match *never {},
         }
     }
 
@@ -831,10 +876,7 @@ pub fn trace_hook_from_name(name: &str) -> Option<BuiltinTraceHook> {
         .find(|mode| format!("{mode:?}") == name)
 }
 
-const INTRINSICS: [(IntrinsicOp, &str); 2] = [
-    (IntrinsicOp::ApplyTraceHook, "apply_trace_hook"),
-    (IntrinsicOp::KeepAlive, "keep_alive"),
-];
+const INTRINSICS: [(IntrinsicOp, &str); 1] = [(IntrinsicOp::ApplyTraceHook, "apply_trace_hook")];
 
 pub fn intrinsic_name(op: IntrinsicOp) -> Option<&'static str> {
     INTRINSICS

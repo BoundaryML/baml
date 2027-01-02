@@ -1,7 +1,7 @@
 type Searcher = (query: string, max_results?: int) -> int throws never
 type NarrowSearcher = (query: string, filter?: string?) -> string[] throws never
 
-const TestClient = openai.ResponsesClient.new();
+global TestClient = openai.ResponsesClient.new();
 
 function DefaultFilter() -> string {
   "none"
@@ -33,7 +33,7 @@ function UseRequiredByName() -> string[] {
 }
 
 function UseOptionalDropping() -> string[] {
-  let narrowed: NarrowSearcher = SearchDocs
+  own narrowed: NarrowSearcher = SearchDocs
   narrowed("cats", filter = "recent")
 }
 
@@ -50,14 +50,14 @@ function AskDocs_spec(query: string, max_results: int, filter: string) -> ai.Fun
     spec_name: "AskDocs",
     target_function: AskDocs,
     args: { "query": query, "max_results": max_results, "filter": filter },
-    default_client: ai.clients.resolve(TestClient),
+    default_client: ai.clients.resolve(openai.ResponsesClient.new()),
     toolbox: ai.tools.Toolbox.new([]),
     prompt_template: root.spec_support.prompt_template`${query} ${max_results} ${filter}`,
   }
 }
 
-function AskDocs(query: string, max_results: int, filter: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-  AskDocs_spec(query = query, max_results = max_results, filter = filter).call(client = client, on_event = on_event)
+function AskDocs(query: string, max_results: int, filter: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+  AskDocs_spec(query = query, max_results = max_results, filter = filter).call(client = own client, on_event = own on_event)
 }
 
 class SearchService {

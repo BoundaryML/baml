@@ -15,7 +15,7 @@ function tail_mk() -> (int) -> int throws never {
     (x: int) -> int { x + 1 }
 }
 
-function tail_lambda_annotated() -> int { let f = tail_mk(); f(41) }
+function tail_lambda_annotated() -> int { own f = tail_mk(); f(41) }
 
 test "tail_lambda_annotated" {
     assert.equal(tail_lambda_annotated(), 42)
@@ -27,7 +27,7 @@ function return_mk() -> (int) -> int throws never {
     return (x: int) -> int { x + 1 }
 }
 
-function return_lambda_annotated() -> int { let f = return_mk(); f(41) }
+function return_lambda_annotated() -> int { own f = return_mk(); f(41) }
 
 test "return_lambda_annotated" {
     assert.equal(return_lambda_annotated(), 42)

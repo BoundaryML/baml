@@ -147,7 +147,7 @@ function ipa_first_int(x: IpaSrc<int>[] | IpaInt[]) -> int {
 }
 
 test "a class sub-pattern claims the lists of an interface it implements" {
-    let sources: IpaSrc<int>[] = [IpaInt { value: 3 }];
+    own sources: IpaSrc<int>[] = [IpaInt { value: 3 }];
     assert.equal(ipa_first_int(sources), 3);
     assert.equal(ipa_first_int([IpaInt { value: 4 }]), 4)
 }

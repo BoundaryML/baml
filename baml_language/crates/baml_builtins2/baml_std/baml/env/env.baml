@@ -31,6 +31,8 @@ class Ref {
     /// The environment variable's name. Never its value.
     name: string,
 
+    implements root.Clone {}
+
     /// Read the variable now, or `null` when it is not set.
     function get(self) -> string? {
         root.env.get(self.name)

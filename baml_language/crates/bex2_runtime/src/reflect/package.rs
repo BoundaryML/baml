@@ -195,6 +195,22 @@ pub unsafe extern "C" fn reflect_package_root(
     unsafe { write_out(out, val) };
 }
 
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_7__uclone")]
+pub unsafe extern "C" fn reflect_package_clone(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    unsafe { write_out(out, Value::NULL) };
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
+        return;
+    };
+    let val = alloc_package_val(w, pkg_ptr);
+    unsafe { write_out(out, val) };
+}
+
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_find_uclass")]
 pub unsafe extern "C" fn reflect_package_find_class(
     worker: *mut OSWorker,
@@ -655,9 +671,19 @@ pub unsafe extern "C" fn reflect_package_globals(
         let kv = w.alloc_string_val(&k);
         let r_k = w.push_root(kv);
         // Re-read the global slot AFTER `alloc_string_val` (which may GC-forward globals).
-        let gv = read_global_slot(w, slot);
+        // Mark `BORROWED = 1` on non-Copy values because global storage retains ownership,
+        // and preserve `BORROWED` when storing into the returned map so dropping it never
+        // drops live globals.
+        let gv = unsafe { crate::ops::mark_borrowed_value(read_global_slot(w, slot)) };
         let r_v = w.push_root(gv);
-        unsafe { map_set(w, w.get_root(r_map), w.get_root(r_k), w.get_root(r_v)) };
+        unsafe {
+            crate::ops::map_set_preserve_borrowed(
+                w,
+                w.get_root(r_map),
+                w.get_root(r_k),
+                w.get_root(r_v),
+            );
+        };
         w.pop_roots_to(iter_mark);
     }
     let res = w.get_root(r_map);
@@ -705,7 +731,7 @@ fn find_global_impl(
         );
         return None;
     }
-    Some(val)
+    Some(unsafe { crate::ops::mark_borrowed_value(val) })
 }
 
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_11_get_uglobal")]

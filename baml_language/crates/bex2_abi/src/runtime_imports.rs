@@ -149,6 +149,7 @@ macro_rules! with_runtime_imports {
             CollectGarbage / collect_garbage : Naked "baml_rt_collect_garbage" (Usize) -> () [Void], SUSPEND_THROW, Always;
             SemaphoreWaitPermit / semaphore_wait_permit : Naked "baml_rt_semaphore_wait_permit" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             ChannelWait / channel_wait : Naked "baml_rt_channel_wait" (Value, Usize, Usize, I64) -> (Value) [Pair], SUSPEND_THROW, Always;
+            MutexWait / mutex_wait : Naked "baml_rt_mutex_wait" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
 
             UnimplementedNativeStdlib / unimplemented_native_stdlib : Anchored "baml_rt_unimplemented_native_stdlib" (Ptr, Ptr, Usize, Ptr) -> () [Out], GC_THROW, Always;
             AsyncAwait / async_await : Naked "baml_rt_async_await" (Ptr, Usize) -> (Value) [Pair], SUSPEND_THROW, NativeAsync;
@@ -191,6 +192,7 @@ macro_rules! with_runtime_imports {
             BytesSlice / bytes_slice : Anchored "baml_rt_bytes_slice" (Ptr, Value, I64, I64, Ptr) -> () [Out], GC, Always;
             BytesToStringLossy / bytes_to_string_lossy : Anchored "baml_rt_bytes_to_string_lossy" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             BytesSort / bytes_sort : Anchored "baml_rt_bytes_sort" (Ptr, Value) -> () [Void], GC, Always;
+            BytesTakeAll / bytes_take_all : Anchored "baml_rt_bytes_take_all" (Ptr, Value, Ptr) -> () [Out], GC, Always;
 
             ArrayGet / array_get : Anchored "baml_rt_array_get" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
             ArraySet / array_set : Anchored "baml_rt_array_set" (Ptr, Value, I64, Value) -> () [Void], GC_THROW, Always;
@@ -205,10 +207,22 @@ macro_rules! with_runtime_imports {
             ArraySlice / array_slice : Anchored "baml_rt_array_slice" (Ptr, Value, I64, I64, Ptr) -> () [Out], GC, Always;
             ArrayJoin / array_join : Anchored "baml_rt_array_join_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             ArrayReverse / array_reverse : Anchored "baml_rt_array_reverse" (Ptr, Value, Ptr) -> () [Out], GC, Always;
+            ArrayReverseInPlace / array_reverse_in_place : Anchored "baml_rt_array_reverse_in_place" (Ptr, Value) -> () [Void], GC, Always;
             ArrayConcat / array_concat : Anchored "baml_rt_array_concat" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
             ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC, Always;
             ArrayIsPrimitive / array_is_primitive : Leaf "baml_rt_array_is_primitive" (Value) -> (I64) [WordBool], NONE, Always;
             DropBegin / drop_begin : Leaf "baml_rt_drop_begin" (Value) -> (I64) [WordBool], NONE, Always;
+            MarkBorrowed / mark_borrowed : Leaf "baml_rt_mark_borrowed" (Value, Ptr) -> () [Out], NONE, Always;
+            ClearBorrowed / clear_borrowed : Leaf "baml_rt_clear_borrowed" (Value, Ptr) -> () [Out], NONE, Always;
+            IsOwned / is_owned : Leaf "baml_rt_is_owned" (Value) -> (I64) [WordBool], NONE, Always;
+            FieldIsOwned / field_is_owned : Leaf "baml_rt_field_is_owned" (Value, Value) -> (I64) [WordBool], NONE, Always;
+            DropFinish / drop_finish : Leaf "baml_rt_drop_finish" (Value) -> () [Void], NONE, Always;
+            AssertNotDropped / assert_not_dropped : Leaf "baml_rt_assert_not_dropped" (Value) -> () [Void], NONE, Always;
+            ClosureMarkDropThunk / closure_mark_drop_thunk : Leaf "baml_rt_closure_mark_drop_thunk" (Value) -> () [Void], NONE, Always;
+            ClosureTakeDropThunk / closure_take_drop_thunk : Leaf "baml_rt_closure_take_drop_thunk" (Value, Ptr) -> () [Out], NONE, Always;
+            DropStep / drop_step : Anchored "baml_rt_drop_step" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
+            HasPendingDrops / has_pending_drops : Leaf "baml_rt_has_pending_drops" (Ptr) -> (I64) [WordBool], NONE, Always;
+            PopPendingDrop / pop_pending_drop : Leaf "baml_rt_pop_pending_drop" (Ptr, Ptr) -> () [Out], NONE, Always;
             ArrayPrimitiveSort / array_primitive_sort : Anchored "baml_rt_array_primitive_sort" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;
             ArrayRemoveAt / array_remove_at : Anchored "baml_rt_array_remove_at" (Ptr, Value, I64, Ptr) -> () [Out], GC, Always;
             ArrayInsert / array_insert : Anchored "baml_rt_array_insert" (Ptr, Value, Value, I64) -> (I64) [Int], GC_THROW, Always;
@@ -236,7 +250,8 @@ macro_rules! with_runtime_imports {
             IsType / is_type : Leaf "baml_rt_is_type" (Ptr, Value, Ptr) -> (I8) [Bool], NONE, Always;
             EvalTypeTemplate / eval_type_template : Anchored "baml_rt_eval_type_template" (Ptr, Usize, Ptr, Usize, Ptr) -> () [Out], GC, Always;
             CurrentPackage / current_package : Anchored "baml_rt_current_package" (Ptr, Usize, Ptr) -> () [Out], GC_THROW, Always;
-            CallAnyPrepare / call_any_prepare : Anchored "baml_rt_call_any_prepare" (Ptr, Value, Value, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
+            CallDynamicPrepare / call_dynamic_prepare : Anchored "baml_rt_call_dynamic_prepare" (Ptr, Value, Value, I8, Value, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
+            CallDynamicPositionalPrepare / call_dynamic_positional_prepare : Anchored "baml_rt_call_dynamic_positional_prepare" (Ptr, Value, Value, Value, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             CallValuePrepare / call_value_prepare : Anchored "baml_rt_call_value_prepare" (Ptr, Value, Ptr, Usize, Ptr, Usize, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             VirtualCallPrepare / virtual_call_prepare : Anchored "baml_rt_virtual_call_prepare" (Ptr, Ptr, Ptr, Usize, I32, Usize, Ptr, Usize, Ptr, Usize, Ptr, Usize, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             CallAnyCheckRet / call_any_check_ret : Anchored "baml_rt_call_any_check_ret" (Ptr, Value, Value) -> () [Void], GC_THROW, Always;
@@ -275,6 +290,8 @@ macro_rules! with_runtime_imports {
 
             SpawnClosure / spawn_closure : Anchored "baml_rt_spawn_closure_typed" (Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
             SpawnPlanDirect / spawn_plan_direct : Anchored "baml_rt_spawn_plan_direct" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
+            GlobalSpawnClosure / global_spawn_closure : Anchored "baml_rt_global_spawn_closure_typed" (Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
+            GlobalSpawnPlanDirect / global_spawn_plan_direct : Anchored "baml_rt_global_spawn_plan_direct" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
 
             FutureCancel / future_cancel : Leaf "baml_rt_future_cancel" (Ptr, Value) -> (I8) [Bool], NONE, Always;
             FutureState / future_state : Leaf "baml_rt_future_state" (Ptr, Ptr, Value, Ptr) -> () [Out], NONE, Always;
@@ -296,9 +313,12 @@ macro_rules! with_runtime_imports {
 
 
             ChannelNew / channel_new : Anchored "baml_rt_channel_new" (Ptr, Ptr, I64, Value, Ptr) -> () [Out], GC_THROW, Always;
+            ChannelClone / channel_clone : Anchored "baml_rt_channel_clone" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;
             ChannelTrySendFast / channel_try_send_fast : Leaf "baml_rt_channel_try_send_fast" (Ptr, Value, Value) -> (I64) [Int], NONE, Always;
             ChannelTryRecvFast / channel_try_recv_fast : Leaf "baml_rt_channel_try_recv_fast" (Ptr, Value, Ptr) -> (I64) [Int], NONE, Always;
             ChannelClose / channel_close : Leaf "baml_rt_channel_close" (Ptr, Value) -> () [Void], NONE, Always;
+            ChannelSenderInc / channel_sender_inc : Leaf "baml_rt_channel_sender_inc" (Value) -> () [Void], NONE, Always;
+            ChannelSenderDec / channel_sender_dec : Leaf "baml_rt_channel_sender_dec" (Ptr, Value) -> () [Void], NONE, Always;
             ChannelIsClosed / channel_is_closed : Leaf "baml_rt_channel_is_closed" (Value) -> (I8) [Bool], NONE, Always;
             ChannelLen / channel_len : Leaf "baml_rt_channel_len" (Value) -> (I64) [Int], NONE, Always;
             ChannelCapacity / channel_capacity : Leaf "baml_rt_channel_capacity" (Value, Ptr) -> () [Out], NONE, Always;
@@ -317,6 +337,20 @@ macro_rules! with_runtime_imports {
             OsThreadIsCurrent / os_thread_is_current : Leaf "baml_rt_os_thread_baml_is_current" (Value) -> (I8) [Bool], NONE, Always;
             OsThreadEq / os_thread_eq : Leaf "baml_rt_os_thread_baml_eq" (Value, Value) -> (I8) [Bool], NONE, Always;
             OsThreadHash / os_thread_hash : Anchored "baml_rt_os_thread_baml_hash" (Ptr, Value, Ptr) -> () [Out], GC, Always;
+
+            SlotRefNewCell / slot_ref_new_cell : Anchored "baml_rt_slot_ref_new_cell" (Ptr, Value, Ptr) -> () [Out], GC, Always;
+            SlotRefNewField / slot_ref_new_field : Anchored "baml_rt_slot_ref_new_field" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
+            SlotRefNewArrayElem / slot_ref_new_array_elem : Anchored "baml_rt_slot_ref_new_array_elem" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
+            SlotRefNewMapEntry / slot_ref_new_map_entry : Anchored "baml_rt_slot_ref_new_map_entry" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
+            SlotRefNewMutex / slot_ref_new_mutex : Anchored "baml_rt_slot_ref_new_mutex" (Ptr, Value, Ptr) -> () [Out], GC, Always;
+            SlotRefLoad / slot_ref_load : Anchored "baml_rt_slot_ref_load" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;
+            SlotRefStore / slot_ref_store : Anchored "baml_rt_slot_ref_store" (Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
+
+            MutexNew / mutex_new : Anchored "baml_rt_mutex_new" (Ptr, Ptr, Ptr, Value, Ptr) -> () [Out], GC, Always;
+            MutexClone / mutex_clone : Anchored "baml_rt_mutex_clone" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;
+            MutexTryLockFast / mutex_try_lock_fast : Leaf "baml_rt_mutex_try_lock_fast" (Ptr, Value) -> (I64) [Int], NONE, Always;
+            MutexLock / mutex_lock : Anchored "baml_rt_mutex_lock" (Ptr, Value, Usize) -> () [Void], SUSPEND_THROW, Always;
+            MutexUnlock / mutex_unlock : Leaf "baml_rt_mutex_unlock" (Ptr, Value) -> () [Void], NONE, Always;
 
             RtMain / rt_main : Anchored "baml_rt_main" (I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Usize) -> (I32) [Int], ENTRY, PackMain;
         }

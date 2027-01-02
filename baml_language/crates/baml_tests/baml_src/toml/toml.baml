@@ -19,20 +19,20 @@
 // Base case: the string / int / float / bool scalar arms, plus a successful
 // `parse` and the `Table.to_json` projection, in one shot.
 test "toml_parse_scalars" {
-    let t = baml.toml.Table.parse("name = \"hi\"\ncount = 3\nratio = 1.5\nok = true\n");
+    own t = baml.toml.Table.parse("name = \"hi\"\ncount = 3\nratio = 1.5\nok = true\n");
     assert.equal(t.to_json(), { "count": 3, "name": "hi", "ok": true, "ratio": 1.5 })
 }
 
 // TOML integers are 64-bit, like `int`: both ends of the range parse.
 test "toml_parse_64_bit_integers" {
-    let t = baml.toml.Table.parse("max = 9223372036854775807\nmin = -9223372036854775808\n");
+    own t = baml.toml.Table.parse("max = 9223372036854775807\nmin = -9223372036854775808\n");
     assert.equal(t.to_json(), { "max": int.max_value(), "min": int.min_value() })
 }
 
 // The offset-datetime arm — allocates a `baml.time.ZonedDateTime` — plus its
 // `to_json` reached through the union-valued map projection.
 test "toml_parse_datetime" {
-    let t = baml.toml.Table.parse("dt = 1979-05-27T07:32:00Z");
+    own t = baml.toml.Table.parse("dt = 1979-05-27T07:32:00Z");
     assert.equal(t.to_json(), { "dt": "1979-05-27T07:32:00Z" })
 }
 
@@ -40,7 +40,7 @@ test "toml_parse_datetime" {
 // table: offset datetime → ZonedDateTime, local datetime → PlainDateTime,
 // local date → PlainDate, local time → PlainTime.
 test "toml_four_datetime_kinds" {
-    let t = baml.toml.Table.parse("odt = 1979-05-27T00:32:00-07:00\nldt = 1979-05-27T07:32:00\nld = 1979-05-27\nlt = 07:32:00.5\n");
+    own t = baml.toml.Table.parse("odt = 1979-05-27T00:32:00-07:00\nldt = 1979-05-27T07:32:00\nld = 1979-05-27\nlt = 07:32:00.5\n");
     assert.equal(
         t.to_json(),
         {
@@ -54,13 +54,13 @@ test "toml_four_datetime_kinds" {
 
 // The array arm (recursion over elements).
 test "toml_parse_array" {
-    let t = baml.toml.Table.parse("nums = [1, 2, 3]");
+    own t = baml.toml.Table.parse("nums = [1, 2, 3]");
     assert.equal(t.to_json(), { "nums": [1, 2, 3] })
 }
 
 // The nested-table arm (recursive `Table` allocation).
 test "toml_parse_nested_table" {
-    let t = baml.toml.Table.parse("[server]\nhost = \"localhost\"");
+    own t = baml.toml.Table.parse("[server]\nhost = \"localhost\"");
     assert.equal(t.to_json(), { "server": { "host": "localhost" } })
 }
 
@@ -109,7 +109,7 @@ function toml_item_to_json_array() -> baml.json.json {
     // narrow element join `ZonedDateTime | int`, which is *not* invariantly an
     // `Item[]`, so the `Item[]` match arm would (correctly) reject it. It is still
     // an `Item` at the top level, so the `item_to_json(item: Item)` call holds.
-    let item: baml.toml.Item[] = [baml.time.ZonedDateTime.parse("2020-01-01T00:00:00Z"), 7];
+    own item: baml.toml.Item[] = [baml.time.ZonedDateTime.parse("2020-01-01T00:00:00Z"), 7];
     baml.toml.item_to_json(item)
 }
 test "toml_item_to_json_array_with_datetime" {

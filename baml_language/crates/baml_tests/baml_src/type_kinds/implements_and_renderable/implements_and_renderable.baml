@@ -107,7 +107,7 @@ test "an interface type does not implement itself" {
 }
 
 test "to_baml renders a class declaration" {
-    let source = reflect.Type.of<User>().to_baml() catch (e) {
+    own source = reflect.Type.of<User>().to_baml() catch (e) {
         reflect.errors.CompilationError => "ERR",
     };
     assert.contains(source, "class type_kinds.implements_and_renderable.User")

@@ -618,13 +618,48 @@ impl InferenceContext<'_> {
                 continue;
             }
             match node {
-                BodyNode::Expr(expr) => body.expr_children(expr, &mut stack),
+                BodyNode::Expr(expr) => {
+                    match &body.exprs[expr] {
+                        baml_compiler2_ast::Expr::Match {
+                            scrutinee,
+                            scrutinee_ownership: baml_compiler2_ast::BindingOwnership::BorrowMut,
+                            ..
+                        }
+                        | baml_compiler2_ast::Expr::IfLet {
+                            scrutinee,
+                            ownership: baml_compiler2_ast::BindingOwnership::BorrowMut,
+                            ..
+                        } => {
+                            if let Some(binding) = self.narrowable_binding(body, *scrutinee) {
+                                out.insert(binding);
+                            }
+                        }
+                        _ => {}
+                    }
+                    body.expr_children(expr, &mut stack);
+                }
                 BodyNode::Stmt(stmt) => {
-                    if let Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } =
-                        &body.stmts[stmt]
-                        && let Some(binding) = self.narrowable_binding(body, *target)
-                    {
-                        out.insert(binding);
+                    match &body.stmts[stmt] {
+                        Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } => {
+                            if let Some(binding) = self.narrowable_binding(body, *target) {
+                                out.insert(binding);
+                            }
+                        }
+                        Stmt::Let {
+                            ownership: baml_compiler2_ast::BindingOwnership::BorrowMut,
+                            initializer: Some(target),
+                            ..
+                        }
+                        | Stmt::WhileLet {
+                            ownership: baml_compiler2_ast::BindingOwnership::BorrowMut,
+                            scrutinee: target,
+                            ..
+                        } => {
+                            if let Some(binding) = self.narrowable_binding(body, *target) {
+                                out.insert(binding);
+                            }
+                        }
+                        _ => {}
                     }
                     body.stmt_children(stmt, &mut stack);
                 }

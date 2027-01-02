@@ -302,14 +302,17 @@ class Pair1 {
 
 class Atom1 {
     value: int
+    implements baml.Clone {}
 }
 
 class Slot1 {
     atoms: Atom1[]
+    implements baml.Clone {}
 }
 
 class Row1 {
     slots: Slot1[]
+    implements baml.Clone {}
 }
 
 class Sheet1 {
@@ -337,27 +340,27 @@ function risky_throws_string() -> string throws string {
 function score_empty_prefix_rest(xs: int[]) -> int {
     match (xs) {
         [] => 0,
-        [let first, ..] => first
+        [borrow first, ..] => first
     }
 }
 
 function score_rest_copy(xs: int[]) -> int {
     match (xs) {
-        [let first, ..] => first * 10 + (xs.length() - 1),
+        [borrow first, ..] => first * 10 + (xs.length() - 1),
         [] => 0
     }
 }
 
 function score_suffix_rest(xs: int[]) -> int {
     match (xs) {
-        [.., let last] => (xs.length() - 1) * 10 + last,
+        [.., borrow last] => (xs.length() - 1) * 10 + last,
         _ => 0
     }
 }
 
 function score_opat(input: OPat_A | OPat_B) -> int {
     match (input) {
-        OPat_A { x: let value } | OPat_B { y: [_, let value] } => value,
+        OPat_A { x: borrow value } | OPat_B { y: [_, borrow value] } => value,
         _ => 0
     }
 }
@@ -379,29 +382,29 @@ function score_strings_len(xs: string[]) -> int {
 
 function score_or_share(xs: int[]) -> int {
     match (xs) {
-        [let x] | [let x, ..] => x,
+        [borrow x] | [borrow x, ..] => x,
         _ => 0
     }
 }
 
 function score_or_nested_2d(rows: int[][]) -> int {
     match (rows) {
-        [[let x, ..]] | [[let x, ..], ..] => x,
+        [[borrow x, ..]] | [[borrow x, ..], ..] => x,
         _ => 0
     }
 }
 
 function score_team2(teams: Team2[]) -> int {
     match (teams) {
-        [Team2 { scores: [let x, ..] }] |
-        [Team2 { scores: [_, let x, ..] }, ..] => x,
+        [Team2 { scores: [borrow x, ..] }] |
+        [Team2 { scores: [_, borrow x, ..] }, ..] => x,
         _ => 0
     }
 }
 
 function score_outer_chain(xs: int[][]) -> int {
     match (xs) {
-        [.., let second_last, let last]: int[][] =>
+        [.., borrow second_last, borrow last]: int[][] =>
             (xs.length() - 2) * 100 + second_last[0] * 10 + last[0],
         _ => 0
     }
@@ -409,48 +412,48 @@ function score_outer_chain(xs: int[][]) -> int {
 
 function pick_sheet(s: Sheet1) -> int {
     match (s) {
-        Sheet1 { rows: [_, Row1 { slots: [_, Slot1 { atoms: [_, Atom1 { value: let x: int }, ..] }, ..] }, ..] }
-        | Sheet1 { rows: [.., Row1 { slots: [.., Slot1 { atoms: [.., Atom1 { value: let x: int }, _] }] }] } => x,
+        Sheet1 { rows: [_, Row1 { slots: [_, Slot1 { atoms: [_, Atom1 { value: borrow x: int }, ..] }, ..] }, ..] }
+        | Sheet1 { rows: [.., Row1 { slots: [.., Slot1 { atoms: [.., Atom1 { value: borrow x: int }, _] }] }] } => x,
         _ => 0
     }
 }
 
 function pick_pair(p: Pair1 | Wrap1 | int[][] | int[]) -> int {
     match (p) {
-        Pair1 { left: Wrap1 { inner: [_, let v: int, ..] }, right: _ }
-        | Pair1 { left: _, right: [_, _, let v: int, ..] }
-        | Wrap1 { inner: [.., let v: int, _, _] }
-        | [_, [.., let v: int], ..] => v,
+        Pair1 { left: Wrap1 { inner: [_, borrow v: int, ..] }, right: _ }
+        | Pair1 { left: _, right: [_, _, borrow v: int, ..] }
+        | Wrap1 { inner: [.., borrow v: int, _, _] }
+        | [_, [.., borrow v: int], ..] => v,
         _ => 0
     }
 }
 
 function pick_grid(g: Grid1) -> int {
     match (g) {
-        Grid1 { cells: [_, Cell1 { row: [_, let x, ..] }, ..] }
-        | Grid1 { cells: [.., Cell1 { row: [.., let x, _] }] } => x,
+        Grid1 { cells: [_, Cell1 { row: [_, borrow x, ..] }, ..] }
+        | Grid1 { cells: [.., Cell1 { row: [.., borrow x, _] }] } => x,
         _ => 0
     }
 }
 
 function score_wrap2(v: int[][] | Wrap2) -> int {
     match (v) {
-        [[let x, ..], ..]
-        | Wrap2 { grid: [.., [_, let x, ..]] } => x,
+        [[borrow x, ..], ..]
+        | Wrap2 { grid: [.., [_, borrow x, ..]] } => x,
         _ => 0
     }
 }
 
 function score_two_prefix(xs: int[]) -> int {
     match (xs) {
-        [let x, let y, .., let z] => x * 100 + y * 10 + z,
+        [borrow x, borrow y, .., borrow z] => x * 100 + y * 10 + z,
         _ => 0
     }
 }
 
 function score_prefix_two_suffix(xs: int[]) -> int {
     match (xs) {
-        [let x, .., let y, let z] => x * 100 + y * 10 + z,
+        [borrow x, .., borrow y, borrow z] => x * 100 + y * 10 + z,
         _ => 0
     }
 }
@@ -458,21 +461,21 @@ function score_prefix_two_suffix(xs: int[]) -> int {
 function score_team3(team: Team3) -> int {
     match (team) {
         Team3 { scores: [] } => 10,
-        Team3 { scores: [let first, ..] } => first
+        Team3 { scores: [borrow first, ..] } => first
     }
 }
 
 function score_user_score(users: UserScore[]) -> int {
     match (users) {
         [] => 0,
-        [UserScore { score: let first }, ..] =>
+        [UserScore { score: borrow first }, ..] =>
             first * 10 + (users.length() - 1)
     }
 }
 
 function score_wildcard_second(xs: int[]) -> int {
     match (xs) {
-        [_, let second, ..] => second,
+        [_, borrow second, ..] => second,
         _ => 0
     }
 }
@@ -501,14 +504,14 @@ function rest_any(xs: int[]) -> int {
 
 function score_team4(team: Team4) -> int {
     match (team) {
-        Team4 { scores: [_, let second, ..] } => second,
+        Team4 { scores: [_, borrow second, ..] } => second,
         _ => 0
     }
 }
 
 function score_wildcard_user(users: UserScore[]) -> int {
     match (users) {
-        [UserScore { name: _, score: let first }, ..] => first,
+        [UserScore { name: _, score: borrow first }, ..] => first,
         _ => 0
     }
 }
@@ -591,7 +594,7 @@ function score_foo_union(f: FooUnion) -> int {
 
 function score_int_string_array(v: int[] | string[]) -> int {
     match (v) {
-        [let x: int] => v[0] + x,
+        [borrow x: int] => v[0] + x,
         _ => 0
     }
 }
@@ -605,7 +608,7 @@ function score_abcde(v: ABCDE_A | ABCDE_B | ABCDE_C | ABCDE_D | ABCDE_E) -> int 
 
 function score_or_array_refine(v: int[] | string[]) -> int {
     match (v) {
-        [let x: int] | [let x: int, ..] => v[0] + x,
+        [borrow x: int] | [borrow x: int, ..] => v[0] + x,
         _ => 0
     }
 }
@@ -631,28 +634,28 @@ function classify_box_union_by_type(box: BoxT<int> | BoxT<string>) -> int {
 
 function classify_box_union_by_field(box: BoxT<int> | BoxT<string>) -> int {
     match (box) {
-        BoxT<int> { value: let value: int } => value,
-        BoxT<string> { value: let value: string } => value.length()
+        BoxT<int> { value: borrow value: int } => value,
+        BoxT<string> { value: borrow value: string } => value.length()
     }
 }
 
 function from_optional_box(box: BoxT<int>?) -> int {
     match (box) {
-        BoxT<int> { value: let value: int } => value,
+        BoxT<int> { value: borrow value: int } => value,
         null => 0
     }
 }
 
 function from_union_box(box: BoxT<int> | null) -> int {
     match (box) {
-        BoxT<int> { value: let value: int } => value,
+        BoxT<int> { value: borrow value: int } => value,
         null => 0
     }
 }
 
 function from_array_boxes(boxes: BoxT<int>[]) -> int {
-    let total = 0;
-    for (let BoxT<int> { value: let value: int } in boxes) {
+    own total = 0;
+    for (borrow BoxT<int> { value: borrow value: int } in boxes) {
         total += value;
     }
     total
@@ -665,10 +668,10 @@ function classify_box_either(box: BoxT<int> | BoxT<string>) -> int {
 }
 
 function deep_destruct_box() -> int {
-    let outer: OuterT<int> = OuterT {
+    own outer: OuterT<int> = OuterT {
         inner: BoxT<int> { value: 123 }
     };
-    let OuterT<int> {
+    own OuterT<int> {
         inner: BoxT<int> { value }
     } = outer;
     value
@@ -677,7 +680,7 @@ function deep_destruct_box() -> int {
 function match_person_as(p: PersonAS) -> int {
     match (p) {
         PersonAS { age: 7 } => 70,
-        PersonAS { age: let actual } => actual
+        PersonAS { age: borrow actual } => actual
     }
 }
 
@@ -706,7 +709,7 @@ function match_coord_user() -> int {
         UserNested {
             profile: Profile4 {
                 address: Address4 {
-                    coordinate: Coordinate4 { zip: let zip }
+                    coordinate: Coordinate4 { zip: borrow zip }
                 }
             }
         } => zip
@@ -716,9 +719,9 @@ function match_coord_user() -> int {
 function or_deep_class() -> int {
     match (UserOr { address: Address3 { coordinate: Coordinate3 { zip: 7, plus4: 2 } } }) {
         (
-            UserOr { address: Address3 { coordinate: Coordinate3 { zip: let zip: int, plus4: 1 } } }
+            UserOr { address: Address3 { coordinate: Coordinate3 { zip: borrow zip: int, plus4: 1 } } }
         ) | (
-            UserOr { address: Address3 { coordinate: Coordinate3 { zip: let zip: int, plus4: 2 } } }
+            UserOr { address: Address3 { coordinate: Coordinate3 { zip: borrow zip: int, plus4: 2 } } }
         ) => zip,
         _ => 0
     }
@@ -736,8 +739,8 @@ function or_deep_class() -> int {
 
 function dispatch_cb(cb: ((int) -> int throws never) | ((string) -> string throws never)) -> string {
     match (cb) {
-        let f: (int) -> int throws never => "int:" + f(2).to_string(),
-        let g: (string) -> string throws never => "str:" + g("x")
+        borrow f: (int) -> int throws never => "int:" + f(2).to_string(),
+        borrow g: (string) -> string throws never => "str:" + g("x")
     }
 }
 
@@ -758,15 +761,15 @@ class DispatchCounter {
 // type drops the applied receiver — so it dispatches as the `(int) -> int` it
 // is from the caller's side.
 function test_dispatches_bound_method() -> string {
-    let c = DispatchCounter { n: 100 }
+    own c = DispatchCounter { n: 100 }
     dispatch_cb(c.bump)
 }
 
 // A closure minted inside a generic frame: its stored signature references
 // that frame's slots, and substituting the args the value captured yields
 // `(int) -> int` — not a coarsened `unknown`.
-function make_generic_cb<T>(v: T) -> (int) -> T throws never {
-    (n: int) -> T { v }
+function make_generic_cb<T extends baml.Clone>(own v: T) -> (int) -> T throws never {
+    (n: int) -> T |own v| { v.clone() }
 }
 
 function test_dispatches_generic_frame_closure() -> string {
@@ -777,7 +780,7 @@ function test_dispatches_generic_frame_closure() -> string {
 // decides, rather than being elided or answering constant-false.
 function test_fn_arm_before_wildcard(cb: ((int) -> int throws never) | int) -> string {
     match (cb) {
-        let f: (int) -> int throws never => "fn:" + f(3).to_string(),
+        borrow f: (int) -> int throws never => "fn:" + f(3).to_string(),
         _ => "other"
     }
 }
@@ -828,234 +831,236 @@ test "fn_is_test_discriminates_by_signature" {
 
 // Per-test helpers that need unique names
 function test_let_or_same_binding() -> int {
-    let x | let x = 1;
+    own x | own x = 1;
     x
 }
 
 function test_let_or_six_same_bindings() -> int {
-    let x | let x | let x | let x | let x | let x = 1;
+    own x | own x | own x | own x | own x | own x = 1;
     x
 }
 
 function test_match_or_bare_bindings() -> int {
     match (5) {
-        let x | let x | let x => x + 1
+        borrow x | borrow x | borrow x => x + 1
     }
 }
 
 function test_match_or_chain_narrows() -> int {
     match (10) {
-        (let x: int) | (let x: int) => x * 2
+        (borrow x: int) | (borrow x: int) => x * 2
     }
 }
 
 function test_match_chain_of_bindings() -> int {
     match (7) {
-        let a: let b: let c => a + b + c
+        borrow a: borrow b: borrow c => a + b + c
     }
 }
 
 function test_match_chain_trailing_binding() -> int {
-    match ([[9]]) {
-        let rows: [[let x]]: int[][] => rows[0][0] * 100 + x * 10,
+    own matrix = [[9]];
+    match (matrix) {
+        borrow rows: [[borrow x]]: int[][] => rows[0][0] * 100 + x * 10,
         _ => 0
     }
 }
 
 function test_match_chain_binding_guard() -> int {
     match (4) {
-        let n: int if n > 2 => n * 10,
+        borrow n: int if n > 2 => n * 10,
         _ => 0
     }
 }
 
 function test_for_let_chain_of_bindings() -> int {
-    let total = 0;
-    for (let a: let b in [1, 2, 3]) {
+    own total = 0;
+    for (borrow a: borrow b in [1, 2, 3]) {
         total += a + b
     };
     total
 }
 
 function test_for_let_chain_trailing_type() -> int {
-    let total = 0;
-    for (let row: int[] in [[4, 5], [6, 7, 8]]) {
+    own total = 0;
+    for (borrow row: int[] in [[4, 5], [6, 7, 8]]) {
         total += row.length() * 100 + row[0] * 10 + row.length()
     };
     total
 }
 
 function test_for_let_chain_alias_capture() -> int {
-    let funcs: (() -> int throws never)[] = [];
-    for (let a: let b in [1, 2, 3]) {
+    own funcs: (() -> int throws never)[] = [];
+    for (own a: own b in [1, 2, 3]) {
         funcs.push(() -> int { b })
     };
     funcs[0]() * 100 + funcs[1]() * 10 + funcs[2]()
 }
 
 function test_for_let_or_same_binding() -> int {
-    let total = 0;
-    for (let x | let x in [1, 2, 3, 4]) {
+    own total = 0;
+    for (borrow x | borrow x in [1, 2, 3, 4]) {
         total += x
     };
     total
 }
 
 function test_for_let_or_six_bindings() -> int {
-    let total = 0;
-    for (let x | let x | let x | let x | let x | let x in [1, 2, 3]) {
+    own total = 0;
+    for (borrow x | borrow x | borrow x | borrow x | borrow x | borrow x in [1, 2, 3]) {
         total += x
     };
     total
 }
 
 function test_for_rest_sums_rows() -> int {
-    let rows: int[][] = [[1, 2, 3], [], [4]];
-    let total = 0;
-    for (let row in rows) {
+    own rows: int[][] = [[1, 2, 3], [], [4]];
+    own total = 0;
+    for (borrow row in rows) {
         total += row.length()
     };
     total
 }
 
 function test_for_rest_capture_fresh_cell() -> int {
-    let rows = [[1], [2, 3], [4, 5, 6]];
-    let funcs: (() -> int throws never)[] = [];
-    for (let row in rows) {
-        funcs.push(() -> int { row.length() })
+    own rows = [[1], [2, 3], [4, 5, 6]];
+    own funcs: (() -> int throws never)[] = [];
+    for (own row in rows) {
+        funcs.push(() -> int |own row| { row.length() })
     };
     funcs[0]() * 100 + funcs[1]() * 10 + funcs[2]()
 }
 
 function test_for_inside_class_destruct() -> int {
-    let teams = [
+    own teams = [
         Team1 { scores: [1, 2] },
         Team1 { scores: [] },
         Team1 { scores: [3] }
     ];
-    let total = 0;
-    for (let Team1 { scores: let s } in teams) {
+    own total = 0;
+    for (borrow Team1 { scores: borrow s } in teams) {
         total += s.length()
     };
     total
 }
 
 function test_let_wildcard_discards() -> int {
-    let _ = 5;
+    own _ = 5;
     42
 }
 
 function test_match_bind_type_ascription() -> int {
     match (1) {
-        let n: int => n + 100
+        borrow n: int => n + 100
     }
 }
 
 function test_match_or_chain_swapped() -> int {
     match (7) {
-        (let x: let y) | (let y: let x) => x + y
+        (borrow x: borrow y) | (borrow y: borrow x) => x + y
     }
 }
 
 function test_chain_second_binding_capture() -> int {
-    let x: let y = 1;
+    own x: own y = 1;
     y = 2;
-    let f = () -> int {
+    own f = () -> int {
         y
     };
     f()
 }
 
 function test_let_class_destruct_shorthand() -> int {
-    let PersonANS { age } = PersonANS { name: "Ada", age: 41, score: 99 };
+    own PersonANS { age } = PersonANS { name: "Ada", age: 41, score: 99 };
     age
 }
 
 function test_let_class_destruct_rename() -> int {
-    let PersonNA { age: let years } = PersonNA { name: "Ada", age: 42 };
+    own PersonNA { age: own years } = PersonNA { name: "Ada", age: 42 };
     years
 }
 
 function test_let_class_destruct_nested() -> int {
-    let PersonAddr6 { address: Address6 { zip } } =
+    own PersonAddr6 { address: Address6 { zip } } =
         PersonAddr6 { age: 1, address: Address6 { zip: 94107, city: "SF" } };
     zip
 }
 
 function test_let_nested_same_field_names() -> int {
-    let NestedOuter {
-        field: let whole_field: NestedInner { field: let inner_field }
-    } = NestedOuter {
+    own outer = NestedOuter {
         field: NestedInner { field: 21 },
         other: 1
     };
+    borrow NestedOuter {
+        field: borrow whole_field: NestedInner { field: borrow inner_field }
+    } = outer;
     whole_field.field + inner_field
 }
 
 function test_let_generic_destruct() -> int {
-    let boxed: BoxT<int> = BoxT { value: 42 };
-    let BoxT<int> { value } = boxed;
+    own boxed: BoxT<int> = BoxT { value: 42 };
+    own BoxT<int> { value } = boxed;
     value + 1
 }
 
 function test_empty_generic_destruct_contextual() -> int {
-    let int_box: BoxT<int> = BoxT { value: 7 };
-    let string_box: BoxT<string> = BoxT { value: "ready" };
-    let BoxT<int> {} = int_box;
-    let BoxT<string> {} = string_box;
+    own int_box: BoxT<int> = BoxT { value: 7 };
+    own string_box: BoxT<string> = BoxT { value: "ready" };
+    borrow BoxT<int> {} = int_box;
+    borrow BoxT<string> {} = string_box;
     classify_box_int(int_box) + classify_box_string(string_box)
 }
 
 function test_match_generic_type_args_distinguish() -> int {
-    let string_box: BoxT<string> = BoxT { value: "ready" };
-    let int_box: BoxT<int> = BoxT { value: 7 };
+    own string_box: BoxT<string> = BoxT { value: "ready" };
+    own int_box: BoxT<int> = BoxT { value: 7 };
     classify_box_union_by_type(string_box) * 10 + classify_box_union_by_type(int_box)
 }
 
 function test_match_generic_union_field() -> int {
-    let string_box: BoxT<string> = BoxT { value: "ready" };
-    let int_box: BoxT<int> = BoxT { value: 9 };
+    own string_box: BoxT<string> = BoxT { value: "ready" };
+    own int_box: BoxT<int> = BoxT { value: 9 };
     classify_box_union_by_field(string_box) * 10 + classify_box_union_by_field(int_box)
 }
 
 function test_generic_backfills_wrapped() -> int {
-    let boxed: BoxT<int> = BoxT { value: 40 };
+    own boxed: BoxT<int> = BoxT { value: 40 };
     from_optional_box(boxed) + from_union_box(boxed) + from_array_boxes([boxed])
 }
 
 function test_empty_generic_covers_union() -> int {
-    let string_box: BoxT<string> = BoxT { value: "ready" };
-    let int_box: BoxT<int> = BoxT { value: 3 };
+    own string_box: BoxT<string> = BoxT { value: "ready" };
+    own int_box: BoxT<int> = BoxT { value: 3 };
     classify_box_either(string_box) * 10 + classify_box_either(int_box)
 }
 
 function test_let_array_rest_binds() -> int {
-    let [..] = [3, 4, 5];
+    own [..] = [3, 4, 5];
     3
 }
 
 function test_let_array_rest_irrefutable() -> int {
-    let [..] = [1, 2, 3];
+    own [..] = [1, 2, 3];
     1
 }
 
 function test_match_wildcard_chained_array() -> int {
-    let xs: [..]: int[] = [4, 5, 6];
+    own xs: [..]: int[] = [4, 5, 6];
     xs.length()
 }
 
 function test_match_array_shadows_outer() -> int {
-    let x = 1;
-    let inner = match ([4, 5]) {
-        [let x, ..] => x,
+    own x = 1;
+    own inner = match ([4, 5]) {
+        [borrow x, ..] => x,
         _ => 0
     };
     x * 10 + inner
 }
 
 function test_for_nested_rest_irrefutable() -> int {
-    let total = 0;
-    for (let [..] in [[1], [2, 3], []]) {
+    own total = 0;
+    for (borrow [..] in [[1], [2, 3], []]) {
         total += 1;
     }
     total
@@ -1063,7 +1068,7 @@ function test_for_nested_rest_irrefutable() -> int {
 
 function test_match_nested_array_projects_inner() -> int {
     match ([[4]]) {
-        [[let x]] => x,
+        [[borrow x]] => x,
         [..] => 0
     }
 }
@@ -1072,10 +1077,10 @@ function test_match_alphabet() -> int {
     match ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
             11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
             21, 22, 23, 24, 25, 26]) {
-        [let a, let b, let c, let d, let e, let f, let g, let h,
-         let i, let j, let k, let l, let m, let n, let o, let p,
-         let q, let r, let s, let t, let u, let v, let w, let x,
-         let y, let z] =>
+        [borrow a, borrow b, borrow c, borrow d, borrow e, borrow f, borrow g, borrow h,
+         borrow i, borrow j, borrow k, borrow l, borrow m, borrow n, borrow o, borrow p,
+         borrow q, borrow r, borrow s, borrow t, borrow u, borrow v, borrow w, borrow x,
+         borrow y, borrow z] =>
             a + b + c + d + e + f + g + h + i + j + k + l + m +
             n + o + p + q + r + s + t + u + v + w + x + y + z,
         _ => 0
@@ -1083,16 +1088,16 @@ function test_match_alphabet() -> int {
 }
 
 function test_for_rest_wildcard_irrefutable() -> int {
-    let rows: int[][] = [[1], [], [2, 3]];
-    let count = 0;
-    for (let [..] in rows) {
+    own rows: int[][] = [[1], [], [2, 3]];
+    own count = 0;
+    for (borrow [..] in rows) {
         count += 1
     };
     count
 }
 
 function test_class_shorthand_same_name_as_class() -> int {
-    let UserFieldUser { User } = UserFieldUser { User: 99, other: 1 };
+    own UserFieldUser { User } = UserFieldUser { User: 99, other: 1 };
     User
 }
 
@@ -1103,11 +1108,11 @@ function test_match_class_binds_nested() -> int {
 }
 
 function test_let_deep_class_inner_field() -> int {
-    let UserDeep {
+    own UserDeep {
         profile: Profile2 {
             address: Address2 {
                 coordinate: Coordinate2 {
-                    zip: let zip
+                    zip: own zip
                 }
             }
         }
@@ -1125,15 +1130,15 @@ function test_let_deep_class_inner_field() -> int {
 }
 
 function test_for_deep_class_sums() -> int {
-    let users = [
+    own users = [
         UserCoord { address: Addr { coordinate: Coord { zip: 1 } } },
         UserCoord { address: Addr { coordinate: Coord { zip: 20 } } },
         UserCoord { address: Addr { coordinate: Coord { zip: 300 } } }
     ];
-    let total = 0;
-    for (let UserCoord {
+    own total = 0;
+    for (borrow UserCoord {
         address: Addr {
-            coordinate: Coord { zip: let zip }
+            coordinate: Coord { zip: own zip }
         }
     } in users) {
         total += zip
@@ -1142,15 +1147,15 @@ function test_for_deep_class_sums() -> int {
 }
 
 function test_for_deep_class_capture_fresh() -> int {
-    let users = [
+    own users = [
         UserCoord { address: Addr { coordinate: Coord { zip: 1 } } },
         UserCoord { address: Addr { coordinate: Coord { zip: 2 } } },
         UserCoord { address: Addr { coordinate: Coord { zip: 3 } } }
     ];
-    let funcs: (() -> int throws never)[] = [];
-    for (let UserCoord {
+    own funcs: (() -> int throws never)[] = [];
+    for (borrow UserCoord {
         address: Addr {
-            coordinate: Coord { zip: let zip }
+            coordinate: Coord { zip: own zip }
         }
     } in users) {
         funcs.push(() -> int { zip })
@@ -1159,9 +1164,9 @@ function test_for_deep_class_capture_fresh() -> int {
 }
 
 function test_let_class_binds_inner_zip() -> int {
-    let UserCoord {
+    own UserCoord {
         address: Addr {
-            coordinate: Coord { zip: let zip }
+            coordinate: Coord { zip: own zip }
         }
     } = UserCoord {
         address: Addr {
@@ -1180,22 +1185,22 @@ function test_match_class_binds_inner_zip() -> int {
         } => 1,
         UserCoord {
             address: Addr {
-                coordinate: Coord { zip: let zip }
+                coordinate: Coord { zip: borrow zip }
             }
         } => zip
     }
 }
 
 function test_for_class_binds_inner_zip() -> int {
-    let users = [
+    own users = [
         UserCoord { address: Addr { coordinate: Coord { zip: 4 } } },
         UserCoord { address: Addr { coordinate: Coord { zip: 5 } } },
         UserCoord { address: Addr { coordinate: Coord { zip: 6 } } }
     ];
-    let product = 1;
-    for (let UserCoord {
+    own product = 1;
+    for (borrow UserCoord {
         address: Addr {
-            coordinate: Coord { zip: let zip }
+            coordinate: Coord { zip: own zip }
         }
     } in users) {
         product *= zip
@@ -1204,26 +1209,26 @@ function test_for_class_binds_inner_zip() -> int {
 }
 
 function test_five_levels_or_flipped() -> int {
-    let target = Atom1 { value: 42 };
-    let stuffer_atom = Atom1 { value: 0 };
-    let stuffer_slot = Slot1 { atoms: [stuffer_atom, stuffer_atom, stuffer_atom] };
-    let stuffer_row = Row1 { slots: [stuffer_slot, stuffer_slot, stuffer_slot] };
-    let target_slot = Slot1 { atoms: [stuffer_atom, target, stuffer_atom] };
-    let target_row = Row1 { slots: [stuffer_slot, target_slot, stuffer_slot] };
-    pick_sheet(Sheet1 { rows: [stuffer_row, target_row, stuffer_row] })
+    own target = Atom1 { value: 42 };
+    own stuffer_atom = Atom1 { value: 0 };
+    own stuffer_slot = Slot1 { atoms: [stuffer_atom.clone(), stuffer_atom.clone(), stuffer_atom.clone()] };
+    own stuffer_row = Row1 { slots: [stuffer_slot.clone(), stuffer_slot.clone(), stuffer_slot.clone()] };
+    own target_slot = Slot1 { atoms: [stuffer_atom.clone(), target, stuffer_atom] };
+    own target_row = Row1 { slots: [stuffer_slot.clone(), target_slot, stuffer_slot] };
+    pick_sheet(Sheet1 { rows: [stuffer_row.clone(), target_row, stuffer_row] })
 }
 
 function test_or_four_alternates() -> int {
-    let a = pick_pair(Pair1 { left: Wrap1 { inner: [99, 7, 100] }, right: [0] });
-    let b = pick_pair(Pair1 { left: Wrap1 { inner: [99] }, right: [99, 99, 8, 99] });
-    let c = pick_pair(Wrap1 { inner: [99, 9, 99, 99] });
-    let d = pick_pair([[99], [4, 5, 6], [99]]);
+    own a = pick_pair(Pair1 { left: Wrap1 { inner: [99, 7, 100] }, right: [0] });
+    own b = pick_pair(Pair1 { left: Wrap1 { inner: [99] }, right: [99, 99, 8, 99] });
+    own c = pick_pair(Wrap1 { inner: [99, 9, 99, 99] });
+    own d = pick_pair([[99], [4, 5, 6], [99]]);
     a * 1000 + b * 100 + c * 10 + d
 }
 
 function test_or_2d_vs_class() -> int {
-    let bare = score_wrap2([[7, 1, 2], [8, 9]]);
-    let wrapped = score_wrap2(Wrap2 { grid: [[1, 2], [3, 11, 5]] });
+    own bare = score_wrap2([[7, 1, 2], [8, 9]]);
+    own wrapped = score_wrap2(Wrap2 { grid: [[1, 2], [3, 11, 5]] });
     bare * 100 + wrapped
 }
 
@@ -1290,7 +1295,7 @@ test "for_array_destructure_inside_class_destructure_sums_fields" {
 }
 
 test "catch_or_of_same_typed_binding" {
-    assert.equal(risky_throws_string() catch (e) { (let s: string) | (let s: string) => s }, "boom")
+    assert.equal(risky_throws_string() catch (e) { (own s: string) | (own s: string) => s.clone() }, "boom")
 }
 
 test "let_wildcard_discards_value" {
@@ -1382,8 +1387,8 @@ test "match_array_destructure_empty_and_prefix_rest" {
 
 function score_exact_length_45() -> int {
     match ([4, 5]) {
-        [let one] => one,
-        [let first, let second] => first * 10 + second,
+        [borrow one] => one,
+        [borrow first, borrow second] => first * 10 + second,
         _ => 0
     }
 }
@@ -1646,7 +1651,7 @@ class UnknownArmBox {
 
 function unknown_arm_tested(x: unknown, gate: bool) -> string {
     match (x) {
-        let v: unknown if gate => "top",
+        borrow v: unknown if gate => "top",
         _ => "fell-through",
     }
 }
@@ -1702,15 +1707,15 @@ class PnrPair {
 
 function pnr_first_ten(p: PnrPair) -> string {
     match (p) {
-        PnrPair { a: 10, b: let other } | PnrPair { a: let other, b: 10 } => `ten beside ${other}`,
+        PnrPair { a: 10, b: borrow other } | PnrPair { a: borrow other, b: 10 } => `ten beside ${other}`,
         _ => "none",
     }
 }
 
 function pnr_named_whole(xs: PnrPair[]) -> string {
     match (xs) {
-        [PnrPair { a: let whole: (let part: 5), b: _ }]
-        | [PnrPair { a: _, b: let whole: (let part: 5) }] => `${whole} ${part}`,
+        [PnrPair { a: borrow whole: (borrow part: 5), b: _ }]
+        | [PnrPair { a: _, b: borrow whole: (borrow part: 5) }] => `${whole} ${part}`,
         _ => "none",
     }
 }
@@ -1719,15 +1724,15 @@ function pnr_named_whole(xs: PnrPair[]) -> string {
 // fails, the match goes on to the next arm.
 function pnr_guarded(p: (int, int)) -> int {
     match (p) {
-        (let n, _) | (_, let n) if n > 5 => n,
+        (borrow n, _) | (_, borrow n) if n > 5 => n,
         _ => -1,
     }
 }
 
-function pnr_captured(p: PnrPair) -> int {
-    match (p) {
-        PnrPair { a: 10, b: let other } | PnrPair { a: let other, b: 10 } => {
-            let add = () -> int {
+function pnr_captured(own p: PnrPair) -> int {
+    match (own p) {
+        PnrPair { a: 10, b: own other } | PnrPair { a: own other, b: 10 } => {
+            borrow mut add = () -> int |mut other| {
                 other += 1;
                 other
             };
@@ -1764,8 +1769,8 @@ class PnrHolder {
 function pnr_nested(h: PnrHolder) -> string {
     match (h) {
         PnrHolder {
-            pair: PnrPair { a: let whole: (let part: 5), b: _ }
-                | PnrPair { a: _, b: let whole: (let part: 5) },
+            pair: PnrPair { a: borrow whole: (borrow part: 5), b: _ }
+                | PnrPair { a: _, b: borrow whole: (borrow part: 5) },
         } => `${whole} ${part}`,
         _ => "none",
     }

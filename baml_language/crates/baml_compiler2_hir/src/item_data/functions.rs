@@ -66,6 +66,7 @@ pub struct FunctionData {
     pub type_refs: TypeRefStore,
     pub params: Vec<FunctionParamData>,
     pub return_type: Option<TypeRefId>,
+    pub lends: Option<ast::LendsClause>,
     pub throws: Option<TypeRefId>,
     pub metadata: ast::FunctionMetadata,
     pub docstring: Option<String>,
@@ -80,6 +81,7 @@ pub struct FunctionData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionParamData {
+    pub ownership: ast::ParamOwnership,
     pub name: Name,
     /// The annotation as written; `None` when there is none.
     pub type_ref: Option<TypeRefId>,
@@ -185,6 +187,7 @@ fn lower<'db>(
         .map(|param| {
             let type_ref = param.type_expr.as_ref().map(|te| type_refs.lower(te));
             FunctionParamData {
+                ownership: param.ownership,
                 name: param.name.clone(),
                 type_ref,
                 opened_type_ref: type_ref
@@ -224,6 +227,7 @@ fn lower<'db>(
             type_refs: store,
             params,
             return_type,
+            lends: data.lends.clone(),
             throws,
             metadata: data.metadata,
             docstring: data.docstring.clone(),

@@ -177,7 +177,7 @@ fn read_rust_payload<'a, T: Send + Sync + 'static>(val: Value) -> Option<&'a T> 
     Some(unsafe { &*data.cast::<T>() })
 }
 
-fn read_mode_arg(val: Value) -> Option<usize> {
+fn read_mode_arg(w: &OSWorker, val: Value) -> Option<usize> {
     if val.is_null() {
         return None;
     }
@@ -185,6 +185,20 @@ fn read_mode_arg(val: Value) -> Option<usize> {
         return None;
     }
     let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
+    let is_trace_mode = if let Some(expected) =
+        program_of(w).and_then(|p| p.find_lang_enum(LangPackage::Trace, "", "Mode"))
+    {
+        ev.owner == expected
+    } else {
+        let owner = unsafe { ev.owner.as_ref() };
+        owner.package().is_some_and(|p| unsafe {
+            p.as_ref().kind == bex2_heap_types::PackageKind::Language(LangPackage::Trace)
+        }) && owner.namespace_path().as_deref().unwrap_or("").is_empty()
+            && &**owner.name() == "Mode"
+    };
+    if !is_trace_mode {
+        return None;
+    }
     Some(ev.index as usize)
 }
 
@@ -314,7 +328,7 @@ pub unsafe extern "C" fn trace_options_mode(
     let mut opts = read_rust_payload::<NoopOptions>(unsafe { arg_at(argv, 0) })
         .cloned()
         .unwrap_or_default();
-    opts.mode = read_mode_arg(unsafe { arg_at(argv, 1) });
+    opts.mode = read_mode_arg(w, unsafe { arg_at(argv, 1) });
     let val = alloc_trace_rust_instance(w, "Options", opts);
     unsafe { write_out(out, val) };
 }
@@ -398,7 +412,7 @@ pub unsafe extern "C" fn trace_reserved_span_inspect(
 pub unsafe extern "C" fn trace_options(worker: *mut OSWorker, argv: *const Value, out: *mut Value) {
     let w = unsafe { &mut *worker };
     let opts = NoopOptions {
-        mode: read_mode_arg(unsafe { arg_at(argv, 0) }),
+        mode: read_mode_arg(w, unsafe { arg_at(argv, 0) }),
         ..NoopOptions::default()
     };
     let val = alloc_trace_rust_instance(w, "Options", opts);

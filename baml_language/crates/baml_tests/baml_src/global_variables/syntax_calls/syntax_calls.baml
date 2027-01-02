@@ -23,8 +23,8 @@ class Money {
     implements baml.ops.Index<int> {
         type Output = int;
 
-        function index(self, idx: int) -> int throws never {
-            idx + BASE
+        function index(self, idx: int) -> int lends { self } throws never {
+            lend (idx + BASE)
         }
     }
 
@@ -141,12 +141,12 @@ class Tally {
 }
 
 class Countdown {
-    left: int,
+    mut left: int,
 
     implements baml.iter.Iterable {
         type Item = int;
 
-        function iter(self) -> baml.iter.Iterator<Item = int> throws never {
+        function iter(own self) -> baml.iter.Iterator<Item = int> throws never {
             self
         }
     }
@@ -154,7 +154,7 @@ class Countdown {
     implements baml.iter.Iterator {
         type Item = int;
 
-        function next(self) -> int | baml.iter.Done throws never {
+        function next(mut self) -> int | baml.iter.Done throws never {
             if (self.left == 0) {
                 return baml.iter.Done {};
             }
@@ -165,15 +165,15 @@ class Countdown {
 }
 
 function total_steps() -> int throws never {
-    let total = 0;
-    for (let step in Countdown { left: 3 }) {
+    own total = 0;
+    for (borrow step in Countdown { left: 3 }) {
         total += step;
     }
     total
 }
 
 function compound() -> int throws never {
-    let tally = Tally { n: 1 };
+    own tally = Tally { n: 1 };
     tally += 2;
     tally.n
 }
@@ -222,38 +222,38 @@ function is_absent(x: Unasked?) -> bool throws never {
     x == null
 }
 
-const SUM: int = Money { n: 1 } + Money { n: 2 };
-const NEGATED: int = -Money { n: 1 };
-const INDEXED: int = Money { n: 1 }[3];
-const COMPARED: bool = Money { n: 1 } >= Money { n: 5 };
-const TEXT: string = `is ${if (SUM > 0)}${Money { n: 1 }}${endif}`;
-const STEPS: int = total_steps();
-const COMPOUND: int = compound();
-const EITHER: int = either(Coin {});
-const EITHER_ALIAS: int = either_alias(Money { n: 1 });
-const EITHER_ARGUMENT: int = either_argument(Coin {}, Other { n: 1 });
-const OPTIONAL_INDEX: int = optional_index(Money { n: 1 });
-const TUPLE_COMPARED: bool = (Money { n: 1 }, 1) > (Money { n: 5 }, 1);
-const TUPLE_EQUAL: bool = (Tag {}, 1) == (Tag {}, 1);
-const LIST_EQUAL: bool = [Tag {}] == [Tag {}];
-const LIST_TEXT: string = `${[Tag {}]}`;
-const FIELD_EQUAL: bool = Wrap { held: Tag {} } == Wrap { held: Tag {} };
-const FIELD_TEXT: string = `${Wrap { held: Tag {} }}`;
-const ADOPTED_TEXT: string = `${Adopts { held: Tag {} }}`;
-const SHOWN_TEXT: string = `${Shown { quiet: Quiet {} }}`;
-const GROWN_TEXT: string = `${Grow<Tag> { held: Tag {}, tail: null }}`;
-const SWAPPED_TEXT: string = `${Swap<int, Tag> { held: 1, next: Swap<Tag, int> { held: Tag {}, next: null } }}`;
-const PHANTOM_TEXT: string = `${Phantom<int> { next: null }}`;
-const NODE_TEXT: string = `${Node<int> { cell: Cell<int> { held: 1 }, next: Node<bool> { cell: Cell<bool> { held: true }, next: null } }}`;
-const NEST_TEXT: string = `${Cell<Nest> { held: Nest { cell: Cell<Tag[]> { held: [Tag {}] } } }}`;
-const ABSENT: bool = is_absent(null);
-const CALLED: int = (() -> int { Money { n: 3 } + Money { n: 4 } })();
+global SUM: int = Money { n: 1 } + Money { n: 2 };
+global NEGATED: int = -Money { n: 1 };
+global INDEXED: int = Money { n: 1 }[3];
+global COMPARED: bool = Money { n: 1 } >= Money { n: 5 };
+global TEXT: string = `is ${if (SUM > 0)}${Money { n: 1 }}${endif}`;
+global STEPS: int = total_steps();
+global COMPOUND: int = compound();
+global EITHER: int = either(Coin {});
+global EITHER_ALIAS: int = either_alias(Money { n: 1 });
+global EITHER_ARGUMENT: int = either_argument(Coin {}, Other { n: 1 });
+global OPTIONAL_INDEX: int = optional_index(Money { n: 1 });
+global TUPLE_COMPARED: bool = (Money { n: 1 }, 1) > (Money { n: 5 }, 1);
+global TUPLE_EQUAL: bool = (Tag {}, 1) == (Tag {}, 1);
+global LIST_EQUAL: bool = [Tag {}] == [Tag {}];
+global LIST_TEXT: string = `${[Tag {}]}`;
+global FIELD_EQUAL: bool = Wrap { held: Tag {} } == Wrap { held: Tag {} };
+global FIELD_TEXT: string = `${Wrap { held: Tag {} }}`;
+global ADOPTED_TEXT: string = `${Adopts { held: Tag {} }}`;
+global SHOWN_TEXT: string = `${Shown { quiet: Quiet {} }}`;
+global GROWN_TEXT: string = `${Grow<Tag> { held: Tag {}, tail: null }}`;
+global SWAPPED_TEXT: string = `${Swap<int, Tag> { held: 1, next: Swap<Tag, int> { held: Tag {}, next: null } }}`;
+global PHANTOM_TEXT: string = `${Phantom<int> { next: null }}`;
+global NODE_TEXT: string = `${Node<int> { cell: Cell<int> { held: 1 }, next: Node<bool> { cell: Cell<bool> { held: true }, next: null } }}`;
+global NEST_TEXT: string = `${Cell<Nest> { held: Nest { cell: Cell<Tag[]> { held: [Tag {}] } } }}`;
+global ABSENT: bool = is_absent(null);
+global CALLED: int = (() -> int { Money { n: 3 } + Money { n: 4 } })();
 
-const BASE: int = "abcdefghij".length() * 10;
-const COIN_BASE: int = "abcdefghij".length() * 5;
-const LIMIT: int = "abcdefghij".length();
-const LABEL: string = "money".to_upper_case();
-const STEP: int = "abcdefg".length();
+global BASE: int = "abcdefghij".length() * 10;
+global COIN_BASE: int = "abcdefghij".length() * 5;
+global LIMIT: int = "abcdefghij".length();
+global LABEL: string = "money".to_upper_case();
+global STEP: int = "abcdefg".length();
 
 testset "globals read by methods that syntax calls" {
     test "are initialized first" {
@@ -288,8 +288,8 @@ testset "globals read by methods that syntax calls" {
 
 // `a` has no type wherever it is read, so the cycle is the only error.
 test "a global that needs itself is reported once, whoever reads it" {
-    let globals = "const a = [f];\nfunction f() -> int { let n: string = a.length(); 1 }\n";
-    let reader = "function aa_reader() -> int { a.length() }\n";
+    own globals = "global a = [f];\nfunction f() -> int { own n: string = a.length(); 1 }\n";
+    own reader = "function aa_reader() -> int { a.length() }\n";
     assert.equal(root.compiler.CompileDiagnostics({ "main.baml": globals }).length(), 1);
     assert.equal(root.compiler.CompileDiagnostics({ "main.baml": globals + reader }).length(), 1)
 }

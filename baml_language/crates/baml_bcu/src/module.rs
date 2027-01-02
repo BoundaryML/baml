@@ -1,4 +1,4 @@
-use baml_base::{Name, RustPayloadKind};
+use baml_base::{LangItem, Name, RustPayloadKind, lang_item};
 use baml_type::{
     ClassCrossing, MediaKind, WireName,
     wire::{DepSlot, Dependencies, Digest},
@@ -167,19 +167,87 @@ pub enum WellKnownType {
     SdkPanic = 13,
     HostContractViolation = 14,
     Todo = 15,
-    InvalidArgument = 16,
-    ErrorContext = 17,
-    StackTrace = 18,
-    StackFrame = 19,
-    JsonParseError = 20,
-    JsonDecodeError = 21,
-    JsonSerializationError = 22,
-    DefaultHasher = 23,
-    OsThread = 24,
-    OrderingEnum = 25,
+    ReentrantLock = 16,
+    Deadlock = 17,
+    InvalidArgument = 18,
+    ErrorContext = 19,
+    StackTrace = 20,
+    StackFrame = 21,
+    JsonParseError = 22,
+    JsonDecodeError = 23,
+    JsonSerializationError = 24,
+    DefaultHasher = 25,
+    OsThread = 26,
+    OrderingEnum = 27,
 }
 
 impl WellKnownType {
+    /// Every [`WellKnownType`] variant in discriminant order.
+    pub const ALL: &'static [WellKnownType] = &[
+        Self::DivisionByZero,
+        Self::IndexOutOfBounds,
+        Self::InvalidFieldAccess,
+        Self::MapKeyNotFound,
+        Self::StackOverflow,
+        Self::AssertionFailed,
+        Self::Unreachable,
+        Self::Cancelled,
+        Self::UserPanic,
+        Self::Exit,
+        Self::AllocFailure,
+        Self::HostUnavailable,
+        Self::NegativeBitShift,
+        Self::SdkPanic,
+        Self::HostContractViolation,
+        Self::Todo,
+        Self::ReentrantLock,
+        Self::Deadlock,
+        Self::InvalidArgument,
+        Self::ErrorContext,
+        Self::StackTrace,
+        Self::StackFrame,
+        Self::JsonParseError,
+        Self::JsonDecodeError,
+        Self::JsonSerializationError,
+        Self::DefaultHasher,
+        Self::OsThread,
+        Self::OrderingEnum,
+    ];
+
+    /// The canonical `baml.*` [`LangItem`] path for this well-known type.
+    pub const fn lang_item(self) -> LangItem {
+        match self {
+            Self::DivisionByZero => lang_item!(Baml: panics.DivisionByZero),
+            Self::IndexOutOfBounds => lang_item!(Baml: panics.IndexOutOfBounds),
+            Self::InvalidFieldAccess => lang_item!(Baml: panics.InvalidFieldAccess),
+            Self::MapKeyNotFound => lang_item!(Baml: panics.MapKeyNotFound),
+            Self::StackOverflow => lang_item!(Baml: panics.StackOverflow),
+            Self::AssertionFailed => lang_item!(Baml: panics.AssertionFailed),
+            Self::Unreachable => lang_item!(Baml: panics.Unreachable),
+            Self::Cancelled => lang_item!(Baml: panics.Cancelled),
+            Self::UserPanic => lang_item!(Baml: panics.UserPanic),
+            Self::Exit => lang_item!(Baml: panics.Exit),
+            Self::AllocFailure => lang_item!(Baml: panics.AllocFailure),
+            Self::HostUnavailable => lang_item!(Baml: panics.HostUnavailable),
+            Self::NegativeBitShift => lang_item!(Baml: panics.NegativeBitShift),
+            Self::SdkPanic => lang_item!(Baml: panics.SdkPanic),
+            Self::HostContractViolation => lang_item!(Baml: panics.HostContractViolation),
+            Self::Todo => lang_item!(Baml: panics.Todo),
+            Self::ReentrantLock => lang_item!(Baml: panics.ReentrantLock),
+            Self::Deadlock => lang_item!(Baml: panics.Deadlock),
+            Self::InvalidArgument => lang_item!(Baml: errors.InvalidArgument),
+            Self::ErrorContext => lang_item!(Baml: errors.Context),
+            Self::StackTrace => lang_item!(Baml: errors.StackTrace),
+            Self::StackFrame => lang_item!(Baml: errors.StackFrame),
+            Self::JsonParseError => lang_item!(Baml: json.ParseError),
+            Self::JsonDecodeError => lang_item!(Baml: json.DecodeError),
+            Self::JsonSerializationError => lang_item!(Baml: json.SerializationError),
+            Self::DefaultHasher => lang_item!(Baml: hash.DefaultHasher),
+            Self::OsThread => lang_item!(Baml: sys.OsThread),
+            Self::OrderingEnum => lang_item!(Baml: ops.Ordering),
+        }
+    }
+
     /// Expected ordered field names for class variants (`None` for [`Self::OrderingEnum`]).
     ///
     /// Validated against `LocalClassDecl::fields` when lowering `LangPackage::Baml`
@@ -199,6 +267,8 @@ impl WellKnownType {
             | Self::NegativeBitShift
             | Self::SdkPanic
             | Self::Todo
+            | Self::ReentrantLock
+            | Self::Deadlock
             | Self::InvalidArgument
             | Self::JsonParseError => Some(&["message"]),
             Self::Exit => Some(&["code"]),
@@ -435,5 +505,24 @@ impl BcuModule {
             .iter()
             .any(|ty| matches!(&ty.decl, LocalTypeDecl::Class(class) if class.rust.is_some()));
         has_function || has_class
+    }
+}
+
+#[cfg(test)]
+mod well_known_type_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn well_known_type_all_is_exhaustive_and_distinct() {
+        assert_eq!(WellKnownType::ALL.len(), 28);
+        let mut seen = HashSet::new();
+        for (idx, &wk) in WellKnownType::ALL.iter().enumerate() {
+            assert_eq!(wk as usize, idx, "ALL out of discriminant order at {wk:?}");
+            let item = wk.lang_item();
+            assert_eq!(item.package(), baml_base::LangPackage::Baml);
+            assert!(seen.insert(item), "duplicate LangItem {item} for {wk:?}");
+        }
     }
 }

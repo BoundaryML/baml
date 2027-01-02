@@ -671,6 +671,7 @@ mod tests {
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
+            meta: (),
         }
     }
 

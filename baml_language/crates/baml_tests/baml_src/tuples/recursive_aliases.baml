@@ -18,7 +18,7 @@ function tp_chain_sum(chain: TpChain?) -> int {
 function tp_chain_match_sum(chain: TpChain?) -> int {
     match (chain) {
         null => 0,
-        (let head, let rest) => head + tp_chain_match_sum(rest),
+        (borrow head, borrow rest) => head + tp_chain_match_sum(rest),
     }
 }
 
@@ -29,12 +29,12 @@ function tp_chain_second(chain: TpChain) -> int? {
 function tp_chain_or_null_len(chain: TpChainOrNull) -> int {
     match (chain) {
         null => 0,
-        (_, let rest) => 1 + tp_chain_or_null_len(rest),
+        (_, borrow rest) => 1 + tp_chain_or_null_len(rest),
     }
 }
 
 test "tuple_recursive_alias_chain" {
-    let chain = tp_chain();
+    own chain = tp_chain();
     assert.equal(chain.0, 1)
     assert.equal(tp_chain_sum(chain), 3)
     assert.equal(tp_chain_match_sum(chain), 3)

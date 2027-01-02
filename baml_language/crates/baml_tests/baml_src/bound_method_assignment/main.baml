@@ -1,21 +1,30 @@
 // B-1868: projection stores must materialize callables just like local bindings.
-type F = (x: int) -> int throws never;
+type F = once (x: int) -> int throws never;
+type SharedF = (x: int) -> int throws never;
 
 class Holder {
-    f: F?,
+    mut f: F?,
+}
+
+class SharedHolder {
+    mut f: SharedF?,
 }
 
 class G {
-    function twice(self, x: int) -> int {
+    function twice(own self, x: int) -> int {
         x * 2
     }
 }
 
 function field_assignment() -> int {
-    let g = G {};
-    let h = Holder { f: null };
+    own g = G {};
+    own h = Holder { f: null };
     h.f = g.twice;
-    h.f?.(3) ?? -1
+    own Holder { f } = h;
+    match (own f) {
+        null => -1,
+        own fn_val => fn_val(3),
+    }
 }
 
 test "field_assignment_invokes_stored_method" {
@@ -23,10 +32,14 @@ test "field_assignment_invokes_stored_method" {
 }
 
 function map_assignment() -> int {
-    let g = G {};
-    let m: map<string, (x: int) -> int throws never> = {};
+    own g = G {};
+    own m: map<string, once (x: int) -> int throws never> = {};
     m["a"] = g.twice;
-    m["a"](4)
+    own f = m.delete("a");
+    match (own f) {
+        null => -1,
+        own fn_val => fn_val(4),
+    }
 }
 
 test "map_assignment_invokes_stored_method" {
@@ -34,27 +47,44 @@ test "map_assignment_invokes_stored_method" {
 }
 
 function array_assignment() -> int {
-    let g = G {};
-    let values: F[] = [g.twice];
-    values[0] = g.twice;
-    values[0](5)
+    own g1 = G {};
+    own g2 = G {};
+    own values: F[] = [g1.twice];
+    values[0] = g2.twice;
+    own f = values.pop();
+    match (own f) {
+        null => -1,
+        own fn_val => fn_val(5),
+    }
 }
 
 test "array_projection_invokes_stored_method" {
     assert.equal(array_assignment(), 10)
 }
 
-function apply(f: F) -> int {
+function apply(own f: F) -> int {
     f(5)
 }
 
 function working_controls() -> int[] {
-    let g = G {};
-    let h = Holder { f: null };
-    let t: F = g.twice;
+    own g1 = G {};
+    own g2 = G {};
+    own g3 = G {};
+    own h = Holder { f: null };
+    own t: F = g1.twice;
     h.f = t;
-    let literal = Holder { f: g.twice };
-    [h.f?.(2) ?? -1, literal.f?.(3) ?? -1, apply(g.twice)]
+    own literal = Holder { f: g2.twice };
+    own Holder { f: own hf } = h;
+    own Holder { f: own lf } = literal;
+    own r1 = match (own hf) {
+        null => -1,
+        own fn_val => fn_val(2),
+    };
+    own r2 = match (own lf) {
+        null => -1,
+        own fn_val => fn_val(3),
+    };
+    [r1, r2, apply(g3.twice)]
 }
 
 test "typed_local_workaround_class_literal_and_argument" {
@@ -62,30 +92,63 @@ test "typed_local_workaround_class_literal_and_argument" {
 }
 
 class Counter {
-    value: int,
+    value: baml.sync.Mutex<int>,
+    function new(value: int) -> Counter {
+        Counter { value: baml.sync.Mutex.new(value) }
+    }
+    function get(self) -> int {
+        self.value.with((g) -> {
+        g
+        })
+    }
+    function set(self, v: int) -> void {
+        self.value.with((g) -> {
+        g = v;
+        })
+    }
     function add(self, x: int) -> int {
-        self.value += x;
-        self.value
+        self.value.with((g) -> {
+        g += x;
+        g
+        })
+    }
+    function add_once(own self, x: int) -> int {
+        self.add(x)
+    }
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            Counter { value: self.value.clone() }
+        }
     }
 }
 
 // A call-produced receiver exercises the stack-carry simulator as well as emission.
 function receiver(evaluations: Counter, value: Counter) -> Counter {
-    evaluations.value += 1;
-    value
+    evaluations.add(1);
+    value.clone()
 }
 
 function capture_receiver() -> int[] {
-    let evaluations = Counter { value: 0 };
-    let original = Counter { value: 1 };
-    let current = original;
-    let h = Holder { f: null };
-    h.f = receiver(evaluations, current).add;
-    let m: map<string, F> = {};
-    m["a"] = receiver(evaluations, current).add;
-    current = Counter { value: 100 };
-    original.value = 10;
-    [h.f?.(2) ?? -1, m["a"](3), original.value, current.value, evaluations.value]
+    own evaluations = Counter.new(0);
+    own original = Counter.new(1);
+    own current = original.clone();
+    own h = Holder { f: null };
+    h.f = receiver(evaluations, current).add_once;
+    own m: map<string, F> = {};
+    m["a"] = receiver(evaluations, current).add_once;
+    current = Counter.new(100);
+    original.set(10);
+    own Holder { f: own hf } = h;
+    own r1 = match (own hf) {
+        null => -1,
+        own fn_val => fn_val(2),
+    };
+    own mf = m.delete("a");
+    own r2 = match (own mf) {
+        null => -1,
+        own fn_val => fn_val(3),
+    };
+    [r1, r2, original.get(), current.get(), evaluations.get()]
 }
 
 test "receiver_is_evaluated_once_and_retained_by_value" {
@@ -94,22 +157,33 @@ test "receiver_is_evaluated_once_and_retained_by_value" {
 
 class Box<T> {
     value: T,
-    function describe(self, value: T) -> string {
+    function describe(own self, value: T) -> string {
         reflect.Type.of<T>().to_string() + ":" + self.value.to_string() + ":" + value.to_string()
     }
 }
 
 class GenericHolder<T> {
-    f: ((value: T) -> string throws never)?,
+    mut f: (once (value: T) -> string throws never)?,
 }
 
-function generic_assignment<T>(value: T) -> string[] {
-    let box = Box { value: value };
-    let h = GenericHolder<T> { f: null };
-    h.f = box.describe;
-    let m: map<string, (value: T) -> string throws never> = {};
-    m["a"] = box.describe;
-    [h.f?.(value) ?? "missing", m["a"](value)]
+function generic_assignment<T extends baml.Clone>(value: T) -> string[] {
+    own box1 = Box { value: value.clone() };
+    own box2 = Box { value: value.clone() };
+    own h = GenericHolder<T> { f: null };
+    h.f = box1.describe;
+    own m: map<string, once (value: T) -> string throws never> = {};
+    m["a"] = box2.describe;
+    own GenericHolder<T> { f: own hf } = h;
+    own r1 = match (own hf) {
+        null => "missing",
+        own fn_val => fn_val(value),
+    };
+    own mf = m.delete("a");
+    own r2 = match (own mf) {
+        null => "missing",
+        own fn_val => fn_val(value),
+    };
+    [r1, r2]
 }
 
 test "generic_receiver_frame_survives_storage" {
@@ -119,30 +193,49 @@ test "generic_receiver_frame_survives_storage" {
 
 class GenericMethodWorker {
     prefix: string,
-    function describe<T>(self, value: T) -> string {
+    function describe<T>(own self, value: T) -> string {
         self.prefix + ":" + reflect.Type.of<T>().to_string() + ":" + value.to_string()
     }
 }
 
-function invoke_description<T>(f: (value: T) -> string throws never, value: T) -> string {
+function invoke_description<T>(own f: once (value: T) -> string throws never, value: T) -> string {
     f(value)
 }
 
 function generic_method_assignment<T>(value: T) -> string[] {
-    let worker = GenericMethodWorker { prefix: "receiver" };
-    let h = GenericHolder<T> { f: null };
-    h.f = worker.describe;
-    let m: map<string, (value: T) -> string throws never> = {};
-    m["a"] = worker.describe;
-    let explicit = GenericHolder<T> { f: null };
-    explicit.f = worker.describe<T>;
-    let local: (value: T) -> string throws never = worker.describe;
+    own w1 = GenericMethodWorker { prefix: "receiver" };
+    own w2 = GenericMethodWorker { prefix: "receiver" };
+    own w3 = GenericMethodWorker { prefix: "receiver" };
+    own w4 = GenericMethodWorker { prefix: "receiver" };
+    own w5 = GenericMethodWorker { prefix: "receiver" };
+    own h = GenericHolder<T> { f: null };
+    h.f = w1.describe;
+    own m: map<string, once (value: T) -> string throws never> = {};
+    m["a"] = w2.describe;
+    own explicit = GenericHolder<T> { f: null };
+    explicit.f = w3.describe<T>;
+    own local: once (value: T) -> string throws never = w4.describe;
+    own GenericHolder<T> { f: own hf } = h;
+    own r1 = match (own hf) {
+        null => "missing",
+        own fn_val => fn_val(value),
+    };
+    own mf = m.delete("a");
+    own r2 = match (own mf) {
+        null => "missing",
+        own fn_val => fn_val(value),
+    };
+    own GenericHolder<T> { f: own ef } = explicit;
+    own r3 = match (own ef) {
+        null => "missing",
+        own fn_val => fn_val(value),
+    };
     [
-        h.f?.(value) ?? "missing",
-        m["a"](value),
-        explicit.f?.(value) ?? "missing",
+        r1,
+        r2,
+        r3,
         local(value),
-        invoke_description(worker.describe, value),
+        invoke_description(w5.describe, value),
     ]
 }
 
@@ -165,7 +258,7 @@ test "generic_method_on_non_generic_receiver_survives_storage" {
 
 class GenericMethodBox<T> {
     value: T,
-    function describe<U>(self, other: U) -> string {
+    function describe<U>(own self, other: U) -> string {
         reflect.Type.of<T>().to_string()
             + ":"
             + self.value.to_string()
@@ -181,40 +274,55 @@ function make_generic_method_box() -> GenericMethodBox<int> {
 }
 
 test "generic_method_arguments_append_to_receiver_arguments" {
-    let h = GenericHolder<string> { f: null };
+    own h = GenericHolder<string> { f: null };
     h.f = make_generic_method_box().describe;
-    assert.equal(h.f?.("hi"), "int:7:string:hi")
+    own GenericHolder<string> { f: own hf } = h;
+    own r = match (own hf) {
+        null => "missing",
+        own fn_val => fn_val("hi"),
+    };
+    assert.equal(r, "int:7:string:hi")
 }
 
 interface Transform {
-    function transform(self, x: int) -> int throws never;
+    function transform(own self, x: int) -> int throws never;
 }
 
 implements Transform for Counter {
-    function transform(self, x: int) -> int { self.value + x }
+    function transform(own self, x: int) -> int { self.get() + x }
 }
 
-function interface_assignment(value: Transform) -> int[] {
-    let h = Holder { f: null };
-    h.f = value.transform;
-    let m: map<string, F> = {};
-    m["a"] = value.transform;
-    [h.f?.(2) ?? -1, m["a"](3)]
+function interface_assignment(own v1: Transform, own v2: Transform) -> int[] {
+    own h = Holder { f: null };
+    h.f = v1.transform;
+    own m: map<string, F> = {};
+    m["a"] = v2.transform;
+    own Holder { f: own hf } = h;
+    own r1 = match (own hf) {
+        null => -1,
+        own fn_val => fn_val(2),
+    };
+    own mf = m.delete("a");
+    own r2 = match (own mf) {
+        null => -1,
+        own fn_val => fn_val(3),
+    };
+    [r1, r2]
 }
 
 test "interface_bound_method_survives_storage" {
-    assert.equal(interface_assignment(Counter { value: 10 }), [12, 13])
+    assert.equal(interface_assignment(Counter.new(10), Counter.new(10)), [12, 13])
 }
 
-type Throwing = (x: int) -> int throws string;
+type Throwing = once (x: int) -> int throws string;
 
 class ThrowingHolder {
-    f: Throwing?,
+    mut f: Throwing?,
 }
 
 class Worker {
     factor: int,
-    function run(self, x: int) -> int throws string {
+    function run(own self, x: int) -> int throws string {
         if (x < 0) {
             throw "negative"
         }
@@ -223,21 +331,39 @@ class Worker {
 }
 
 function throwing_assignment() -> int[] {
-    let worker = Worker { factor: 3 };
-    let h = ThrowingHolder { f: null };
-    h.f = worker.run;
-    let m: map<string, Throwing> = {};
-    m["a"] = worker.run;
-    let good = h.f?.(4) ?? -1;
-    let field_error = h.f?.(-1) catch (e) {
-        "negative" => -2,
-        _ => -3
+    own w1 = Worker { factor: 3 };
+    own w2 = Worker { factor: 3 };
+    own w3 = Worker { factor: 3 };
+    own h = ThrowingHolder { f: null };
+    h.f = w1.run;
+    own h_err = ThrowingHolder { f: null };
+    h_err.f = w2.run;
+    own m: map<string, Throwing> = {};
+    m["a"] = w3.run;
+    own ThrowingHolder { f: own hf } = h;
+    own good = match (own hf) {
+        null => -1,
+        own fn_val => fn_val(4) catch (e) {
+            _ => -1,
+        },
     };
-    let map_error = m["a"](-1) catch (e) {
-        "negative" => -4,
-        _ => -5
+    own ThrowingHolder { f: own hf_err } = h_err;
+    own field_error = match (own hf_err) {
+        null => -6,
+        own fn_val => fn_val(-1) catch (e) {
+            "negative" => -2,
+            _ => -3,
+        },
     };
-    [good, field_error ?? -6, map_error]
+    own mf = m.delete("a");
+    own map_error = match (own mf) {
+        null => -6,
+        own fn_val => fn_val(-1) catch (e) {
+            "negative" => -4,
+            _ => -5,
+        },
+    };
+    [good, field_error, map_error]
 }
 
 test "stored_method_preserves_result_and_throws_contract" {
@@ -245,21 +371,33 @@ test "stored_method_preserves_result_and_throws_contract" {
 }
 
 function closure_assignment() -> int[] {
-    let x = 1;
-    let h = Holder { f: null };
+    own x = baml.sync.Mutex.new(1);
+    own x_h = x.clone();
+    own h = SharedHolder { f: null };
     h.f
-        = (n: int) -> int {
-            x += n;
-            x
+        = (n: int) -> int |own x_h| {
+            x_h.with((g) -> {
+            g += n;
+            g
+            })
         };
-    let m: map<string, F> = {};
+    own x_m = x.clone();
+    own m: map<string, SharedF> = {};
     m["a"]
-        = (n: int) -> int {
-            x += n;
-            x
+        = (n: int) -> int |own x_m| {
+            x_m.with((g) -> {
+            g += n;
+            g
+            })
         };
-    x = 10;
-    [h.f?.(2) ?? -1, m["a"](3), x]
+    x.with((g) -> {
+        g = 10;
+    });
+    own a = h.f?.(2) ?? -1;
+    own b = m["a"](3);
+    x.with((g) -> {
+    [a, b, g]
+    })
 }
 
 test "projection_stores_preserve_closure_cells" {

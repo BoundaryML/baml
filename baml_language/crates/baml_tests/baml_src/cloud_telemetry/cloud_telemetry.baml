@@ -1,8 +1,10 @@
 function leaf() -> int { 7 }
 
 function main() -> int {
-    let child = spawn { leaf() };
-    leaf() + (await child)
+    scope {
+        own child = spawn { leaf() };
+        leaf() + (await child)
+    }
 }
 
 test "cloud telemetry execution" {

@@ -33,7 +33,7 @@ class Blob {
 }
 
 class Inner {
-    n: int,
+    n: baml.sync.Mutex<int>,
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json throws never {
@@ -71,7 +71,7 @@ function ticket_from_static() -> Ticket {
 }
 
 test "instantiate builds a static class" {
-    let ticket = ticket_from_static();
+    own ticket = ticket_from_static();
     assert.equal(ticket.team, Team.Technical);
     assert.is_true(ticket.urgent)
 }
@@ -80,8 +80,8 @@ function int_box() -> Box<int> {
     reflect.Class.instantiate<Box<int>>({ "value": 3 })
 }
 
-function int_box_given(value: unknown) -> string {
-    let built = reflect.Class.instantiate<Box<int>>({ "value": value }) catch (e) {
+function int_box_given(own value: unknown) -> string {
+    own built = reflect.Class.instantiate<Box<int>>({ "value": value }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -90,7 +90,7 @@ function int_box_given(value: unknown) -> string {
 }
 
 test "instantiate builds a generic class against its type arguments" {
-    let built: unknown = int_box();
+    own built: unknown = int_box();
     assert.is_true(built is Box<int>);
     assert.is_true(!(built is Box<string>));
     assert.equal(int_box().value, 3);
@@ -110,22 +110,22 @@ function runtime_instance(cls: reflect.Class) -> unknown {
 }
 
 test "instantiate builds a class created at runtime" {
-    let cls = runtime_point();
-    let point = runtime_instance(cls);
+    own cls = runtime_point();
+    own point = runtime_instance(cls);
     assert.is_true(reflect.Type.of_value(point) == cls.as_type());
     assert.equal(reflect.Class.get_field<int>(point, "x"), 1);
     assert.equal(reflect.Class.get_field<string>(point, "label"), "origin")
 }
 
-function from_type_value(ty: reflect.Type, fields: map<string, unknown>) -> unknown {
+function from_type_value(ty: reflect.Type, own fields: map<string, unknown>) -> unknown {
     let type T = ty;
-    reflect.Class.instantiate<T>(fields)
+    reflect.Class.instantiate<T>(own fields)
 }
 
 test "instantiate builds a class reached through let type" {
-    let built = from_type_value(reflect.Type.of<Ticket>(), { "team": Team.Billing, "urgent": false });
+    own built = from_type_value(reflect.Type.of<Ticket>(), { "team": Team.Billing, "urgent": false });
     assert.is_true(built is Ticket);
-    let ticket: Ticket = built else {
+    own ticket: Ticket = built else {
         throw "not a Ticket"
     };
     assert.equal(ticket.team, Team.Billing);
@@ -139,10 +139,10 @@ function pick_of(value: Team | "Technical") -> Team | "Technical" {
 }
 
 test "instantiate keeps an enum value apart from an equal string literal" {
-    let enum_pick: unknown = pick_of(Team.Technical);
+    own enum_pick: unknown = pick_of(Team.Technical);
     assert.is_true(enum_pick is Team);
     assert.equal(enum_pick, Team.Technical);
-    let literal_pick: unknown = pick_of("Technical");
+    own literal_pick: unknown = pick_of("Technical");
     assert.is_true(literal_pick is string);
     assert.is_true(!(literal_pick is Team));
     assert.equal(literal_pick, "Technical")
@@ -156,23 +156,30 @@ test "instantiate keeps a NaN float" {
     assert.is_true(nan_measure().value.is_nan())
 }
 
-function blob_of(bytes: uint8array) -> Blob {
+function blob_of(own bytes: uint8array) -> Blob {
     reflect.Class.instantiate<Blob>({ "bytes": bytes })
 }
 
 test "instantiate keeps a uint8array" {
-    let blob = blob_of(b"\x00\xffbytes");
+    own blob = blob_of(b"\x00\xffbytes");
     assert.equal(blob.bytes, b"\x00\xffbytes");
     assert.equal(blob.bytes.length(), 7)
 }
 
 function shared_inner() -> int {
-    let inner = Inner { n: 1 };
-    let outer = reflect.Class.instantiate<Outer>({ "inner": inner });
+    own n_cell = baml.sync.Mutex.new(1);
+    own inner = Inner { n: n_cell.clone() };
+    own outer = reflect.Class.instantiate<Outer>({ "inner": inner });
     // The outer instance holds this very object, not a copy and not a
     // value rebuilt from `to_json`.
-    inner.n = 2;
-    outer.inner.n
+    {
+        n_cell.with((g) -> {
+        g = 2;
+        })
+    }
+    outer.inner.n.with((g) -> {
+    g
+    })
 }
 
 test "instantiate stores a nested instance as given without calling to_json" {
@@ -180,7 +187,7 @@ test "instantiate stores a nested instance as given without calling to_json" {
 }
 
 function int_for_float() -> string {
-    let built = reflect.Class.instantiate<Measure>({ "value": 1 }) catch (e) {
+    own built = reflect.Class.instantiate<Measure>({ "value": 1 }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -206,11 +213,11 @@ class Scores {
 }
 
 class Mixed {
-    xs: (int | string)[],
+    mut xs: (int | string)[],
 }
 
 function untyped_empty_list() -> string {
-    let built = reflect.Class.instantiate<Post>({ "tags": [] }) catch (e) {
+    own built = reflect.Class.instantiate<Post>({ "tags": [] }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -226,7 +233,7 @@ test "instantiate rejects an empty list literal for a typed list and names the f
 }
 
 function untyped_empty_map() -> string {
-    let built = reflect.Class.instantiate<Scores>({ "by_name": {} }) catch (e) {
+    own built = reflect.Class.instantiate<Scores>({ "by_name": {} }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -242,7 +249,7 @@ test "instantiate rejects an empty map literal for a typed map and names the fix
 }
 
 function int_list_literal() -> string {
-    let built = reflect.Class.instantiate<Mixed>({ "xs": [1, 2] }) catch (e) {
+    own built = reflect.Class.instantiate<Mixed>({ "xs": [1, 2] }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -258,7 +265,7 @@ test "instantiate rejects an int list literal for a list of a wider element type
 }
 
 function int_list_for_json() -> string {
-    let built = reflect.Class.instantiate<Loose>({ "required": 1, "data": [1, 2] }) catch (e) {
+    own built = reflect.Class.instantiate<Loose>({ "required": 1, "data": [1, 2] }) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -274,11 +281,10 @@ test "instantiate names the list a json field takes" {
 }
 
 function shared_list() -> (int | string)[] {
-    let xs: (int | string)[] = [1, 2];
-    let mixed = reflect.Class.instantiate<Mixed>({ "xs": xs });
-    // The instance holds this very list: a push through the instance shows
-    // through the variable.
+    own xs: (int | string)[] = [1, 2];
+    own mixed = reflect.Class.instantiate<Mixed>({ "xs": xs });
     mixed.xs.push("three");
+    own Mixed { xs } = mixed;
     xs
 }
 
@@ -287,7 +293,7 @@ test "instantiate takes a list typed as the field and keeps it by identity" {
 }
 
 function post_without_tags() -> Post {
-    let tags: string[] = [];
+    own tags: string[] = [];
     reflect.Class.instantiate<Post>({ "tags": tags })
 }
 
@@ -304,9 +310,9 @@ function rust_backed() -> unknown {
     baml.hash.DefaultHasher.new()
 }
 
-function handle_into(ty: reflect.Type, fields: map<string, unknown>) -> string {
+function handle_into(ty: reflect.Type, own fields: map<string, unknown>) -> string {
     let type T = ty;
-    let built = reflect.Class.instantiate<T>(fields) catch (e) {
+    own built = reflect.Class.instantiate<T>(own fields) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -336,10 +342,14 @@ test "instantiate rejects a Rust-backed instance for a json field" {
 }
 
 function instance_kept() -> bool {
-    let instance = rust_backed();
-    let built = reflect.Class.instantiate<Loose>({ "required": 1, "anything": instance });
-    // `==` compares Rust-backed instances by reference.
-    built.anything == instance
+    own instance = baml.hash.DefaultHasher.new();
+    "abc".hash(instance);
+    own expected = instance.finish();
+    own built = reflect.Class.instantiate<Loose>({ "required": 1, "anything": instance });
+    match (built.anything) {
+        borrow h: baml.hash.DefaultHasher => h.finish() == expected,
+        _ => false,
+    }
 }
 
 test "instantiate stores a Rust-backed instance in an unknown field as given" {
@@ -353,15 +363,15 @@ function loose() -> Loose {
 }
 
 test "instantiate fills a missing field that accepts null with null" {
-    let built = loose();
+    own built = loose();
     assert.equal(built.note, null);
     assert.equal(built.data, null);
     assert.equal(built.anything, null);
     assert.equal(built.required, 1)
 }
 
-function instantiate_ticket(fields: map<string, unknown>) -> string {
-    let built = reflect.Class.instantiate<Ticket>(fields) catch (e) {
+function instantiate_ticket(own fields: map<string, unknown>) -> string {
+    own built = reflect.Class.instantiate<Ticket>(own fields) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -394,8 +404,8 @@ test "instantiate rejects a key that names no field" {
     )
 }
 
-function labeled(fields: map<string, unknown>) -> string {
-    let built = reflect.Class.instantiate<Labeled>(fields) catch (e) {
+function labeled(own fields: map<string, unknown>) -> string {
+    own built = reflect.Class.instantiate<Labeled>(own fields) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -417,7 +427,7 @@ test "instantiate keys fields by declared name and ignores alias and skip" {
 
 function instantiate_non_class(ty: reflect.Type) -> string {
     let type T = ty;
-    let built = reflect.Class.instantiate<T>({}) catch (e) {
+    own built = reflect.Class.instantiate<T>({}) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -426,7 +436,7 @@ function instantiate_non_class(ty: reflect.Type) -> string {
 }
 
 function static_type_instance() -> string {
-    let built = reflect.Class.instantiate<reflect.Type>({}) catch (e) {
+    own built = reflect.Class.instantiate<reflect.Type>({}) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -490,14 +500,14 @@ test "instantiate rejects a class that a class literal cannot build" {
 // ─── value_of ────────────────────────────────────────────────────────────────
 
 test "value_of finds a variant by its declared name" {
-    let technical: unknown = reflect.Enum.value_of<Team>("Technical");
+    own technical: unknown = reflect.Enum.value_of<Team>("Technical");
     assert.is_true(technical is Team);
     assert.equal(technical, Team.Technical);
     assert.equal(reflect.Enum.value_of<Team>("Hidden"), Team.Hidden)
 }
 
 function runtime_variant_name() -> string {
-    let color = reflect.Enum.new("Color", ["Red", "Green"]);
+    own color = reflect.Enum.new("Color", ["Red", "Green"]);
     let type C = color;
     reflect.Enum.get_value(reflect.Enum.value_of<C>("Green"))
 }
@@ -507,7 +517,7 @@ test "value_of works on an enum created at runtime" {
 }
 
 function team_value_of(name: string) -> string {
-    let team = reflect.Enum.value_of<Team>(name) catch (e) {
+    own team = reflect.Enum.value_of<Team>(name) catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -531,7 +541,7 @@ test "value_of does not accept an alias" {
 
 function value_of_non_enum(ty: reflect.Type) -> string {
     let type T = ty;
-    let value = reflect.Enum.value_of<T>("Technical") catch (e) {
+    own value = reflect.Enum.value_of<T>("Technical") catch (e) {
         reflect.errors.InvalidArgument => {
             return e.message;
         },
@@ -556,7 +566,7 @@ class Spot {
 }
 
 test "get_field reads a float field" {
-    let spot = Spot { x: 1, y: 2.5 };
+    own spot = Spot { x: 1, y: 2.5 };
     assert.equal(reflect.Class.get_field<int>(spot, "x"), 1);
     assert.equal(reflect.Class.get_field<float>(spot, "y"), 2.5)
 }

@@ -15,8 +15,8 @@ class Bar {
 // ─── Equality / inequality tests ─────────────────────────────────────────────
 
 function eq_type_values_same_fn() -> bool {
-    let a = reflect.Type.of<Foo>();
-    let b = reflect.Type.of<Foo>();
+    own a = reflect.Type.of<Foo>();
+    own b = reflect.Type.of<Foo>();
     a == b
 }
 
@@ -25,8 +25,8 @@ test "eq_type_values_same" {
 }
 
 function eq_type_values_different_fn() -> bool {
-    let a = reflect.Type.of<Foo>();
-    let b = reflect.Type.of<Bar>();
+    own a = reflect.Type.of<Foo>();
+    own b = reflect.Type.of<Bar>();
     a == b
 }
 
@@ -35,8 +35,8 @@ test "eq_type_values_different" {
 }
 
 function neq_type_values_same_fn() -> bool {
-    let a = reflect.Type.of<Foo>();
-    let b = reflect.Type.of<Foo>();
+    own a = reflect.Type.of<Foo>();
+    own b = reflect.Type.of<Foo>();
     a != b
 }
 
@@ -45,8 +45,8 @@ test "neq_type_values_same" {
 }
 
 function neq_type_values_different_fn() -> bool {
-    let a = reflect.Type.of<Foo>();
-    let b = reflect.Type.of<Bar>();
+    own a = reflect.Type.of<Foo>();
+    own b = reflect.Type.of<Bar>();
     a != b
 }
 
@@ -65,14 +65,14 @@ test "union_order_eq_canonical_in_function" {
 }
 
 test "union_order_eq_canonical_in_test_block" {
-    let a = reflect.Type.of<int | string>();
-    let b = reflect.Type.of<string | int>();
+    own a = reflect.Type.of<int | string>();
+    own b = reflect.Type.of<string | int>();
     assert.is_true(a == b)
 }
 
 test "permuted union equality operators agree" {
-    let a = reflect.Type.of<int | string>();
-    let b = reflect.Type.of<string | int>();
+    own a = reflect.Type.of<int | string>();
+    own b = reflect.Type.of<string | int>();
     assert.is_true(a == b && !(a != b))
 }
 

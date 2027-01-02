@@ -15,10 +15,13 @@ function three() -> int {
 }
 
 function main() -> int {
-    let fs = [spawn { one() }, spawn { two() }, spawn { three() }];
-    let rs = fs.map((f) -> {
-        await f
-    });
+    own rs = scope {
+        own fs = [spawn { one() }, spawn { two() }, spawn { three() }];
+        [0, 1, 2].map((i) -> |mut fs| {
+            own v = await fs.remove(0);
+            v + i - i
+        })
+    };
     rs[0] * 100 + rs[1] * 10 + rs[2]
 }
 

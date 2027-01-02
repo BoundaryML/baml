@@ -28,7 +28,7 @@ implement baml.ops.Add<int> for DbVec2 {
 
 function db_render(v: unknown) -> string {
     match (v) {
-        let d: DbVec2 => `${d.x},${d.y}`,
+        borrow d: DbVec2 => `${d.x},${d.y}`,
         _ => "not a DbVec2",
     }
 }
@@ -43,32 +43,32 @@ test "dispatch_binary_on_primitives" {
 }
 
 test "dispatch_binary_picks_the_impl_by_right_hand_type" {
-    let v1 = DbVec2 { x: 10, y: 20 };
-    let v2 = DbVec2 { x: 5, y: 7 };
+    own v1 = DbVec2 { x: 10, y: 20 };
+    own v2 = DbVec2 { x: 5, y: 7 };
     assert.equal(db_render(baml.ops.__dispatch_binary(0, v1, v2)), "15,27");
     assert.equal(db_render(baml.ops.__dispatch_binary(0, v1, 10)), "20,30")
 }
 
 test "operator_plus_picks_the_impl_by_right_hand_type" {
-    let v1 = DbVec2 { x: 10, y: 20 };
-    let v2 = DbVec2 { x: 5, y: 7 };
-    let by_vec = v1 + v2;
-    let by_int = v1 + 10;
+    own v1 = DbVec2 { x: 10, y: 20 };
+    own v2 = DbVec2 { x: 5, y: 7 };
+    own by_vec = v1 + v2;
+    own by_int = v1 + 10;
     assert.equal(by_vec, DbVec2 { x: 15, y: 27 });
     assert.equal(by_int, DbVec2 { x: 20, y: 30 })
 }
 
 test "unknown_error_renders_its_message_and_wraps_context" {
-    let plain = baml.errors.UnknownError.from<int>("boom");
-    let wrapped = baml.errors.UnknownError.with_message<int>("boom", "step 1");
+    own plain = baml.errors.UnknownError.from<int>("boom");
+    own wrapped = baml.errors.UnknownError.with_message<int>("boom", "step 1");
     assert.equal(plain.to_string(), "UnknownError: boom");
     assert.equal(wrapped.to_string(), "UnknownError: step 1: boom")
 }
 
 function db_known_int() -> bool {
-    let kept = baml.errors.UnknownError.from<int>(42);
+    own kept = baml.errors.UnknownError.from<int>(42);
     match (kept) {
-        let n: int => n == 42,
+        borrow n: int => n == 42,
         _ => false,
     }
 }
@@ -78,10 +78,10 @@ test "unknown_error_from_a_known_type_is_the_value" {
 }
 
 test "json_parse_reads_a_bool_field" {
-    let parsed = baml.json.parse("{\"ok\":true}");
-    let seen = match (parsed) {
-        let m: map<string, baml.json.json> => match (m.get("ok")) {
-            let b: bool => b,
+    own parsed = baml.json.parse("{\"ok\":true}");
+    own seen = match (parsed) {
+        borrow m: map<string, baml.json.json> => match (m.get("ok")) {
+            borrow b: bool => b,
             _ => false,
         },
         _ => false,
@@ -90,6 +90,6 @@ test "json_parse_reads_a_bool_field" {
 }
 
 test "sys_argv_is_callable" {
-    let args = baml.sys.argv();
+    own args = baml.sys.argv();
     assert.is_true(args.length() >= 0)
 }

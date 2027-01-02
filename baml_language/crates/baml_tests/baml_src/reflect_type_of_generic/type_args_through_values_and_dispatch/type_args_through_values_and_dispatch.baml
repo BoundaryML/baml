@@ -10,7 +10,7 @@ class Tag {
 // Checks the reflected type and `is T` agree, so a lost type argument shows
 // up as "WRONG" rather than a plausible label.
 function ty_label<T>() -> string throws never {
-    let t = reflect.Type.of<T>();
+    own t = reflect.Type.of<T>();
     if (t == reflect.Type.of<int>() && (1 is T) && !("a" is T)) {
         "int"
     } else if (t == reflect.Type.of<string>() && ("a" is T) && !(1 is T)) {
@@ -33,7 +33,7 @@ function make_fn_describer<T>() -> () -> string throws never {
 }
 
 function reflect_elem<T>(x: T) -> reflect.Type throws never {
-    let _ = x;
+    borrow _ = x;
     reflect.Type.of<T>()
 }
 
@@ -64,18 +64,18 @@ class Tagged<T> {
         // The class `T` must survive a scoped `let type X` binding in the
         // same frame, before and after it.
         function describe_with(self, extra: reflect.Type) -> string throws never {
-            let before = ty_label<T>();
+            own before = ty_label<T>();
             let type X = extra;
-            let _tmp = [before, before];
-            let mid = ty_label<X>();
-            let after = ty_label<T>();
+            own _tmp = [before, before];
+            own mid = ty_label<X>();
+            own after = ty_label<T>();
             `${before}/${mid}/${after}`
         }
     }
 
     implements Pairable {
         function later(n: int, x: Self) -> string throws never {
-            let _ = x;
+            borrow _ = x;
             `${n}:${ty_label<T>()}`
         }
     }
@@ -87,24 +87,24 @@ function call_later(p: Pairable, n: int) -> string throws never {
 }
 
 function closures_after_allocation() -> string throws never {
-    let b_int: Box2<int> = Box2 { value: 42 };
-    let b_str: Box2<string> = Box2 { value: "hi" };
-    let c_fn = make_fn_describer<Tag>();
-    let c_cls = b_int.make_describer();
+    own b_int: Box2<int> = Box2 { value: 42 };
+    own b_str: Box2<string> = Box2 { value: "hi" };
+    own c_fn = make_fn_describer<Tag>();
+    own c_cls = b_int.make_describer();
     // Allocate between making the closures and calling them, so a collection
     // can run while they hold their captured type arguments.
-    let i = 0;
+    own i = 0;
     while (i < 100) {
-        let _pad = [i, i + 1, i + 2];
+        own _pad = [i, i + 1, i + 2];
         i += 1;
     }
     `${b_int.describe()},${b_str.describe()},${c_fn()},${c_cls()}`
 }
 
 function alternating_interface_calls() -> string throws never {
-    let items: DescribesWith[] = [Tagged<int> { value: 1 }, Tagged<string> { value: "a" }];
-    let out = "";
-    let k = 0;
+    own items: DescribesWith[] = [Tagged<int> { value: 1 }, Tagged<string> { value: "a" }];
+    own out = "";
+    own k = 0;
     while (k < 4) {
         out = `${out}${items[k % 2].describe_with(bool.type())};`;
         k += 1;
@@ -123,8 +123,8 @@ test "generic methods and closures keep captured type args" {
 }
 
 test "generic function values called indirectly keep their instantiation" {
-    let f_str: (string) -> reflect.Type throws never = reflect_elem;
-    let f_int: (int) -> reflect.Type throws never = reflect_elem;
+    own f_str: (string) -> reflect.Type throws never = reflect_elem;
+    own f_int: (int) -> reflect.Type throws never = reflect_elem;
     assert.is_true(f_str("a") == reflect.Type.of<string>())
     assert.is_true(f_int(7) == reflect.Type.of<int>())
     assert.is_true(f_str("a") != reflect.Type.of<int>())
@@ -135,8 +135,8 @@ test "alternating interface calls keep class type args around a let type" {
 }
 
 test "interface dispatch with self not at parameter zero keeps type args" {
-    let p1: Pairable = Tagged<int> { value: 10 };
-    let p2: Pairable = Tagged<Tag> { value: Tag { name: "ok" } };
+    own p1: Pairable = Tagged<int> { value: 10 };
+    own p2: Pairable = Tagged<Tag> { value: Tag { name: "ok" } };
     assert.equal(call_later(p1, 7), "7:int")
     assert.equal(call_later(p2, 9), "9:Tag")
 }

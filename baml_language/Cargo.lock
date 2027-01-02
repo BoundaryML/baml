@@ -298,6 +298,7 @@ dependencies = [
  "baml_base",
  "baml_type",
  "baml_version",
+ "baml_words",
  "borsh",
  "indexmap",
  "num-bigint",
@@ -341,6 +342,7 @@ dependencies = [
  "baml_tests",
  "baml_version",
  "baml_wasm",
+ "baml_words",
  "base64 0.22.1",
  "bcs_api",
  "btel-core",
@@ -403,6 +405,23 @@ dependencies = [
  "la-arena",
  "num-bigint",
  "smol_str",
+ "text-size",
+]
+
+[[package]]
+name = "baml_compiler2_borrowck"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_mir",
+ "baml_compiler_diagnostics",
+ "baml_db",
+ "baml_words",
+ "la-arena",
+ "rustc-hash 2.1.2",
  "text-size",
 ]
 
@@ -474,10 +493,12 @@ dependencies = [
  "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
+ "baml_compiler2_borrowck",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_type",
  "baml_type_runtime",
+ "baml_words",
  "borsh",
  "indexmap",
  "num-bigint",
@@ -533,6 +554,7 @@ dependencies = [
  "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
+ "baml_compiler2_borrowck",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
@@ -711,6 +733,7 @@ dependencies = [
  "baml_bcu",
  "baml_mir_linker",
  "baml_type",
+ "baml_words",
  "bex2_abi",
  "bex2_heap_types",
  "borsh",
@@ -923,6 +946,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_base",
  "baml_type_macros",
+ "baml_words",
  "bitflags 2.11.1",
  "borsh",
  "rustc-hash 2.1.2",
@@ -1183,6 +1207,7 @@ name = "bex2_runtime"
 version = "0.0.0-beta"
 dependencies = [
  "baml_type",
+ "baml_words",
  "bex2_abi",
  "bex2_heap",
  "bex2_heap_types",

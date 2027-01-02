@@ -46,7 +46,7 @@ type TestSetReportThunk = () -> TestSetReport throws never;
 
 type ChildReportThunk = () -> ChildReport throws never;
 
-type TestRunner = (TestReportThunk) -> TestReportThunk throws never;
+type TestRunner = (own TestReportThunk) -> TestReportThunk throws never;
 
 /// A named child of a testset. Runners decide when, and whether, to invoke it.
 class TestSetChild {

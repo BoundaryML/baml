@@ -151,9 +151,20 @@ mod tests {
             plan: copy(1),
             future: local(0),
             resume: BlockId(1),
+            is_global: false,
         };
         assert_eq!(
             model(spawn, Vec::new(), Vec::new(), true),
+            ThreadModel::Multi
+        );
+        let global_spawn = Terminator::Spawn {
+            plan: copy(1),
+            future: local(0),
+            resume: BlockId(1),
+            is_global: true,
+        };
+        assert_eq!(
+            model(global_spawn, Vec::new(), Vec::new(), true),
             ThreadModel::Multi
         );
     }

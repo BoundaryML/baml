@@ -16,6 +16,7 @@ crate-type = [ "rlib" ]
 default = [  ]
 checks = [  ]
 gc_verifier = [  ]
+verify-drops = [  ]
 
 [lints]
 workspace = true

@@ -38,7 +38,7 @@ class Field {
 
     /// Returns a fresh instance of tag `T` attached to this field, or `null`.
     function tag<T extends root.FieldTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -47,9 +47,9 @@ class Field {
 
     /// Returns fresh instances of all tags attached to this field, in declaration order.
     function tags(self) -> root.FieldTag[] throws never {
-        let builders = self._tag_builders();
-        let out: root.FieldTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: root.FieldTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out
@@ -57,15 +57,31 @@ class Field {
 
     /// Read this field from its bound owner. An ownerless type-side descriptor
     /// returns `null`.
-    function value<T>(self) -> T? throws root.errors.TypeMismatch {
-        let owner: root.AnyClass = self._owner else {
-            return null;
+    function value<T>(self) -> T? lends { self } throws root.errors.TypeMismatch {
+        borrow owner: root.AnyClass = self._owner else {
+            lend null
         };
-        root.Class.get_field<T>(owner, self.name) catch (e) {
+        borrow val = root.Class.get_field<T>(owner, self.name) catch (e) {
             root.errors.CompilationError { message } => {
                 throw root.errors.TypeMismatch { message: message };
             },
-        }
+        };
+        lend val
+    }
+
+    /// (internal) Bind this type-side field descriptor to `owner`.
+    /// Callers must lend the resulting field(s) with `lends { owner }`.
+    //baml:internal
+    //baml:trust_me_bro
+    function _set_owner(mut self, owner: unknown) -> void throws never {
+        `
+            bb0: {
+                _2 = heap.mark_borrowed(borrow _2);
+                _1.2 = borrow _2;
+                _0 = const null;
+                return;
+            }
+        `
     }
 }
 
@@ -90,11 +106,10 @@ class Builder {
     function field(self, name: string, ty: root.TypeView | PendingType) -> Builder
         throws root.errors.CompilationError
     {
-        let row = match (ty) {
-            let view: root.TypeView => view.as_type(),
-            let other => other,
-        };
-        self._field(name, row)
+        match (ty) {
+            borrow view: root.TypeView => self._field(name, view.as_type()),
+            borrow other => self._field(name, other),
+        }
     }
 
     //rust:allow_object_writes
@@ -142,13 +157,16 @@ class PendingType {
     rust function optional(self) -> PendingType throws never
 
     /// Construct a union containing this pending type and `others`.
-    function union(self, others: (root.TypeView | PendingType)[]) -> PendingType throws never {
-        let members: (root.Type | PendingType)[] = [];
+    function union(self, own others: (root.TypeView | PendingType)[]) -> PendingType throws never {
+        own members: (root.Type | PendingType)[] = [];
         // NOTE: an index loop, not `for ... in`; see `reflect.AnyClass.get_field`.
-        for (let i = 0; i < others.length(); i += 1) {
-            members.push(match (others[i]) {
-                let view: root.TypeView => view.as_type(),
-                let pending => pending,
+        while (others.length() > 0) {
+            own item: root.TypeView | PendingType = others.remove_at(0) else {
+                break;
+            };
+            members.push(match (own item) {
+                own view: root.TypeView => view.as_type(),
+                own pending => pending,
             });
         }
         self._union(members)

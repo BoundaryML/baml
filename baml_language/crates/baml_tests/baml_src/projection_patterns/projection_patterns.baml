@@ -20,7 +20,7 @@ interface Holder {
 
     function classify(self, v: unknown) -> string throws never {
         match (v) {
-            let x: Self.Item => "item",
+            borrow x: Self.Item => "item",
             _ => "other",
         }
     }
@@ -50,7 +50,7 @@ function is_item_of<T extends Holder>(h: T, v: unknown) -> bool {
 
 function classify_for<T extends Holder>(h: T, v: unknown) -> string {
     match (v) {
-        let x: T.Item => "item",
+        borrow x: T.Item => "item",
         _ => "other",
     }
 }

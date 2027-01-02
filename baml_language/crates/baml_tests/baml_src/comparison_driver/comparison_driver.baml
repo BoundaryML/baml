@@ -88,13 +88,13 @@ function cd_eq_arr_len() -> bool { baml.ops.equals_equals([1, 2], [1, 2, 3]) }
 function cd_eq_arr_nested() -> bool { baml.ops.equals_equals([[1], [2]], [[1], [2]]) }
 function cd_eq_arr_of_class() -> bool { baml.ops.equals_equals([cd_mk_point(1, 2)], [cd_mk_point(1, 2)]) }
 function cd_eq_map_same() -> bool {
-    let a = { "a": 1, "b": 2 };
-    let b = { "b": 2, "a": 1 };
+    own a = { "a": 1, "b": 2 };
+    own b = { "b": 2, "a": 1 };
     baml.ops.equals_equals(a, b)
 }
 function cd_eq_map_diff() -> bool {
-    let a = { "a": 1 };
-    let b = { "a": 2 };
+    own a = { "a": 1 };
+    own b = { "a": 2 };
     baml.ops.equals_equals(a, b)
 }
 
@@ -115,7 +115,7 @@ function cd_eq_float_same() -> bool { baml.ops.equals_equals([1.5], [1.5]) }
 function cd_eq_float_diff() -> bool { baml.ops.equals_equals([1.5], [2.5]) }
 function cd_eq_nan_pair() -> bool { baml.ops.equals_equals([float.nan()], [float.nan()]) }
 function cd_eq_nan_self() -> bool {
-    let arr = [float.nan()];
+    own arr = [float.nan()];
     baml.ops.equals_equals(arr, arr)
 }
 function cd_eq_nan_vs_number() -> bool { baml.ops.equals_equals([float.nan()], [1.5]) }
@@ -496,13 +496,13 @@ function cd_unknown_not_null(value: unknown) -> bool { value != null }
 function cd_int_or_null_is_null(value: int?) -> bool { value == null }
 
 // The tested side is evaluated exactly once.
-function cd_counted(counter: int[], link: CdLink?) -> CdLink? {
+function cd_counted(mut counter: int[], own link: CdLink?) -> CdLink? {
     counter.push(1);
     link
 }
 function cd_null_test_evaluates_once() -> bool {
-    let counter: int[] = [];
-    let is_null = cd_counted(counter, null) == null;
+    own counter: int[] = [];
+    own is_null = cd_counted(mut counter, null) == null;
     is_null && counter.length() == 1
 }
 
@@ -585,7 +585,7 @@ test "operator_in_place_primitive_pairs" {
 // are not single values is a call of the driver, which the VM answers in
 // place for the common pairs.
 test "runtime_compiled_equality_goes_through_the_driver" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class Point { x: int }
 

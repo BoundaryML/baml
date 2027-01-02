@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -9,18 +9,22 @@ function Classify_spec<T>(input: string) -> ai.FunctionSpec<T> {
         spec_name: "Classify",
         target_function: Classify<T>,
         args: { "input": input },
-        default_client: ai.clients.resolve(TestClient),
+        default_client: ai.clients.resolve(openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        )),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`Choose a category for ${input}.\n${ctx.output_format()}`,
     }
 }
 
-function Classify<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
-    Classify_spec<T>(input = input).call(client = client, on_event = on_event)
+function Classify<T>(input: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Classify_spec<T>(input = input).call(client = own client, on_event = own on_event)
 }
 
-function Classify_stream<T>(input: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<T> {
-    ai.stream.from_spec<T>(Classify_spec<T>(input = input), client = client, on_event = on_event)
+function Classify_stream<T>(input: string, client: ai.stream.StreamingClient? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<T> {
+    ai.stream.from_spec<T>(Classify_spec<T>(input = input), client = client, on_event = own on_event)
 }
 
 function Classify_parse<T>(json: string) -> T {
@@ -32,12 +36,12 @@ function Classify_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function main() -> string {
-    let left: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
-    let right: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
+    own left: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
+    own right: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
     let type Left = left;
     let type Right = right;
-    let left_prompt = Classify_render_prompt<Left>("sample").text();
-    let right_prompt = Classify_render_prompt<Right>("sample").text();
+    own left_prompt = Classify_render_prompt<Left>("sample").text();
+    own right_prompt = Classify_render_prompt<Right>("sample").text();
     return (left != right).to_string()
         + "|"
         + (left_prompt == right_prompt).to_string();

@@ -2,18 +2,19 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyExpr, AnyId, AnyMapMember, AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayLiteral,
-        AwaitExpr, BinaryExpr, BreakExpr, CallExpr, ContinueExpr, EnvAccessExpr, FieldAccessExpr,
-        FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr, MapEntry, MapLiteral,
-        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, QuoteExpr, ReturnExpr, SiteTokenExpr, SpreadElement, StringLit,
-        TaggedTemplateExpr, ThrowExpr, TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
+        AwaitExpr, BinaryExpr, BindingLifetimeExpr, BreakExpr, CallExpr, ContinueExpr,
+        EnvAccessExpr, FieldAccessExpr, FileTree, GenericApplyExpr, IndexExpr, IsExpr, LiteralExpr,
+        MapEntry, MapLiteral, ObjectField, ObjectLiteral, OptionalCallExpr,
+        OptionalFieldAccessExpr, OptionalIndexExpr, ParenExpr, PassElement, PathExpr, QuoteExpr,
+        ReturnExpr, SiteTokenExpr, SpreadElement, StringLit, TaggedTemplateExpr, ThrowExpr,
+        TupleExpr, TupleFieldExpr, UnaryExpr, UpcastExpr,
     },
     ops::{BinaryOp, BinaryOpTok},
     token::{Token, TokenIdx, TokenKind, punct},
     tree::{AnyNodeId, Id, NodeUnion as _, SepItem},
 };
 
-use super::control::{IfHead, if_chain, lambda, scope, spawn};
+use super::control::{IfHead, global_spawn, if_chain, lambda, scope, spawn};
 use crate::{
     comments::{CommentKind, SourceComment, docs},
     format::{
@@ -227,7 +228,10 @@ fn unary_operand(f: &Formatter<'_>, expr: AnyExpr) -> Operand {
 
 fn argument(f: &Formatter<'_>, expr: AnyExpr) -> AnyExpr {
     let peeled = peel(f, expr, |_| true);
-    if matches!(peeled, AnyExpr::Lambda(_) | AnyExpr::Spawn(_)) {
+    if matches!(
+        peeled,
+        AnyExpr::Lambda(_) | AnyExpr::Spawn(_) | AnyExpr::GlobalSpawn(_)
+    ) {
         expr
     } else {
         peeled
@@ -443,6 +447,9 @@ fn takes_the_operator(f: &Formatter<'_>, expr: AnyExpr, op: BinaryOp) -> bool {
         AnyExpr::Await(awaited) => {
             takes_the_operator(f, f.tree.present(f.tree.get(awaited).operand), op)
         }
+        AnyExpr::BindingLifetime(expr) => {
+            takes_the_operator(f, f.tree.present(f.tree.get(expr).operand), op)
+        }
         AnyExpr::Is(_) => matches!(op, BinaryOp::BitOr | BinaryOp::NullCoalesce),
         _ => false,
     }
@@ -610,6 +617,24 @@ impl FormatNode for AwaitExpr {
     }
 }
 
+impl FormatNode for BindingLifetimeExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        keyword_operand(f, node.kw, Some(f.tree.present(node.operand)))
+    }
+}
+
+impl FormatNode for PassElement {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            f.token(node.pass),
+            Doc::SPACE,
+            f.alt(f.tree.present(node.value)),
+        ])
+    }
+}
+
 impl FormatNode for ThrowExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -732,6 +757,8 @@ impl FormatNode for MapEntry {
                 f.docs.concat([
                     f.token(f.tree.present(node.colon)),
                     Doc::SPACE,
+                    node.pass
+                        .map_or(Doc::NIL, |pass| f.docs.concat([f.token(pass), Doc::SPACE])),
                     f.alt(f.tree.present(node.value)),
                 ]),
             ),
@@ -784,6 +811,8 @@ impl FormatNode for ObjectField {
             AnyObjectKey::Bogus(bogus) => f.tree.absent(bogus),
         };
         f.docs.concat([
+            node.pass
+                .map_or(Doc::NIL, |pass| f.docs.concat([f.token(pass), Doc::SPACE])),
             key,
             node.value.map_or(Doc::NIL, |value| {
                 f.continuation(
@@ -791,6 +820,9 @@ impl FormatNode for ObjectField {
                     f.docs.concat([
                         f.token(value.colon),
                         Doc::SPACE,
+                        value
+                            .pass
+                            .map_or(Doc::NIL, |pass| f.docs.concat([f.token(pass), Doc::SPACE])),
                         f.alt(f.tree.present(value.value)),
                     ]),
                 )
@@ -834,8 +866,12 @@ fn label<'a>(f: &Formatter<'a>, arg: Id<Arg>) -> Doc<'a> {
 impl FormatNode for Arg {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        f.docs
-            .concat([label(f, id), f.alt(argument(f, f.tree.present(node.value)))])
+        f.docs.concat([
+            label(f, id),
+            node.pass
+                .map_or(Doc::NIL, |pass| f.docs.concat([f.token(pass), Doc::SPACE])),
+            f.alt(argument(f, f.tree.present(node.value))),
+        ])
     }
 }
 
@@ -872,6 +908,13 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
         }
         AnyExpr::Spawn(id) => {
             let forms = spawn(f, id);
+            (
+                f.with_comments(id, forms.flat),
+                Some(f.with_comments(id, forms.hugged)),
+            )
+        }
+        AnyExpr::GlobalSpawn(id) => {
+            let forms = global_spawn(f, id);
             (
                 f.with_comments(id, forms.flat),
                 Some(f.with_comments(id, forms.hugged)),
@@ -939,10 +982,14 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
         other => (f.alt(other), None),
     };
     let nested_call = hugged.is_some() && matches!(value, AnyExpr::Call(_));
-    let label = label(f, arg);
+    let prefix = d.concat([
+        label(f, arg),
+        node.pass
+            .map_or(Doc::NIL, |pass| d.concat([f.token(pass), Doc::SPACE])),
+    ]);
     ArgForms {
-        flat: f.with_comments(arg, d.concat([label, flat])),
-        hugged: hugged.map(|hugged| f.with_comments(arg, d.concat([label, hugged]))),
+        flat: f.with_comments(arg, d.concat([prefix, flat])),
+        hugged: hugged.map(|hugged| f.with_comments(arg, d.concat([prefix, hugged]))),
         nested_call,
     }
 }

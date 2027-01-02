@@ -21,7 +21,7 @@ class Value {
 
     /// Returns a fresh instance of tag `T` attached to this variant, or `null`.
     function tag<T extends root.VariantTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -30,9 +30,9 @@ class Value {
 
     /// Returns fresh instances of all tags attached to this variant, in declaration order.
     function tags(self) -> root.VariantTag[] throws never {
-        let builders = self._tag_builders();
-        let out: root.VariantTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: root.VariantTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out

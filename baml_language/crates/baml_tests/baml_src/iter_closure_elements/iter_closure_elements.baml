@@ -6,17 +6,22 @@
 // null in a nullable element type is yielded, not treated as end-of-iteration.
 
 function closure_loop_sum() -> int {
-    let sum = 0;
-    let total = [];
-    for (let i in [1, 2, 3, 4]) {
-        total.push(() -> {
-            sum += i;
+    own sum = baml.sync.Mutex.new(0);
+    own total = [];
+    for (borrow i in [1, 2, 3, 4]) {
+        own handle = sum.clone();
+        total.push(() -> |own handle| {
+            handle.with((s) -> {
+            s += i;
+            })
         })
     }
-    for (let cb in total) {
+    for (borrow cb in total) {
         cb();
     }
-    sum
+    sum.with((s) -> {
+    s
+    })
 }
 
 test "iterating_closure_array_calls_each" {
@@ -24,8 +29,8 @@ test "iterating_closure_array_calls_each" {
 }
 
 function nullable_elements_sum() -> int {
-    let count = 0;
-    for (let v in [1, null, 3]) {
+    own count = 0;
+    for (borrow v in [1, null, 3]) {
         if (v == null) {
             count += 10;
         } else {

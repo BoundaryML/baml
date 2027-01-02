@@ -38,11 +38,11 @@ class CodexClient {
         cwd: string? = null,
         timeout_ms: int = 240000,
         sandbox: "read-only" | "workspace-write" | "danger-full-access" = "read-only",
-        mcp_servers: map<string, json>? = null,
+        own mcp_servers: map<string, json>? = null,
         user_config: bool = false,
         capture_wire: bool = true,
     ) -> CodexClient {
-        let servers: map<string, json> = {};
+        own servers: map<string, json> = {};
         CodexClient {
             executable: executable,
             model: model,
@@ -54,6 +54,8 @@ class CodexClient {
             capture_wire: capture_wire,
         }
     }
+
+    implements baml.Clone {}
 
     implements ai.Client {
         /// The configured model, or `""` when Codex's configuration picks it.
@@ -77,7 +79,7 @@ class CodexClient {
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

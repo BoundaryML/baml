@@ -54,11 +54,11 @@ inline function not_null(value: unknown?) -> void throws never {
 /// - `baml.panics.AssertionFailed` when `actual != expected`.
 inline function equal(actual: unknown, expected: unknown) -> void throws never {
     if (actual != expected) {
-        let actual_str = match (actual) {
+        own actual_str = match (actual) {
             string => `"${actual}"`,
             _ => string.from(actual),
         };
-        let expected_str = match (expected) {
+        own expected_str = match (expected) {
             string => `"${expected}"`,
             _ => string.from(expected),
         };
@@ -88,7 +88,7 @@ inline function approx_equal(actual: float, expected: float, eps: float) -> void
             message: `assertion failed at ${__FILE__}:${__LINE__}: epsilon must be a non-negative number`,
         };
     }
-    let delta = (actual - expected).abs();
+    own delta = (actual - expected).abs();
     if (delta.is_nan() || delta > eps) {
         throw baml.panics.AssertionFailed {
             message: `assertion failed at ${__FILE__}:${__LINE__}: |left - right| = "${delta}", eps = "${eps}", left = "${actual}", right = "${expected}"`,
@@ -123,11 +123,13 @@ inline function contains(haystack: string, needle: string) -> void throws never 
 /// # Panics
 ///
 /// - `baml.panics.AssertionFailed` when `actual` is not of type `T`.
-inline function is_type<T>(actual: unknown) -> T throws never {
+inline function is_type<T>(actual: unknown) -> T lends { actual } throws never {
     match (actual) {
-        T => actual,
+        borrow v: T => {
+            lend v
+        },
         _ => {
-            let t: reflect.Type = reflect.Type.of<T>();
+            own t: reflect.Type = reflect.Type.of<T>();
             throw baml.panics.AssertionFailed {
                 message: `assertion failed at ${__FILE__}:${__LINE__}: expected type "${t}", got "${actual}"`,
             };

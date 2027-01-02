@@ -70,6 +70,9 @@ fn install_well_known(worker: *mut OSWorker, wk: MaterializedWellKnown, program_
         if wk.ordering_enum.is_some() {
             rt.set_ordering_enum(wk.ordering_enum);
         }
+        if wk.drop_dynamic_fn != 0 {
+            rt.set_drop_dynamic_fn(Some(wk.drop_dynamic_fn as *const u8));
+        }
     }
     if !w.runtime().has_stack_overflow_pair() {
         let (so_exc, so_ctx) =
@@ -600,11 +603,20 @@ pub unsafe extern "C" fn baml_native_rt_array_set(
     let st = unsafe { (*obj).ptr };
     let cur_val = w.get_root(r_val);
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-    unsafe {
-        w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
+    let old = unsafe {
+        let slot = &*data.add(idx);
+        let prev = slot.get_relaxed();
+        w.heap().store_slot(
+            w.no_gc(),
+            slot,
+            crate::owned_value::OwnedValue::new(cur_val).store_into(),
+        );
         crate::ops::unlock_container(obj);
-    }
+        prev
+    };
     w.pop_roots_to(mark);
+    crate::owned_value::OwnedValue::new(old)
+        .drop_with(&mut crate::owned_value::worker_drop_sink(w));
     1
 }
 
@@ -680,7 +692,29 @@ pub unsafe extern "C" fn baml_native_rt_array_remove(
 pub unsafe extern "C" fn baml_native_rt_array_clear(worker: *mut OSWorker, arr_slot: usize) {
     let w = unsafe { &mut *worker };
     let arr = w.get_root(arr_slot);
-    unsafe { crate::ops::array_clear(w, arr) };
+    if unsafe { raw_value_layout(arr) } != Some(ObjectLayout::Array) {
+        return;
+    }
+    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    let storage = unsafe { (*obj).ptr };
+    let mut cleared = Vec::with_capacity(len);
+    if len > 0 {
+        let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+        for i in 0..len {
+            cleared.push(unsafe { (*data.add(i)).get_relaxed() });
+        }
+    }
+    unsafe {
+        w.heap()
+            .publish_array_len_and_storage(w.no_gc(), obj, 0, storage);
+        crate::ops::unlock_container(obj);
+    }
+    let mut sink = crate::owned_value::worker_drop_sink(w);
+    for old in cleared {
+        crate::owned_value::OwnedValue::new(old).drop_with(&mut sink);
+    }
 }
 
 #[unsafe(no_mangle)]

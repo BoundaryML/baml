@@ -23,7 +23,7 @@ enum Model {
 
 // ── Bare name usage (must resolve to llm.openai.*) ──────────────
 
-function OpenAIIdentity(c: Client) -> Client {
+function OpenAIIdentity(own c: Client) -> Client {
     c
 }
 

@@ -9,9 +9,9 @@ class _StringMatchResult {
 }
 
 function _without_punctuation(s: string) -> string throws never {
-    let chars = s.chars();
-    let out: string[] = [];
-    for (let ch in chars) {
+    own chars = s.chars();
+    own out: string[] = [];
+    for (borrow ch in chars) {
         if (ch.is_alphanumeric() || ch == "-" || ch == "_") {
             out.push(ch);
         }
@@ -20,17 +20,17 @@ function _without_punctuation(s: string) -> string throws never {
 }
 
 function _matches_string_to_string(raw_value: string, target: string) -> bool throws never {
-    let value_str = raw_value.trim();
+    own value_str = raw_value.trim();
     if (target == value_str) {
         return true;
     }
-    let unaccented_value = _remove_accents(value_str);
-    let unaccented_target = _remove_accents(target);
+    own unaccented_value = _remove_accents(value_str);
+    own unaccented_target = _remove_accents(target);
     if (unaccented_target == unaccented_value) {
         return true;
     }
-    let stripped_value = _without_punctuation(unaccented_value).to_lower_case();
-    let stripped_target = _without_punctuation(unaccented_target).to_lower_case();
+    own stripped_value = _without_punctuation(unaccented_value).to_lower_case();
+    own stripped_target = _without_punctuation(unaccented_target).to_lower_case();
     stripped_value == stripped_target
 }
 
@@ -47,20 +47,20 @@ class _SubMatch {
 }
 
 function _match_indices(haystack: string, needle: string) -> int[] throws never {
-    let out: int[] = [];
-    let nlen = needle.length();
+    own out: int[] = [];
+    own nlen = needle.length();
     if (nlen == 0) {
-        let i = 0;
-        let hlen = haystack.length();
+        own i = 0;
+        own hlen = haystack.length();
         while (i <= hlen) {
             out.push(i);
             i += 1;
         }
         return out;
     }
-    let parts = haystack.split(needle);
-    let pos = 0;
-    let i = 0;
+    own parts = haystack.split(needle);
+    own pos = 0;
+    own i = 0;
     while (i + 1 < parts.length()) {
         pos += parts[i].length();
         out.push(pos);
@@ -75,10 +75,10 @@ function _string_match_strategy(
     candidates: _StringCandidate[],
     allow_substring_match: bool,
 ) -> _StrategyMatch? throws never {
-    let best_pos = -1;
-    let best_name = "";
-    for (let cand in candidates) {
-        let pos = 0;
+    own best_pos = -1;
+    own best_name = "";
+    for (borrow cand in candidates) {
+        own pos = 0;
         while (pos < cand.values.length()) {
             if (cand.values[pos] == value_str) {
                 if (best_pos == -1 || pos < best_pos) {
@@ -98,11 +98,11 @@ function _string_match_strategy(
         };
     }
 
-    let unaccented_value = _remove_accents(value_str);
-    let unaccented_matches: string[] = [];
-    for (let cand in candidates) {
-        let hit = false;
-        for (let v in cand.values) {
+    own unaccented_value = _remove_accents(value_str);
+    own unaccented_matches: string[] = [];
+    for (borrow cand in candidates) {
+        own hit = false;
+        for (borrow v in cand.values) {
             if (_remove_accents(v) == unaccented_value) {
                 hit = true;
                 break;
@@ -120,14 +120,14 @@ function _string_match_strategy(
         };
     }
     if (unaccented_matches.length() > 1) {
-        let amb: string[] = [];
-        for (let m in unaccented_matches) {
+        own amb: string[] = [];
+        for (borrow m in unaccented_matches) {
             amb.push(`${m} (1 times)`);
         }
         return _StrategyMatch {
             matched: unaccented_matches[0],
             extra_score: unaccented_matches.length(),
-            ambiguous: amb,
+            ambiguous: own amb,
         };
     }
 
@@ -135,14 +135,14 @@ function _string_match_strategy(
         return null;
     }
 
-    let all_matches: _SubMatch[] = [];
-    for (let cand in candidates) {
-        for (let valid_name in cand.values) {
+    own all_matches: _SubMatch[] = [];
+    for (borrow cand in candidates) {
+        for (borrow valid_name in cand.values) {
             if (valid_name.is_empty()) {
                 continue;
             }
-            let nlen = valid_name.length();
-            for (let start in _match_indices(value_str, valid_name)) {
+            own nlen = valid_name.length();
+            for (own start in _match_indices(value_str, valid_name)) {
                 all_matches.push(_SubMatch {
                     start: start,
                     end: start + nlen,
@@ -153,14 +153,14 @@ function _string_match_strategy(
     }
 
     if (all_matches.is_empty()) {
-        for (let cand in candidates) {
-            for (let valid_name in cand.values) {
-                let uv = _remove_accents(valid_name);
+        for (borrow cand in candidates) {
+            for (borrow valid_name in cand.values) {
+                own uv = _remove_accents(valid_name);
                 if (uv.is_empty()) {
                     continue;
                 }
-                let ulen = uv.length();
-                for (let start in _match_indices(unaccented_value, uv)) {
+                own ulen = uv.length();
+                for (own start in _match_indices(unaccented_value, uv)) {
                     all_matches.push(_SubMatch {
                         start: start,
                         end: start + ulen,
@@ -193,19 +193,19 @@ function _string_match_strategy(
         },
     );
 
-    let variant_counts: map<string, int> = {};
-    let last_end = 0;
-    for (let m in all_matches) {
+    own variant_counts: map<string, int> = {};
+    own last_end = 0;
+    for (borrow m in all_matches) {
         if (m.start >= last_end) {
             last_end = m.end;
-            let prev = variant_counts.get(m.variant) ?? 0;
-            let _ = variant_counts.set(m.variant, prev + 1);
+            own prev = variant_counts.get(m.variant) ?? 0;
+            own _ = variant_counts.set(m.variant, prev + 1);
         }
     }
 
-    let best_variant = "";
-    let max_count = 0;
-    for (let (let k, let c) in variant_counts.entries()) {
+    own best_variant = "";
+    own max_count = 0;
+    for (own (k, c) in variant_counts.entries()) {
         if (c > max_count) {
             max_count = c;
             best_variant = k;
@@ -215,22 +215,23 @@ function _string_match_strategy(
         return null;
     }
 
-    let ties: string[] = [];
-    for (let (let k, let c) in variant_counts.entries()) {
+    own ties: string[] = [];
+    for (own (k, c) in variant_counts.entries()) {
         if (c == max_count) {
             ties.push(`${k} (${c} times)`);
         }
     }
-    let amb: string[]? = if (ties.length() > 1) { ties } else { null };
-    let score = 2 + if (ties.length() > 1) {
-        ties.length() * max_count
+    own tie_count = ties.length();
+    own amb: string[]? = if (tie_count > 1) { ties } else { null };
+    own score = 2 + if (tie_count > 1) {
+        tie_count * max_count
     } else {
         0
     };
     _StrategyMatch {
         matched: best_variant,
         extra_score: score,
-        ambiguous: amb,
+        ambiguous: own amb,
     }
 }
 
@@ -248,8 +249,8 @@ function _match_string(
         _ => {},
     };
 
-    let base_score = 0;
-    let match_context = match (value.kind) {
+    own base_score = 0;
+    own match_context = match (value.kind) {
         _JsonishKind.String => value.text.trim(),
         _JsonishKind.AnyOf => {
             base_score += 2;
@@ -261,51 +262,51 @@ function _match_string(
         },
     };
 
-    if let hit: _StrategyMatch = _string_match_strategy(
+    if (borrow hit: _StrategyMatch = _string_match_strategy(
         match_context,
         candidates,
         allow_substring_match,
-    ) {
+    )) {
         return _finish_string_match(ctx, target_name, hit, base_score);
     }
 
-    let stripped_context = _without_punctuation(match_context);
-    let stripped_candidates: _StringCandidate[] = [];
-    for (let cand in candidates) {
-        let vals: string[] = [];
-        for (let v in cand.values) {
+    own stripped_context = _without_punctuation(match_context);
+    own stripped_candidates: _StringCandidate[] = [];
+    for (borrow cand in candidates) {
+        own vals: string[] = [];
+        for (borrow v in cand.values) {
             vals.push(_without_punctuation(v));
         }
         stripped_candidates.push(_StringCandidate {
             name: cand.name,
-            values: vals,
+            values: own vals,
         });
     }
-    if let hit: _StrategyMatch = _string_match_strategy(
+    if (borrow hit: _StrategyMatch = _string_match_strategy(
         stripped_context,
         stripped_candidates,
         allow_substring_match,
-    ) {
+    )) {
         return _finish_string_match(ctx, target_name, hit, base_score);
     }
 
-    let lower_context = stripped_context.to_lower_case();
-    let lower_candidates: _StringCandidate[] = [];
-    for (let cand in stripped_candidates) {
-        let vals: string[] = [];
-        for (let v in cand.values) {
+    own lower_context = stripped_context.to_lower_case();
+    own lower_candidates: _StringCandidate[] = [];
+    for (borrow cand in stripped_candidates) {
+        own vals: string[] = [];
+        for (borrow v in cand.values) {
             vals.push(v.to_lower_case());
         }
         lower_candidates.push(_StringCandidate {
             name: cand.name,
-            values: vals,
+            values: own vals,
         });
     }
-    if let hit: _StrategyMatch = _string_match_strategy(
+    if (borrow hit: _StrategyMatch = _string_match_strategy(
         lower_context,
         lower_candidates,
         allow_substring_match,
-    ) {
+    )) {
         return _finish_string_match(ctx, target_name, hit, base_score);
     }
 
@@ -318,7 +319,7 @@ function _finish_string_match(
     hit: _StrategyMatch,
     base_score: int,
 ) -> _StringMatchResult throws _ParsingError {
-    if let amb: string[] = hit.ambiguous {
+    if (borrow amb: string[] = hit.ambiguous) {
         throw ctx.error_too_many_matches(target_name, amb);
     }
     _StringMatchResult {

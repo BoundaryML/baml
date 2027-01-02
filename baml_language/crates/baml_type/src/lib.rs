@@ -124,6 +124,115 @@ pub enum FunctionParamMode {
     Optional,
 }
 
+/// Ownership mode of a function parameter in a function type or signature.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Default,
+    BorshSerialize,
+    BorshDeserialize,
+)]
+pub enum ParamOwnership {
+    #[default]
+    Look,
+    Mut,
+    Own,
+    Last,
+}
+
+impl ParamOwnership {
+    pub const fn keyword(self) -> Option<&'static str> {
+        match self {
+            Self::Look => None,
+            Self::Mut => Some(baml_words::MUT),
+            Self::Own => Some(baml_words::OWN),
+            Self::Last => Some(baml_words::LAST),
+        }
+    }
+}
+
+/// Call capability of a function or closure type (`Shared < Mut < Once`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Default,
+    BorshSerialize,
+    BorshDeserialize,
+)]
+pub enum ClosureKind {
+    #[default]
+    Shared,
+    Mut,
+    Once,
+}
+
+impl ClosureKind {
+    pub const fn keyword(self) -> Option<&'static str> {
+        match self {
+            Self::Shared => None,
+            Self::Mut => Some(baml_words::MUT),
+            Self::Once => Some(baml_words::ONCE),
+        }
+    }
+}
+
+/// One borrowed place in a function's `lends` clause.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub struct LendsPlaceTy {
+    pub is_mut: bool,
+    pub param: Name,
+    pub fields: Vec<Name>,
+}
+
+impl fmt::Display for LendsPlaceTy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_mut {
+            write!(f, "{} ", baml_words::MUT)?;
+        }
+        write!(f, "{}", self.param)?;
+        for field in &self.fields {
+            write!(f, ".{field}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A function type's or signature's `lends [mut] { place, ... }` clause.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+pub struct LendsClauseTy {
+    pub ret_mut: bool,
+    pub places: Box<[LendsPlaceTy]>,
+}
+
+impl fmt::Display for LendsClauseTy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ", baml_words::LENDS)?;
+        if self.ret_mut {
+            write!(f, "{} ", baml_words::MUT)?;
+        }
+        write!(f, "{{")?;
+        for (i, place) in self.places.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{place}")?;
+        }
+        write!(f, "}}")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum BuiltinKind {
     Vm,
@@ -801,24 +910,41 @@ impl<N: Clone> LoweringTy<N> {
             }
             LoweringTy::Literal(lit, _freshness) => lit.to_string(),
             LoweringTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => {
+                let prefix = match kind.keyword() {
+                    Some(kw) => format!("{kw} "),
+                    None => String::new(),
+                };
                 let ps: Vec<String> = params
                     .iter()
                     .map(|param| {
                         let ty = param.ty.render_with(s);
+                        let own_prefix = match param.ownership.keyword() {
+                            Some(kw) => format!("{kw} "),
+                            None => String::new(),
+                        };
                         match (&param.name, param.mode) {
-                            (Some(name), FunctionParamMode::Optional) => format!("{name}?: {ty}"),
-                            (Some(name), FunctionParamMode::Required) => format!("{name}: {ty}"),
-                            (None, _) => ty,
+                            (Some(name), FunctionParamMode::Optional) => {
+                                format!("{own_prefix}{name}?: {ty}")
+                            }
+                            (Some(name), FunctionParamMode::Required) => {
+                                format!("{own_prefix}{name}: {ty}")
+                            }
+                            (None, _) => format!("{own_prefix}{ty}"),
                         }
                     })
                     .collect();
+                let lends_suffix = match lends {
+                    Some(clause) => format!(" {clause}"),
+                    None => String::new(),
+                };
                 format!(
-                    "({}) -> {} throws {}",
+                    "{prefix}({}) -> {}{lends_suffix} throws {}",
                     ps.join(", "),
                     ret.render_as_function_result(s),
                     throws.render_with(s),
@@ -1007,15 +1133,27 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 write!(f, "{}", parts.join(" | "))
             }
             LoweringTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => {
-                let param_strs: Vec<std::string::String> =
-                    params.iter().map(|p| p.ty.to_string()).collect();
+                if let Some(kw) = kind.keyword() {
+                    write!(f, "{kw} ")?;
+                }
+                let param_strs: Vec<std::string::String> = params
+                    .iter()
+                    .map(|p| match p.ownership.keyword() {
+                        Some(kw) => format!("{kw} {}", p.ty),
+                        None => p.ty.to_string(),
+                    })
+                    .collect();
                 write!(f, "({}) -> ", param_strs.join(", "))?;
                 ret.fmt_as_function_result(f)?;
+                if let Some(clause) = lends {
+                    write!(f, " {clause}")?;
+                }
                 write!(f, " throws {throws}")
             }
             LoweringTy::Unknown => write!(f, "unknown"),
@@ -1113,8 +1251,10 @@ mod tests {
             Ty::union([ty_int(), ty_string()]),
             Ty::Future(boxed(ty_int()), boxed(Ty::<TypeName>::null())),
             Ty::Function {
+                kind: ClosureKind::Shared,
                 params: Box::new([]),
                 ret: boxed(Ty::<TypeName>::null()),
+                lends: None,
                 throws: boxed(Ty::<TypeName>::null()),
             },
             Ty::TypeAlias(qtn("A")),
@@ -1156,8 +1296,10 @@ mod tests {
                 Ty::<TypeName>::Literal(Literal::Int(1), Freshness::Regular),
             ])),
             Ty::Function {
+                kind: ClosureKind::Shared,
                 params: Box::new([]),
                 ret: boxed(Ty::<TypeName>::null()),
+                lends: None,
                 throws: boxed(Ty::<TypeName>::null()),
             },
             Ty::Future(boxed(ty_int()), boxed(Ty::<TypeName>::null())),
@@ -1220,12 +1362,16 @@ mod tests {
     #[test]
     fn test_function_display_parenthesizes_nested_function_returns() {
         let ty = Ty::Function {
+            kind: ClosureKind::Shared,
             params: Box::new([]),
             ret: Box::new(Ty::Function {
+                kind: ClosureKind::Shared,
                 params: Box::new([FunctionParamTy::required(None, ty_int())]),
                 ret: Box::new(ty_string()),
+                lends: None,
                 throws: Box::new(Ty::<TypeName>::Never {}),
             }),
+            lends: None,
             throws: Box::new(Ty::<TypeName>::Never {}),
         };
 
@@ -1238,8 +1384,10 @@ mod tests {
     #[test]
     fn test_function_display_parenthesizes_function_postfix_types() {
         let callback = Ty::Function {
+            kind: ClosureKind::Shared,
             params: Box::new([FunctionParamTy::required(None, ty_int())]),
             ret: Box::new(ty_string()),
+            lends: None,
             throws: Box::new(Ty::<TypeName>::Never {}),
         };
 

@@ -1,8 +1,8 @@
 use baml_base::Literal;
 use baml_syntax::{
     nodes::{
-        AnyLiteralTypeValue, AnyType, AnyTypeArg, AssocTypeBinding, FunctionType, LiteralType,
-        PathType, QualifiedPath, UnionType,
+        AnyLiteralTypeValue, AnyType, AnyTypeArg, AssocTypeBinding, FunctionType,
+        LendsClause as CstLendsClause, LiteralType, PathType, QualifiedPath, UnionType,
     },
     token::TokenKind,
     tree::{AnyNodeId, Id, Missing},
@@ -11,7 +11,10 @@ use baml_syntax::{
 use super::View;
 use crate::{
     LoweringDiagnostic,
-    ast::{AssociatedTypeBinding, FunctionTypeParam, TypeExpr, TypeExprKind},
+    ast::{
+        AssociatedTypeBinding, ClosureKind, FunctionTypeParam, LendsClause, LendsPlace,
+        ParamOwnership, TypeExpr, TypeExprKind,
+    },
     lower_type_expr::lower_from_type_name_with_generic_args,
 };
 
@@ -161,6 +164,47 @@ fn backtick_interior(cx: View<'_>, id: AnyNodeId) -> &str {
     text.trim_start_matches('`').trim_end_matches('`')
 }
 
+pub(crate) fn param_ownership(
+    cx: View<'_>,
+    modifier: Option<baml_syntax::Token![ParamOwnershipKw]>,
+) -> ParamOwnership {
+    match modifier.map(|tok| cx.tree.tokens().kind(tok.idx)) {
+        Some(TokenKind::Own) => ParamOwnership::Own,
+        Some(TokenKind::Mut) => ParamOwnership::Mut,
+        Some(TokenKind::Last) => ParamOwnership::Last,
+        _ => ParamOwnership::Look,
+    }
+}
+
+pub(crate) fn lower_lends_clause(cx: View<'_>, id: Id<CstLendsClause>) -> LendsClause {
+    let node = *cx.node(id);
+    let places = cx
+        .tree
+        .list(node.entries)
+        .iter()
+        .map(|item| {
+            let entry = *cx.node(item.item);
+            let dotted = *cx.node(entry.path);
+            let root = cx.name(dotted.head);
+            let fields = cx
+                .tree
+                .list(dotted.segments)
+                .iter()
+                .filter_map(|seg| seg.name.ok().map(|n| cx.name(n)))
+                .collect();
+            LendsPlace {
+                is_mut: entry.mut_kw.is_some(),
+                root,
+                fields,
+            }
+        })
+        .collect();
+    LendsClause {
+        ret_mut: node.mut_kw.is_some(),
+        places,
+    }
+}
+
 fn lower_function(
     cx: View<'_>,
     diags: &mut Vec<LoweringDiagnostic>,
@@ -168,6 +212,11 @@ fn lower_function(
 ) -> TypeExpr {
     let node = *cx.node(id);
     let span = cx.range_of(id);
+    let kind = match node.modifier.map(|tok| cx.tree.tokens().kind(tok.idx)) {
+        Some(TokenKind::Mut) => ClosureKind::Mut,
+        Some(TokenKind::Once) => ClosureKind::Once,
+        _ => ClosureKind::Shared,
+    };
     let params: Vec<_> = cx
         .tree
         .list(node.params)
@@ -178,20 +227,29 @@ fn lower_function(
         .into_iter()
         .map(|param| {
             let param = *cx.node(param);
+            let ownership = param_ownership(cx, param.modifier);
             let name = param.name.map(|named| cx.name(named.name));
             let optional = param.name.is_some_and(|named| named.question.is_some());
             let ty = lower_type_or_missing(cx, diags, param.ty);
-            FunctionTypeParam { name, optional, ty }
+            FunctionTypeParam {
+                ownership,
+                name,
+                optional,
+                ty,
+            }
         })
         .collect();
     let ret = lower_type_or_missing(cx, diags, node.ret);
+    let lends = node.lends.map(|clause| lower_lends_clause(cx, clause));
     let throws = node
         .throws
         .and_then(|clause| cx.node(clause).ty.ok())
         .map(|ty| Box::new(lower_type(cx, diags, ty)));
     TypeExprKind::Function {
+        kind,
         params,
         ret: Box::new(ret),
+        lends,
         throws,
     }
     .at(span)

@@ -33,7 +33,7 @@ test "stringify refuses NaN and the infinities (B-1818)" {
 }
 
 test "stringify refuses NaN inside a json value" {
-    let doc: json = { "items": [1, float.nan()] };
+    own doc: json = { "items": [1, float.nan()] };
     assert.equal(
         stringify_reason(doc),
         "non_finite at '[\"items\"][1]': NaN has no JSON form: a JSON number is finite",
@@ -58,31 +58,31 @@ test "stringify refuses NaN an override returns" {
 }
 
 test "from keeps NaN in the json value" {
-    let j = baml.json.from(NonFiniteHolder { n: float.nan() });
-    let n = baml.json.path<float>(j, ".n");
+    own j = baml.json.from(NonFiniteHolder { n: float.nan() });
+    own n = baml.json.path<float>(j, ".n");
     assert.is_true(n.is_nan());
-    let inf = baml.json.path<float>(baml.json.from([float.inf()]), "[0]");
+    own inf = baml.json.path<float>(baml.json.from([float.inf()]), "[0]");
     assert.is_true(inf.is_infinite());
-    let overridden = baml.json.from(NonFiniteOverride { label: "a" });
+    own overridden = baml.json.from(NonFiniteOverride { label: "a" });
     assert.is_true(baml.json.path<float>(overridden, ".score").is_nan())
 }
 
 test "to takes NaN and the infinities for a float" {
-    let holder = baml.json.to<NonFiniteHolder>({ "n": float.nan() });
+    own holder = baml.json.to<NonFiniteHolder>({ "n": float.nan() });
     assert.is_true(holder.n.is_nan());
     assert.is_true(baml.json.to<float>(float.inf()).is_infinite());
-    let either = baml.json.to<float | int>(float.nan());
+    own either = baml.json.to<float | int>(float.nan());
     assert.is_true(either is float)
 }
 
 test "a json target keeps NaN" {
-    let copied = baml.json.to<json>({ "n": float.nan() });
+    own copied = baml.json.to<json>({ "n": float.nan() });
     assert.is_true(baml.json.path<float>(copied, ".n").is_nan())
 }
 
 function parse_message(text: string) -> string {
     {
-        let _ = baml.json.parse(text);
+        own _ = baml.json.parse(text);
         "parsed"
     } catch (e) {
         baml.json.ParseError => e.message,
@@ -91,7 +91,7 @@ function parse_message(text: string) -> string {
 
 function decode_message<T>(text: string) -> string {
     {
-        let _ = baml.json.decode<T>(text);
+        own _ = baml.json.decode<T>(text);
         "decoded"
     } catch (e) {
         baml.json.ParseError => "ParseError: " + e.message,
@@ -129,14 +129,14 @@ test "a number past float does not parse (B-1818)" {
 
 test "a tiny number is zero and a huge integer is a bigint" {
     assert.equal(baml.json.decode<float>("1e-400"), 0.0);
-    let big = baml.json.parse("1" + "0".repeat(400));
+    own big = baml.json.parse("1" + "0".repeat(400));
     assert.equal(big is bigint, true)
 }
 
 // ─── The reason tags ─────────────────────────────────────────────────────────
 
 function from_reason(value: unknown) -> string {
-    let j = baml.json.from(value) catch (e) {
+    own j = baml.json.from(value) catch (e) {
         baml.json.SerializationError => {
             return e.reason;
         },
@@ -149,16 +149,18 @@ function returns_one() -> int {
 }
 
 test "each value with no JSON form names its reason" {
-    let bytes = baml.Uint8Array.from_hex("00ff");
+    own bytes = baml.Uint8Array.from_hex("00ff");
     assert.equal(from_reason(bytes), "uint8array");
     assert.equal(stringify_reason([bytes]).split(" ").at(0), "uint8array");
     assert.equal(from_reason(returns_one), "function");
     assert.equal(from_reason((x: int) -> int { x + 1 }), "function");
     assert.equal(from_reason({ "f": returns_one }), "function");
-    let task = spawn { 1 };
-    assert.equal(from_reason(task), "future");
-    let _ = await task;
-    let keyed: map<float, string> = {};
+    scope {
+        own task = spawn { 1 };
+        assert.equal(from_reason(task), "future");
+        own _ = await task;
+    }
+    own keyed: map<float, string> = {};
     keyed[1.5] = "one";
     assert.equal(from_reason(keyed), "map_key")
 }
@@ -170,7 +172,7 @@ test "each value with no JSON form names its reason" {
 
 function coerce_message(value: json) -> string {
     {
-        let _ = sap.coerce<float[]>(value);
+        own _ = sap.coerce<float[]>(value);
         "coerced"
     } catch (e) {
         baml.errors.ParseError => e.message,
@@ -178,7 +180,7 @@ function coerce_message(value: json) -> string {
 }
 
 function coerce_cyclic_message() -> string {
-    let doc: json[] = [1];
+    own doc: json[] = [1];
     doc.push(doc);
     coerce_message(doc)
 }
@@ -198,24 +200,31 @@ test "coerce refuses a json value that contains itself" {
     )
 }
 
-const NonFiniteClient = openai.GenericClient.new(
+global NonFiniteClient = openai.GenericClient.new(
     model = "non-finite-test",
     base_url = "http://localhost:1234/v1",
 );
+
+function make_non_finite_client() -> ai.Client {
+    openai.GenericClient.new(
+        model = "non-finite-test",
+        base_url = "http://localhost:1234/v1",
+    )
+}
 
 function NonFiniteCache_spec(args: json) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "NonFiniteCache",
         target_function: NonFiniteCache,
-        args: { "args": args },
-        default_client: ai.clients.resolve(NonFiniteClient),
+        args: { "args": args.clone() },
+        default_client: make_non_finite_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`Hello.${cache(args = args)}`,
     }
 }
 
-function NonFiniteCache(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    NonFiniteCache_spec(args = args).call(client = client, on_event = on_event)
+function NonFiniteCache(args: json, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    NonFiniteCache_spec(args = args).call(client = own client, on_event = own on_event)
 }
 
 function NonFiniteCache_render_prompt(args: json) -> ai.Prompt {
@@ -226,15 +235,15 @@ function NonFiniteRole_spec(metadata: map<string, json>) -> ai.FunctionSpec<stri
     ai.FunctionSpec<string> {
         spec_name: "NonFiniteRole",
         target_function: NonFiniteRole,
-        args: { "metadata": metadata },
-        default_client: ai.clients.resolve(NonFiniteClient),
+        args: { "metadata": metadata.clone() },
+        default_client: make_non_finite_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${role("user", metadata = metadata)}Hello.`,
     }
 }
 
-function NonFiniteRole(metadata: map<string, json>, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    NonFiniteRole_spec(metadata = metadata).call(client = client, on_event = on_event)
+function NonFiniteRole(metadata: map<string, json>, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    NonFiniteRole_spec(metadata = metadata).call(client = own client, on_event = own on_event)
 }
 
 function NonFiniteRole_render_prompt(metadata: map<string, json>) -> ai.Prompt {
@@ -243,7 +252,7 @@ function NonFiniteRole_render_prompt(metadata: map<string, json>) -> ai.Prompt {
 
 function cache_render_message(args: json) -> string {
     {
-        let _ = NonFiniteCache_render_prompt(args);
+        own _ = NonFiniteCache_render_prompt(args);
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,
@@ -253,7 +262,7 @@ function cache_render_message(args: json) -> string {
 
 function role_render_message(metadata: map<string, json>) -> string {
     {
-        let _ = NonFiniteRole_render_prompt(metadata);
+        own _ = NonFiniteRole_render_prompt(metadata);
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,

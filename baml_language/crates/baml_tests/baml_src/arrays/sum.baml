@@ -22,7 +22,7 @@ test "array_sum_int_single" {
 
 // Summation of no elements is well-defined: the empty array sums to `0`.
 test "array_sum_int_empty_is_zero" {
-  let xs: int[] = [];
+  own xs: int[] = [];
   assert.equal(xs.sum(), 0)
 }
 
@@ -67,7 +67,7 @@ test "array_sum_float_single" {
 }
 
 test "array_sum_float_empty_is_zero" {
-  let xs: float[] = [];
+  own xs: float[] = [];
   assert.equal(xs.sum(), 0.0)
 }
 

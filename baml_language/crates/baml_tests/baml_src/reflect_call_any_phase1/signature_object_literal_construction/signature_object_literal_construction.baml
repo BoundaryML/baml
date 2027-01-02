@@ -1,7 +1,7 @@
 function main() -> string throws never {
     // Manual Signature construction through the plain class literal.
     // (No keyword-named fields: the error channel field is `errors`.)
-    let manual = reflect.Signature {
+    own manual = reflect.Signature {
         args: [],
         opts: {},
         returns: int.type(),

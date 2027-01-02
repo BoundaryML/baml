@@ -1,15 +1,15 @@
-function tag_or_value<T>(x: T | string | null) -> T? {
-    match (x) {
-        let s: string => null,
+function tag_or_value<T>(own x: T | string | null) -> T? {
+    match (own x) {
+        own s: string => null,
         null => null,
-        let v: T => v,
+        own v: T => v,
     }
 }
 
-function typevar_first<T>(x: T | string | null) -> T? {
-    match (x) {
-        let v: T => v,
-        let s: string => null,
+function typevar_first<T>(own x: T | string | null) -> T? {
+    match (own x) {
+        own v: T => v,
+        own s: string => null,
         null => null,
     }
 }
@@ -17,11 +17,11 @@ function typevar_first<T>(x: T | string | null) -> T? {
 class Sentinel {
 }
 
-function typevar_with_class_sibling<T>(x: T | Sentinel) -> T? {
-    let y: T | Sentinel = x;
-    match (y) {
+function typevar_with_class_sibling<T>(own x: T | Sentinel) -> T? {
+    own y: T | Sentinel = x;
+    match (own y) {
         Sentinel {} => null,
-        let v: T => v,
+        own v: T => v,
     }
 }
 

@@ -25,31 +25,31 @@ interface Speaker {
 }
 
 function list_inhabits<T>(raw: string) -> bool {
-    let parsed: unknown = sap.parse<T[]>(raw);
+    own parsed: unknown = sap.parse<T[]>(raw);
     match (parsed) {
-        let _list: T[] => true,
+        borrow _list: T[] => true,
         _ => false,
     }
 }
 
 function map_inhabits<T>(raw: string) -> bool {
-    let parsed: unknown = sap.parse<map<string, T>>(raw);
+    own parsed: unknown = sap.parse<map<string, T>>(raw);
     match (parsed) {
-        let _map: map<string, T> => true,
+        borrow _map: map<string, T> => true,
         _ => false,
     }
 }
 
 function fields_inhabit<T>(raw: string) -> bool {
-    let parsed = sap.parse<Many<T>>(raw);
-    let xs: unknown = parsed.xs;
-    let m: unknown = parsed.m;
-    let list = match (xs) {
-        let _list: T[] => true,
+    own parsed = sap.parse<Many<T>>(raw);
+    borrow xs: unknown = parsed.xs;
+    borrow m: unknown = parsed.m;
+    own list = match (xs) {
+        borrow _list: T[] => true,
         _ => false,
     };
-    let map = match (m) {
-        let _map: map<string, T> => true,
+    own map = match (m) {
+        borrow _map: map<string, T> => true,
         _ => false,
     };
     list && map
@@ -107,7 +107,7 @@ test "a list keeps a union member that parses as nothing" {
 }
 
 function parse_unmodelled<T>() -> string {
-    let _ = sap.parse<T>(`"text"`) catch (e) {
+    own _ = sap.parse<T>(`"text"`) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -138,16 +138,16 @@ class MaybeX {
 
 function is_one_list(value: unknown) -> bool {
     match (value) {
-        let _list: 1[] => true,
+        borrow _list: 1[] => true,
         _ => false,
     }
 }
 
 function x_class(value: unknown) -> string {
     match (value) {
-        let _c: OneX => "OneX",
-        let _c: AnyX => "AnyX",
-        let _c: MaybeX => "MaybeX",
+        borrow _c: OneX => "OneX",
+        borrow _c: AnyX => "AnyX",
+        borrow _c: MaybeX => "MaybeX",
         _ => "other",
     }
 }

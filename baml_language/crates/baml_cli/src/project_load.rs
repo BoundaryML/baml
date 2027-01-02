@@ -464,13 +464,25 @@ pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Opt
 
 type DepEdge = (String, PathBuf);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct ResolvedPackage {
     pub root: PathBuf,
     pub name: String,
     pub claim: PackageClaim,
     pub files: Arc<[(PathBuf, String)]>,
     pub dep_edges: Vec<DepEdge>,
+}
+
+impl Default for ResolvedPackage {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            name: String::new(),
+            claim: PackageClaim::default(),
+            files: Arc::from([]),
+            dep_edges: Vec::new(),
+        }
+    }
 }
 
 type SourceCache = HashMap<PathBuf, Arc<[(PathBuf, String)]>>;

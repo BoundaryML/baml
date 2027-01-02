@@ -13,7 +13,7 @@ class Point {
 }
 
 test "dotted map keys resolve enum variants rather than strings" {
-    let values = {
+    own values = {
         KeyKind.Foo: 1,
         KeyKind.Bar: 2,
     };
@@ -23,34 +23,34 @@ test "dotted map keys resolve enum variants rather than strings" {
 }
 
 test "bare map keys resolve variables and quoted keys remain strings" {
-    let key = "resolved";
-    let values = { key: 1, "key": 2 };
+    own key = "resolved";
+    own values = { key: 1, "key": 2 };
     assert.equal(values["resolved"], 1);
     assert.equal(values["key"], 2)
 }
 
 test "map keys and values share ordinary string expression semantics" {
-    let escaped = "line\nquote\"slash\\";
-    let escaped_map = { "line\nquote\"slash\\": "line\nquote\"slash\\" };
+    own escaped = "line\nquote\"slash\\";
+    own escaped_map = { "line\nquote\"slash\\": "line\nquote\"slash\\" };
     assert.equal(escaped_map[escaped], escaped);
 
-    let raw = ``literal\n"quote``;
-    let raw_map = { ``literal\n"quote``: ``literal\n"quote`` };
+    own raw = ``literal\n"quote``;
+    own raw_map = { ``literal\n"quote``: ``literal\n"quote`` };
     assert.equal(raw_map[raw], raw);
 
-    let suffix = "bar";
-    let interpolated = `foo${suffix}`;
-    let template_map = { `foo${suffix}`: `foo${suffix}` };
+    own suffix = "bar";
+    own interpolated = `foo${suffix}`;
+    own template_map = { `foo${suffix}`: `foo${suffix}` };
     assert.equal(template_map[interpolated], interpolated);
 
-    let bytes = b"foo";
-    let byte_map = { b"foo": b"foo" };
+    own bytes = b"foo";
+    own byte_map = { b"foo": b"foo" };
     assert.equal(byte_map[bytes], bytes)
 }
 
 test "map keys accept calls arithmetic indexing and constructors" {
-    let integers = [3];
-    let numbers = {
+    own integers = [3];
+    own numbers = {
         1 + 1: "sum",
         integers[0]: "index",
         int.parse("4"): "call",
@@ -58,22 +58,22 @@ test "map keys accept calls arithmetic indexing and constructors" {
     assert.equal(numbers[2], "sum");
     assert.equal(numbers[3], "index");
     assert.equal(numbers[4], "call");
-    let points = { Point { x: 1, y: 2 }: "constructor" };
+    own points = { Point { x: 1, y: 2 }: "constructor" };
     assert.equal(points[Point.new(1, 2)], "constructor")
 }
 
 class Counter {
-    value: int
+    mut value: int
 
-    function next(self) -> int throws never {
+    function next(mut self) -> int throws never {
         self.value += 1;
         self.value
     }
 }
 
 test "map key and value expressions evaluate once in source order" {
-    let counter = Counter { value: 0 };
-    let values = {
+    own counter = Counter { value: 0 };
+    own values = {
         counter.next(): counter.next(),
         counter.next(): counter.next(),
     };
@@ -83,8 +83,8 @@ test "map key and value expressions evaluate once in source order" {
 }
 
 test "map shorthand is rejected while class field shorthand remains valid" {
-    let x = 2;
-    let y = 3;
+    own x = 2;
+    own y = 3;
     assert.equal(Point { x, y }, Point.new(2, 3));
     root.compiler.AssertHasCode({
         "shorthand.baml": `

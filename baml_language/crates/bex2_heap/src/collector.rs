@@ -30,8 +30,9 @@ use bex2_heap_types::{
     ClassObject, ClosureObject, EnumVariantObject, FutureFlags, FutureObject, HostClosureObject,
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
     Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
-    RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
+    RustInstanceData, RustInstanceObject, SlotRefObject, SmallStringObject, StringObject,
+    StringSliceObject, ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value,
+    write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -53,6 +54,30 @@ const _: () = assert!(std::mem::size_of::<Option<ThinPtr<Object>>>() == WORD_SIZ
 fn gc_stats_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| crate::clock::env_flag("BAML_GC_STATS"))
+}
+
+/// Returns `true` when the Drop Sanitizer (`verify-drops`) is active.
+///
+/// Always `true` when compiled with `--features verify-drops`; in debug builds
+/// without that feature, enabled at runtime via `BAML_VERIFY_DROPS=1`.
+#[inline]
+pub fn verify_drops_enabled() -> bool {
+    #[cfg(feature = "verify-drops")]
+    {
+        true
+    }
+    #[cfg(not(feature = "verify-drops"))]
+    {
+        #[cfg(debug_assertions)]
+        {
+            static ENABLED: OnceLock<bool> = OnceLock::new();
+            *ENABLED.get_or_init(|| std::env::var_os("BAML_VERIFY_DROPS").is_some_and(|v| v == "1"))
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +133,7 @@ const _: () = {
     assert!(!std::mem::needs_drop::<ClosureObject>());
     assert!(!std::mem::needs_drop::<BoundMethodObject>());
     assert!(!std::mem::needs_drop::<CellObject>());
+    assert!(!std::mem::needs_drop::<SlotRefObject>());
     assert!(!std::mem::needs_drop::<FutureObject>());
     assert!(!std::mem::needs_drop::<BigIntObject>());
     assert!(!std::mem::needs_drop::<TupleObject>());
@@ -286,6 +312,7 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
         | ObjectLayout::Closure
         | ObjectLayout::BoundMethod
         | ObjectLayout::Cell
+        | ObjectLayout::SlotRef
         | ObjectLayout::Future
         | ObjectLayout::BigInt
         | ObjectLayout::Tuple
@@ -776,6 +803,11 @@ unsafe fn scan_object_slots(
             let cell = addr as *mut CellObject;
             on_slot(SlotRef::Value((*cell).value.as_ptr()));
         },
+        ObjectLayout::SlotRef => unsafe {
+            let sr = addr as *mut SlotRefObject;
+            on_slot(SlotRef::Value((*sr).base.as_ptr()));
+            on_slot(SlotRef::Value((*sr).key.as_ptr()));
+        },
         ObjectLayout::Future => unsafe {
             let future = addr as *mut FutureObject;
             on_slot(SlotRef::Value((*future).value.as_ptr()));
@@ -934,8 +966,17 @@ unsafe fn validate_value_slot(
         unsafe { format_slot_context(slot, origin, parent_obj) },
     );
     if !val.is_object() && !in_frame {
+        let allowed_poisoned = val.is_omitted()
+            && parent_obj.is_some_and(|addr| {
+                let p = unsafe {
+                    ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ()))
+                };
+                unsafe { p.as_ref() }
+                    .flags()
+                    .contains(ObjectHeaderFlags::DROPPED)
+            });
         assert!(
-            !val.is_omitted(),
+            !val.is_omitted() || allowed_poisoned,
             "GC invariant violation: OMITTED value outside stack frame at {slot:p} ({})",
             unsafe { format_slot_context(slot, origin, parent_obj) },
         );
@@ -1470,12 +1511,10 @@ fn collect_minor_stw(
         let mut dead_drop_hooks: Vec<(u32, usize)> = Vec::new();
         for old_ptr in young_cu.drain(..) {
             let addr = old_ptr.addr().as_ptr() as usize;
+            let drop_done = ObjectHeaderFlags::DROPPED;
             if addr >= from_start && addr < from_end {
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    if !unsafe { fwd.as_ref() }
-                        .flags()
-                        .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
-                    {
+                    if !unsafe { fwd.as_ref() }.flags().intersects(drop_done) {
                         let inst = unsafe { fwd.cast::<InstanceObject>() };
                         if copier.in_to(fwd.addr().as_ptr() as usize) {
                             surviving_young.push(inst);
@@ -1485,17 +1524,26 @@ fn collect_minor_stw(
                     }
                 } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
                     .flags()
-                    .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
+                    .intersects(drop_done)
                 {
                     let class = unsafe { *old_ptr.as_ref().class() };
                     let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                    if let Some(idx) = unsafe { real_class.as_ref().drop_hook().get() } {
+                    let real_class_ref = unsafe { real_class.as_ref() };
+                    if let Some(idx) = real_class_ref.drop_hook().get() {
+                        if verify_drops_enabled() {
+                            let cls_name = &**real_class_ref.name();
+                            #[allow(clippy::print_stderr)]
+                            {
+                                eprintln!("MISSED DROP on {cls_name}");
+                            }
+                            std::process::abort();
+                        }
                         dead_drop_hooks.push((idx, addr));
                     }
                 }
             } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
                 .flags()
-                .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
+                .intersects(drop_done)
             {
                 old_cu.push(old_ptr);
             }
@@ -1983,23 +2031,30 @@ fn collect_major_stw(
 
         for old_ptr in young_cu.drain(..).chain(old_cu.drain(..)) {
             let addr = old_ptr.addr().as_ptr() as usize;
+            let drop_done = ObjectHeaderFlags::DROPPED;
             if let Some(live_addr) = is_live_or_fwd(addr) {
                 let live_obj = unsafe {
                     ThinPtr::<Object>::from_addr(NonNull::new_unchecked(live_addr as *mut ()))
                 };
-                if !unsafe { live_obj.as_ref() }
-                    .flags()
-                    .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
-                {
+                if !unsafe { live_obj.as_ref() }.flags().intersects(drop_done) {
                     surviving_old.push(unsafe { live_obj.cast::<InstanceObject>() });
                 }
             } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
                 .flags()
-                .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
+                .intersects(drop_done)
             {
                 let class = unsafe { *old_ptr.as_ref().class() };
                 let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                if let Some(idx) = unsafe { real_class.as_ref().drop_hook().get() } {
+                let real_class_ref = unsafe { real_class.as_ref() };
+                if let Some(idx) = real_class_ref.drop_hook().get() {
+                    if verify_drops_enabled() {
+                        let cls_name = &**real_class_ref.name();
+                        #[allow(clippy::print_stderr)]
+                        {
+                            eprintln!("MISSED DROP on {cls_name}");
+                        }
+                        std::process::abort();
+                    }
                     dead_drop_hooks.push((idx, addr));
                 }
             }

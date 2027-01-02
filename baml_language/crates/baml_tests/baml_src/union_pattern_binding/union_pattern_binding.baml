@@ -32,8 +32,8 @@ class WlStop {}
 // `let x: WlA | WlB = cur else { ... }` where `cur` is the FIRST union member.
 // Must bind (result 3), not fall through to `else`.
 function upb_let_else_first_member() -> int {
-    let cur: WlA | WlB | WlStop = WlA { v: 3 };
-    let x: WlA | WlB = cur else { return 0; };
+    own cur: WlA | WlB | WlStop = WlA { v: 3 };
+    own x: WlA | WlB = cur else { return 0; };
     x.v
 }
 
@@ -44,8 +44,8 @@ test "union_typed_let_else_binds_first_member" {
 // Same, with `cur` being the SECOND union member (always worked; guards the fix
 // against regressing the last member).
 function upb_let_else_second_member() -> int {
-    let cur: WlA | WlB | WlStop = WlB { v: 7 };
-    let x: WlA | WlB = cur else { return 0; };
+    own cur: WlA | WlB | WlStop = WlB { v: 7 };
+    own x: WlA | WlB = cur else { return 0; };
     x.v
 }
 
@@ -56,8 +56,8 @@ test "union_typed_let_else_binds_second_member" {
 // Control: single-type refutable binding (no union) — one member, never
 // clobbered.
 function upb_single_typed_let_else() -> int {
-    let cur: WlA | WlStop = WlA { v: 3 };
-    let x: WlA = cur else { return 0; };
+    own cur: WlA | WlStop = WlA { v: 3 };
+    own x: WlA = cur else { return 0; };
     x.v
 }
 
@@ -68,8 +68,8 @@ test "single_typed_let_else_binds" {
 // Control: the `else` branch is genuinely taken when the scrutinee is a
 // non-targeted member.
 function upb_let_else_non_member() -> int {
-    let cur: WlA | WlB | WlStop = WlStop {};
-    let x: WlA | WlB = cur else { return -1; };
+    own cur: WlA | WlB | WlStop = WlStop {};
+    own x: WlA | WlB = cur else { return -1; };
     x.v
 }
 
@@ -81,9 +81,9 @@ test "union_typed_let_else_takes_else_on_non_member" {
 
 // Expression position, first member.
 function upb_match_arm_first_member() -> int {
-    let cur: WlA | WlB | WlStop = WlA { v: 3 };
+    own cur: WlA | WlB | WlStop = WlA { v: 3 };
     match (cur) {
-        let x: WlA | WlB => x.v,
+        borrow x: WlA | WlB => x.v,
         _ => 0,
     }
 }
@@ -94,9 +94,9 @@ test "union_typed_match_arm_binds_first_member" {
 
 // `match` union arm, second member (guards the last member).
 function upb_match_arm_second_member() -> int {
-    let cur: WlA | WlB | WlStop = WlB { v: 7 };
+    own cur: WlA | WlB | WlStop = WlB { v: 7 };
     match (cur) {
-        let x: WlA | WlB => x.v,
+        borrow x: WlA | WlB => x.v,
         _ => 0,
     }
 }

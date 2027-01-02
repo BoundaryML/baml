@@ -7,7 +7,8 @@ function fail() -> string throws CallError {
 }
 
 function inferred() -> string throws never {
-    reflect.call_any(fail, {}) catch (e) {
+    own f: reflect.SharedFunction<Returns = string, Throws = CallError> = fail;
+    f.call_dynamic({}) catch (e) {
         CallError => "inferred:" + e.message,
         reflect.InvalidArgumentError => "inferred argument error",
         reflect.errors.CompilationError => "inferred compilation error",
@@ -15,7 +16,8 @@ function inferred() -> string throws never {
 }
 
 function explicit() -> string throws never {
-    reflect.call_any<string, CallError>(fail, {}) catch (e) {
+    own f: reflect.SharedFunction<Returns = string, Throws = CallError> = fail;
+    f.call_dynamic({}) catch (e) {
         CallError => "explicit:" + e.message,
         reflect.InvalidArgumentError => "explicit argument error",
         reflect.errors.CompilationError => "explicit compilation error",

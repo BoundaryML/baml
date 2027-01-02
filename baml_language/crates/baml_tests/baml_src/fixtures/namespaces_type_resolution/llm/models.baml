@@ -38,7 +38,7 @@ type ResponseAlias = Response
 // ── Bare name usage (must resolve to llm.* NOT root.fixtures.namespaces_type_resolution.*) ──────────
 
 // Bare Config param: must be llm.Config (has .model), not root.fixtures.namespaces_type_resolution.Config (has .key)
-function LlmIdentity(cfg: Config) -> Config {
+function LlmIdentity(own cfg: Config) -> Config {
     cfg
 }
 

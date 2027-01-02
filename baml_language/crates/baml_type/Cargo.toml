@@ -11,6 +11,7 @@ salsa = [ "baml_base/salsa" ]
 [dependencies]
 baml_base = { workspace = true, default-features = false }
 baml_type_macros = { workspace = true }
+baml_words = { workspace = true }
 bitflags = { workspace = true }
 borsh = { workspace = true }
 rustc-hash = { workspace = true }

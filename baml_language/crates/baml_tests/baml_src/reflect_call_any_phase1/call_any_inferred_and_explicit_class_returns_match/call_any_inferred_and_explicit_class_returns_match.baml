@@ -7,13 +7,15 @@ function make_result() -> Result throws never {
 }
 
 function inferred() -> Result throws never {
-    reflect.call_any(make_result, {}) catch (e) {
+    own f: reflect.SharedFunction<Returns = Result, Throws = never> = make_result;
+    f.call_dynamic({}) catch (e) {
         _ => Result { value: "inferred error" }
     }
 }
 
 function explicit() -> Result throws never {
-    reflect.call_any<Result, never>(make_result, {}) catch (e) {
+    own f: reflect.SharedFunction<Returns = Result, Throws = never> = make_result;
+    f.call_dynamic({}) catch (e) {
         _ => Result { value: "explicit error" }
     }
 }

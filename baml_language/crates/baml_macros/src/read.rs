@@ -178,7 +178,7 @@ impl<'t> Reader<'t> {
                     "type": self.optional(pattern.ascription, |ascription| ascription.pattern)?,
                     "value": self.part(stmt.init)?,
                 });
-                self.named(node.docs, stmt.introducer.idx, Ok(pattern.name), parts)
+                self.named(node.docs, stmt.introducer.kw.idx, Ok(pattern.name), parts)
             }
             AnyId::TestDef(id) => {
                 let node = tree.get(id);

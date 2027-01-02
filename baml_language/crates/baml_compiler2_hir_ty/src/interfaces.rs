@@ -1074,7 +1074,7 @@ fn determine_interface(
     // An explicit qualifier must declare `member` DIRECTLY: `requires` is a
     // bound, not inheritance.
     if let Some(qualifier) = &explicit
-        && !interface_declares_member(db, &qualifier.name, member, ns)
+        && !interface_declares_visible_member(db, viewer, &qualifier.name, member, ns)
     {
         return Determination::Undeclared {
             container: AssocContainer::Interface(qualifier.name.clone()),
@@ -1087,7 +1087,9 @@ fn determine_interface(
             let undeclared = AssocContainer::Interface(root.name.clone());
             let mut roots = vec![root];
             append_default_roots(db, viewer, &mut roots);
-            resolve_via_roots(facts, roots, explicit, member, undeclared, &base, ns)
+            resolve_via_roots(
+                viewer, facts, roots, explicit, member, undeclared, &base, ns,
+            )
         }
         Ty::TypeVar(param) => {
             use baml_type::normalize::TypeContext as _;
@@ -1097,7 +1099,9 @@ fn determine_interface(
                 |bound| AssocContainer::Interface(bound.name.clone()),
             );
             append_default_roots(db, viewer, &mut bounds);
-            resolve_via_roots(facts, bounds, explicit, member, undeclared, &base, ns)
+            resolve_via_roots(
+                viewer, facts, bounds, explicit, member, undeclared, &base, ns,
+            )
         }
         Ty::Class(..)
         | Ty::Enum(..)
@@ -1149,7 +1153,7 @@ fn determine_interface(
             );
             let mut roots = root.into_iter().collect();
             append_default_roots(db, viewer, &mut roots);
-            resolve_via_roots(facts, roots, explicit, member, container, &base, ns)
+            resolve_via_roots(viewer, facts, roots, explicit, member, container, &base, ns)
         }
         Ty::Error => Determination::Poisoned,
         Ty::Never => match explicit {
@@ -1178,6 +1182,7 @@ fn append_default_roots(
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_via_roots(
+    viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     roots: Vec<baml_type::Interface>,
     explicit: Option<baml_type::Interface>,
@@ -1188,7 +1193,7 @@ fn resolve_via_roots(
 ) -> Determination {
     let db = facts.db;
     match explicit {
-        None => resolve_through_roots(facts, roots, member, undeclared, subject, ns),
+        None => resolve_through_roots(viewer, facts, roots, member, undeclared, subject, ns),
         Some(qualifier) => {
             match realize_qualifier_through_roots(facts, &roots, &qualifier, subject) {
                 Some(realized) => Determination::Determined(realized),
@@ -1233,6 +1238,7 @@ fn realize_qualifier_through_roots(
 }
 
 fn resolve_through_roots(
+    viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
     roots: Vec<baml_type::Interface>,
     member: &Name,
@@ -1247,7 +1253,8 @@ fn resolve_through_roots(
             declarers.push(interface);
         }
     };
-    let declares = |head: &DeclName| interface_declares_member(db, head, member, ns);
+    let declares =
+        |head: &DeclName| interface_declares_visible_member(db, viewer, head, member, ns);
     for root in roots {
         if declares(&root.name) {
             push(&mut declarers, root);
@@ -1312,13 +1319,14 @@ fn determine_concrete(
         return Determination::Poisoned;
     }
     let mut declarers: Vec<baml_type::Interface> = Vec::new();
-    let declares = |name: &DeclName| interface_declares_member(db, name, member, ns);
+    let declares =
+        |name: &DeclName| interface_declares_visible_member(db, viewer, name, member, ns);
     let implemented = match ns {
         MemberNamespace::Type => crate::impls::impl_headers_declaring(db, viewer, base, member),
         MemberNamespace::Value => crate::impls::impl_views_for_type(db, viewer, base, declares),
     };
     for interface in implemented {
-        if interface_declares_member(db, &interface.name, member, ns)
+        if interface_declares_visible_member(db, viewer, &interface.name, member, ns)
             && !declarers.contains(&interface)
         {
             declarers.push(interface);
@@ -1364,7 +1372,10 @@ fn concrete_realized_interface(
     )? {
         crate::impls::ResolvedImplementation::Explicit(resolved) => resolved,
         crate::impls::ResolvedImplementation::DefaultImpl(_)
-        | crate::impls::ResolvedImplementation::DerivedTupleCompare => {
+        | crate::impls::ResolvedImplementation::DerivedTupleCompare
+        | crate::impls::ResolvedImplementation::DerivedEnumClone
+        | crate::impls::ResolvedImplementation::DerivedTupleClone
+        | crate::impls::ResolvedImplementation::DerivedUnionClone => {
             return Some(qualifier.clone());
         }
     };
@@ -1394,6 +1405,24 @@ pub fn interface_declares_member(
     crate::layout::interface_ref_of(db, interface).is_some_and(|interface| match ns {
         MemberNamespace::Type => crate::layout::interface_has_assoc(db, interface, member),
         MemberNamespace::Value => crate::layout::interface_member(db, interface, member).is_some(),
+    })
+}
+
+fn interface_declares_visible_member(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    interface: &DeclName,
+    member: &Name,
+    ns: MemberNamespace,
+) -> bool {
+    crate::layout::interface_ref_of(db, interface).is_some_and(|interface| match ns {
+        MemberNamespace::Type => crate::layout::interface_has_assoc(db, interface, member),
+        MemberNamespace::Value => {
+            crate::layout::interface_member(db, interface, member).is_some()
+                && crate::method_resolution::interface_method(db, interface, member).is_none_or(
+                    |method| crate::method_resolution::function_visible_to(db, viewer, method),
+                )
+        }
     })
 }
 

@@ -17,16 +17,16 @@ type AubPointTwice = AubPoint | AubPoint
 type AubIntsTwice = int[] | int[]
 
 function aub_sum_boxes(xs: AubBox<int>[]) -> int {
-    let total = 0;
-    for (let each: AubEitherBox in xs) {
+    own total = 0;
+    for (borrow each: AubEitherBox in xs) {
         total = total + each.value;
     }
     total
 }
 
 function aub_sum_points(xs: AubPoint[]) -> int {
-    let total = 0;
-    for (let each: AubPointTwice in xs) {
+    own total = 0;
+    for (borrow each: AubPointTwice in xs) {
         total = total + each.x;
     }
     total
@@ -34,24 +34,24 @@ function aub_sum_points(xs: AubPoint[]) -> int {
 
 function aub_match_box(b: AubBox<int>) -> int {
     match (b) {
-        let each: AubEitherBox => each.value,
+        borrow each: AubEitherBox => each.value,
     }
 }
 
 function aub_match_point(p: AubPoint) -> int {
     match (p) {
-        let each: AubPointTwice => each.x,
+        borrow each: AubPointTwice => each.x,
     }
 }
 
 function aub_match_list(xs: int[]) -> int {
     match (xs) {
-        let each: AubIntsTwice => each.length(),
+        borrow each: AubIntsTwice => each.length(),
     }
 }
 
 function aub_tuple(pair: (AubEitherBox, AubPointTwice)) -> int {
-    let (let b: AubEitherBox, let p: AubPointTwice) = pair;
+    borrow (borrow b: AubEitherBox, borrow p: AubPointTwice) = pair;
     b.value + p.x
 }
 

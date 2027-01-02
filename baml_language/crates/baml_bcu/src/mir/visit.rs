@@ -506,6 +506,7 @@ macro_rules! make_mir_visitor {
                         flow!($mode, self.visit_operand(value));
                     }
                     StatementKind::Nop => {}
+                    StatementKind::Phase(never) => match *never {},
                 }
                 $done
             }
@@ -557,6 +558,31 @@ macro_rules! make_mir_visitor {
                         flow!($mode, self.visit_place(destination, PlaceUse::Write));
                         flow!($mode, self.super_call_edges(target, unwind));
                     }
+                    Terminator::CallDynamic { callee, kind, destination, target, unwind } => {
+                        flow!($mode, self.visit_operand(callee));
+                        match kind {
+                            super::DynamicCallKind::Named {
+                                args_map,
+                                allow_coercion,
+                                ret_ty,
+                            } => {
+                                flow!($mode, self.visit_operand(args_map));
+                                flow!($mode, self.visit_operand(allow_coercion));
+                                if let Some(rt) = ret_ty {
+                                    flow!($mode, self.visit_operand(rt));
+                                }
+                            }
+                            super::DynamicCallKind::Positional {
+                                args_array,
+                                marks_array,
+                            } => {
+                                flow!($mode, self.visit_operand(args_array));
+                                flow!($mode, self.visit_operand(marks_array));
+                            }
+                        }
+                        flow!($mode, self.visit_place(destination, PlaceUse::Write));
+                        flow!($mode, self.super_call_edges(target, unwind));
+                    }
                     Terminator::VirtualCall { iface, args, destination, target, unwind, .. } => {
                         flow!($mode, self.visit_template_interface(iface));
                         for arg in args {
@@ -565,7 +591,7 @@ macro_rules! make_mir_visitor {
                         flow!($mode, self.visit_place(destination, PlaceUse::Write));
                         flow!($mode, self.super_call_edges(target, unwind));
                     }
-                    Terminator::Spawn { plan, future, resume } => {
+                    Terminator::Spawn { plan, future, resume, .. } => {
                         flow!($mode, self.visit_operand(plan));
                         flow!($mode, self.visit_place(future, PlaceUse::Write));
                         flow!($mode, self.visit_block_ref(resume, BlockUse::Successor));
@@ -590,6 +616,7 @@ macro_rules! make_mir_visitor {
                         flow!($mode, self.visit_place(destination, PlaceUse::Write));
                         flow!($mode, self.super_call_edges(target, unwind));
                     }
+                    Terminator::Phase(never) => match *never {},
                 }
                 $done
             }

@@ -8,9 +8,9 @@
 
 // A read inside a closure, then a write on one branch, then the earlier read.
 function cells_read_then_branch_write() -> int {
-    let x = 1;
-    let f = () -> int {
-        let before = x;
+    own x = 1;
+    borrow mut f = () -> int |mut x| {
+        own before = x;
         if (x == 1) { x = 5 }
         before
     }
@@ -23,9 +23,9 @@ test "cells_read_then_branch_write" {
 
 // A read in the outer frame, then a call to a closure that writes the cell.
 function cells_read_then_call_writes() -> int {
-    let x = 1;
-    let g = () -> void { x = 5 }
-    let before = x;
+    own x = 1;
+    own before = x;
+    borrow mut g = () -> void |mut x| { x = 5 }
     g();
     before
 }
@@ -37,9 +37,9 @@ test "cells_read_then_call_writes" {
 // The same with a PARAMETER: a copy of a never-reassigned parameter is
 // normally read straight from the parameter at its use sites, which is a
 // second way to move the read past the write.
-function cells_param_read_then_call_writes(x: int) -> int {
-    let g = () -> void { x = 5 }
-    let before = x;
+function cells_param_read_then_call_writes(own x: int) -> int {
+    own before = x;
+    borrow mut g = () -> void |mut x| { x = 5 }
     g();
     before
 }
@@ -49,11 +49,14 @@ test "cells_param_read_then_call_writes" {
 }
 
 class CellsRead {
-    done: bool
+    mut done: bool
 }
 
-function cells_wait_for_read(read: CellsRead) -> void {
-    while (!read.done) {
+function cells_wait_for_read(read: baml.sync.Mutex<CellsRead>) -> void {
+    while (true) {
+        if (read.with((g) -> { g.done })) {
+            return;
+        }
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
     }
 }
@@ -63,13 +66,25 @@ function cells_wait_for_read(read: CellsRead) -> void {
 // parent reports the read with a field store and not a call: a call would
 // also keep the read in place, and then the await would not be tested.
 function cells_read_then_spawn_writes() -> int {
-    let x = 1;
-    let read = CellsRead { done: false };
-    let f = spawn { cells_wait_for_read(read); x = 5; 0 };
-    let before = x;
-    read.done = true;
-    let _ = await f;
-    before
+    own x = baml.sync.Mutex.new(CellsSeen { v: 1 });
+    own read = baml.sync.Mutex.new(CellsRead { done: false });
+    scope {
+        own f = spawn {
+            cells_wait_for_read(read);
+            x.with((gx) -> {
+                gx.v = 5;
+            });
+            0
+        };
+        own before = x.with((gx) -> {
+            gx.v
+        });
+        read.with((gr) -> {
+            gr.done = true;
+        });
+        own _ = await f;
+        before
+    }
 }
 
 test "cells_read_then_spawn_writes" {
@@ -78,10 +93,12 @@ test "cells_read_then_spawn_writes" {
 
 // The read happens before the spawned task even exists.
 function cells_read_before_spawn_exists() -> int {
-    let x = 1;
-    let before = x;
-    let f = spawn { x = 5; 0 };
-    let _ = await f;
+    own x = 1;
+    own before = x;
+    scope {
+        own f = spawn |mut x| { x = 5; 0 };
+        own _ = await f;
+    }
     before
 }
 
@@ -92,10 +109,12 @@ test "cells_read_before_spawn_exists" {
 // Wrapping the read in an array literal is not a workaround: the allocation
 // is a single-use value too, and it moved with the read.
 function cells_read_into_array_then_spawn_writes() -> int {
-    let x = 1;
-    let before = [x];
-    let f = spawn { x = 5; 0 };
-    let _ = await f;
+    own x = 1;
+    own before = [x];
+    scope {
+        own f = spawn |mut x| { x = 5; 0 };
+        own _ = await f;
+    }
     before[0]
 }
 
@@ -104,19 +123,31 @@ test "cells_read_into_array_then_spawn_writes" {
 }
 
 class CellsSeen {
-    v: int
+    mut v: int
 }
 
 // Nor is a field: loading it after the await must give the value stored
 // before, not read the cell again.
 function cells_read_into_field_then_spawn_writes() -> int {
-    let seen = CellsSeen { v: 0 };
-    let x = 1;
-    let read = CellsRead { done: false };
-    let f = spawn { cells_wait_for_read(read); x = 5; 0 };
-    seen.v = x;
-    read.done = true;
-    let _ = await f;
+    own seen = CellsSeen { v: 0 };
+    own x = baml.sync.Mutex.new(CellsSeen { v: 1 });
+    own read = baml.sync.Mutex.new(CellsRead { done: false });
+    scope {
+        own f = spawn {
+            cells_wait_for_read(read);
+            x.with((gx) -> {
+                gx.v = 5;
+            });
+            0
+        };
+        x.with((gx) -> |mut seen.v| {
+            seen.v = gx.v;
+        });
+        read.with((gr) -> {
+            gr.done = true;
+        });
+        own _ = await f;
+    }
     seen.v
 }
 
@@ -132,15 +163,15 @@ test "cells_read_into_field_then_spawn_writes" {
 // reported the last iteration's value.
 
 function cells_let_in_while_body() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    let k = 0;
+    own fs: (() -> int throws never)[] = [];
+    own k = 0;
     while (k < 3) {
-        let j = k * 10;
+        own j = k * 10;
         fs.push(() -> int { j });
         k += 1
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (borrow f in fs) { out.push(f()) }
     out
 }
 
@@ -149,13 +180,13 @@ test "cells_let_in_while_body" {
 }
 
 function cells_let_in_for_in_body() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i in [1, 2, 3]) {
-        let j = i * 10;
+    own fs: (() -> int throws never)[] = [];
+    for (borrow i in [1, 2, 3]) {
+        own j = i * 10;
         fs.push(() -> int { j })
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (borrow f in fs) { out.push(f()) }
     out
 }
 
@@ -166,13 +197,21 @@ test "cells_let_in_for_in_body" {
 // Each closure captures its own iteration's loop variable and the one shared
 // outer accumulator, which every call mutates.
 function cells_for_in_var_and_shared_accumulator(arr: int[]) -> int {
-    let sum = 0;
-    let fs: (() -> null throws never)[] = [];
-    for (let i in arr) {
-        fs.push(() -> null { sum += i; null })
+    own sum = baml.sync.Mutex.new(CellsSeen { v: 0 });
+    own fs: (() -> null throws never)[] = [];
+    for (borrow i in arr) {
+        own s = sum.clone();
+        fs.push(() -> null |own s| {
+            s.with((g) -> {
+            g.v += i;
+            null
+            })
+        })
     }
-    for (let f in fs) { f() }
-    sum
+    for (borrow f in fs) { f() }
+    sum.with((g) -> {
+    g.v
+    })
 }
 
 test "cells_for_in_var_and_shared_accumulator" {
@@ -181,14 +220,14 @@ test "cells_for_in_var_and_shared_accumulator" {
 
 // A match-arm binding is created when the arm is entered.
 function cells_match_binding_in_loop() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let v in [1, 2, 3]) {
+    own fs: (() -> int throws never)[] = [];
+    for (borrow v in [1, 2, 3]) {
         match (v) {
-            let n => fs.push(() -> int { n * 100 })
+            borrow n => fs.push(() -> int { n * 100 })
         }
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (borrow f in fs) { out.push(f()) }
     out
 }
 
@@ -203,14 +242,14 @@ function cells_throws_int(x: int) -> int throws int {
 // A catch clause's binding is created when the handler is entered, and a
 // catch arm's binding when the arm is.
 function cells_catch_clause_binding_in_loop() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i in [1, 2, 3]) {
-        let _ = cells_throws_int(i) catch (e) {
+    own fs: (() -> int throws never)[] = [];
+    for (borrow i in [1, 2, 3]) {
+        own _ = cells_throws_int(i) catch (e) {
             _ => { fs.push(() -> int { e }); 0 }
         };
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (borrow f in fs) { out.push(f()) }
     out
 }
 
@@ -219,14 +258,14 @@ test "cells_catch_clause_binding_in_loop" {
 }
 
 function cells_catch_arm_binding_in_loop() -> int[] {
-    let fs: (() -> int throws never)[] = [];
-    for (let i in [1, 2, 3]) {
-        let _ = cells_throws_int(i) catch (e) {
-            let n: int => { fs.push(() -> int { n * 10 }); 0 }
+    own fs: (() -> int throws never)[] = [];
+    for (borrow i in [1, 2, 3]) {
+        own _ = cells_throws_int(i) catch (e) {
+            own n: int => { fs.push(() -> int { n * 10 }); 0 }
         };
     }
-    let out: int[] = [];
-    for (let f in fs) { out.push(f()) }
+    own out: int[] = [];
+    for (borrow f in fs) { out.push(f()) }
     out
 }
 
@@ -241,11 +280,11 @@ test "cells_catch_arm_binding_in_loop" {
 // destination, so the result was silently dropped.
 
 class CellsClock {
-    at: baml.time.Instant?
+    mut at: baml.time.Instant?
 }
 
 function cells_sysop_into_field() -> bool {
-    let clock = CellsClock { at: null };
+    own clock = CellsClock { at: null };
     clock.at = baml.time.Instant.now();
     clock.at != null
 }
@@ -255,9 +294,10 @@ test "cells_sysop_into_field" {
 }
 
 function cells_sysop_into_capture() -> bool {
-    let at: baml.time.Instant? = null;
-    let read = () -> void { at = baml.time.Instant.now() };
+    own at: baml.time.Instant? = null;
+    borrow mut read = () -> void |mut at| { at = baml.time.Instant.now() };
     read();
+    drop read;
     at != null
 }
 
@@ -266,8 +306,8 @@ test "cells_sysop_into_capture" {
 }
 
 function cells_sysop_into_captured_let() -> bool {
-    let at = baml.time.Instant.now();
-    let f = () -> baml.time.Instant { at };
+    own at = baml.time.Instant.now();
+    borrow f = () -> baml.time.Instant { at.clone() };
     f() == at
 }
 

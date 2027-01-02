@@ -29,12 +29,20 @@ impl InferenceContext<'_> {
                 self.bind_scoped_type(body, stmt, name.clone(), *operand, *else_branch);
             }
             Stmt::Let {
+                ownership,
                 pattern,
                 initializer,
                 else_branch,
                 ..
             } => {
-                self.infer_let(body, *pattern, *initializer, *else_branch);
+                self.infer_let(body, *ownership, *pattern, *initializer, *else_branch);
+            }
+            Stmt::Drop { target } => {
+                self.infer_expr(body, *target, &Expectation::None);
+            }
+            Stmt::Lend { value } => {
+                self.infer_lend(body, *value, stmt);
+                self.set_diverges(Diverges::Always);
             }
             Stmt::Return(value) => {
                 self.infer_return(
@@ -99,18 +107,27 @@ impl InferenceContext<'_> {
                 self.infer_while(body, stmt, None, *condition, *loop_body, *after);
             }
             Stmt::WhileLet {
+                ownership,
                 pattern,
                 scrutinee,
                 body: loop_body,
             } => {
-                self.infer_while(body, stmt, Some(*pattern), *scrutinee, *loop_body, None);
+                self.infer_while(
+                    body,
+                    stmt,
+                    Some((*pattern, *ownership)),
+                    *scrutinee,
+                    *loop_body,
+                    None,
+                );
             }
             Stmt::For {
+                ownership,
                 binding,
                 collection,
                 body: loop_body,
             } => {
-                self.infer_for(body, *binding, *collection, *loop_body);
+                self.infer_for(body, *ownership, *binding, *collection, *loop_body);
             }
             Stmt::Missing => {
                 let mut children = Vec::new();
@@ -125,6 +142,24 @@ impl InferenceContext<'_> {
                 }
             }
         }
+    }
+
+    fn infer_lend(&mut self, body: &ExprBody, value: ExprId, stmt: StmtId) {
+        if let Some(rejection) = self.return_escape() {
+            self.report_error(stmt, rejection);
+        }
+        let frame = self.return_frame();
+        let (expected, lends, floor) = (
+            frame.expected.clone(),
+            frame.lends.clone(),
+            frame.scoped_bindings_floor,
+        );
+        if lends.is_none() {
+            self.report_error(stmt, TirTypeError::LendWithoutLendsClause);
+        }
+        let is_mut_lend = lends.as_ref().is_some_and(|l| l.ret_mut);
+        let returned = self.check_returned_value(body, value, expected, floor, is_mut_lend);
+        self.return_frame_mut().candidates.push(returned);
     }
 
     /// The flow at the current point, if execution reaches it.
@@ -157,6 +192,7 @@ impl InferenceContext<'_> {
     fn infer_for(
         &mut self,
         body: &ExprBody,
+        ownership: baml_compiler2_ast::BindingOwnership,
         binding: PatId,
         collection: ExprId,
         loop_body: ExprId,
@@ -175,7 +211,8 @@ impl InferenceContext<'_> {
             InferTy::Never => Ty::never(),
             _ => self.iteration_item(&collection_ty, collection),
         };
-        let outcome = self.lower_pattern(body, binding, &element);
+        let borrow_mut = ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
+        let outcome = self.lower_pattern_with_mut(body, binding, &element, borrow_mut);
         if !outcome.covers_type
             && !outcome.matched_ty.has_error()
             && !element.has_error()
@@ -221,7 +258,7 @@ impl InferenceContext<'_> {
         &mut self,
         body: &ExprBody,
         stmt: StmtId,
-        pattern: Option<PatId>,
+        pattern: Option<(PatId, baml_compiler2_ast::BindingOwnership)>,
         tested: ExprId,
         loop_body: ExprId,
         after: Option<StmtId>,
@@ -230,9 +267,13 @@ impl InferenceContext<'_> {
         self.forget_assigned(body, roots.into_iter().chain(after.map(BodyNode::Stmt)));
         self.enter_loop();
         let (facts, may_miss) = match pattern {
-            Some(pattern) => {
+            Some((pattern, ownership)) => {
                 self.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
-                (self.infer_pattern_test(body, tested, pattern, false), true)
+                let borrow_mut = ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
+                (
+                    self.infer_pattern_test(body, tested, pattern, false, borrow_mut),
+                    true,
+                )
             }
             None => {
                 self.set_loop_header(Some(LoopHeaderSlot::WhileCondition));
@@ -697,21 +738,27 @@ impl InferenceContext<'_> {
     pub(super) fn infer_let(
         &mut self,
         body: &ExprBody,
+        ownership: baml_compiler2_ast::BindingOwnership,
         pattern: PatId,
         initializer: Option<ExprId>,
         else_branch: Option<ExprId>,
     ) {
+        let is_borrow_mut = ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
         if let Some(else_branch) = else_branch {
             // let-else is REFUTABLE: every pattern - the ascribed-bind form
             // (`let o: Ok = r else ..`) included - is a pattern TEST against
             // the synthesized initializer, narrowing to the matched type;
             // the else arm covers the residual, so the initializer is never
             // CHECKED against the written type.
-            let outcome = self.infer_let_destructure(body, pattern, initializer, true);
+            let outcome =
+                self.infer_let_destructure(body, pattern, initializer, true, is_borrow_mut);
             let binding = initializer.and_then(|init| self.narrowable_binding(body, init));
             let facts = self.pattern_facts(binding, &outcome);
             self.finish_let_else(body, else_branch, &facts.when_false);
             self.apply_facts(&facts.when_true);
+            if is_borrow_mut && let Some(binding) = binding {
+                self.flow.remove(&binding);
+            }
             return;
         }
         // The leading ascription alone decides check-vs-synthesize: a
@@ -726,22 +773,105 @@ impl InferenceContext<'_> {
         };
         let annotation = ascription.and_then(|pat| self.pattern_ascription_ty(body, pat));
         let settled = match (annotation, initializer) {
+            (Some(annotation), Some(init)) if is_borrow_mut => {
+                // `borrow mut` of an existing storage location is invariant:
+                // check against its declared storage type (never a flow-narrowed
+                // overlay), invalidate its narrowing, and enforce exact type
+                // equality so writes through the alias cannot store a wider type
+                // into the borrowed place. Fresh rvalues (literals, empty
+                // containers, fresh closures/objects) still use bidirectional
+                // checking.
+                let narrowable = self.narrowable_binding(body, init);
+                if let Some(binding) = narrowable {
+                    self.flow.remove(&binding);
+                }
+                let init_ty = self.infer_expr_with_hint(body, init, Some(&annotation));
+                if self.is_mut_borrow_source(body, init) {
+                    self.check_mut_borrow_exact(
+                        init,
+                        Some(init),
+                        &init_ty,
+                        &annotation,
+                        crate::diagnostics::MutBorrowSite::Binding,
+                    );
+                } else {
+                    self.check_inferred(init, init_ty, &annotation);
+                }
+                annotation
+            }
             (Some(annotation), Some(init)) => {
                 self.check_expr(body, init, &annotation);
                 annotation
             }
             (Some(annotation), None) => annotation,
             (None, _) if !binds => {
-                self.infer_let_destructure(body, pattern, initializer, false);
+                self.infer_let_destructure(body, pattern, initializer, false, is_borrow_mut);
                 return;
             }
             (None, Some(init)) => {
+                if is_borrow_mut && let Some(binding) = self.narrowable_binding(body, init) {
+                    self.flow.remove(&binding);
+                }
                 let init_ty = self.infer_expr(body, init, &Expectation::None);
                 self.widen_fresh(&init_ty)
             }
             (None, None) => Ty::error(),
         };
         self.lower_pattern(body, pattern, &settled);
+    }
+
+    /// Whether `expr` borrows an existing storage location (a local/global place,
+    /// a `lends mut` call, or a block/branch/match yielding one) rather than
+    /// constructing a fresh rvalue (such as a literal, empty container, fresh
+    /// closure, or newly constructed object/enum variant).
+    fn is_mut_borrow_source(&mut self, body: &ExprBody, expr: ExprId) -> bool {
+        match &body.exprs[expr] {
+            Expr::Path(_) => {
+                self.path_resolves_locally(expr)
+                    || matches!(
+                        self.result.path_resolutions.get(&expr).map(|p| &p.base),
+                        Some(PathBase::Global { .. })
+                    )
+            }
+            Expr::MemberAccess { base, .. } | Expr::Index { base, .. } => {
+                self.is_mut_borrow_source(body, *base)
+            }
+            Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => {
+                self.callee_lends_mut(*callee)
+            }
+            Expr::Block {
+                tail_expr: Some(tail),
+                ..
+            } => self.is_mut_borrow_source(body, *tail),
+            Expr::If {
+                then_branch,
+                else_branch,
+                ..
+            }
+            | Expr::IfLet {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.is_mut_borrow_source(body, *then_branch)
+                    || else_branch.is_some_and(|e| self.is_mut_borrow_source(body, e))
+            }
+            Expr::Match { arms, .. } => arms
+                .iter()
+                .any(|&arm| self.is_mut_borrow_source(body, body.match_arms[arm].body)),
+            _ => false,
+        }
+    }
+
+    fn callee_lends_mut(&mut self, callee: ExprId) -> bool {
+        let Some(ty) = self.result.type_of_expr.get(&callee).cloned() else {
+            return false;
+        };
+        let resolved = self.table.shallow_resolve(&ty);
+        matches!(
+            resolved.kind(),
+            InferTy::Function { lends: Some(lends), .. } if lends.ret_mut
+        )
     }
 
     /// Assignment typing. The value checks against the type the place is

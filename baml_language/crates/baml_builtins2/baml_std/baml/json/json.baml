@@ -146,7 +146,7 @@ function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeErr
         let _3: type;
         bb0: {
             _3 = load_type(T);
-            _0 = do_not_use_heap_call json_decode<copy _3>(copy _1, copy _2) -> [bb1];
+            _0 = do_not_use_heap_call json_decode<copy _3>(borrow _1, copy _2) -> [bb1];
         }
         bb1: {
             return;
@@ -201,7 +201,7 @@ function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nu
 {
     `
         bb0: {
-            _0 = do_not_use_heap_call json_stringify(copy _1, copy _2, copy _3, copy _4) -> [bb1];
+            _0 = do_not_use_heap_call json_stringify(borrow _1, copy _2, borrow _3, copy _4) -> [bb1];
         }
         bb1: {
             return;
@@ -254,7 +254,7 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
     `
         bb0: {
-            _0 = do_not_use_heap_call json_from(copy _1, copy _2, copy _3) -> [bb1];
+            _0 = do_not_use_heap_call json_from(borrow _1, copy _2, copy _3) -> [bb1];
         }
         bb1: {
             return;
@@ -341,7 +341,7 @@ function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
         let _3: type;
         bb0: {
             _3 = load_type(T);
-            _0 = do_not_use_heap_call json_to<copy _3>(copy _1, copy _2) -> [bb1];
+            _0 = do_not_use_heap_call json_to<copy _3>(borrow _1, copy _2) -> [bb1];
         }
         bb1: {
             return;
@@ -357,10 +357,14 @@ function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
 /// field read. The cost is that an absent key and a present `null` one look
 /// the same — when you need that distinction, narrow and use `map.has`
 /// yourself.
-function field(j: json, key: string) -> json throws never {
+function field(j: json, key: string) -> json lends { j } throws never {
     match (j) {
-        let obj: map<string, json> => obj.get(key),
-        _ => null,
+        borrow obj: map<string, json> => {
+            lend obj.get(key);
+        },
+        _ => {
+            lend null;
+        },
     }
 }
 
@@ -376,35 +380,41 @@ class PathError {
     selector: string,
 }
 
-function _path(j: json, selector: string) -> json throws PathError {
+function _path(j: json, selector: string) -> json lends { j } throws PathError {
     if (!selector.starts_with(".") && !selector.starts_with("[")) {
         throw PathError {
             message: `selector must start with '.' or '[' (jq style), got '${selector}'`,
             selector: selector,
         };
     }
-    let chars = selector.chars();
-    let n = chars.length();
-    let current = j;
-    let i = 0;
+    own chars = selector.chars();
+    lend _path_at(j, selector, chars, 0)
+}
+
+function _path_at(current: json, selector: string, chars: string[], start_i: int) -> json
+    lends { current }
+    throws PathError
+{
+    own n = chars.length();
+    own i = start_i;
     while (i < n) {
         if (chars[i] == ".") {
             i += 1;
-            let start = i;
+            own start = i;
             while (i < n && chars[i] != "." && chars[i] != "[") {
                 i += 1;
             }
             if (i > start) {
-                let key = selector.slice(start, i);
-                current = match (current) {
-                    let obj: map<string, json> => {
+                own key = selector.slice(start, i);
+                match (current) {
+                    borrow obj: map<string, json> => {
                         if (!obj.has(key)) {
                             throw PathError {
                                 message: `missing field '${key}'`,
                                 selector: selector,
                             };
                         }
-                        obj.get(key)
+                        lend _path_at(obj[key], selector, chars, i)
                     },
                     _ => {
                         throw PathError {
@@ -412,7 +422,7 @@ function _path(j: json, selector: string) -> json throws PathError {
                             selector: selector,
                         };
                     },
-                };
+                }
             }
             continue;
         }
@@ -429,13 +439,13 @@ function _path(j: json, selector: string) -> json throws PathError {
                 selector: selector,
             };
         }
-        let first = chars[i];
+        own first = chars[i];
         if (first == "\"" || first == "'") {
             i += 1;
-            let key_parts: string[] = [];
-            let closed = false;
+            own key_parts: string[] = [];
+            own closed = false;
             while (i < n) {
-                let ch = chars[i];
+                own ch = chars[i];
                 if (ch == "\\") {
                     if (i + 1 >= n) {
                         throw PathError {
@@ -461,16 +471,16 @@ function _path(j: json, selector: string) -> json throws PathError {
                 };
             }
             i += 1;
-            let key = key_parts.join("");
-            current = match (current) {
-                let obj: map<string, json> => {
+            own key = key_parts.join("");
+            match (current) {
+                borrow obj: map<string, json> => {
                     if (!obj.has(key)) {
                         throw PathError {
                             message: `missing field '${key}'`,
                             selector: selector,
                         };
                     }
-                    obj.get(key)
+                    lend _path_at(obj[key], selector, chars, i)
                 },
                 _ => {
                     throw PathError {
@@ -478,10 +488,9 @@ function _path(j: json, selector: string) -> json throws PathError {
                         selector: selector,
                     };
                 },
-            };
-            continue;
+            }
         }
-        let start = i;
+        own start = i;
         while (i < n && chars[i] != "]") {
             i += 1;
         }
@@ -491,9 +500,9 @@ function _path(j: json, selector: string) -> json throws PathError {
                 selector: selector,
             };
         }
-        let token = selector.slice(start, i);
+        own token = selector.slice(start, i);
         i += 1;
-        let index = int.parse(token) catch (_) {
+        own index = int.parse(token) catch (_) {
             root.errors.ParseError => {
                 throw PathError {
                     message: `bad bracket token '[${token}]'`,
@@ -501,16 +510,16 @@ function _path(j: json, selector: string) -> json throws PathError {
                 };
             },
         };
-        current = match (current) {
-            let arr: json[] => {
-                let len = arr.length();
+        match (current) {
+            borrow arr: json[] => {
+                own len = arr.length();
                 if (index < 0 || index >= len) {
                     throw PathError {
                         message: `index [${index}] out of bounds (length ${len})`,
                         selector: selector,
                     };
                 }
-                arr[index]
+                lend _path_at(arr[index], selector, chars, i)
             },
             _ => {
                 throw PathError {
@@ -518,9 +527,9 @@ function _path(j: json, selector: string) -> json throws PathError {
                     selector: selector,
                 };
             },
-        };
+        }
     }
-    current
+    lend current
 }
 
 /// Navigates a jq-style selector into a `json` value and coerces the leaf to
@@ -554,7 +563,7 @@ function _path(j: json, selector: string) -> json throws PathError {
 /// assert.equal(baml.json.path<int>(doc, "[\"users\"][0][\"age\"]"), 36);
 /// ```
 function path<T>(j: json, selector: string) -> T throws PathError {
-    let leaf = _path(j, selector);
+    borrow leaf = _path(j, selector);
     to<T>(leaf) catch (_) {
         DecodeError => {
             throw PathError {
@@ -570,7 +579,7 @@ function path<T>(j: json, selector: string) -> T throws PathError {
 /// Swallows every `PathError`, a misspelled selector included. That makes it
 /// the wrong tool while you are still getting a selector right: a typo is
 /// indistinguishable from a genuinely absent field.
-function path_or<T>(j: json, selector: string, default: T) -> T throws never {
+function path_or<T>(j: json, selector: string, own default: T) -> T throws never {
     path<T>(j, selector) catch (_) {
         PathError => default,
     }

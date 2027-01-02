@@ -83,7 +83,7 @@ SourceFile@16..273
     docs: DocLine@252..262
       token: DocComment "/// global" @252..262
     stmt: LetStmt@263..273
-      introducer: Let "let" @263..266
+      kw: Let "let" @263..266
       pattern: BindingPattern@267..268
         name: Name@267..268
           token: Word "g" @267..268

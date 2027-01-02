@@ -76,11 +76,11 @@ class ZonedDateTime {
                     _iana: null,
                 }
             },
-            string => {
+            borrow tz: string => {
                 ZonedDateTime {
                     _nanoseconds: instant._nanoseconds,
                     _offset_ns: null,
-                    _iana: timezone,
+                    _iana: tz,
                 }
             },
         }
@@ -230,18 +230,34 @@ class ZonedDateTime {
     /// along unchanged. No timezone database is consulted.
     function max(self, other: ZonedDateTime) -> ZonedDateTime throws never {
         if (other._nanoseconds > self._nanoseconds) {
-            other
+            ZonedDateTime {
+                _nanoseconds: other._nanoseconds,
+                _offset_ns: other._offset_ns,
+                _iana: other._iana,
+            }
         } else {
-            self
+            ZonedDateTime {
+                _nanoseconds: self._nanoseconds,
+                _offset_ns: self._offset_ns,
+                _iana: self._iana,
+            }
         }
     }
     /// The earlier of `self` and `other`; `self` if they name the same moment.
     /// An absolute-time comparison, with the same properties as `max`.
     function min(self, other: ZonedDateTime) -> ZonedDateTime throws never {
         if (other._nanoseconds < self._nanoseconds) {
-            other
+            ZonedDateTime {
+                _nanoseconds: other._nanoseconds,
+                _offset_ns: other._offset_ns,
+                _iana: other._iana,
+            }
         } else {
-            self
+            ZonedDateTime {
+                _nanoseconds: self._nanoseconds,
+                _offset_ns: self._offset_ns,
+                _iana: self._iana,
+            }
         }
     }
 
@@ -264,7 +280,7 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            let iana => iana ?? "",
+            borrow iana => iana ?? "",
         }
     }
 
@@ -288,11 +304,11 @@ class ZonedDateTime {
             null => TimeZoneOffset {
                 _nanoseconds: self._offset_ns ?? 0,
             },
-            let iana => match (_tz_offset_at(iana ?? "", self._nanoseconds)) {
+            borrow iana => match (_tz_offset_at(iana ?? "", self._nanoseconds)) {
                 null => throw UnknownTimezoneError {
                     timezone: iana ?? "",
                 },
-                let offset => TimeZoneOffset {
+                borrow offset => TimeZoneOffset {
                     _nanoseconds: offset ?? 0,
                 },
             },
@@ -460,25 +476,25 @@ class ZonedDateTime {
 function _format_zoned(epoch_ns: bigint, offset_ns: int, iana: string?) -> string
     throws root.errors.InvalidArgument
 {
-    let civil = epoch_ns + offset_ns;
-    let (let days, let time_ns) = _split_civil_nanos(civil, "ZonedDateTime.to_string");
-    let date_time = _format_date(days, "ZonedDateTime.to_string") + "T" + _format_clock(time_ns);
-    let offset_str = if (offset_ns == 0 && iana == null) {
+    own civil = epoch_ns + offset_ns;
+    own (days, time_ns) = _split_civil_nanos(civil, "ZonedDateTime.to_string");
+    own date_time = _format_date(days, "ZonedDateTime.to_string") + "T" + _format_clock(time_ns);
+    own offset_str = if (offset_ns == 0 && iana == null) {
         "Z"
     } else {
-        let sign = if (offset_ns < 0) { "-" } else { "+" };
-        let abs_ns = if (offset_ns < 0) {
+        own sign = if (offset_ns < 0) { "-" } else { "+" };
+        own abs_ns = if (offset_ns < 0) {
             -offset_ns
         } else {
             offset_ns
         };
-        let hours = abs_ns / 3600000000000;
-        let minutes = abs_ns / 60000000000 % 60;
+        own hours = abs_ns / 3600000000000;
+        own minutes = abs_ns / 60000000000 % 60;
         `${sign}${_pad2(hours)}:${_pad2(minutes)}`
     };
     match (iana) {
         null => date_time + offset_str,
-        let tz: string => `${date_time}${offset_str}[${tz}]`,
+        borrow tz: string => `${date_time}${offset_str}[${tz}]`,
     }
 }
 

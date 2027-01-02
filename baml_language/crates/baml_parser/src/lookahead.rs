@@ -6,7 +6,10 @@
 
 use baml_syntax::{
     ops::BinaryOp,
-    token::{Ident, KindSet, TokenKind, TokenSet as _, sets::StringToken},
+    token::{
+        Ident, KindSet, TokenKind, TokenSet as _,
+        sets::{CaptureModifier, FnTypeModifier, ParamOwnershipKw, PassModifier, StringToken},
+    },
 };
 
 use crate::{cursor::Cursor, expr::at_expression_start};
@@ -52,11 +55,219 @@ pub(crate) fn at_binding_intro(cur: Cursor<'_>) -> bool {
 }
 
 pub(crate) fn binding_intro_at(cur: Cursor<'_>, n: usize) -> bool {
-    cur.nth_is(n, TokenKind::Let)
-        || (cur.nth_is(n, TokenKind::Const)
-            && (cur.nth_is_ident(n + 1)
+    match cur.kind(n) {
+        Some(TokenKind::Let) => true,
+        Some(TokenKind::Const) => {
+            cur.nth_is_ident(n + 1)
                 || cur.nth_is(n + 1, TokenKind::LBracket)
-                || cur.nth_is(n + 1, TokenKind::LParen)))
+                || cur.nth_is(n + 1, TokenKind::LParen)
+        }
+        Some(TokenKind::Own) => binding_target_at(cur, cur.pos() + n),
+        Some(TokenKind::Borrow) => {
+            let kw_sig = cur.pos() + n;
+            if cur.kind_at_sig(kw_sig + 1) == Some(TokenKind::Mut)
+                && !cur.newline_between_sig(kw_sig, kw_sig + 1)
+                && binding_target_at(cur, kw_sig + 1)
+            {
+                return true;
+            }
+            binding_target_at(cur, kw_sig)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `cur` is at `mut <pattern>` immediately after `borrow` (so `mut` is
+/// the mutability modifier rather than a binding literally named `mut`).
+pub(crate) fn at_borrow_mut_pattern(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Mut)
+        && !cur.newline_between_sig(cur.pos().saturating_sub(1), cur.pos())
+        && binding_target_at(cur, cur.pos())
+}
+
+/// Whether the token right after `prev_sig` (on the same line) can start the
+/// pattern of an `own` / `borrow` / `borrow mut` binding.
+fn binding_target_at(cur: Cursor<'_>, prev_sig: usize) -> bool {
+    let target = prev_sig + 1;
+    if cur.newline_between_sig(prev_sig, target) {
+        return false;
+    }
+    let Some(kind) = cur.kind_at_sig(target) else {
+        return false;
+    };
+    if Ident::KINDS.contains(kind) {
+        return !at_catch_clause_start(at_sig(cur, target));
+    }
+    if matches!(kind, TokenKind::LBracket | TokenKind::LParen) {
+        let adjacent = cur
+            .sig(prev_sig)
+            .zip(cur.sig(target))
+            .is_some_and(|(a, b)| b.0 == a.0 + 1);
+        if adjacent {
+            return false;
+        }
+        return matching_close(cur, target).is_some_and(|close| {
+            matches!(
+                cur.kind_at_sig(close + 1),
+                Some(
+                    TokenKind::Equals
+                        | TokenKind::In
+                        | TokenKind::FatArrow
+                        | TokenKind::If
+                        | TokenKind::Colon
+                        | TokenKind::Pipe
+                )
+            )
+        });
+    }
+    false
+}
+
+/// At `lends { ... }` or `lends mut { ... }`.
+pub(crate) fn at_lends_clause(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Lends)
+        && (cur.nth_is(1, TokenKind::LBrace)
+            || (cur.nth_is(1, TokenKind::Mut) && cur.nth_is(2, TokenKind::LBrace)))
+}
+
+/// At `mut (...) -> ...` or `once (...) -> ...`.
+pub(crate) fn at_fn_type_head(cur: Cursor<'_>) -> bool {
+    cur.at_in::<FnTypeModifier>()
+        && cur.nth_is(1, TokenKind::LParen)
+        && looks_like_function_type_paren(at_sig(cur, cur.pos() + 1))
+}
+
+/// Whether `|...| {` at `cur` looks like a lambda capture list (as opposed to a
+/// union type pipe `| T`).
+pub(crate) fn looks_like_capture_list(cur: Cursor<'_>) -> bool {
+    if !cur.at(TokenKind::Pipe) {
+        return false;
+    }
+    let mut i = cur.pos() + 1;
+    while let Some(kind) = cur.kind_at_sig(i) {
+        if kind == TokenKind::Pipe {
+            return cur.kind_at_sig(i + 1) == Some(TokenKind::LBrace);
+        }
+        if CaptureModifier::KINDS.contains(kind) && cur.nth_is_ident_at(i + 1) {
+            i += 1;
+        }
+        if !cur.nth_is_ident_at(i) {
+            return false;
+        }
+        i += 1;
+        while cur.kind_at_sig(i) == Some(TokenKind::Dot) && cur.nth_is_ident_at(i + 1) {
+            i += 2;
+        }
+        match cur.kind_at_sig(i) {
+            Some(TokenKind::Comma) => i += 1,
+            Some(TokenKind::Pipe) => return cur.kind_at_sig(i + 1) == Some(TokenKind::LBrace),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// At `drop <place>` on one line (not `drop(x)`, `drop.x`, `drop = 1`, etc.).
+pub(crate) fn at_drop_stmt(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Drop)
+        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
+        && cur.nth_is_ident(1)
+        && !at_catch_clause_start(at_sig(cur, cur.pos() + 1))
+}
+
+/// At `lend <expr>` on one line (not `lend(x)`, `lend[0]`, `lend = 1`, etc.).
+pub(crate) fn at_lend_stmt(cur: Cursor<'_>) -> bool {
+    if !cur.at(TokenKind::Lend) || cur.newline_between_sig(cur.pos(), cur.pos() + 1) {
+        return false;
+    }
+    let Some(next_kind) = cur.kind(1) else {
+        return false;
+    };
+    let adjacent = cur
+        .nth(0)
+        .zip(cur.nth(1))
+        .is_some_and(|(a, b)| b.0 == a.0 + 1);
+    match next_kind {
+        TokenKind::LParen | TokenKind::LBracket if adjacent => false,
+        TokenKind::Minus | TokenKind::Less => false,
+        _ => at_expression_start(at_sig(cur, cur.pos() + 1)),
+    }
+}
+
+/// At `binding_lifetime <place>` on one line.
+pub(crate) fn at_binding_lifetime(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::BindingLifetime)
+        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
+        && cur.nth_is_ident(1)
+        && !at_catch_clause_start(at_sig(cur, cur.pos() + 1))
+}
+
+/// At `own <expr>`, `borrow <expr>`, or `borrow mut <expr>` inside `match (...)`.
+/// Returns `(is_intro, has_mut)` so `match (own)`, `match (own.x)`, `match (own())`
+/// remain ordinary expressions.
+pub(crate) fn match_scrutinee_intro(cur: Cursor<'_>) -> Option<bool> {
+    let starts_expr_after = |offset: usize| -> bool {
+        let kw_sig = cur.pos() + offset;
+        let target = kw_sig + 1;
+        if cur.newline_between_sig(kw_sig, target) {
+            return false;
+        }
+        let Some(next_kind) = cur.kind_at_sig(target) else {
+            return false;
+        };
+        let adjacent = cur
+            .sig(kw_sig)
+            .zip(cur.sig(target))
+            .is_some_and(|(a, b)| b.0 == a.0 + 1);
+        match next_kind {
+            TokenKind::LParen | TokenKind::LBracket if adjacent => false,
+            TokenKind::Minus | TokenKind::Less => false,
+            _ => at_expression_start(at_sig(cur, target)),
+        }
+    };
+    if cur.at(TokenKind::Own) && starts_expr_after(0) {
+        return Some(false);
+    }
+    if cur.at(TokenKind::Borrow) {
+        if cur.nth_is(1, TokenKind::Mut)
+            && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
+            && starts_expr_after(1)
+        {
+            return Some(true);
+        }
+        if starts_expr_after(0) {
+            return Some(false);
+        }
+    }
+    None
+}
+
+/// At `own <expr>` or `mut <expr>` in a call argument, array element, map value,
+/// or object field value.
+pub(crate) fn at_pass_modifier(cur: Cursor<'_>) -> bool {
+    if !cur.at_in::<PassModifier>() || cur.newline_between_sig(cur.pos(), cur.pos() + 1) {
+        return false;
+    }
+    let Some(next_kind) = cur.kind(1) else {
+        return false;
+    };
+    let adjacent = cur
+        .nth(0)
+        .zip(cur.nth(1))
+        .is_some_and(|(a, b)| b.0 == a.0 + 1);
+    match next_kind {
+        TokenKind::LParen | TokenKind::LBracket if adjacent => false,
+        TokenKind::Minus | TokenKind::Less | TokenKind::LBrace => false,
+        _ => at_expression_start(at_sig(cur, cur.pos() + 1)),
+    }
+}
+
+/// At a top-level `global NAME ...` definition.
+pub(crate) fn at_global_def(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Global)
+        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
+        && cur.nth_is_ident(1)
+        && !at_catch_clause_start(at_sig(cur, cur.pos() + 1))
 }
 
 /// At `implements I {` or `implements<T> I<T> for`, the head of an
@@ -203,7 +414,7 @@ pub(crate) fn looks_like_generic_args(cur: Cursor<'_>) -> bool {
     }
 }
 
-fn at_sig(cur: Cursor<'_>, i: usize) -> Cursor<'_> {
+pub(crate) fn at_sig(cur: Cursor<'_>, i: usize) -> Cursor<'_> {
     let mut at = cur;
     at.set_pos(i);
     at
@@ -233,7 +444,11 @@ pub(crate) fn looks_like_generic_lambda(cur: Cursor<'_>) -> bool {
 
 pub(crate) fn looks_like_lambda(cur: Cursor<'_>) -> bool {
     debug_assert!(cur.at(TokenKind::LParen));
-    if cur.nth_is_ident(1) && cur.nth_is(2, TokenKind::Colon) {
+    if (cur.nth_is_ident(1) && cur.nth_is(2, TokenKind::Colon))
+        || (cur.nth_in::<ParamOwnershipKw>(1)
+            && cur.nth_is_ident(2)
+            && cur.nth_is(3, TokenKind::Colon))
+    {
         return true;
     }
     matching_close(cur, cur.pos()).is_some_and(|close| {
@@ -348,6 +563,9 @@ pub(crate) fn looks_like_map(cur: Cursor<'_>) -> bool {
     if cur.nth_is(1, TokenKind::RBrace) || cur.nth_is(1, TokenKind::DotDotDot) {
         return true;
     }
+    if binding_intro_at(cur, 1) {
+        return false;
+    }
     let mut stack: Vec<TokenKind> = Vec::new();
     let mut i = cur.pos() + 1;
     while let Some(kind) = cur.kind_at_sig(i) {
@@ -420,6 +638,15 @@ pub(crate) fn brace_looks_like_fields(cur: Cursor<'_>, open: usize) -> bool {
         Some(TokenKind::BacktickStart) => matching_close(cur, open + 1)
             .is_some_and(|close| cur.kind_at_sig(close + 1) == Some(TokenKind::Colon)),
         Some(kind) if Ident::KINDS.contains(kind) => {
+            if PassModifier::KINDS.contains(kind)
+                && cur.nth_is_ident_at(open + 2)
+                && matches!(
+                    cur.kind_at_sig(open + 3),
+                    Some(TokenKind::Comma | TokenKind::RBrace)
+                )
+            {
+                return true;
+            }
             let mut i = open + 2;
             while cur.kind_at_sig(i) == Some(TokenKind::Dot) && cur.nth_is_ident_at(i + 1) {
                 i += 2;

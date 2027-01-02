@@ -214,24 +214,24 @@ macro_rules! emit_cranelift_corpus_suites {
 #[test]
 fn e2e_multi_package_globals_and_init_order() {
     let core_src = r#"
-const BASE: int = 10
+global BASE: int = 10;
 
 class CoreBox {
     x: int,
 }
 "#;
     let lib_src = r#"
-const LIB_VAL: int = core.BASE + 25
+global LIB_VAL: int = core.BASE + 25;
 
 function make_box(extra: int) -> core.CoreBox throws never {
     core.CoreBox { x: LIB_VAL + extra }
 }
 "#;
     let app_src = r#"
-const APP_TOTAL: int = lib.LIB_VAL + core.BASE + 7
+global APP_TOTAL: int = lib.LIB_VAL + core.BASE + 7;
 
 function main_test() -> int throws never {
-    let b = lib.make_box(5);
+    own b = lib.make_box(5);
     core.BASE * 1000 + lib.LIB_VAL * 100 + APP_TOTAL + b.x
 }
 "#;
@@ -310,15 +310,15 @@ class Temp {
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            let raw = baml.json.field(j, "c");
-            let c = baml.json.to<float>(raw);
+            borrow raw = baml.json.field(j, "c");
+            own c = baml.json.to<float>(raw);
             Temp { celsius: c + 100.0 }
         }
     }
 }
 
 function greet(name: string, times: int = 2, excited: bool = false) -> string throws never {
-    let suffix = if (excited) { "!" } else { "." };
+    own suffix = if (excited) { "!" } else { "." };
     `${name}x${times}${suffix}`
 }
 
@@ -388,38 +388,39 @@ class Node {
 
 function make_churn(prefix: string, k: int) -> Node throws never {
     // Allocate strings, arrays, and instances to force many GC cycles.
-    let s1 = prefix + "_" + `${k}`;
-    let arr: int[] = [k, k + 1, k + 2];
+    own s1 = prefix + "_" + `${k}`;
+    own arr: int[] = [k, k + 1, k + 2];
     arr.push(k + 3);
     Node { tag: s1, id: k, items: arr }
 }
 
 function main_test() -> string throws never {
     // Keep multiple heap objects live in locals across hundreds of allocations!
-    let anchor_str = "root_" + "alive";
-    let anchor_node = Node { tag: anchor_str, id: 777, items: [10, 20, 30] };
-    let kept: Node[] = [];
+    own anchor_str = "root_" + "alive";
+    own anchor_node = Node { tag: anchor_str, id: 777, items: [10, 20, 30] };
+    own kept: Node[] = [];
 
-    let acc = 0;
-    let bump = (n: int) -> int throws never {
+    own acc = 0;
+    borrow mut bump = (n: int) -> int throws never |mut acc| {
         // Closure capturing mutable cell + triggering allocation inside closure!
-        let tmp = "iter_" + `${n}`;
+        own tmp = "iter_" + `${n}`;
         acc += n + tmp.length() - tmp.length();
         acc
     };
 
-    let i = 0;
+    own i = 0;
     while (i < 150) {
-        let n = make_churn("node", i);
+        own n = make_churn("node", i);
         if (i % 30 == 0) {
-            kept.push(n);
+            kept.push(own n);
         }
         bump(i);
         i += 1;
     }
+    drop bump;
 
-    let kept_sum = 0;
-    for (let kn in kept) {
+    own kept_sum = 0;
+    for (borrow kn in kept) {
         kept_sum += kn.id + kn.items[0] + kn.items[3];
     }
 
@@ -459,24 +460,27 @@ function greet(name: string, greeting: string = "Hello", punct: string = "!") ->
 }
 
 function tag<T>(x: T | string, punct: string = "!") -> string throws never {
-    let kind = match (x) {
-        let t: T => "T",
+    own kind = match (x) {
+        borrow t: T => "T",
         _ => "other",
     };
     `${kind}${punct}`
 }
 
 function main_test() -> string {
-    let acc: string[] = [];
-    let tools = Tools { prefix: "Hey" };
-    let named: (name: string, punct?: string) -> string throws never = greet;
-    let typed: (x: int | string, punct?: string) -> string throws never = tag<int>;
-    for (let i in [1, 2, 3]) {
-        acc.push(reflect.call_any<string, never>(greet, { "name": `a${i}`, "punct": "?" }));
-        acc.push(reflect.call_any<string, never>(tools.greet, { "name": `b${i}` }));
+    own acc: string[] = [];
+    own tools = Tools { prefix: "Hey" };
+    own named: (name: string, punct?: string) -> string throws never = greet;
+    own typed: (x: int | string, punct?: string) -> string throws never = tag<int>;
+    own greet_sf: reflect.SharedFunction<Returns = string, Throws = never> = greet;
+    borrow tools_greet_sf: reflect.SharedFunction<Returns = string, Throws = never> = tools.greet;
+    own typed_sf: reflect.SharedFunction<Returns = string, Throws = never> = tag<int>;
+    for (own i in [1, 2, 3]) {
+        acc.push(greet_sf.call_dynamic({ "name": `a${i}`, "punct": "?" }));
+        acc.push(tools_greet_sf.call_dynamic({ "name": `b${i}` }));
         acc.push(named(`c${i}`));
         acc.push(typed(i) + typed("s", punct = "."));
-        acc.push(reflect.call_any<string, never>(typed, { "x": i }));
+        acc.push(typed_sf.call_dynamic({ "x": i }));
     }
     acc.join("|")
 }
@@ -568,13 +572,13 @@ class HeavyShow {
             // runs while BOTH this inner BAML frame AND the outer BAML caller's
             // live locals (strings, instances, arrays) are active across two
             // separate AnchorSegments!
-            let parts: string[] = [];
-            let k = 0;
+            own parts: string[] = [];
+            own k = 0;
             while (k < 25) {
                 parts.push(self.tag + "_" + `${self.id + k}`);
                 k += 1;
             }
-            let tail = parts[parts.length() - 1];
+            own tail = parts[parts.length() - 1];
             `Heavy(${self.id}:${self.tag}:${tail})`
         }
     }
@@ -582,15 +586,15 @@ class HeavyShow {
 
 function outer_caller(rounds: int) -> string throws never {
     // Keep multiple heap objects live in outer locals across every re-entrant callback!
-    let outer_str = "outer_" + "survivor";
-    let outer_payload = Payload { label: outer_str, values: [11, 22, 33] };
-    let collected: string[] = [];
+    own outer_str = "outer_" + "survivor";
+    own outer_payload = Payload { label: outer_str, values: [11, 22, 33] };
+    own collected: string[] = [];
 
-    let i = 0;
+    own i = 0;
     while (i < rounds) {
-        let h = HeavyShow { id: i, tag: "cb" + `${i}` };
+        own h = HeavyShow { id: i, tag: "cb" + `${i}` };
         // Triggers resumable BAML -> baml_rt_value_to_string_start -> TrampolineFn -> HeavyShow.to_string (zero Rust frames)!
-        let rendered = `${h}`;
+        own rendered = `${h}`;
         if (i == 0 || i == rounds - 1) {
             collected.push(rendered);
         }
@@ -634,7 +638,7 @@ class Wrapper {
         function to_json(self) -> baml.json.json throws baml.json.SerializationError {
             // Exercises `baml._to_json_default` without infinite recursion while
             // still honoring nested fields (and `Inner`'s `@baml.json.OmitNulls`).
-            let base = baml._to_json_default(self);
+            own base = baml._to_json_default(self);
             base
         }
     }
@@ -642,17 +646,18 @@ class Wrapper {
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
             // Exercises `baml._from_json_structural_default<Wrapper>` without infinite recursion!
-            let decoded: Wrapper = baml._from_json_structural_default<Wrapper>(j);
-            Wrapper { inner: decoded.inner, extra: decoded.extra + 1 }
+            own decoded: Wrapper = baml._from_json_structural_default<Wrapper>(j);
+            own Wrapper { inner, extra } = decoded;
+            Wrapper { inner: inner, extra: extra + 1 }
         }
     }
 }
 
 function main_test() -> string throws baml.json.DecodeError | baml.json.ParseError | baml.json.SerializationError {
     // 1. Generic `baml.json.decode<Wrapper>` materializing Constant::GenericFunction type_args.
-    let w: Wrapper = baml.json.decode<Wrapper>(`{"inner":{"n":41,"note":null},"extra":9}`);
+    own w: Wrapper = baml.json.decode<Wrapper>(`{"inner":{"n":41,"note":null},"extra":9}`);
     // 2. Serialize back via custom `ToJson` -> `baml._to_json_default` -> `Inner` omits null `note`!
-    let json_text = baml.json.stringify(w);
+    own json_text = baml.json.stringify(w);
     `${w.inner.n}|${w.extra}|${json_text}`
 }
 "#;
@@ -730,12 +735,12 @@ function mutual_b(n: int, acc: int) -> int throws never {
     return mutual_a(n - 1, acc + 2);
 }
 
-function tail_alloc(n: int, acc: ChainNode?, prefix: string) -> ChainNode? throws never {
+function tail_alloc(n: int, own acc: ChainNode?, prefix: string) -> ChainNode? throws never {
     if (n == 0) {
         return acc;
     }
-    let node = ChainNode { val: n, label: prefix + "!", next: acc };
-    return tail_alloc(n - 1, node, prefix);
+    own node = ChainNode { val: n, label: prefix + "!", next: acc };
+    return tail_alloc(n - 1, own node, prefix);
 }
 
 function sum_chain(node: ChainNode?, acc: int) -> int throws never {
@@ -746,13 +751,13 @@ function sum_chain(node: ChainNode?, acc: int) -> int throws never {
 }
 
 function main_deep() -> string throws never {
-    let s = tail_sum(200000, 0);
-    let m = mutual_a(200000, 0);
+    own s = tail_sum(200000, 0);
+    own m = mutual_a(200000, 0);
     `${s}|${m}`
 }
 
 function main_alloc_gc() -> int throws never {
-    let head = tail_alloc(50, null, "ab");
+    own head = tail_alloc(50, null, "ab");
     sum_chain(head, 0)
 }
 "#;
@@ -796,7 +801,7 @@ function main_alloc_gc() -> int throws never {
 fn e2e_unboxed_direct_calls_defaults_and_reentrant_pinned_reg() {
     let src = r#"
 function pure_scale(n: int, factor: float, negate: bool) -> float throws never {
-    let base = n * factor;
+    own base = n * factor;
     if (negate) { -base } else { base }
 }
 
@@ -822,7 +827,7 @@ function may_throw(x: int) -> int throws string {
 
 function forward_throw(x: int) -> int throws string {
     // Mixes non-throwing unboxed calls (`pure_is_even`) with throwing call (`may_throw`).
-    let bonus = if (pure_is_even(x)) { 100 } else { 0 };
+    own bonus = if (pure_is_even(x)) { 100 } else { 0 };
     may_throw(x) + bonus
 }
 
@@ -834,9 +839,9 @@ class PinnedCheck {
         function to_string(self) -> string throws never {
             // Re-entrant BAML -> Rust (`baml_rt_value_to_string`) -> BAML callback
             // invoking unboxed direct calls, defaulted params, and allocating strings.
-            let scaled = pure_scale(self.n, self.factor, !pure_is_even(self.n));
-            let d1 = with_default(self.n);
-            let d2 = with_default(self.n, b = 3, c = false);
+            own scaled = pure_scale(self.n, self.factor, !pure_is_even(self.n));
+            own d1 = with_default(self.n);
+            own d2 = with_default(self.n, b = 3, c = false);
             `PC(${scaled},${d1},${d2})`
         }
     }
@@ -844,34 +849,34 @@ class PinnedCheck {
 
 function main_test() -> string throws never {
     // 1. Direct unboxed calls (int, float, bool).
-    let f1 = pure_scale(4, 2.5, false);
-    let f2 = pure_scale(3, 1.5, true);
-    let b1 = pure_is_even(8);
-    let b2 = pure_is_even(9);
+    own f1 = pure_scale(4, 2.5, false);
+    own f2 = pure_scale(3, 1.5, true);
+    own b1 = pure_is_even(8);
+    own b2 = pure_is_even(9);
 
     // 2. Defaulted parameters (omitted and explicit) + union parameters.
-    let def1 = with_default(5);
-    let def2 = with_default(5, b = 20);
-    let def3 = with_default(5, b = 20, c = false);
-    let u1 = with_union(21);
-    let u2 = with_union("hello");
+    own def1 = with_default(5);
+    own def2 = with_default(5, b = 20);
+    own def3 = with_default(5, b = 20, c = false);
+    own u1 = with_union(21);
+    own u2 = with_union("hello");
 
     // 3. Re-entrant BAML -> `baml_rt_value_to_string` -> BAML callback verifying
     //    the pinned `mutator` register is preserved across Rust/C boundaries.
-    let box_even = PinnedCheck { n: 6, factor: 0.5 };
-    let box_odd = PinnedCheck { n: 5, factor: 2.0 };
-    let s_even = `${box_even}`;
-    let s_odd = `${box_odd}`;
+    own box_even = PinnedCheck { n: 6, factor: 0.5 };
+    own box_odd = PinnedCheck { n: 5, factor: 2.0 };
+    own s_even = `${box_even}`;
+    own s_odd = `${box_odd}`;
 
     // 4. Throwing & catching through a mix of `can_throw = true` and `can_throw = false` callers.
-    let ok_val = forward_throw(4) catch (_) {
+    own ok_val = forward_throw(4) catch (_) {
         _ => -1,
     };
-    let caught = {
-        let _ = forward_throw(-3);
+    own caught = {
+        own _ = forward_throw(-3);
         "missed"
     } catch (e) {
-        let msg: string => msg,
+        borrow msg: string => msg,
         _ => "other",
     };
 
@@ -954,7 +959,7 @@ function combine_five_boxed(
     d: TagNode,
     e: string,
 ) -> string throws never {
-    let fresh = TagNode { label: a + ":" + b, count: d.count + 1, next: d };
+    borrow fresh = TagNode { label: a + ":" + b, count: d.count + 1, next: d };
     `${fresh.label}|${c}|${fresh.count}|${e}`
 }
 
@@ -966,17 +971,17 @@ function self_tail_stack_args(
     p1: string,
     p2: string,
     p3: string,
-    acc: TagNode?,
+    own acc: TagNode?,
 ) -> TagNode? throws never {
     if (n == 0) {
         return acc;
     }
-    let next_node = TagNode {
+    own next_node = TagNode {
         label: p1 + p2 + p3,
         count: n,
         next: acc,
     };
-    return self_tail_stack_args(n - 1, p1, p2, p3, next_node);
+    return self_tail_stack_args(n - 1, p1, p2, p3, own next_node);
 }
 
 function sum_tag_nodes(node: TagNode?, acc: int) -> int throws never {
@@ -988,13 +993,13 @@ function sum_tag_nodes(node: TagNode?, acc: int) -> int throws never {
 
 function main_test() -> string throws never {
     // Keep live heap strings and instances across calls to >6-arg `CallConv::Tail` callees.
-    let live_s1 = "keep_" + "one";
-    let live_s2 = "keep_" + "two";
-    let live_node = TagNode { label: "root", count: 7, next: null };
+    own live_s1 = "keep_" + "one";
+    own live_s2 = "keep_" + "two";
+    own live_node = TagNode { label: "root", count: 7, next: null };
 
-    let combined = combine_five_boxed("alpha", "beta", "gamma", live_node, "omega");
-    let head = self_tail_stack_args(25, "x", "y", "z", null);
-    let total = sum_tag_nodes(head, 0);
+    own combined = combine_five_boxed("alpha", "beta", "gamma", live_node, "omega");
+    own head = self_tail_stack_args(25, "x", "y", "z", null);
+    own total = sum_tag_nodes(head, 0);
 
     // sum(1..=25) = 325, plus 25 * len("xyz") = 75 => 400.
     `${combined}|${live_s1}|${live_s2}|${live_node.label}|${total}`
@@ -1046,7 +1051,7 @@ class CustomKey {
         function eq(self, other: Self) -> bool throws never {
             // Triggers DivisionByZero panic when `self.denom == 0`, exercising
             // `build_eq_hook_adapter`'s unboxed `Bool` exception -> `*out = Value::NULL` path.
-            let _ = 10 / self.denom;
+            own _ = 10 / self.denom;
             self.id == other.id
         }
         function hash(self, state: baml.hash.Hasher) -> void throws never {
@@ -1056,18 +1061,18 @@ class CustomKey {
 }
 
 function main_test() -> string throws never {
-    let a = CustomKey { id: 42, denom: 1 };
-    let b = CustomKey { id: 42, denom: 2 };
-    let c = CustomKey { id: 99, denom: 1 };
-    let boom = CustomKey { id: 42, denom: 0 };
+    own a = CustomKey { id: 42, denom: 1 };
+    own b = CustomKey { id: 42, denom: 2 };
+    own c = CustomKey { id: 99, denom: 1 };
+    own boom = CustomKey { id: 42, denom: 0 };
 
     // `baml._equals_structural_default` invokes `baml_rt_value_eq` -> `ClassObject::eq_fn`
     // (`build_eq_hook_adapter`) -> `CustomKey.eq` (`ret_abi == CallValAbi::Bool`).
-    let eq_true = baml._equals_structural_default(a, b);
-    let eq_false = baml._equals_structural_default(a, c);
+    own eq_true = baml._equals_structural_default(a, b);
+    own eq_false = baml._equals_structural_default(a, c);
 
-    let caught_panic = {
-        let _ = baml._equals_structural_default(boom, a);
+    own caught_panic = {
+        own _ = baml._equals_structural_default(boom, a);
         "missed"
     } catch_all_panics (e) {
         _ => "caught_eq_panic",
@@ -1112,7 +1117,7 @@ function leaf_div(a: int, b: int) -> int throws never {
 
 function mid_div(a: int, b: int) -> int throws never {
     // Non-tail call ensures `mid_div` must emit an exception check after `leaf_div`.
-    let q = leaf_div(a, b);
+    own q = leaf_div(a, b);
     q + 1
 }
 
@@ -1122,23 +1127,23 @@ function leaf_index(xs: int[], i: int) -> int throws never {
 
 function mid_index(xs: int[], i: int) -> int throws never {
     // Non-tail call ensures `mid_index` must emit an exception check after `leaf_index`.
-    let v = leaf_index(xs, i);
+    own v = leaf_index(xs, i);
     v + 10
 }
 
 function main_test() -> string throws never {
-    let ok_div = mid_div(20, 4);
-    let ok_idx = mid_index([10, 20, 30], 1);
+    own ok_div = mid_div(20, 4);
+    own ok_idx = mid_index([10, 20, 30], 1);
 
-    let div_caught = {
-        let _ = mid_div(10, 0);
+    own div_caught = {
+        own _ = mid_div(10, 0);
         "missed_div"
     } catch_all_panics (e) {
         _ => "caught_div",
     };
 
-    let idx_caught = {
-        let _ = mid_index([10, 20], 99);
+    own idx_caught = {
+        own _ = mid_index([10, 20], 99);
         "missed_idx"
     } catch_all_panics (e) {
         _ => "caught_idx",
@@ -1190,9 +1195,9 @@ function bound<T extends Label>(value: T) -> string throws never { value.label()
 function pick_via(value: Pick) -> string throws never { value.pick() }
 
 function main_test() -> string throws never {
-    let pair = (1, "a");
-    let f = double;
-    let boxed = Box<(int, string)> { item: pair };
+    own pair = (1, "a");
+    own f = double;
+    borrow boxed = Box<(int, string)> { item: pair };
     `${pair.label()};${via(pair)};${bound(pair)}|${f.label()};${via(f)};${bound(f)}|${boxed.pick()};${pick_via(boxed)}`
 }
 "#;
@@ -1283,28 +1288,29 @@ class Boxed {
 }
 
 function run_wave(count: int) -> int throws never {
-    let futs: baml.future.Future<Boxed, never>[] = [];
-    let i = 0;
-    while (i < count) {
-        let n = i;
-        futs.push(spawn {
-            Boxed { tag: `item_${n}`, val: n }
-        });
-        i += 1;
-    }
-    let total = 0;
-    let j = 0;
-    while (j < count) {
-        let b = await futs[j];
-        total += b.val;
-        j += 1;
+    own total = 0;
+    scope {
+        own futs: baml.future.Future<Boxed, never>[] = [];
+        own i = 0;
+        while (i < count) {
+            own n = i;
+            own fut = spawn {
+                Boxed { tag: `item_${n}`, val: n }
+            };
+            futs.push(own fut);
+            i += 1;
+        }
+        for (own fut in futs) {
+            own b = await fut;
+            total += b.val;
+        }
     }
     total
 }
 
 function main_test(waves: int, per_wave: int) -> int throws never {
-    let acc = 0;
-    let w = 0;
+    own acc = 0;
+    own w = 0;
     while (w < waves) {
         acc += run_wave(per_wave);
         w += 1;
@@ -1381,32 +1387,42 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 fn e2e_concurrency_single_worker_cooperative_preemption() {
     let src = r#"
 class StopFlag {
-    done: bool
+    mut done: bool
 }
 
-function busy_spin(flag: StopFlag) -> int throws never {
-    let iters = 0;
+function is_done(flag: baml.sync.Mutex<StopFlag>) -> bool throws never {
+    flag.with((g) -> { g.done })
+}
+
+function busy_spin(flag: baml.sync.Mutex<StopFlag>) -> int throws never {
+    own iters = 0;
     // Pure compiled CPU loop with NO sleep, I/O, or heap allocation:
     // on `BAML_WORKERS=1`, ONLY cooperative backedge preemption
     // (`baml_rt_safepoint_poll` -> `take_preempt_request_from_anchor` -> `baml_rt_yield`)
     // can yield the single OS worker so `sleeper` runs and flips `flag.done`.
-    while (!flag.done) {
+    while (!is_done(flag)) {
         iters += 1;
     }
     iters
 }
 
 function main_test() -> string throws never {
-    let flag = StopFlag { done: false };
-    let hog = spawn { busy_spin(flag) };
-    let sleeper = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
-        flag.done = true;
-        42
-    };
-    let s = await sleeper;
-    let iters = await hog;
-    `${s}|${flag.done}|${iters > 0}`
+    own flag = baml.sync.Mutex.new(StopFlag { done: false });
+    own s = 0;
+    own iters = 0;
+    scope {
+        own hog = spawn { busy_spin(flag) };
+        own sleeper = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+            flag.with((g) -> {
+                g.done = true;
+            });
+            42
+        };
+        s = await sleeper;
+        iters = await hog;
+    }
+    `${s}|${is_done(flag)}|${iters > 0}`
 }
 "#;
 
@@ -1418,7 +1434,11 @@ function main_test() -> string throws never {
 fn e2e_concurrency_single_worker_preempts_a_loop_that_ends_in_a_call_or_an_await() {
     let src = r#"
 class StopFlag {
-    done: bool
+    mut done: bool
+}
+
+function is_done(flag: baml.sync.Mutex<StopFlag>) -> bool throws never {
+    flag.with((g) -> { g.done })
 }
 
 interface Step {
@@ -1441,38 +1461,45 @@ class Two {
     }
 }
 
-function calls(flag: StopFlag, of: Step) -> null throws never {
+function calls(flag: baml.sync.Mutex<StopFlag>, of: Step) -> null throws never {
     // Nothing in here allocates, and a method this small does not poll.
-    while (!flag.done) {
+    while (!is_done(flag)) {
         of.step();
     }
 }
 
-function awaits(flag: StopFlag, of: baml.future.Future<int, never>) -> null throws never {
-    while (!flag.done) {
-        await of;
+function awaits(flag: baml.sync.Mutex<StopFlag>) -> null throws never {
+    while (!is_done(flag)) {
+        scope {
+            own ready = spawn { 1 };
+            await ready;
+        }
     }
 }
 
-function stop_soon(flag: StopFlag) -> null throws never {
+function stop_soon(flag: baml.sync.Mutex<StopFlag>) -> null throws never {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
-    flag.done = true;
+    flag.with((g) -> {
+        g.done = true;
+    });
 }
 
 function main_test() -> string throws never {
-    let steps: Step[] = [One { by: 1 }, Two { by: 1 }];
-    let flag = StopFlag { done: false };
-    let hog = spawn { calls(flag, steps[0]) };
-    await spawn { stop_soon(flag) };
-    await hog;
+    own steps: Step[] = [One { by: 1 }, Two { by: 1 }];
+    own flag = baml.sync.Mutex.new(StopFlag { done: false });
+    scope {
+        own hog = spawn { calls(flag, steps[0]) };
+        await spawn { stop_soon(flag) };
+        await hog;
+    }
 
-    let ready = spawn { 1 };
-    await ready;
-    let second = StopFlag { done: false };
-    let hog = spawn { awaits(second, ready) };
-    await spawn { stop_soon(second) };
-    await hog;
-    `42|${flag.done}|${second.done}`
+    own second = baml.sync.Mutex.new(StopFlag { done: false });
+    scope {
+        own hog = spawn { awaits(second) };
+        await spawn { stop_soon(second) };
+        await hog;
+    }
+    `42|${is_done(flag)}|${is_done(second)}`
 }
 "#;
     assert_single_worker_yields("single_worker_preempt_calls", src);
@@ -1535,11 +1562,15 @@ fn assert_single_worker_yields(name: &str, src: &str) {
 fn e2e_async_io_gating_fs_and_shell() {
     let pure_src = r#"
 function main_test() -> int throws never {
-    let f = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
-        42
-    };
-    await f
+    own res = 0;
+    scope {
+        own f = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            42
+        };
+        res = await f;
+    }
+    res
 }
 "#;
     let pure_prog = link_single_package(pure_src, OptLevel::Two);
@@ -1551,12 +1582,12 @@ function main_test() -> int throws never {
 
     let io_src = r#"
 function main_test(path: string) -> string throws baml.errors.Io | baml.errors.ParseError | baml.errors.Timeout | baml.errors.InvalidArgument {
-    let pid = baml.sys.pid();
-    let n = baml.fs.write(path, "hello-from-bex2-io");
-    let content = baml.fs.read(path);
+    own pid = baml.sys.pid();
+    own n = baml.fs.write(path, "hello-from-bex2-io");
+    own content = baml.fs.read(path);
     baml.fs.remove(path);
-    let sh = baml.sys.shell("echo shell-ok", capture_output = true);
-    let sh_out = string.from_utf8(sh.stdout);
+    own sh = baml.sys.shell("echo shell-ok", capture_output = true);
+    own sh_out = string.from_utf8(sh.stdout);
     `${pid > 0}|${n}|${content}|${sh.ok()}|${sh_out}`
 }
 "#;
@@ -1599,22 +1630,22 @@ class User {
 }
 
 function test_uint8array_ops() -> string throws baml.errors.InvalidArgument {
-    let b = "hello".to_utf8();
-    let first = b[0];
-    let last = b[-1];
+    own b = "hello".to_utf8();
+    own first = b[0];
+    own last = b[-1];
     b[0] = 72; // 'H'
     b[1] = 256 + 105; // masked to 105 ('i')
-    let mutated = b.to_string();
-    let empty_str = uint8array.zeroes(0).to_string();
+    own mutated = b.to_string();
+    own empty_str = uint8array.zeroes(0).to_string();
 
-    let bad = uint8array.zeroes(3);
+    own bad = uint8array.zeroes(3);
     bad[0] = 97; // 'a'
     bad[1] = 0x80; // invalid UTF-8 lead byte -> U+FFFD
     bad[2] = 98; // 'b'
-    let lossy = bad.to_string();
+    own lossy = bad.to_string();
 
-    let oob_caught = {
-        let _ = b[99];
+    own oob_caught = {
+        own _ = b[99];
         "no"
     } catch_all_panics (e) {
         _ => "oob",
@@ -1624,51 +1655,51 @@ function test_uint8array_ops() -> string throws baml.errors.InvalidArgument {
 }
 
 function test_json_typed_errors() -> string throws never {
-    let parse_res = {
-        let _ = baml.json.decode<User>("{not valid json");
+    own parse_res = {
+        own _ = baml.json.decode<User>("{not valid json");
         "ok"
     } catch (e) {
-        let err: baml.json.ParseError => `parse:${err.message.length() > 0}`,
-        let err: baml.json.DecodeError => `wrong_decode:${err.path}`,
+        borrow err: baml.json.ParseError => `parse:${err.message.length() > 0}`,
+        borrow err: baml.json.DecodeError => `wrong_decode:${err.path}`,
     };
 
-    let decode_root_res = {
-        let _ = baml.json.decode<User>("[1, 2, 3]");
+    own decode_root_res = {
+        own _ = baml.json.decode<User>("[1, 2, 3]");
         "ok"
     } catch (e) {
-        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
-        let err: baml.json.DecodeError => `decode_root:${err.path == ""}:${err.message.length() > 0}`,
+        borrow p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        borrow err: baml.json.DecodeError => `decode_root:${err.path == ""}:${err.message.length() > 0}`,
     };
 
-    let decode_field_res = {
-        let _ = baml.json.decode<User>("{\"name\":\"ada\",\"age\":\"bad\"}");
+    own decode_field_res = {
+        own _ = baml.json.decode<User>("{\"name\":\"ada\",\"age\":\"bad\"}");
         "ok"
     } catch (e) {
-        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
-        let err: baml.json.DecodeError => `decode_field:${err.path}:${err.message.length() > 0}`,
+        borrow p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        borrow err: baml.json.DecodeError => `decode_field:${err.path}:${err.message.length() > 0}`,
     };
 
-    let parse_only_res = {
-        let _ = baml.json.parse("[1,");
+    own parse_only_res = {
+        own _ = baml.json.parse("[1,");
         "ok"
     } catch (e) {
-        let err: baml.json.ParseError => `parse_only:${err.message.length() > 0}`,
+        borrow err: baml.json.ParseError => `parse_only:${err.message.length() > 0}`,
     };
 
-    let to_res = {
-        let j = baml.json.parse("{\"name\":\"ada\",\"age\":\"bad\"}");
-        let _ = baml.json.to<User>(j);
+    own to_res = {
+        own j = baml.json.parse("{\"name\":\"ada\",\"age\":\"bad\"}");
+        own _ = baml.json.to<User>(j);
         "ok"
     } catch (e) {
-        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
-        let err: baml.json.DecodeError => `to_err:${err.path}`,
+        borrow p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        borrow err: baml.json.DecodeError => `to_err:${err.path}`,
     };
 
-    let ser_res = {
-        let _ = baml.json.stringify("hi".to_utf8());
+    own ser_res = {
+        own _ = baml.json.stringify("hi".to_utf8());
         "ok"
     } catch (e) {
-        let err: baml.json.SerializationError => `ser:${err.reason}:${err.path == ""}`,
+        borrow err: baml.json.SerializationError => `ser:${err.reason}:${err.path == ""}`,
     };
 
     `${parse_res}|${decode_root_res}|${decode_field_res}|${parse_only_res}|${to_res}|${ser_res}`
@@ -1704,30 +1735,30 @@ function main_test() -> string throws baml.errors.InvalidArgument {
 fn e2e_stdlib_string_math_path_time_regex_crypto_random_sap() {
     let src = r#"
 function test_string() -> string throws never {
-    let s = "  Héllo, 🌍!  ";
-    let t = s.trim();
-    let lower = "ABCß".to_lower_case();
-    let upper = "abc".to_upper_case();
-    let inc = t.includes("🌍");
-    let sw = t.starts_with("Hé");
-    let ew = t.ends_with("!");
-    let parts = "a,b,c".split(",");
-    let chars = "hi🌍".split("");
-    let lns = "one\r\ntwo\nthree\n".lines();
-    let idx = "αβγβ".index_of("β") ?? -1;
-    let lidx = "αβγβ".last_index_of("β") ?? -1;
-    let neg_at = "αβ🌍".at(-1) ?? "?";
-    let cp = "α🌍".code_point_at(1) ?? -1;
-    let rep = "ha".repeat(3);
-    let r1 = "foo bar foo".replace("foo", "baz");
-    let r2 = "foo bar foo".replace_all("foo", "baz");
-    let preds = `${"123".is_numeric()},${"abc".is_alphabetic()},${"a1".is_alphanumeric()},${"ABC".is_uppercase()},${"abc".is_lowercase()},${" \t".is_whitespace()},${"deadBEEF".is_ascii_hex()}`;
-    let cps = "A🌍".to_code_points();
-    let rt = string.from_code_points(cps) catch (_) {
+    own s = "  Héllo, 🌍!  ";
+    own t = s.trim();
+    own lower = "ABCß".to_lower_case();
+    own upper = "abc".to_upper_case();
+    own inc = t.includes("🌍");
+    own sw = t.starts_with("Hé");
+    own ew = t.ends_with("!");
+    own parts = "a,b,c".split(",");
+    own chars = "hi🌍".split("");
+    own lns = "one\r\ntwo\nthree\n".lines();
+    own idx = "αβγβ".index_of("β") ?? -1;
+    own lidx = "αβγβ".last_index_of("β") ?? -1;
+    own neg_at = "αβ🌍".at(-1) ?? "?";
+    own cp = "α🌍".code_point_at(1) ?? -1;
+    own rep = "ha".repeat(3);
+    own r1 = "foo bar foo".replace("foo", "baz");
+    own r2 = "foo bar foo".replace_all("foo", "baz");
+    own preds = `${"123".is_numeric()},${"abc".is_alphabetic()},${"a1".is_alphanumeric()},${"ABC".is_uppercase()},${"abc".is_lowercase()},${" \t".is_whitespace()},${"deadBEEF".is_ascii_hex()}`;
+    own cps = "A🌍".to_code_points();
+    own rt = string.from_code_points(cps) catch (_) {
         baml.errors.InvalidArgument => "bad",
     };
-    let bad_cp = {
-        let _ = string.from_code_points([0xD800]);
+    own bad_cp = {
+        own _ = string.from_code_points([0xD800]);
         "missed"
     } catch (_) {
         baml.errors.InvalidArgument => "invalid_cp",
@@ -1736,194 +1767,194 @@ function test_string() -> string throws never {
 }
 
 function test_math() -> string throws never {
-    let a = (-3.5).abs();
-    let sg_nan = float.nan().signum() == 1.0 && float.nan().is_nan();
-    let fl = (2.7).floor();
-    let ce = (2.1).ceil();
-    let ro = (2.5).round();
-    let tr = (-2.9).trunc();
-    let sq = (9.0).sqrt();
-    let pw = (2.0).pow(3.0);
-    let lg = (8.0).log(2.0);
-    let l10 = (1000.0).log10();
-    let cb = (27.0).cbrt();
-    let hy = (3.0).hypot(4.0);
-    let trig = (0.0).sin() == 0.0 && (0.0).cos() == 1.0 && (0.0).tan() == 0.0;
-    let at2 = (0.0).atan2(1.0) == 0.0;
-    let fp = float.parse("3.25") catch (_) {
+    own a = (-3.5).abs();
+    own sg_nan = float.nan().signum() == 1.0 && float.nan().is_nan();
+    own fl = (2.7).floor();
+    own ce = (2.1).ceil();
+    own ro = (2.5).round();
+    own tr = (-2.9).trunc();
+    own sq = (9.0).sqrt();
+    own pw = (2.0).pow(3.0);
+    own lg = (8.0).log(2.0);
+    own l10 = (1000.0).log10();
+    own cb = (27.0).cbrt();
+    own hy = (3.0).hypot(4.0);
+    own trig = (0.0).sin() == 0.0 && (0.0).cos() == 1.0 && (0.0).tan() == 0.0;
+    own at2 = (0.0).atan2(1.0) == 0.0;
+    own fp = float.parse("3.25") catch (_) {
         baml.errors.ParseError => -1.0,
     };
-    let fp_bad = {
-        let _ = float.parse("nope");
+    own fp_bad = {
+        own _ = float.parse("nope");
         "missed"
     } catch (_) {
         baml.errors.ParseError => "bad_f",
     };
-    let itr = (-9.9).itrunc() catch (_) {
+    own itr = (-9.9).itrunc() catch (_) {
         baml.errors.InvalidArgument => 0,
     };
-    let lz = (1).leading_zeros();
-    let tz = (8).trailing_zeros();
-    let co = (0b101101).count_ones();
-    let ip = int.parse("-42") catch (_) {
+    own lz = (1).leading_zeros();
+    own tz = (8).trailing_zeros();
+    own co = (0b101101).count_ones();
+    own ip = int.parse("-42") catch (_) {
         baml.errors.ParseError => 0,
     };
-    let ip_bad = {
-        let _ = int.parse("12x");
+    own ip_bad = {
+        own _ = int.parse("12x");
         "missed"
     } catch (_) {
         baml.errors.ParseError => "bad_i",
     };
-    let cmp_ok = (1.5) < (2.5) && (1.5) < float.nan();
+    own cmp_ok = (1.5) < (2.5) && (1.5) < float.nan();
     `${a},${sg_nan},${fl},${ce},${ro},${tr},${sq},${pw},${lg},${l10},${cb},${hy},${trig},${at2}|${fp},${fp_bad},${itr}|${lz},${tz},${co},${ip},${ip_bad},${cmp_ok}`
 }
 
 function test_path_and_time() -> string throws never {
-    let joined = baml.path.join(["/tmp", "sub", "file.txt"]);
-    let par = baml.path.parent("/tmp/sub/file.txt") ?? "none";
-    let is_abs = baml.path.is_absolute("/tmp/a");
-    let is_rel = baml.path.is_absolute("rel/a");
-    let abs_p = baml.path.absolute("child.txt", base = "/tmp/base") catch (_) {
+    own joined = baml.path.join(["/tmp", "sub", "file.txt"]);
+    own par = baml.path.parent("/tmp/sub/file.txt") ?? "none";
+    own is_abs = baml.path.is_absolute("/tmp/a");
+    own is_rel = baml.path.is_absolute("rel/a");
+    own abs_p = baml.path.absolute("child.txt", base = "/tmp/base") catch (_) {
         baml.errors.Io => "io_err",
     };
 
-    let now_ok = baml.time.Instant.now().to_timestamp_seconds() > 1700000000n;
-    let inst = baml.time.Instant.parse("2026-05-27T12:00:00Z") catch (_) {
+    own now_ok = baml.time.Instant.now().to_timestamp_seconds() > 1700000000n;
+    own inst = baml.time.Instant.parse("2026-05-27T12:00:00Z") catch (_) {
         baml.errors.ParseError => baml.time.Instant.epoch(),
     };
-    let bad_inst = {
-        let _ = baml.time.Instant.parse("not-a-date");
+    own bad_inst = {
+        own _ = baml.time.Instant.parse("not-a-date");
         "missed"
     } catch (_) {
         baml.errors.ParseError => "bad_inst",
     };
-    let zdt = baml.time.ZonedDateTime.parse("2026-05-27T08:00:00-04:00[America/New_York]") catch (_) {
+    own zdt = baml.time.ZonedDateTime.parse("2026-05-27T08:00:00-04:00[America/New_York]") catch (_) {
         baml.errors.ParseError => baml.time.ZonedDateTime.from_instant(baml.time.Instant.epoch(), "UTC"),
     };
-    let sys_tz_ok = (baml.time.system_timezone() catch (_) {
+    own sys_tz_ok = (baml.time.system_timezone() catch (_) {
         baml.errors.Io => "",
     }).length() > 0;
-    let ny_off = baml.time.TimeZoneOffset.from_timezone("America/New_York", inst) catch (_) {
+    own ny_off = baml.time.TimeZoneOffset.from_timezone("America/New_York", inst) catch (_) {
         baml.time.UnknownTimezoneError => baml.time.TimeZoneOffset.utc(),
     };
-    let ny_hrs = ny_off.hours();
+    own ny_hrs = ny_off.hours();
     `${joined}|${par}|${is_abs},${is_rel}|${abs_p}|${now_ok}|${inst.to_string()}|${bad_inst}|${zdt.to_instant().to_string()}|${sys_tz_ok}|${ny_hrs}`
 }
 
 function test_regex() -> string throws never {
-    let re = baml.regex.new("(?P<word>\\w+)-(\\d+)") catch (_) {
+    own re = baml.regex.new("(?P<word>\\w+)-(\\d+)") catch (_) {
         baml.regex.Error => baml.sys.panic("regex compile failed"),
     };
-    let hm = re.has_match("🌍 foo-42 bar-99");
-    let m1 = re.match_once("🌍 foo-42 bar-99");
-    let m1_info = match (m1) {
+    own hm = re.has_match("🌍 foo-42 bar-99");
+    own m1 = re.match_once("🌍 foo-42 bar-99");
+    own m1_info = match (m1) {
         null => "none",
-        let m: baml.regex.Match => {
-            let w = match (m.named.get("word")) {
-                let g: baml.regex.Group => `${g.text}@${g.start}..${g.end}`,
+        borrow m: baml.regex.Match => {
+            own w = match (m.named.get("word")) {
+                borrow g: baml.regex.Group => `${g.text}@${g.start}..${g.end}`,
                 _ => "?",
             };
             `${m.text}@${m.start}..${m.end}:${w}`
         },
     };
-    let all_cnt = re.match_all("🌍 foo-42 bar-99").length();
-    let full_ok = re.match_full("foo-42") != null && re.match_full("foo-42!") == null;
-    let sp = (baml.regex.new("(,)") catch (_) {
+    own all_cnt = re.match_all("🌍 foo-42 bar-99").length();
+    own full_ok = re.match_full("foo-42") != null && re.match_full("foo-42!") == null;
+    own sp = (baml.regex.new("(,)") catch (_) {
         baml.regex.Error => baml.sys.panic("split regex"),
     }).split("a,b");
-    let rep1 = "foo-42 bar-99".replace(re, "$word=$2");
-    let rep_all = "foo-42 bar-99".replace_all(re, "$word=$2");
-    let bt = baml.regex.new("(\\w+)=\\1", backtracking = true) catch (_) {
+    own rep1 = "foo-42 bar-99".replace(re, "$word=$2");
+    own rep_all = "foo-42 bar-99".replace_all(re, "$word=$2");
+    own bt = baml.regex.new("(\\w+)=\\1", backtracking = true) catch (_) {
         baml.regex.Error => baml.sys.panic("bt regex"),
     };
-    let bt_ok = bt.has_match("ab=ab") && !bt.has_match("ab=cd");
-    let bad_pat = "(" + "unclosed";
-    let bad_re = {
-        let _ = baml.regex.new(bad_pat);
+    own bt_ok = bt.has_match("ab=ab") && !bt.has_match("ab=cd");
+    own bad_pat = "(" + "unclosed";
+    own bad_re = {
+        own _ = baml.regex.new(bad_pat);
         "missed"
     } catch (e) {
         baml.regex.Error => `${e.kind}`,
     };
-    let esc = baml.regex.escape("a+b?");
+    own esc = baml.regex.escape("a+b?");
     `${hm}|${m1_info}|${all_cnt}|${full_ok}|${sp.join("/")}|${rep1}|${rep_all}|${bt_ok}|${bad_re}|${esc}`
 }
 
 function test_crypto_random_sap() -> string throws never {
-    let h = baml.crypto.Sha256.new();
+    own h = baml.crypto.Sha256.new();
     h.update("hel".to_utf8());
     h.update("lo".to_utf8());
-    let digest = h.finish().to_hex();
+    own digest = h.finish().to_hex();
 
-    let seed = "0123456789abcdef0123456789abcdef".to_utf8();
-    let x1 = baml.random.Xoshiro256PlusPlus.new(seed = seed);
-    let x2 = baml.random.Xoshiro256PlusPlus.new(seed = seed);
-    let x_det = x1.random_int() == x2.random_int() && x1.random(8).to_hex() == x2.random(8).to_hex();
+    own seed = "0123456789abcdef0123456789abcdef".to_utf8();
+    own x1 = baml.random.Xoshiro256PlusPlus.new(seed = seed);
+    own x2 = baml.random.Xoshiro256PlusPlus.new(seed = seed);
+    own x_det = x1.random_int() == x2.random_int() && x1.random(8).to_hex() == x2.random(8).to_hex();
 
-    let c1 = baml.random.ChaCha20.new(seed = seed);
-    let c2 = baml.random.ChaCha20.new(seed = seed);
-    let c_det = c1.random_int() == c2.random_int();
+    own c1 = baml.random.ChaCha20.new(seed = seed);
+    own c2 = baml.random.ChaCha20.new(seed = seed);
+    own c_det = c1.random_int() == c2.random_int();
 
-    let sys_len = baml.random.SystemRandom.get().random(16).length();
+    own sys_len = baml.random.SystemRandom.get().random(16).length();
 
-    let key32 = seed;
-    let key16 = "0123456789abcdef".to_utf8();
-    let nonce12 = "123456789012".to_utf8();
-    let nonce24 = "123456789012123456789012".to_utf8();
-    let pt = "secret payload".to_utf8();
-    let aad = "header".to_utf8();
+    borrow key32 = seed;
+    own key16 = "0123456789abcdef".to_utf8();
+    own nonce12 = "123456789012".to_utf8();
+    own nonce24 = "123456789012123456789012".to_utf8();
+    own pt = "secret payload".to_utf8();
+    own aad = "header".to_utf8();
 
-    let a256_ok = {
-        let c = baml.crypto.Aes256GcmSiv.new(key32);
-        let ct = c.encrypt(nonce12, pt, aad);
+    own a256_ok = {
+        own c = baml.crypto.Aes256GcmSiv.new(key32);
+        own ct = c.encrypt(nonce12, pt, aad);
         string.from_utf8(c.decrypt(nonce12, ct, aad)) == "secret payload"
     } catch (_) {
         _ => false,
     };
-    let a128_ok = {
-        let c = baml.crypto.Aes128GcmSiv.new(key16);
-        let ct = c.encrypt(nonce12, pt, aad);
+    own a128_ok = {
+        own c = baml.crypto.Aes128GcmSiv.new(key16);
+        own ct = c.encrypt(nonce12, pt, aad);
         string.from_utf8(c.decrypt(nonce12, ct, aad)) == "secret payload"
     } catch (_) {
         _ => false,
     };
-    let cc_ok = {
-        let c = baml.crypto.ChaCha20Poly1305.new(key32);
-        let ct = c.encrypt(nonce12, pt, aad);
+    own cc_ok = {
+        own c = baml.crypto.ChaCha20Poly1305.new(key32);
+        own ct = c.encrypt(nonce12, pt, aad);
         string.from_utf8(c.decrypt(nonce12, ct, aad)) == "secret payload"
     } catch (_) {
         _ => false,
     };
-    let xcc_ok = {
-        let c = baml.crypto.XChaCha20Poly1305.new(key32);
-        let ct = c.encrypt(nonce24, pt, aad);
+    own xcc_ok = {
+        own c = baml.crypto.XChaCha20Poly1305.new(key32);
+        own ct = c.encrypt(nonce24, pt, aad);
         string.from_utf8(c.decrypt(nonce24, ct, aad)) == "secret payload"
     } catch (_) {
         _ => false,
     };
-    let tamper = {
-        let c = baml.crypto.Aes256GcmSiv.new(key32);
-        let ct = c.encrypt(nonce12, pt, aad);
-        let _ = c.decrypt(nonce12, ct, "wrong-aad".to_utf8());
+    own tamper = {
+        own c = baml.crypto.Aes256GcmSiv.new(key32);
+        own ct = c.encrypt(nonce12, pt, aad);
+        own _ = c.decrypt(nonce12, ct, "wrong-aad".to_utf8());
         "missed"
     } catch (_) {
         baml.crypto.DecryptionFailure => "dec_fail",
         _ => "other",
     };
 
-    let sap_parse = {
-        let v = sap.parse<int>("42");
+    own sap_parse = {
+        own v = sap.parse<int>("42");
         `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_parse_err",
     };
-    let sap_coerce = {
-        let v = sap.coerce<int>(42);
+    own sap_coerce = {
+        own v = sap.coerce<int>(42);
         `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_coerce_err",
     };
-    let sap_parse_err = {
-        let _ = sap.parse<int>("not_a_number");
+    own sap_parse_err = {
+        own _ = sap.parse<int>("not_a_number");
         "missed"
     } catch (_) {
         baml.errors.ParseError => "sap_parse_err",
@@ -2156,26 +2187,30 @@ class YamlCfg {
 }
 
 function test_toml() -> string throws never {
-    let raw = "# server comment\n[server]\nport = 8080\ndate = 2026-05-27\n";
-    let tbl = baml.toml.Table.parse(raw) catch (_) {
+    own raw = "# server comment\n[server]\nport = 8080\ndate = 2026-05-27\n";
+    own tbl = baml.toml.Table.parse(raw) catch (_) {
         baml.toml.ParseError => baml.toml.Table.new(),
     };
-    let srv = tbl.table("server") catch (_) {
-        baml.errors.InvalidArgument => baml.toml.Table.new(),
+    own old_port = -1;
+    own date_s = "no_date";
+    {
+        borrow mut srv = tbl.table("server");
+        old_port = match (srv.get("port")) {
+            borrow p: int => p,
+            _ => -1,
+        };
+        date_s = match (srv.get("date")) {
+            borrow d: baml.time.PlainDate => d.to_string(),
+            _ => "no_date",
+        };
+        srv.set("port", 9090);
+    } catch (_) {
+        baml.errors.InvalidArgument => {},
     };
-    let old_port = match (srv.get("port")) {
-        let p: int => p,
-        _ => -1,
-    };
-    let date_s = match (srv.get("date")) {
-        let d: baml.time.PlainDate => d.to_string(),
-        _ => "no_date",
-    };
-    srv.set("port", 9090);
-    let rendered = tbl.to_string();
-    let kept_comment = rendered.includes("# server comment") && rendered.includes("port = 9090");
-    let bad_toml = {
-        let _ = baml.toml.Table.parse("[unclosed");
+    own rendered = tbl.to_string();
+    own kept_comment = rendered.includes("# server comment") && rendered.includes("port = 9090");
+    own bad_toml = {
+        own _ = baml.toml.Table.parse("[unclosed");
         "missed"
     } catch (_) {
         baml.toml.ParseError => "toml_err",
@@ -2184,11 +2219,11 @@ function test_toml() -> string throws never {
 }
 
 function test_yaml() -> string throws never {
-    let cfg = baml.yaml.decode<YamlCfg>("host: localhost\nport: 5432\n") catch (_) {
+    own cfg = baml.yaml.decode<YamlCfg>("host: localhost\nport: 5432\n") catch (_) {
         _ => YamlCfg { host: "err", port: 0 },
     };
-    let multi_err = {
-        let _ = baml.yaml.parse("a: 1\n---\nb: 2\n");
+    own multi_err = {
+        own _ = baml.yaml.parse("a: 1\n---\nb: 2\n");
         "missed"
     } catch (_) {
         baml.yaml.ParseError => "yaml_multi_err",
@@ -2197,72 +2232,70 @@ function test_yaml() -> string throws never {
 }
 
 function test_csv() -> string throws never {
-    let csv_text = "name,age,score,active,note,role\n\"Alice, A\",30,9.5,true,,Admin\nBob,25,8.0,false,hi,User\n";
-    let empty_raw: string[][] = [];
-    let raw_rows: string[][] = baml.csv.parse(csv_text) catch (_) {
-        baml.csv.Error => empty_raw,
+    own csv_text = "name,age,score,active,note,role\n\"Alice, A\",30,9.5,true,,Admin\nBob,25,8.0,false,hi,User\n";
+    own raw_rows: string[][] = baml.csv.parse(csv_text) catch (_) {
+        baml.csv.Error => [],
     };
-    let rows: CsvRow[] = baml.csv.decode<CsvRow>(csv_text) catch (e) {
+    own rows: CsvRow[] = baml.csv.decode<CsvRow>(csv_text) catch (e) {
         baml.csv.Error => baml.sys.panic(`csv decode err: ${e.kind}: ${e.message}`),
     };
-    let r0 = rows[0];
-    let r1 = rows[1];
-    let rdr = baml.csv.reader(csv_text) catch (_) {
+    borrow r0 = rows[0];
+    borrow r1 = rows[1];
+    own rdr = baml.csv.reader(csv_text) catch (_) {
         baml.csv.Error => baml.sys.panic("csv reader"),
     };
-    let empty_map: map<string, string> = map {};
-    let first_map_name = match (rdr.next() catch (_) { _ => baml.iter.Done {} }) {
-        let rec: baml.csv.Record => {
-            let m: map<string, string> = rec.to_map() catch (_) { _ => empty_map };
-            m.get("name") ?? "?"
+    own first_map_name = match (rdr.next() catch (_) { _ => baml.iter.Done {} }) {
+        borrow rec: baml.csv.Record => {
+            own m: map<string, string> = rec.to_map() catch (_) { _ => map {} };
+            own name: string = m.get("name") ?? "?";
+            name
         },
         _ => "done",
     };
-    let serialized = baml.csv.stringify<CsvRow>(rows) catch (_) {
+    own serialized = baml.csv.stringify<CsvRow>(rows) catch (_) {
         baml.csv.Error => "ser_err",
     };
-    let md = baml.csv.to_markdown<CsvRow>(rows, max_rows = 1);
-    let md_ok = md.includes("| name | age | score | active | note | role |") && md.includes("1 more rows");
+    own md = baml.csv.to_markdown<CsvRow>(rows, max_rows = 1);
+    own md_ok = md.includes("| name | age | score | active | note | role |") && md.includes("1 more rows");
     `${raw_rows.length()}|${rows.length()}|${r0.name}:${r0.age}:${r0.note == null}:${r0.role}|${r1.name}:${r1.note ?? ""}:${r1.role}|${first_map_name}|${serialized.includes("\"Alice, A\"")}|${md_ok}`
 }
 
 function test_glob_archive(glob_dir: string, zip_file: string, tgz_file: string, out_dir: string) -> string throws never {
-    let g = baml.glob.new("**/*.txt") catch (_) {
+    own g = baml.glob.new("**/*.txt") catch (_) {
         baml.errors.ParseError => baml.sys.panic("glob new"),
     };
-    let m_ok = g.matches("sub/b.txt") && !g.matches("sub/c.md");
-    let empty_strs: string[] = [];
-    let scanned: string[] = g.scan(glob_dir) catch (_) {
-        baml.errors.Io => empty_strs,
+    own m_ok = g.matches("sub/b.txt") && !g.matches("sub/c.md");
+    own scanned: string[] = g.scan(glob_dir) catch (_) {
+        baml.errors.Io => [],
     };
-    let zip_bytes = {
-        let f = baml.fs.open(zip_file, "r");
-        let b = f.bytes();
+    own zip_bytes = {
+        own f = baml.fs.open(zip_file, "r");
+        own b = f.bytes();
         f.close();
         b
     } catch (_) {
         _ => baml.sys.panic("read zip"),
     };
-    let tgz_bytes = {
-        let f = baml.fs.open(tgz_file, "r");
-        let b = f.bytes();
+    own tgz_bytes = {
+        own f = baml.fs.open(tgz_file, "r");
+        own b = f.bytes();
         f.close();
         b
     } catch (_) {
         _ => baml.sys.panic("read tgz"),
     };
-    let zip_ents: string[] = baml.archive.entries(zip_bytes, "zip") catch (_) {
-        baml.errors.Io => empty_strs,
+    own zip_ents: string[] = baml.archive.entries(zip_bytes, "zip") catch (_) {
+        baml.errors.Io => [],
     };
-    let zip_content = {
+    own zip_content = {
         string.from_utf8(baml.archive.read_file(zip_bytes, "zip", "dir/hello.txt"))
     } catch (_) {
         _ => baml.sys.panic("read_file zip"),
     };
-    let tgz_ents: string[] = baml.archive.entries(tgz_bytes, "tar.gz") catch (_) {
-        baml.errors.Io => empty_strs,
+    own tgz_ents: string[] = baml.archive.entries(tgz_bytes, "tar.gz") catch (_) {
+        baml.errors.Io => [],
     };
-    let extract_ok = {
+    own extract_ok = {
         baml.archive.extract(tgz_bytes, "tar.gz", out_dir);
         baml.fs.read(baml.path.join([out_dir, "nested", "hi.txt"])) == "hello tgz"
     } catch (_) {
@@ -2332,28 +2365,28 @@ fn e2e_stdlib_toml_yaml_typed_containers() {
 
     let src = r##"
 function test_toml_typed_containers() -> string throws never {
-    let tbl = baml.toml.Table.parse("nums = [1, 2]\nnested = [[3]]\n[sub]\nflag = true\n") catch (_) {
+    own tbl = baml.toml.Table.parse("nums = [1, 2]\nnested = [[3]]\n[sub]\nflag = true\n") catch (_) {
         baml.toml.ParseError => baml.toml.Table.new(),
     };
-    let arr_u: unknown = tbl.get("nums");
-    let arr_is = arr_u is baml.toml.Item[];
-    let arr_ty = reflect.Type.of_value(arr_u) == reflect.Type.of<baml.toml.Item[]>();
+    borrow arr_u: unknown = tbl.get("nums");
+    own arr_is = arr_u is baml.toml.Item[];
+    own arr_ty = reflect.Type.of_value(arr_u) == reflect.Type.of<baml.toml.Item[]>();
 
-    let items_u: unknown = tbl.items;
-    let map_is = items_u is map<string, baml.toml.Item>;
-    let map_ty = reflect.Type.of_value(items_u) == reflect.Type.of<map<string, baml.toml.Item>>();
+    borrow items_u: unknown = tbl.items;
+    own map_is = items_u is map<string, baml.toml.Item>;
+    own map_ty = reflect.Type.of_value(items_u) == reflect.Type.of<map<string, baml.toml.Item>>();
 
-    let nested_len = match (tbl.get("nested")) {
-        let outer: baml.toml.Item[] => match (outer[0]) {
-            let inner: baml.toml.Item[] => inner.length(),
+    own nested_len = match (tbl.get("nested")) {
+        borrow outer: baml.toml.Item[] => match (outer[0]) {
+            borrow inner: baml.toml.Item[] => inner.length(),
             _ => -2,
         },
         _ => -1,
     };
 
-    let sub_map_is = match (tbl.get("sub")) {
-        let sub: baml.toml.Table => {
-            let m: unknown = sub.items;
+    own sub_map_is = match (tbl.get("sub")) {
+        borrow sub: baml.toml.Table => {
+            borrow m: unknown = sub.items;
             m is map<string, baml.toml.Item>
         },
         _ => false,
@@ -2363,30 +2396,30 @@ function test_toml_typed_containers() -> string throws never {
 }
 
 function test_yaml_typed_containers() -> string throws never {
-    let seq_val = baml.yaml.parse("[1, [2, 3]]") catch (_) {
+    own seq_val = baml.yaml.parse("[1, [2, 3]]") catch (_) {
         baml.yaml.ParseError => null,
     };
-    let seq_u: unknown = seq_val;
-    let seq_is = seq_u is baml.json.json[];
-    let seq_ty = reflect.Type.of_value(seq_u) == reflect.Type.of<baml.json.json[]>();
-    let nested_seq_is = match (seq_val) {
-        let outer: baml.json.json[] => {
-            let inner: unknown = outer[1];
+    borrow seq_u: unknown = seq_val;
+    own seq_is = seq_u is baml.json.json[];
+    own seq_ty = reflect.Type.of_value(seq_u) == reflect.Type.of<baml.json.json[]>();
+    own nested_seq_is = match (seq_val) {
+        borrow outer: baml.json.json[] => {
+            borrow inner: unknown = outer[1];
             inner is baml.json.json[]
         },
         _ => false,
     };
 
-    let map_val = baml.yaml.parse("a: [1, 2]\nb:\n  c: 3\n") catch (_) {
+    own map_val = baml.yaml.parse("a: [1, 2]\nb:\n  c: 3\n") catch (_) {
         baml.yaml.ParseError => null,
     };
-    let map_u: unknown = map_val;
-    let map_is = map_u is map<string, baml.json.json>;
-    let map_ty = reflect.Type.of_value(map_u) == reflect.Type.of<map<string, baml.json.json>>();
-    let nested_ok = match (map_val) {
-        let m: map<string, baml.json.json> => {
-            let a_u: unknown = m["a"];
-            let b_u: unknown = m["b"];
+    borrow map_u: unknown = map_val;
+    own map_is = map_u is map<string, baml.json.json>;
+    own map_ty = reflect.Type.of_value(map_u) == reflect.Type.of<map<string, baml.json.json>>();
+    own nested_ok = match (map_val) {
+        borrow m: map<string, baml.json.json> => {
+            borrow a_u: unknown = m["a"];
+            borrow b_u: unknown = m["b"];
             (a_u is baml.json.json[]) && (b_u is map<string, baml.json.json>)
         },
         _ => false,
@@ -2396,20 +2429,20 @@ function test_yaml_typed_containers() -> string throws never {
 }
 
 function test_sys_and_csv_typed_containers() -> string throws never {
-    let args_u: unknown = baml.sys.argv();
-    let argv_is = args_u is string[];
-    let argv_ty = reflect.Type.of_value(args_u) == reflect.Type.of<string[]>();
+    own args_u: unknown = baml.sys.argv();
+    own argv_is = args_u is string[];
+    own argv_ty = reflect.Type.of_value(args_u) == reflect.Type.of<string[]>();
 
-    let reader = baml.csv.reader("a,b\n1,2\n") catch (_) {
+    own reader = baml.csv.reader("a,b\n1,2\n") catch (_) {
         baml.csv.Error => baml.sys.panic("csv reader init"),
     };
-    let skipped_u: unknown = reader.skipped();
-    let skipped_is = skipped_u is baml.csv.Error[];
-    let skipped_ty = reflect.Type.of_value(skipped_u) == reflect.Type.of<baml.csv.Error[]>();
+    own skipped_u: unknown = reader.skipped();
+    own skipped_is = skipped_u is baml.csv.Error[];
+    own skipped_ty = reflect.Type.of_value(skipped_u) == reflect.Type.of<baml.csv.Error[]>();
 
-    let row_map_ok = match (reader.next() catch (_) { _ => baml.iter.Done {} }) {
-        let rec: baml.csv.Record => {
-            let m_u: unknown = rec.to_map() catch (_) { baml.csv.Error => map {} };
+    own row_map_ok = match (reader.next() catch (_) { _ => baml.iter.Done {} }) {
+        borrow rec: baml.csv.Record => {
+            own m_u: unknown = rec.to_map() catch (_) { baml.csv.Error => map {} };
             (m_u is map<string, string>)
                 && (reflect.Type.of_value(m_u) == reflect.Type.of<map<string, string>>())
         },
@@ -2627,27 +2660,27 @@ fn e2e_stdlib_ws_echo_and_close() {
 
     let src = r#"
 function main_test(url: string) -> string throws never {
-    let ws = baml.ws.connect(url, map { "X-Test": "1" }) catch (_) {
+    own ws = baml.ws.connect(url, map { "X-Test": "1" }) catch (_) {
         _ => baml.sys.panic("ws connect failed"),
     };
 
     ws.send("hello ws") catch (_) {
         baml.errors.Io => baml.sys.panic("ws send text failed"),
     };
-    let r1 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next 1 failed") }) {
-        let s: string => s,
+    own r1 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next 1 failed") }) {
+        borrow s: string => s,
         _ => "not_text",
     };
 
     ws.send("bin".to_utf8()) catch (_) {
         baml.errors.Io => baml.sys.panic("ws send bin failed"),
     };
-    let r2 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next 2 failed") }) {
-        let b: uint8array => string.from_utf8(b) catch (_) { _ => "utf8_err" },
+    own r2 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next 2 failed") }) {
+        borrow b: uint8array => string.from_utf8(b) catch (_) { _ => "utf8_err" },
         _ => "not_bin",
     };
 
-    let bad_close = {
+    own bad_close = {
         ws.close(1005, "nope");
         "missed"
     } catch (_) {
@@ -2657,13 +2690,13 @@ function main_test(url: string) -> string throws never {
     ws.close(1000, "bye") catch (_) {
         baml.errors.InvalidArgument => baml.sys.panic("ws close failed"),
     };
-    let c1 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next close failed") }) {
-        let ev: baml.ws.CloseEvent => `${ev.code}:${ev.reason}`,
+    own c1 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next close failed") }) {
+        borrow ev: baml.ws.CloseEvent => `${ev.code}:${ev.reason}`,
         _ => "not_close",
     };
     // Subsequent `next()` returns the cached CloseEvent immediately.
-    let c2 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next close2 failed") }) {
-        let ev: baml.ws.CloseEvent => `${ev.code}:${ev.reason}`,
+    own c2 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next close2 failed") }) {
+        borrow ev: baml.ws.CloseEvent => `${ev.code}:${ev.reason}`,
         _ => "not_close",
     };
 
@@ -2710,7 +2743,7 @@ fn e2e_trust_me_bro() {
 function my_str_len(s: string) -> int throws never {
     `
     bb0: {
-        _0 = heap.string_len(copy _1);
+        _0 = heap.string_len(borrow _1);
         return;
     }
     `
@@ -2720,16 +2753,16 @@ function my_str_len(s: string) -> int throws never {
 function my_str_slice(s: string, start: int, end: int) -> string throws never {
     `
     bb0: {
-        _0 = heap.string_slice(copy _1, copy _2, copy _3);
+        _0 = heap.string_slice(borrow _1, copy _2, copy _3);
         return;
     }
     `
 }
 
 function main_test() -> int throws never {
-    let a = my_str_len("héllo 😀");
-    let sub = my_str_slice("abcdef", 1, 4);
-    let b = my_str_len(sub);
+    own a = my_str_len("héllo 😀");
+    own sub = my_str_slice("abcdef", 1, 4);
+    own b = my_str_len(sub);
     a + b
 }
 "#;
@@ -2887,8 +2920,8 @@ fn e2e_stdlib_heap_op_inlines_at_o2() {
 
     let src = r#"
 function measure(s: string, xs: int[]) -> int throws never {
-    let second = match (xs.at(1)) {
-        let v: int => v,
+    own second = match (xs.at(1)) {
+        borrow v: int => v,
         null => 0,
     };
     s.length() + s.byte_length() + second
@@ -3055,36 +3088,36 @@ function neg_union(x: int | float) -> int | float {
 
 function main_test() -> string {
     // 9 single-instruction scalar UnaryOps
-    let f_abs = (-3.5).abs();
-    let f_sqrt = (9.0).sqrt();
-    let f_floor = (3.7).floor();
-    let f_ceil = (3.2).ceil();
-    let f_trunc = (-3.7).trunc();
-    let f_itrunc = (3.7).itrunc();
-    let i_clz = (1).leading_zeros();
-    let i_ctz = (8).trailing_zeros();
-    let i_pop = (7).count_ones();
+    own f_abs = (-3.5).abs();
+    own f_sqrt = (9.0).sqrt();
+    own f_floor = (3.7).floor();
+    own f_ceil = (3.2).ceil();
+    own f_trunc = (-3.7).trunc();
+    own f_itrunc = (3.7).itrunc();
+    own i_clz = (1).leading_zeros();
+    own i_ctz = (8).trailing_zeros();
+    own i_pop = (7).count_ones();
 
     // Union binary & unary operators
-    let u_ii = add_union(2, 3);
-    let u_ff = add_union(1.5, 2.5);
-    let u_if = add_union(2, 0.5);
-    let u_neg_i = neg_union(4);
-    let u_neg_f = neg_union(2.5);
+    own u_ii = add_union(2, 3);
+    own u_ff = add_union(1.5, 2.5);
+    own u_if = add_union(2, 0.5);
+    own u_neg_i = neg_union(4);
+    own u_neg_f = neg_union(2.5);
 
     // Custom user `baml.ops.Add<Vec2>`
-    let v1 = Vec2 { x: 10, y: 20 };
-    let v2 = Vec2 { x: 5, y: 7 };
-    let v3 = v1 + v2;
+    own v1 = Vec2 { x: 10, y: 20 };
+    own v2 = Vec2 { x: 5, y: 7 };
+    own v3 = v1 + v2;
 
     // Moved BEP-092 `rust function`s (Tokio-free!)
-    let args = baml.sys.argv();
-    let parsed = baml.json.parse("{\"ok\":true}");
-    let bi = (42n).to_int();
+    own args = baml.sys.argv();
+    own parsed = baml.json.parse("{\"ok\":true}");
+    own bi = (42n).to_int();
 
-    let parsed_str = match (parsed) {
-        let m: map<string, baml.json.json> => match (m.get("ok")) {
-            let b: bool => if (b) { "true" } else { "false" },
+    own parsed_str = match (parsed) {
+        borrow m: map<string, baml.json.json> => match (m.get("ok")) {
+            borrow b: bool => if (b) { "true" } else { "false" },
             _ => "other",
         },
         _ => "not_map",
@@ -3165,13 +3198,15 @@ class HashHolder {
 }
 
 class ByteCounterHasher {
-    count: int,
+    count: baml.sync.Mutex<int>,
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
-            self.count += bytes.length();
+            self.count.with((c) -> {
+                c += bytes.length();
+            });
         }
         function finish(self) -> int throws never {
-            self.count
+            self.count.with((c) -> { c })
         }
     }
 }
@@ -3202,19 +3237,24 @@ implement baml.ops.Add<int> for Vec2 {
 }
 
 function hash_default<T extends baml.ops.Equals>(v: T) -> int throws never {
-    let h = baml.hash.DefaultHasher.new();
+    own h = baml.hash.DefaultHasher.new();
     v.hash(h);
     h.finish()
 }
 
 function main_test() -> string {
     // 1. ArrayPrimitiveSort (`int`, `float` total order, `string`, `bool`, `bigint`)
-    let ints = [3, 1, 2].sort();
-    let floats = [float.nan(), 2.0, -1.0, 0.0, -float.inf()].sort();
-    let strs = ["b", "a", "c"].sort();
-    let bools = [true, false, true].sort();
-    let bigs = [30n, -5n, 2n].sort();
-    let sort_ok = ints[0] == 1 && ints[1] == 2 && ints[2] == 3
+    own ints = [3, 1, 2];
+    ints.sort();
+    own floats = [float.nan(), 2.0, -1.0, 0.0, -float.inf()];
+    floats.sort();
+    own strs = ["b", "a", "c"];
+    strs.sort();
+    own bools = [true, false, true];
+    bools.sort();
+    own bigs = [30n, -5n, 2n];
+    bigs.sort();
+    own sort_ok = ints[0] == 1 && ints[1] == 2 && ints[2] == 3
         && floats[0] == -float.inf() && floats[1] == -1.0 && floats[2] == 0.0
         && floats[3] == 2.0 && floats[4].is_nan()
         && strs[0] == "a" && strs[1] == "b" && strs[2] == "c"
@@ -3222,14 +3262,17 @@ function main_test() -> string {
         && bigs[0] == -5n && bigs[1] == 2n && bigs[2] == 30n;
 
     // 2. CompareStructuralDefault (tuples, nested custom `Compare`, `.sort()`)
-    let t_lt = (1, "a") < (1, "b");
-    let t_eq = (1, "a") == (1, "a");
-    let t_gt = (2, "a") > (1, "z");
-    let t_cmp = (1, "b").cmp((1, "a")) == baml.ops.Ordering.Greater;
-    let tuples = [(2, "a"), (1, "c"), (1, "a")].sort();
-    let nested_tuples = [(1, Score { v: 20 }), (1, Score { v: 5 }), (0, Score { v: 99 })].sort();
-    let scores = [Score { v: 3 }, Score { v: 1 }, Score { v: 2 }].sort();
-    let cmp_ok = t_lt && t_eq && t_gt && t_cmp
+    own t_lt = (1, "a") < (1, "b");
+    own t_eq = (1, "a") == (1, "a");
+    own t_gt = (2, "a") > (1, "z");
+    own t_cmp = (1, "b").cmp((1, "a")) == baml.ops.Ordering.Greater;
+    own tuples = [(2, "a"), (1, "c"), (1, "a")];
+    tuples.sort();
+    own nested_tuples = [(1, Score { v: 20 }), (1, Score { v: 5 }), (0, Score { v: 99 })];
+    nested_tuples.sort();
+    own scores = [Score { v: 3 }, Score { v: 1 }, Score { v: 2 }];
+    scores.sort();
+    own cmp_ok = t_lt && t_eq && t_gt && t_cmp
         && tuples[0].0 == 1 && tuples[0].1 == "a"
         && tuples[1].0 == 1 && tuples[1].1 == "c"
         && tuples[2].0 == 2 && tuples[2].1 == "a"
@@ -3238,50 +3281,50 @@ function main_test() -> string {
         && scores[0].v == 1 && scores[1].v == 2 && scores[2].v == 3;
 
     // 3. HashStructuralDefault + DefaultHasher + custom Hasher + maps
-    let p1 = HashPoint { x: 7, label: "ok", tags: [1, 2] };
-    let p2 = HashPoint { x: 7, label: "ok", tags: [1, 2] };
-    let p3 = HashPoint { x: 8, label: "ok", tags: [1, 2] };
-    let h1 = hash_default(p1);
-    let h2 = hash_default(p2);
-    let h3 = hash_default(p3);
-    let holder_a = HashHolder { key: CustomHashKey { id: 9, ignored: "left" }, count: 3 };
-    let holder_b = HashHolder { key: CustomHashKey { id: 9, ignored: "right" }, count: 3 };
-    let hh_eq = hash_default(holder_a) == hash_default(holder_b);
-    let m1: map<string, int> = { "z": 2, "a": 1 };
-    let m2: map<string, int> = { "a": 1, "z": 2 };
-    let hm_eq = hash_default(m1) == hash_default(m2);
-    let counter = ByteCounterHasher { count: 0 };
+    own p1 = HashPoint { x: 7, label: "ok", tags: [1, 2] };
+    own p2 = HashPoint { x: 7, label: "ok", tags: [1, 2] };
+    own p3 = HashPoint { x: 8, label: "ok", tags: [1, 2] };
+    own h1 = hash_default(p1);
+    own h2 = hash_default(p2);
+    own h3 = hash_default(p3);
+    own holder_a = HashHolder { key: CustomHashKey { id: 9, ignored: "left" }, count: 3 };
+    own holder_b = HashHolder { key: CustomHashKey { id: 9, ignored: "right" }, count: 3 };
+    own hh_eq = hash_default(holder_a) == hash_default(holder_b);
+    own m1: map<string, int> = { "z": 2, "a": 1 };
+    own m2: map<string, int> = { "a": 1, "z": 2 };
+    own hm_eq = hash_default(m1) == hash_default(m2);
+    own counter = ByteCounterHasher { count: baml.sync.Mutex.new(0) };
     p1.hash(counter);
-    let hash_ok = h1 == h2 && h1 != h3 && hh_eq && hm_eq && counter.finish() > 0;
+    own hash_ok = h1 == h2 && h1 != h3 && hh_eq && hm_eq && counter.finish() > 0;
 
     // 4. PreserveErrorContext (`UnknownError.from<T>` and `UnknownError.with_message<T>`)
-    let ue1 = baml.errors.UnknownError.from<int>("boom");
-    let ue2 = baml.errors.UnknownError.with_message<int>("boom", "step 1");
-    let ue3 = baml.errors.UnknownError.from<int>(42);
-    let ue1_str = ue1.to_string();
-    let ue2_str = ue2.to_string();
-    let ue3_ok = match (ue3) {
-        let n: int => n == 42,
+    own ue1 = baml.errors.UnknownError.from<int>("boom");
+    own ue2 = baml.errors.UnknownError.with_message<int>("boom", "step 1");
+    own ue3 = baml.errors.UnknownError.from<int>(42);
+    own ue1_str = ue1.to_string();
+    own ue2_str = ue2.to_string();
+    own ue3_ok = match (ue3) {
+        borrow n: int => n == 42,
         _ => false,
     };
 
     // 5. DispatchBinaryOp (primitives + custom `Vec2` Add<Vec2> and Add<int>)
-    let d_int = baml.ops.__dispatch_binary(0, 10, 32);
-    let d_sub = baml.ops.__dispatch_binary(1, 50, 8);
-    let d_flt = baml.ops.__dispatch_binary(0, 1.5, 2);
-    let d_big = baml.ops.__dispatch_binary(0, 10n, 32);
-    let d_str = baml.ops.__dispatch_binary(0, "a", "b");
-    let d_shl = baml.ops.__dispatch_binary(8, 1, 5);
-    let v1 = Vec2 { x: 10, y: 20 };
-    let v2 = Vec2 { x: 5, y: 7 };
-    let d_vec = baml.ops.__dispatch_binary(0, v1, v2);
-    let d_vec_int = baml.ops.__dispatch_binary(0, v1, 10);
-    let dv_str = match (d_vec) {
-        let v: Vec2 => `${v.x},${v.y}`,
+    own d_int = baml.ops.__dispatch_binary(0, 10, 32);
+    own d_sub = baml.ops.__dispatch_binary(1, 50, 8);
+    own d_flt = baml.ops.__dispatch_binary(0, 1.5, 2);
+    own d_big = baml.ops.__dispatch_binary(0, 10n, 32);
+    own d_str = baml.ops.__dispatch_binary(0, "a", "b");
+    own d_shl = baml.ops.__dispatch_binary(8, 1, 5);
+    own v1 = Vec2 { x: 10, y: 20 };
+    own v2 = Vec2 { x: 5, y: 7 };
+    own d_vec = baml.ops.__dispatch_binary(0, v1, v2);
+    own d_vec_int = baml.ops.__dispatch_binary(0, v1, 10);
+    own dv_str = match (d_vec) {
+        borrow v: Vec2 => `${v.x},${v.y}`,
         _ => "bad_vec",
     };
-    let dvi_str = match (d_vec_int) {
-        let v: Vec2 => `${v.x},${v.y}`,
+    own dvi_str = match (d_vec_int) {
+        borrow v: Vec2 => `${v.x},${v.y}`,
         _ => "bad_vec_int",
     };
 
@@ -3320,23 +3363,29 @@ function main_test() -> string {
 fn e2e_design_gate_c_zero_rust_frame_hooks_nb02_nb34_nb52_nb56() {
     let src = r#"
 class Counter {
-    hashes: int,
-    eqs: int,
+    mut hashes: int,
+    mut eqs: int,
 }
 
 class SuspendingKey {
     id: int,
-    ctr: Counter,
+    ctr: baml.sync.Mutex<Counter>,
+
+    implements baml.Clone {}
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool {
-            self.ctr.eqs += 1;
+            self.ctr.with((c) -> {
+                c.eqs += 1;
+            });
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             self.id == other.id
         }
 
         function hash(self, state: baml.hash.Hasher) -> void {
-            self.ctr.hashes += 1;
+            self.ctr.with((c) -> {
+                c.hashes += 1;
+            });
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             self.id.hash(state);
         }
@@ -3352,7 +3401,20 @@ class SuspendingKey {
 
 class CycNode {
     label: string,
-    next: CycNode?,
+    mut next: CycNode?,
+}
+
+// Ownership forbids cyclic owned graphs (`cyc.next = cyc`), so NB-56's runtime
+// cycle-formatting guard is exercised via an unsafe MIR cycle tie.
+//baml:trust_me_bro
+function tie_cycle(node: CycNode) -> void throws never {
+    `
+    bb0: {
+        _1.1 = borrow _1;
+        _0 = const null;
+        return;
+    }
+    `
 }
 
 class CliResult {
@@ -3369,23 +3431,26 @@ class CliResult {
 function main_test() -> CliResult {
     // 1. NB-02 + NB-34: suspending Hash & Equals hooks inside Map.set under migration stress;
     //    overwriting an existing key hashes once and compares once (not twice!).
-    let ctr = Counter { hashes: 0, eqs: 0 };
-    let m: map<SuspendingKey, int> = {};
-    let k1 = SuspendingKey { id: 7, ctr: ctr };
-    let k2 = SuspendingKey { id: 7, ctr: ctr };
-    m[k1] = 10;
-    ctr.hashes = 0;
-    ctr.eqs = 0;
-    m[k2] = 20;
-    let nb34_counts = `${ctr.hashes},${ctr.eqs},${m[k1]}`;
+    own ctr = baml.sync.Mutex.new(Counter { hashes: 0, eqs: 0 });
+    own m: map<SuspendingKey, int> = {};
+    own k1 = SuspendingKey { id: 7, ctr: ctr.clone() };
+    own k2 = SuspendingKey { id: 7, ctr: ctr.clone() };
+    m[k1.clone()] = 10;
+    ctr.with((c) -> {
+        c.hashes = 0;
+        c.eqs = 0;
+    });
+    m[k2.clone()] = 20;
+    own counts = ctr.with((c) -> { `${c.hashes},${c.eqs}` });
+    own nb34_counts = `${counts},${m[k1]}`;
 
     // 2. NB-02: suspending ToString hook across worker migration.
-    let s_hook = `${k1}`;
+    own s_hook = `${k1}`;
 
     // 3. NB-56: self-referencing container formats cleanly with `<...>`.
-    let cyc = CycNode { label: "loop", next: null };
-    cyc.next = cyc;
-    let cyc_str = `${cyc}`;
+    own cyc = CycNode { label: "loop", next: null };
+    tie_cycle(cyc);
+    own cyc_str = `${cyc}`;
 
     // 4. NB-52: return a CliResult whose ToJson hook sleeps (runs on a BexTask in cli_entry!).
     CliResult { summary: `${nb34_counts}|${s_hook}|${cyc_str.includes("<...>")}` }
@@ -3446,13 +3511,13 @@ class IntBag {
     }
 }
 
-const GLOBAL_NUM = 42
+global GLOBAL_NUM = 42;
 
 function phantom<T>(x: int) -> int {
     x
 }
 
-function sig_only_generic<T>(x: T) -> T {
+function sig_only_generic<T>(own x: T) -> T {
     x
 }
 
@@ -3469,17 +3534,17 @@ function non_root_sig_user(p: SigOnlyParam) -> SigOnlyRet {
 }
 
 function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: Container<Item = int>, flag: bool) -> unknown {
-    let f_ref = non_root_sig_user;
-    let desc = b.describe_with<string>();
-    let lam = (p: SigOnlyParam) -> SigOnlyRet {
-        f_ref(p)
+    own f_ref = non_root_sig_user;
+    own desc = b.describe_with<string>();
+    own lam = (p: SigOnlyParam) -> SigOnlyRet {
+        non_root_sig_user(p)
     };
-    let _ = t;
-    let _ = h;
-    let _ = desc;
-    let _ = c.first();
-    let _ = bag.first();
-    let _ = GLOBAL_NUM;
+    borrow _ = t;
+    borrow _ = h;
+    own _ = desc;
+    own _ = c.first();
+    own _ = bag.first();
+    own _ = GLOBAL_NUM;
     if (flag) {
         f_ref
     } else {
@@ -3881,7 +3946,7 @@ class DepItem {
     tag: string,
 }
 
-const DEP_CONST: int = 99;
+global DEP_CONST: int = 99;
 
 function dep_current_pkg() -> reflect.Package throws never {
     reflect.Package.current()
@@ -3896,24 +3961,24 @@ class AppItem {
     id: int,
 }
 
-const APP_CONST: int = 7;
+global APP_CONST: int = 7;
 
 function main_test() -> string {
-    let app_cur = reflect.Package.current();
-    let app_root = reflect.Package.root();
-    let dep_cur = dep.dep_current_pkg();
-    let dep_root = dep.dep_root_pkg();
+    own app_cur = reflect.Package.current();
+    own app_root = reflect.Package.root();
+    own dep_cur = dep.dep_current_pkg();
+    own dep_root = dep.dep_root_pkg();
 
-    let app_sees_app = app_cur.find_class("AppItem") != null
+    own app_sees_app = app_cur.find_class("AppItem") != null
         && app_cur.find_class("DepItem") == null
         && app_root.find_class("AppItem") != null;
-    let dep_sees_dep = dep_cur.find_class("DepItem") != null
+    own dep_sees_dep = dep_cur.find_class("DepItem") != null
         && dep_cur.find_class("AppItem") == null
         && dep_cur.find_global<int>("DEP_CONST") == 99;
-    let dep_root_sees_app = dep_root.find_class("AppItem") != null
+    own dep_root_sees_app = dep_root.find_class("AppItem") != null
         && dep_root.find_class("DepItem") == null
         && dep_root.find_global<int>("APP_CONST") == 7;
-    let cross_ty_ok = reflect.Type.of<dep.DepItem>() == (dep_cur.find_class("DepItem") ?? throw "dep").as_type();
+    own cross_ty_ok = reflect.Type.of<dep.DepItem>() == (dep_cur.find_class("DepItem") ?? throw "dep").as_type();
 
     `${app_sees_app}:${dep_sees_dep}:${dep_root_sees_app}:${cross_ty_ok}`
 }
@@ -3966,23 +4031,28 @@ function main_test() -> string {
 #[test]
 fn e2e_concurrent_array_push_pop_and_at_stay_consistent() {
     let src = r#"
-function popper(a: int[], n: int) -> int {
-    let i = 0;
+function popper(a: baml.sync.Mutex<int[]>, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        let _ = a.push(i);
-        let _ = a.pop();
+        a.with((arr) -> {
+            own _ = arr.push(i);
+        });
+        a.with((arr) -> {
+            own _ = arr.pop();
+        });
         i += 1;
     }
     0
 }
 
-function reader(a: int[], n: int) -> int {
-    let bad = 0;
-    let i = 0;
+function reader(a: baml.sync.Mutex<int[]>, n: int) -> int {
+    own bad = 0;
+    own i = 0;
     while (i < n) {
-        let v = a.at(a.length() - 1 + (i % 2));
+        own idx = a.with((arr) -> { arr.length() - 1 + (i % 2) });
+        own v = a.with((arr) -> { arr.at(idx) });
         // `null` is fine: the array may shrink between `length()` and `at()`.
-        if (v != null && (v < 0 || v >= 40000)) {
+        if (v is int && (v < 0 || v >= 40000)) {
             bad += 1;
         }
         i += 1;
@@ -3991,12 +4061,16 @@ function reader(a: int[], n: int) -> int {
 }
 
 function main_test() -> int {
-    let shared: int[] = [0];
-    let f1 = spawn { popper(shared, 40000) };
-    let f2 = spawn { reader(shared, 40000) };
-    let f3 = spawn { popper(shared, 40000) };
-    let f4 = spawn { reader(shared, 40000) };
-    (await f1) + (await f2) + (await f3) + (await f4)
+    own shared = baml.sync.Mutex.new<int[]>([0]);
+    own total = 0;
+    scope {
+        own f1 = spawn { popper(shared, 40000) };
+        own f2 = spawn { reader(shared, 40000) };
+        own f3 = spawn { popper(shared, 40000) };
+        own f4 = spawn { reader(shared, 40000) };
+        total = (await f1) + (await f2) + (await f3) + (await f4);
+    }
+    total
 }
 "#;
     let out = compile_and_run_single(
@@ -4013,15 +4087,15 @@ function main_test() -> int {
 fn e2e_std_url_tree_shaken_for_plain_string_http_ws() {
     let src = r#"
 function make_req() -> string throws never {
-    let req = baml.http.Request.from_url("https://example.com/a");
+    own req = baml.http.Request.from_url("https://example.com/a");
     req.url
 }
 function do_fetch() -> int throws baml.errors.Io | baml.errors.Timeout {
-    let resp = baml.http.fetch("https://example.com/b");
+    own resp = baml.http.fetch("https://example.com/b");
     resp.status_code
 }
 function do_ws() -> bool throws baml.errors.Io | baml.errors.Timeout {
-    let _ws = baml.ws.connect("wss://example.com/ws", {});
+    own _ws = baml.ws.connect("wss://example.com/ws", {});
     true
 }
 "#;
@@ -4048,8 +4122,8 @@ function add(a: int, b: int) -> int throws never { a + b }
 "#;
     let dyn_src = r#"
 function build_dyn() -> int {
-    let pkg = reflect.Package.compile({ "m.baml": "function f() -> int { 7 }" });
-    let f = pkg.get_function<() -> int>("root.f");
+    own pkg = reflect.Package.compile({ "m.baml": "function f() -> int { 7 }" });
+    own f = pkg.get_function<() -> int>("root.f");
     f()
 }
 "#;
@@ -4119,9 +4193,9 @@ fn e2e_baml_http_fetch_accepts_a_url_value() {
     let src = format!(
         r#"
 function main_test() -> string throws never {{
-    let srv_url = baml.url.parse("HTTP://{addr}/hello?q=1") catch (_) {{ _ => baml.sys.panic("srv_url") }};
-    let resp = baml.http.fetch(srv_url) catch (_) {{ _ => baml.sys.panic("fetch") }};
-    let body = resp.text() catch (_) {{ _ => baml.sys.panic("text") }};
+    own srv_url = baml.url.parse("HTTP://{addr}/hello?q=1") catch (_) {{ _ => baml.sys.panic("srv_url") }};
+    own resp = baml.http.fetch(srv_url) catch (_) {{ _ => baml.sys.panic("fetch") }};
+    own body = resp.text() catch (_) {{ _ => baml.sys.panic("text") }};
     `${{resp.status_code}}|${{body}}`
 }}
 "#
@@ -4152,38 +4226,38 @@ type AnyPair = Pair<N0, N1> | Pair<N0, N2> | Pair<N0, N3> | Pair<N0, int> | Pair
 
 function dispatch_dense(x: DenseId) -> int {
     match (x) {
-        let i: Id<N0> => i.raw + 10,
-        let i: Id<N1> => i.raw + 20,
-        let i: Id<N2> => i.raw + 30,
-        let i: Id<N3> => i.raw + 40,
-        let i: Id<N4> => i.raw + 50,
-        let i: Id<N5> => i.raw + 60,
-        let i: Id<int[]> => i.raw + 80,
-        let s: string => 900,
+        borrow i: Id<N0> => i.raw + 10,
+        borrow i: Id<N1> => i.raw + 20,
+        borrow i: Id<N2> => i.raw + 30,
+        borrow i: Id<N3> => i.raw + 40,
+        borrow i: Id<N4> => i.raw + 50,
+        borrow i: Id<N5> => i.raw + 60,
+        borrow i: Id<int[]> => i.raw + 80,
+        borrow s: string => 900,
     }
 }
 
 function dispatch_id(x: AnyId) -> int {
     match (x) {
-        let i: Id<N0> => i.raw + 10,
-        let i: Id<N1> => i.raw + 20,
-        let i: Id<N2> => i.raw + 30,
-        let i: Id<N3> => i.raw + 40,
-        let i: Id<N4> => i.raw + 50,
-        let i: Id<N5> => i.raw + 60,
-        let i: Id<int> => i.raw + 70,
-        let i: Id<int[]> => i.raw + 80,
-        let s: string => 900,
+        borrow i: Id<N0> => i.raw + 10,
+        borrow i: Id<N1> => i.raw + 20,
+        borrow i: Id<N2> => i.raw + 30,
+        borrow i: Id<N3> => i.raw + 40,
+        borrow i: Id<N4> => i.raw + 50,
+        borrow i: Id<N5> => i.raw + 60,
+        borrow i: Id<int> => i.raw + 70,
+        borrow i: Id<int[]> => i.raw + 80,
+        borrow s: string => 900,
     }
 }
 
 function dispatch_pair(p: AnyPair) -> int {
     match (p) {
-        let x: Pair<N0, N1> => x.first + 1,
-        let x: Pair<N0, N2> => x.first + 2,
-        let x: Pair<N0, N3> => x.first + 3,
-        let x: Pair<N0, int> => x.first + 4,
-        let x: Pair<N1, N1> => x.first + 5,
+        borrow x: Pair<N0, N1> => x.first + 1,
+        borrow x: Pair<N0, N2> => x.first + 2,
+        borrow x: Pair<N0, N3> => x.first + 3,
+        borrow x: Pair<N0, int> => x.first + 4,
+        borrow x: Pair<N1, N1> => x.first + 5,
     }
 }
 
@@ -4192,22 +4266,22 @@ type AnyBox = Box<int> | Box<string> | Box<bool> | Box<int | 1> | Box<true | fal
 
 function dispatch_box_chain(b: AnyBox) -> int {
     match (b) {
-        let x: Box<int> => x.val + 100,
-        let x: Box<string> => x.val + 200,
-        let x: Box<bool> => x.val + 300,
+        borrow x: Box<int> => x.val + 100,
+        borrow x: Box<string> => x.val + 200,
+        borrow x: Box<bool> => x.val + 300,
         _ => 999,
     }
 }
 
 function is_int_box_inline(b: AnyBox) -> int {
     match (b) {
-        let x: Box<int> => 1,
+        borrow x: Box<int> => 1,
         _ => 0,
     }
 }
 
 function main_test() -> int {
-    let dense: DenseId[] = [
+    own dense: DenseId[] = [
         Id<N0> { raw: 1 },
         Id<N1> { raw: 2 },
         Id<N2> { raw: 3 },
@@ -4217,11 +4291,11 @@ function main_test() -> int {
         Id<int[]> { raw: 8 },
         "fallback",
     ];
-    let total = 0;
-    for (let item in dense) {
+    own total = 0;
+    for (borrow item in dense) {
         total += dispatch_dense(item);
     }
-    let ids: AnyId[] = [
+    own ids: AnyId[] = [
         Id<N0> { raw: 1 },
         Id<N1> { raw: 2 },
         Id<N2> { raw: 3 },
@@ -4232,21 +4306,21 @@ function main_test() -> int {
         Id<int[]> { raw: 8 },
         "fallback",
     ];
-    for (let item in ids) {
+    for (borrow item in ids) {
         total += dispatch_id(item);
     }
-    let pairs: AnyPair[] = [
+    own pairs: AnyPair[] = [
         Pair<N0, N1> { first: 10 },
         Pair<N0, N2> { first: 20 },
         Pair<N0, N3> { first: 30 },
         Pair<N0, int> { first: 40 },
         Pair<N1, N1> { first: 50 },
     ];
-    for (let p in pairs) {
+    for (borrow p in pairs) {
         total += dispatch_pair(p);
     }
-    let b_int_union: AnyBox = Box<int | 1> { val: 7 };
-    let b_bool_union: AnyBox = Box<true | false> { val: 9 };
+    own b_int_union: AnyBox = Box<int | 1> { val: 7 };
+    own b_bool_union: AnyBox = Box<true | false> { val: 9 };
     // Equivalent unnormalized unions (`int | 1` == `int`, `true | false` == `bool`)
     // have `canonical_id == 0` and must fall back to `baml_rt_is_type`:
     // dispatch_box_chain: 107 + 309 = 416; inline instanceof: 1 + 0 = 1.
@@ -4302,23 +4376,23 @@ function color_code(c: Color) -> int throws never {
     }
 }
 
-function inner_with_defer(log: string[], hit: bool) -> int throws never {
+function inner_with_defer(mut log: string[], hit: bool) -> int throws never {
     defer {
         log.push("inner_defer");
     }
     if (hit) {
-        let _ = unreachable_leaf();
+        own _ = unreachable_leaf();
     }
     10
 }
 
 function run_case(hit: bool) -> string throws never {
-    let log: string[] = [];
-    let outcome = {
+    own log: string[] = [];
+    own outcome = {
         defer {
             log.push("outer_defer");
         }
-        let v = inner_with_defer(log, hit);
+        own v = inner_with_defer(mut log, hit);
         `ok:${v}`
     } catch_all_panics (e) {
         baml.panics.Unreachable => `caught:${e.message}`,
@@ -4328,11 +4402,11 @@ function run_case(hit: bool) -> string throws never {
 }
 
 function main_test() -> string throws never {
-    let hit_res = run_case(true);
-    let ok_res = run_case(false);
-    let colors: Color[] = [Color.Red, Color.Green, Color.Blue];
-    let total = 0;
-    for (let c in colors) {
+    own hit_res = run_case(true);
+    own ok_res = run_case(false);
+    own colors: Color[] = [Color.Red, Color.Green, Color.Blue];
+    own total = 0;
+    for (own c in colors) {
         total += color_code(c);
     }
     `${hit_res}||${ok_res}||${total}`
@@ -4406,15 +4480,16 @@ fn e2e_dead_array_is_released_where_its_loop_ends() {
     let releases = |keep: &str, expected: &str| {
         let src = format!(
             r#"
-class Kept {{ items: int[] }}
-const Sink: Kept = Kept {{ items: [] }};
+class Kept {{ mut items: int[] }}
+global Sink: baml.sync.Mutex<Kept> = baml.sync.Mutex.new(Kept {{ items: [] }});
 function main_test() -> int {{
-    let xs: int[] = [];
-    for (let i = 0; i < 100000; i += 1) {{ xs.push(i); }}
+    own xs: int[] = [];
+    for (own i = 0; i < 100000; i += 1) {{ xs.push(i); }}
+    own sum = 0;
+    for (borrow x in xs) {{ sum += x; }}
     {keep}
-    let sum = 0;
-    for (let x in xs) {{ sum += x; }}
-    sum + Sink.items.length()
+    own sink_len = Sink.with((s) -> {{ s.items.length() }});
+    sum + sink_len
 }}
 "#
         );
@@ -4436,10 +4511,16 @@ function main_test() -> int {{
     assert!(
         released
             .iter()
-            .any(|release| matches!(release, Release::FieldsOf(_))),
+            .any(|release| matches!(release, Release::FieldsOf(_) | Release::Array(_))),
         "{released:?}"
     );
-    assert_eq!(releases("Sink.items = xs;", "5000050000"), []);
+    assert_eq!(
+        releases(
+            "Sink.with((s) -> |own xs| { s.items = xs; });",
+            "5000050000"
+        ),
+        []
+    );
 }
 
 #[test]
@@ -4467,47 +4548,47 @@ class Box {
 
 function classify_prim(v: int | string) -> int {
     match (v) {
-        let _: int => v + 10,
-        let _: string => v.length(),
+        borrow _: int => v + 10,
+        borrow _: string => v.length(),
     }
 }
 
 function classify_pet(p: Dog | Cat) -> int {
     match (p) {
-        let _: Dog => p.bark,
-        let _: Cat => p.lives,
+        borrow _: Dog => p.bark,
+        borrow _: Cat => p.lives,
     }
 }
 
 function classify_iface(x: Named | int) -> int {
     match (x) {
-        let _: Named => x.name.length(),
-        let _: int => x,
+        borrow _: Named => x.name.length(),
+        borrow _: int => x,
     }
 }
 
 function classify_nested(xs: (int | string)[], b: Box) -> int {
-    let a = match (xs) {
-        [let _: int, ..] => 100,
+    own a = match (xs) {
+        borrow [borrow _: int, ..] => 100,
         _ => 0,
     };
-    let c = match (b) {
-        Box { value: let _: string } => 200,
+    own c = match (b) {
+        borrow Box { value: borrow _: string } => 200,
         _ => 0,
     };
     a + c
 }
 
 function main_test() -> string {
-    let _: int = 999;
-    let p1 = classify_prim(5);
-    let p2 = classify_prim("abc");
-    let pet1 = classify_pet(Dog { name: "Rex", bark: 7 });
-    let pet2 = classify_pet(Cat { name: "Milo", lives: 9 });
-    let if1 = classify_iface(Dog { name: "Spot", bark: 1 });
-    let if2 = classify_iface(2);
-    let n1 = classify_nested([1, "x"], Box { value: "hi" });
-    let n2 = classify_nested(["x", 1], Box { value: 42 });
+    own _: int = 999;
+    own p1 = classify_prim(5);
+    own p2 = classify_prim("abc");
+    own pet1 = classify_pet(Dog { name: "Rex", bark: 7 });
+    own pet2 = classify_pet(Cat { name: "Milo", lives: 9 });
+    own if1 = classify_iface(Dog { name: "Spot", bark: 1 });
+    own if2 = classify_iface(2);
+    own n1 = classify_nested([1, "x"], Box { value: "hi" });
+    own n2 = classify_nested(["x", 1], Box { value: 42 });
     `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
 }
 "#;
@@ -4522,37 +4603,37 @@ function main_test() -> string {
 fn e2e_builtin_set_and_array_is_empty() {
     let src = r#"
 function main_test() -> string {
-    let empty_arr: int[] = [];
-    let full_arr: int[] = [1, 2];
-    let arr_ok = empty_arr.is_empty() && !full_arr.is_empty();
+    own empty_arr: int[] = [];
+    own full_arr: int[] = [1, 2];
+    own arr_ok = empty_arr.is_empty() && !full_arr.is_empty();
 
-    let a: set<int> = set.new();
-    let init_empty = a.is_empty();
-    let add1 = a.add(1);
-    let add2 = a.add(2);
-    let add1_dup = a.add(1);
-    let add3 = a.add(3);
-    let b = set.from([3, 2, 1]);
-    let eq_ok = a == b;
+    own a: set<int> = set.new();
+    own init_empty = a.is_empty();
+    own add1 = a.add(1);
+    own add2 = a.add(2);
+    own add1_dup = a.add(1);
+    own add3 = a.add(3);
+    own b = set.from([3, 2, 1]);
+    own eq_ok = a == b;
 
-    let c = set.from([2, 3, 4]);
-    let u = a.union(c);
-    let inter = a.intersection(c);
-    let diff = a.difference(c);
+    own c = set.from([2, 3, 4]);
+    own u = a.union(c);
+    own inter = a.intersection(c);
+    own diff = a.difference(c);
 
-    let sum = 0;
-    for (let x in u) {
+    own sum = 0;
+    for (borrow x in u) {
         sum += x;
     }
 
-    let ts: set<reflect.Type> = set.new();
-    ts.add(reflect.Type.of<int>());
-    ts.add(reflect.Type.of<string>());
-    ts.add(reflect.Type.of<int>());
+    own ts: set<reflect.Type> = set.new();
+    ts.add(own reflect.Type.of<int>());
+    ts.add(own reflect.Type.of<string>());
+    ts.add(own reflect.Type.of<int>());
 
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m.set("ok", 7);
-    let set = 5;
+    own set = 5;
 
     `${arr_ok}|${init_empty}|${add1}|${add2}|${add1_dup}|${add3}|${eq_ok}|${sum}|${inter.length()}|${diff.values().join(",")}|${ts.length()}|${m.get("ok") ?? 0}|${set}|${string.from(diff)}`
 }
@@ -4616,13 +4697,13 @@ function run_check(c: Check) -> string throws never {
 }
 
 function main_test() -> string throws never {
-    let u: unknown = 42;
-    let b_unknown = Box<unknown> { value: u };
-    let b_int = Box<int> { value: 7 };
-    let r1 = run_check(b_unknown);
-    let r2 = run_check(b_int);
-    let impl_u = reflect.Type.of<Box<unknown>>().implements(reflect.Type.of<Check>());
-    let impl_i = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Check>());
+    own u: unknown = 42;
+    own b_unknown = Box<unknown> { value: u };
+    own b_int = Box<int> { value: 7 };
+    own r1 = run_check(b_unknown);
+    own r2 = run_check(b_int);
+    own impl_u = reflect.Type.of<Box<unknown>>().implements(reflect.Type.of<Check>());
+    own impl_i = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Check>());
     `${r1}|${r2}|${impl_u}|${impl_i}`
 }
 "#;

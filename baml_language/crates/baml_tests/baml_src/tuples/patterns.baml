@@ -1,9 +1,9 @@
 
 function tpp_annotated_scrutinee(a: int, b: string?) -> string {
     match ((a, b): (int, string?)) {
-        (0, let _s: null) => "zero",
-        (let n, null) => `${n}`,
-        (_, let s: string) => s,
+        (0, borrow _s: null) => "zero",
+        (borrow n, null) => `${n}`,
+        (_, borrow s: string) => s,
     }
 }
 
@@ -14,7 +14,7 @@ test "tuple_match_annotated_scrutinee" {
 }
 
 function tpp_if_let(pair: (int, string)?) -> string {
-    if let (let n, let s) = pair {
+    if own (own n, own s) = pair {
         `${s}${n}`
     } else {
         "none"
@@ -22,7 +22,7 @@ function tpp_if_let(pair: (int, string)?) -> string {
 }
 
 function tpp_if_let_refutable(pair: (int, string)) -> string {
-    if let (0, let s) = pair {
+    if own (0, own s) = pair {
         s
     } else {
         "nonzero"
@@ -30,7 +30,7 @@ function tpp_if_let_refutable(pair: (int, string)) -> string {
 }
 
 function tpp_if_const(pair: (int, int)?) -> int {
-    if const (const a, const b) = pair {
+    if borrow (borrow a, borrow b) = pair {
         a + b
     } else {
         -1
@@ -47,17 +47,17 @@ test "tuple_if_let" {
 }
 
 class TppBox {
-    v: int?,
+    mut v: int?,
 }
 
-function tpp_clear(b: TppBox) -> bool {
+function tpp_clear(mut b: TppBox) -> bool {
     b.v = null;
     true
 }
 
-function tpp_class_bind_from_tested(b: TppBox) -> int? {
+function tpp_class_bind_from_tested(own b: TppBox) -> int? {
     match (b) {
-        TppBox { v: let n: int } if (tpp_clear(b)) => n,
+        TppBox { v: borrow n: int } if (tpp_clear(mut b)) => n,
         _ => -1,
     }
 }
@@ -68,9 +68,9 @@ test "pattern_binds_the_tested_value" {
 
 function tpp_unknown_shape(v: unknown) -> string {
     match (v) {
-        (let a: int, let b: string) => `${b}${a}`,
-        (let a, let b) => "pair",
-        (let a,) => "single",
+        (borrow a: int, borrow b: string) => `${b}${a}`,
+        (borrow a, borrow b) => "pair",
+        (borrow a,) => "single",
         _ => "other",
     }
 }
@@ -89,15 +89,15 @@ function tpp_takes_int_row(t: (int, bool)) -> int {
 
 function tpp_arm_elimination(t: (int, bool) | (string, bool)) -> int {
     match (t) {
-        (let n: int, _) => tpp_takes_int_row(t),
-        (let s: string, _) => s.length(),
+        (borrow n: int, _) => tpp_takes_int_row(t),
+        (borrow s: string, _) => s.length(),
     }
 }
 
 function tpp_carried_arm(t: (int?, bool) | (int, bool)) -> string {
     match (t) {
-        let r: (int, bool) => "narrow",
-        let r: (int?, bool) => "wide",
+        borrow r: (int, bool) => "narrow",
+        borrow r: (int?, bool) => "wide",
     }
 }
 
@@ -113,49 +113,49 @@ test "tuple_arm_selection" {
 }
 
 function tpp_generic_shape<T>(value: T) -> string {
-    match value {
-        (let a: int, let b: string) => `${b}${a}`,
-        (let a, let b) => "pair",
-        (let a,) => "single",
+    match (value) {
+        (borrow a: int, borrow b: string) => `${b}${a}`,
+        (borrow a, borrow b) => "pair",
+        (borrow a,) => "single",
         _ => "other",
     }
 }
 
 function tpp_generic_union<T>(value: T | (int, bool)) -> string {
-    match value {
-        (let a: int, _) => `${a + 1}`,
-        (let a: string, _) => a,
+    match (value) {
+        (borrow a: int, _) => `${a + 1}`,
+        (borrow a: string, _) => a,
         _ => "other",
     }
 }
 
 function tpp_generic_optional<T>(value: T?) -> string {
-    match value {
-        (let a, let b) => "pair",
+    match (value) {
+        (borrow a, borrow b) => "pair",
         null => "null",
         _ => "other",
     }
 }
 
 function tpp_generic_nested<T>(value: (T, string)) -> string {
-    match value {
-        ((let a: int, _), _) => `${a + 1}`,
-        ((let a: string, _), _) => a,
+    match (value) {
+        ((borrow a: int, _), _) => `${a + 1}`,
+        ((borrow a: string, _), _) => a,
         _ => "other",
     }
 }
 
 function tpp_interface_shape(value: baml.ToString) -> string {
-    match value {
-        (let a: int, _) => `${a + 1}`,
+    match (value) {
+        (borrow a: int, _) => `${a + 1}`,
         _ => "other",
     }
 }
 
 function tpp_type_before_value_shape(value: unknown) -> int {
-    match value {
+    match (value) {
         (int, unknown) => 1,
-        (let n: int, _) => 2,
+        (borrow n: int, _) => 2,
         _ => 3,
     }
 }
@@ -179,6 +179,6 @@ test "tuple_shape_patterns_preserve_open_generic_alternatives" {
     assert.equal(tpp_interface_shape((1, true)), "2")
     assert.equal(tpp_interface_shape([1, 2]), "other")
     assert.equal(tpp_type_before_value_shape((1, true)), 2)
-    let carried: (int, unknown) = (1, true);
+    own carried: (int, unknown) = (1, true);
     assert.equal(tpp_type_before_value_shape(carried), 1)
 }

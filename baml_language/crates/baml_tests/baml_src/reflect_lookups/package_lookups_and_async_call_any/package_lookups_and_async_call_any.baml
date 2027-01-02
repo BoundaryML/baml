@@ -16,19 +16,21 @@ interface Named {
     function name(self) -> string throws never;
 }
 
-const APP_VERSION: string = "1.2.3";
-const APP_COUNT: int = 42;
+global APP_VERSION: string = "1.2.3";
+global APP_COUNT: int = 42;
 
 function async_compute(base: int, bonus: int = 5) -> int throws never {
-    let a = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
-        base * 2
-    };
-    let b = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
-        bonus + 1
-    };
-    await a + await b
+    scope {
+        own a = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            base * 2
+        };
+        own b = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            bonus + 1
+        };
+        await a + await b
+    }
 }
 
 class AsyncErr {
@@ -36,11 +38,13 @@ class AsyncErr {
 }
 
 function async_fail(code: int) -> int throws AsyncErr {
-    let f = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
-        code + 10
+    own c = scope {
+        own f = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            code + 10
+        };
+        await f
     };
-    let c = await f;
     throw AsyncErr { code: c }
 }
 
@@ -52,22 +56,23 @@ function own(name: string) -> string {
     "reflect_lookups.package_lookups_and_async_call_any." + name
 }
 
-function call_async_compute(args: map<string, unknown>) -> int {
-    let f = reflect.Package.current().find_function<AnyIntNever>(own("async_compute")) catch (e) {
+function call_async_compute(own args: map<string, unknown>) -> int {
+    own f = reflect.Package.current().find_function<AnyIntNever>(own("async_compute")) catch (e) {
         reflect.errors.CompilationError => null,
     };
     match (f) {
         null => -1,
-        let g => reflect.call_any<int, never>(g, args) catch (e) {
+        borrow g: reflect.SharedFunction<Returns = int, Throws = never> => g.call_dynamic(own args) catch (e) {
             reflect.InvalidArgumentError => -2,
             reflect.errors.CompilationError => -3,
         },
+        _ => -4,
     }
 }
 
 function global_miss_is_not_found() -> bool {
     {
-        let _ = reflect.Package.current().get_global<int>(own("MISSING_GLOBAL"));
+        own _ = reflect.Package.current().get_global<int>(own("MISSING_GLOBAL"));
         false
     } catch (e) {
         reflect.errors.NotFound => true,
@@ -77,7 +82,7 @@ function global_miss_is_not_found() -> bool {
 
 function global_of_other_type_is_mismatch() -> bool {
     {
-        let _ = reflect.Package.current().get_global<int>(own("APP_VERSION"));
+        own _ = reflect.Package.current().get_global<int>(own("APP_VERSION"));
         false
     } catch (e) {
         reflect.errors.TypeMismatch => true,
@@ -86,8 +91,8 @@ function global_of_other_type_is_mismatch() -> bool {
 }
 
 test "find_class finds a class by local or root-qualified name" {
-    let cur = reflect.Package.current();
-    let rt = reflect.Package.root();
+    own cur = reflect.Package.current();
+    own rt = reflect.Package.root();
     assert.is_true(cur.find_class(own("Item")) != null)
     assert.is_true(rt.find_class("root." + own("Item")) != null)
     assert.equal(cur.find_class(own("NoSuchClass")), null)
@@ -95,7 +100,7 @@ test "find_class finds a class by local or root-qualified name" {
 }
 
 test "find_enum and find_interface find declarations or return null" {
-    let cur = reflect.Package.current();
+    own cur = reflect.Package.current();
     assert.is_true(cur.find_enum(own("Priority")) != null)
     assert.equal(cur.find_enum(own("NoSuchEnum")), null)
     assert.is_true(cur.enums().has("root." + own("Priority")))
@@ -109,7 +114,7 @@ test "a statically compiled package has no diagnostics" {
 }
 
 test "globals are listed and looked up with their type" {
-    let cur = reflect.Package.current();
+    own cur = reflect.Package.current();
     assert.is_true(cur.globals().has("root." + own("APP_VERSION")))
     assert.equal(cur.find_global<string>(own("APP_VERSION")), "1.2.3")
     assert.equal(cur.find_global<int>("root." + own("APP_COUNT")), 42)
@@ -130,7 +135,8 @@ test "call_any runs an async callee with an overridden argument" {
 
 // 7 + 10, thrown after an await.
 test "call_any propagates a typed throw from an async callee" {
-    let code = reflect.call_any<int, AsyncErr>(async_fail, { "code": 7 }) catch (e) {
+    own f: reflect.SharedFunction<Returns = int, Throws = AsyncErr> = async_fail;
+    own code = f.call_dynamic({ "code": 7 }) catch (e) {
         AsyncErr { code } => code,
         reflect.InvalidArgumentError => -1,
         reflect.errors.CompilationError => -2,

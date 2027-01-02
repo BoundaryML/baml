@@ -372,6 +372,7 @@ impl<'a> Types<'a> {
                 params,
                 ret,
                 throws,
+                ..
             } if params.len() <= MAX_TUPLE
                 // Rust has no way to pass an optional parameter, which needs its name.
                 && params.iter().all(|param| param.mode == FunctionParamMode::Required) =>

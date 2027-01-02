@@ -13,17 +13,21 @@ function UsageSpec_spec() -> ai.FunctionSpec<int> {
     }
 }
 
-function UsageSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> int {
-    UsageSpec_spec().call(client = client, on_event = on_event)
+function UsageSpec(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> int {
+    UsageSpec_spec().call(client = own client, on_event = own on_event)
 }
 
 function usage_input() -> ai.ModelTurnInput {
-    let spec = UsageSpec_spec();
+    own spec = UsageSpec_spec();
+    own journal = ai.Journal.new(spec);
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<int> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
-        journal: ai.Journal.new(spec),
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
+        prompt: own prompt_template,
+        journal: own journal,
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
@@ -39,7 +43,7 @@ function tokens(input: int, output: int) -> ai.events.Usage {
 /// A count, `-` when it was not reported.
 function count(n: int?) -> string {
     match (n) {
-        let reported: int => reported.to_string(),
+        borrow reported: int => reported.to_string(),
         null => "-",
     }
 }
@@ -48,7 +52,7 @@ function count(n: int?) -> string {
 function usage_label(usage: ai.events.ModelUsage[]) -> string {
     usage
         .map((entry: ai.events.ModelUsage) -> string {
-            let u = entry.usage;
+            borrow u = entry.usage;
             `${entry.resolved_model.provider}/${entry.resolved_model.model ?? "-"}=${count(u.input_tokens)}/${count(u.output_tokens)}`
         })
         .join(",")
@@ -56,8 +60,8 @@ function usage_label(usage: ai.events.ModelUsage[]) -> string {
 
 /// `provider/model=input/output` of a call, `none` for a call with no usage.
 function call_label(call: ai.events.ModelCall) -> string {
-    let tokens = match (call.usage) {
-        let u: ai.events.Usage => `${count(u.input_tokens)}/${count(u.output_tokens)}`,
+    own tokens = match (call.usage) {
+        borrow u: ai.events.Usage => `${count(u.input_tokens)}/${count(u.output_tokens)}`,
         null => "none",
     };
     `${call.resolved_model.provider}/${call.resolved_model.model ?? "-"}=${tokens}`
@@ -66,14 +70,18 @@ function call_label(call: ai.events.ModelCall) -> string {
 /// A turn's total, its own calls, then its child turns, each labeled the same
 /// way; a failed attempt is marked `failed:`.
 function turn_label(turn: ai.ModelTurn) -> string {
-    let calls = turn.calls.map(call_label).join(",");
-    let failed = if (turn.error == null) { "" } else { "failed: " };
-    let label = `${failed}total[${usage_label(ai.events.call_usage(turn.all_calls()))}] calls[${calls}]`;
+    own calls = turn.calls.map((c) -> { call_label(c) }).join(",");
+    own failed = if (turn.error == null) { "" } else { "failed: " };
+    own label = `${failed}total[${usage_label(ai.events.call_usage(turn.all_calls()))}] calls[${calls}]`;
     if (turn.child_turns.length() == 0) {
         label
     } else {
-        `${label} children[${turn.child_turns.map(turn_label).join("; ")}]`
+        `${label} children[${turn.child_turns.map((t) -> { turn_label(t) }).join("; ")}]`
     }
+}
+
+class UsageCounterCell {
+    mut value: int,
 }
 
 /// A leaf client: each call bills `input`/`output` tokens to its provider and
@@ -86,7 +94,7 @@ class UsageClient {
     output: int,
     replies: string[],
     fail_first: int,
-    invocations: int,
+    invocations: baml.sync.Mutex<UsageCounterCell>,
 
     function call_record(self) -> ai.events.ModelCall {
         ai.events.ModelCall {
@@ -108,7 +116,7 @@ class UsageClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/usage",
@@ -118,9 +126,12 @@ class UsageClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
-            self.invocations += 1;
-            if (self.invocations <= self.fail_first) {
+            borrow _ = input;
+            own count = self.invocations.with((g) -> {
+                g.value += 1;
+                g.value
+            });
+            if (count <= self.fail_first) {
                 throw ai.errors.NetworkFailure {
                     status_code: null,
                     provider: self.provider,
@@ -128,7 +139,7 @@ class UsageClient {
                     raw_body: null,
                 }
             }
-            let reply = self.replies.at(self.invocations - self.fail_first - 1) ?? "1";
+            own reply = self.replies.at(count - self.fail_first - 1) ?? "1";
             ai.internal.with_own_call(
                 ai.ModelTurn {
                     child_turns: [],
@@ -146,9 +157,12 @@ class UsageClient {
 
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-            let _ = input;
-            self.invocations += 1;
-            if (self.invocations <= self.fail_first) {
+            borrow _ = input;
+            own count = self.invocations.with((g) -> {
+                g.value += 1;
+                g.value
+            });
+            if (count <= self.fail_first) {
                 throw ai.errors.NetworkFailure {
                     status_code: null,
                     provider: self.provider,
@@ -156,21 +170,18 @@ class UsageClient {
                     raw_body: null,
                 }
             }
-            let events: ai.stream.Event[] = [
+            own events = baml.sync.Mutex.new<ai.stream.Event[]>([
                 ai.stream.TextDelta { text: "1" },
                 ai.stream.TurnMeta {
                     stop_reason: ai.content.StopReason.Complete,
                     usage: tokens(self.input, self.output),
                 },
                 ai.stream.TurnDone {},
-            ];
-            let cursor = 0;
+            ]);
             ai.stream.TurnStream.from_event_source(
-                () -> {
-                    let next = events.at(cursor);
-                    cursor += 1;
-                    match (next) {
-                        let e: ai.stream.Event => [e],
+                () -> |own events| {
+                    match (own events.with((mut q) -> { q.shift() })) {
+                        own e: ai.stream.Event => [own e],
                         null => ai.stream.Done {},
                     }
                 },
@@ -186,7 +197,7 @@ function usage_client(
     input: int,
     output: int,
     fail_first: int = 0,
-    replies: string[] = [],
+    own replies: string[] = [],
 ) -> UsageClient {
     UsageClient {
         provider: provider,
@@ -195,7 +206,7 @@ function usage_client(
         output: output,
         replies: replies,
         fail_first: fail_first,
-        invocations: 0,
+        invocations: baml.sync.Mutex.new(UsageCounterCell { value: 0 }),
     }
 }
 
@@ -218,9 +229,9 @@ class ClassifyThenAnswer {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let classified = self.classifier.invoke(input);
-            let answered = self.inner.invoke(input);
-            ai.ModelTurn { ...answered, calls: [], child_turns: [classified, answered] }
+            own classified = self.classifier.invoke(input);
+            own answered = self.inner.invoke(input);
+            ai.ModelTurn { ...answered.clone(), calls: [], child_turns: [classified, answered] }
         }
     }
 }
@@ -236,11 +247,11 @@ function drain_turn(client: ai.stream.StreamingClient) -> ai.ModelTurn {
 // ─── merge_usage ─────────────────────────────────────────────────────────────
 
 test "merge_usage sums a shared model and keeps the others" {
-    let a = ai.events.ModelKey { provider: "anthropic", model: "claude-sonnet-5-5" };
-    let b = ai.events.ModelKey { provider: "openai", model: "gpt-5" };
-    let into = [
+    own a = ai.events.ModelKey { provider: "anthropic", model: "claude-sonnet-5-5" };
+    own b = ai.events.ModelKey { provider: "openai", model: "gpt-5" };
+    own into = [
         ai.events.ModelUsage {
-            resolved_model: a,
+            resolved_model: a.clone(),
             usage: ai.events.Usage {
                 input_tokens: 10,
                 output_tokens: 1,
@@ -251,9 +262,9 @@ test "merge_usage sums a shared model and keeps the others" {
             },
         },
     ];
-    let from = [
+    own from = [
         ai.events.ModelUsage {
-            resolved_model: a,
+            resolved_model: a.clone(),
             usage: ai.events.Usage {
                 input_tokens: 5,
                 output_tokens: 2,
@@ -265,10 +276,10 @@ test "merge_usage sums a shared model and keeps the others" {
         },
         ai.events.ModelUsage { resolved_model: b, usage: tokens(7, 3) },
     ];
-    ai.events.merge_usage(into, from);
+    ai.events.merge_usage(mut into, from);
     assert.equal(usage_label(into), "anthropic/claude-sonnet-5-5=15/3,openai/gpt-5=7/3");
     // null + n = n; null + null = null
-    let merged = ai.events.usage_for(into, a);
+    own merged = ai.events.usage_for(into, a);
     assert.equal(merged?.cached_input_tokens, 4);
     assert.equal(merged?.reasoning_tokens, null);
     assert.equal(merged?.uncached_input_tokens, 11);
@@ -283,10 +294,10 @@ test "merge_usage sums a shared model and keeps the others" {
 }
 
 test "an unknown model is its own key" {
-    let unknown = ai.events.ModelKey { provider: "custom", model: null };
-    let usage = [ai.events.ModelUsage { resolved_model: unknown, usage: tokens(1, 2) }];
+    own unknown = ai.events.ModelKey { provider: "custom", model: null };
+    own usage = [ai.events.ModelUsage { resolved_model: unknown.clone(), usage: tokens(1, 2) }];
     ai.events.merge_usage(
-        usage,
+        mut usage,
         [
             ai.events.ModelUsage {
                 resolved_model: ai.events.ModelKey { provider: "custom", model: "m" },
@@ -294,28 +305,28 @@ test "an unknown model is its own key" {
             },
         ],
     );
-    ai.events.merge_usage(usage, [ai.events.ModelUsage { resolved_model: unknown, usage: tokens(5, 6) }]);
+    ai.events.merge_usage(mut usage, [ai.events.ModelUsage { resolved_model: unknown, usage: tokens(5, 6) }]);
     assert.equal(usage_label(usage), "custom/-=6/8,custom/m=3/4")
 }
 
 test "a count no call reported stays null when summed" {
-    let key = ai.events.ModelKey { provider: "custom", model: "m" };
-    let only_output = ai.events.Usage { output_tokens: 2 };
-    let usage = [ai.events.ModelUsage { resolved_model: key, usage: only_output }];
-    ai.events.merge_usage(usage, [ai.events.ModelUsage { resolved_model: key, usage: only_output }]);
+    own key = ai.events.ModelKey { provider: "custom", model: "m" };
+    own only_output = ai.events.Usage { output_tokens: 2 };
+    own usage = [ai.events.ModelUsage { resolved_model: key.clone(), usage: only_output.clone() }];
+    ai.events.merge_usage(mut usage, [ai.events.ModelUsage { resolved_model: key.clone(), usage: own only_output }]);
     ai.events.merge_usage(
-        usage,
-        [ai.events.ModelUsage { resolved_model: key, usage: ai.events.Usage { input_tokens: 5 } }],
+        mut usage,
+        [ai.events.ModelUsage { resolved_model: key.clone(), usage: ai.events.Usage { input_tokens: 5 } }],
     );
     assert.equal(usage.length(), 1);
-    let summed = ai.events.usage_for(usage, key);
+    own summed = ai.events.usage_for(usage, key);
     assert.equal(summed?.input_tokens, 5);
     assert.equal(summed?.output_tokens, 4);
     assert.equal(summed?.cached_input_tokens, null)
 }
 
 test "a stream folds counts reported across events" {
-    let events: ai.stream.Event[] = [
+    own events = baml.sync.Mutex.new<ai.stream.Event[]>([
         ai.stream.TurnMeta {
             stop_reason: null,
             usage: ai.events.Usage { input_tokens: 10, cached_input_tokens: 4 },
@@ -326,20 +337,18 @@ test "a stream folds counts reported across events" {
             usage: ai.events.Usage { output_tokens: 3 },
         },
         ai.stream.TurnMeta { stop_reason: null, usage: ai.events.Usage { output_tokens: 5 } },
-    ];
-    let cursor = 0;
-    let stream = ai.stream.TurnStream.from_event_source(
-        () -> {
-            let next = events.at(cursor);
-            cursor += 1;
-            match (next) {
-                let e: ai.stream.Event => [e],
+    ]);
+    own stream = ai.stream.TurnStream.from_event_source(
+        () -> |own events| {
+            match (own events.with((mut q) -> { q.shift() })) {
+                own e: ai.stream.Event => [own e],
                 null => ai.stream.Done {},
             }
         },
         call = usage_client("anthropic", "sonnet", 0, 0).call_record(),
     );
-    let call = stream.final_turn().calls.at(0) ?? baml.sys.panic("the stream's call");
+    own final_turn = stream.final_turn();
+    borrow call = final_turn.calls.at(0) ?? baml.sys.panic("the stream's call");
     // The latest value of each count wins; counts no event reported stay null.
     assert.equal(call.usage?.input_tokens, 10);
     assert.equal(call.usage?.output_tokens, 5);
@@ -348,8 +357,8 @@ test "a stream folds counts reported across events" {
 }
 
 test "call_usage skips calls with no usage" {
-    let failed = usage_client("openai", "gpt-5", 0, 0).call_record();
-    let answered = usage_client("anthropic", "sonnet", 0, 0).call_record();
+    own failed = usage_client("openai", "gpt-5", 0, 0).call_record();
+    own answered = usage_client("anthropic", "sonnet", 0, 0).call_record();
     answered.usage = tokens(100, 20);
     assert.equal(usage_label(ai.events.call_usage([failed, answered])), "anthropic/sonnet=100/20")
 }
@@ -357,18 +366,18 @@ test "call_usage skips calls with no usage" {
 // ─── invoke ──────────────────────────────────────────────────────────────────
 
 test "a leaf client's turn is its one call" {
-    let turn = usage_client("anthropic", "sonnet", 100, 20).invoke(usage_input());
+    own turn = usage_client("anthropic", "sonnet", 100, 20).invoke(usage_input());
     assert.equal(turn_label(turn), "total[anthropic/sonnet=100/20] calls[anthropic/sonnet=100/20]");
     assert.equal(turn.resolved_model?.model, "sonnet")
 }
 
 test "a retry's usage is its successful attempt" {
-    let retry = ai.clients.Retry.new(
+    own retry = ai.clients.Retry.new(
         usage_client("anthropic", "sonnet", 100, 20, fail_first = 1),
         max_attempts = 3,
         backoff = no_backoff(),
     );
-    let turn = retry.invoke(usage_input());
+    own turn = retry.invoke(usage_input());
     assert.equal(
         turn_label(turn),
         "total[anthropic/sonnet=100/20] calls[] children[failed: total[] calls[]; total[anthropic/sonnet=100/20] calls[anthropic/sonnet=100/20]]",
@@ -376,13 +385,13 @@ test "a retry's usage is its successful attempt" {
 }
 
 test "a fallback's usage is the member that answered" {
-    let fallback = ai.clients.Fallback {
+    own fallback = ai.clients.Fallback {
         members: [
             usage_client("openai", "gpt-5", 50, 5, fail_first = 1),
             usage_client("anthropic", "sonnet", 100, 20),
         ],
     };
-    let turn = fallback.invoke(usage_input());
+    own turn = fallback.invoke(usage_input());
     assert.equal(
         turn_label(turn),
         "total[anthropic/sonnet=100/20] calls[] children[failed: total[] calls[]; total[anthropic/sonnet=100/20] calls[anthropic/sonnet=100/20]]",
@@ -390,7 +399,7 @@ test "a fallback's usage is the member that answered" {
 }
 
 test "a round robin's usage is the member it picked" {
-    let rr = ai.clients.RoundRobin.new(
+    own rr = ai.clients.RoundRobin.new(
         [usage_client("openai", "gpt-5", 50, 5), usage_client("anthropic", "sonnet", 100, 20)],
     );
     assert.equal(
@@ -404,13 +413,13 @@ test "a round robin's usage is the member it picked" {
 }
 
 test "nested wrappers nest their members' turns" {
-    let inner = ai.clients.Fallback {
+    own inner = ai.clients.Fallback {
         members: [
             usage_client("openai", "gpt-5", 50, 5, fail_first = 1),
             usage_client("anthropic", "sonnet", 100, 20),
         ],
     };
-    let retry = ai.clients.Retry.new(inner, max_attempts = 2, backoff = no_backoff());
+    own retry = ai.clients.Retry.new(own inner, max_attempts = 2, backoff = no_backoff());
     assert.equal(
         turn_label(retry.invoke(usage_input())),
         "total[anthropic/sonnet=100/20] calls[] children[total[anthropic/sonnet=100/20] calls[] children[failed: total[] calls[]; total[anthropic/sonnet=100/20] calls[anthropic/sonnet=100/20]]]",
@@ -418,7 +427,7 @@ test "nested wrappers nest their members' turns" {
 }
 
 test "a client's own call and its delegate's both count" {
-    let composite = ClassifyThenAnswer {
+    own composite = ClassifyThenAnswer {
         classifier: usage_client("openai", "gpt-5-mini", 30, 2),
         inner: ai.clients.Retry.new(usage_client("anthropic", "sonnet", 100, 20), backoff = no_backoff()),
     };
@@ -432,16 +441,16 @@ test "a client's own call and its delegate's both count" {
 
 test "a run sums every call and journals each with its usage" {
     // The first reply does not parse, so the runner asks again: two turns.
-    let composite = ClassifyThenAnswer {
+    own composite = ClassifyThenAnswer {
         classifier: usage_client("openai", "gpt-5-mini", 30, 2),
         inner: usage_client("anthropic", "sonnet", 100, 20, replies = ["nope", "7"]),
     };
-    let result = ai.Agent.new(client = composite, schema_attempts = 2).run(UsageSpec_spec());
+    own result = ai.Agent.new(client = own composite, schema_attempts = 2).run(UsageSpec_spec());
     assert.equal(result.value, 7);
     assert.equal(usage_label(result.usage), "openai/gpt-5-mini=60/4,anthropic/sonnet=200/40");
-    let journaled: string[] = [];
-    for (let e in result.journal.entries()) {
-        if let c: ai.events.ModelCall = e {
+    own journaled: string[] = [];
+    for (borrow e in result.journal.entries()) {
+        if borrow c: ai.events.ModelCall = e {
             journaled.push(call_label(c));
         }
     }
@@ -466,7 +475,7 @@ test "a leaf stream's turn is its one call" {
 }
 
 test "a retried stream's usage is its successful attempt" {
-    let retry = ai.clients.Retry.new(
+    own retry = ai.clients.Retry.new(
         usage_client("anthropic", "sonnet", 100, 20, fail_first = 1),
         max_attempts = 2,
         backoff = no_backoff(),
@@ -478,7 +487,7 @@ test "a retried stream's usage is its successful attempt" {
 }
 
 test "a fallback stream's usage is the member that answered" {
-    let fallback = ai.clients.Fallback {
+    own fallback = ai.clients.Fallback {
         members: [
             usage_client("openai", "gpt-5", 50, 5, fail_first = 1),
             usage_client("anthropic", "sonnet", 100, 20),
@@ -491,7 +500,7 @@ test "a fallback stream's usage is the member that answered" {
 }
 
 test "a round robin stream's usage is the member it picked" {
-    let rr = ai.clients.RoundRobin.new([usage_client("openai", "gpt-5", 50, 5)]);
+    own rr = ai.clients.RoundRobin.new([usage_client("openai", "gpt-5", 50, 5)]);
     assert.equal(
         turn_label(drain_turn(rr)),
         "total[openai/gpt-5=50/5] calls[] children[total[openai/gpt-5=50/5] calls[openai/gpt-5=50/5]]",
@@ -499,7 +508,7 @@ test "a round robin stream's usage is the member it picked" {
 }
 
 test "a stream with counts and no call records no usage" {
-    let stream = ai.stream.TurnStream.from_event_source(() -> {
+    own stream = ai.stream.TurnStream.from_event_source(() -> {
         ai.stream.Done {}
     });
     stream._usage = tokens(3, 4);
@@ -524,21 +533,21 @@ function empty_turn() -> ai.ModelTurn {
 }
 
 test "a turn keeps the model it asked for and the one that answered" {
-    let turn = ai.internal.with_own_call(empty_turn(), openai_call(), tokens(1, 1), "gpt-5", "gpt-5-2025-08-07");
+    own turn = ai.internal.with_own_call(empty_turn(), openai_call(), tokens(1, 1), "gpt-5", "gpt-5-2025-08-07");
     assert.equal(turn.requested_model, "gpt-5");
     assert.equal(turn.resolved_model?.model, "gpt-5-2025-08-07");
     assert.equal(turn.calls[0].resolved_model.model, "gpt-5-2025-08-07")
 }
 
 test "a response that names no model resolves to the one requested" {
-    let turn = ai.internal.with_own_call(empty_turn(), openai_call(), tokens(1, 1), "gpt-5", null);
+    own turn = ai.internal.with_own_call(empty_turn(), openai_call(), tokens(1, 1), "gpt-5", null);
     assert.equal(turn.resolved_model?.model, "gpt-5")
 }
 
 /// How many blocks of the journal's one assistant turn survive replay to a
 /// client of `provider` asking for `requested`.
 function replayed_blocks(provider: string, requested: string) -> int {
-    let journal = ai.Journal {
+    own journal = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [ai.content.Reasoning { summary: "thinking" }, ai.content.Text { text: "4" }],
@@ -547,9 +556,10 @@ function replayed_blocks(provider: string, requested: string) -> int {
             },
         ],
     };
-    let out = 0;
-    for (let e in ai.wire.sanitize_for_client(journal, provider, requested).entries()) {
-        if let m: ai.events.AssistantMessage = e {
+    own out = 0;
+    own sanitized = ai.wire.sanitize_for_client(journal, provider, requested);
+    for (borrow e in sanitized.entries()) {
+        if borrow m: ai.events.AssistantMessage = e {
             out = m.content.length();
         }
     }
@@ -563,25 +573,22 @@ test "reasoning replays to the client that asked for the model, whatever it reso
 }
 
 test "a stream resolves to the model its events name, as a whole response does" {
-    let events: ai.stream.Event[] = [
+    own events = baml.sync.Mutex.new<ai.stream.Event[]>([
         ai.stream.TextDelta { text: "1" },
         ai.stream.TurnMeta { stop_reason: null, usage: tokens(1, 1), resolved_model: "gpt-5-2025-08-07" },
         ai.stream.TurnDone {},
-    ];
-    let cursor = 0;
-    let stream = ai.stream.TurnStream.from_event_source(
-        () -> {
-            let next = events.at(cursor);
-            cursor += 1;
-            match (next) {
-                let e: ai.stream.Event => [e],
+    ]);
+    own stream = ai.stream.TurnStream.from_event_source(
+        () -> |own events| {
+            match (own events.with((mut q) -> { q.shift() })) {
+                own e: ai.stream.Event => [own e],
                 null => ai.stream.Done {},
             }
         },
         call = openai_call(),
     );
     stream._requested_model = "gpt-5";
-    let turn = stream.final_turn();
+    own turn = stream.final_turn();
     assert.equal(turn.requested_model, "gpt-5");
     assert.equal(turn.resolved_model?.model, "gpt-5-2025-08-07");
     assert.equal(turn.calls[0].resolved_model.model, "gpt-5-2025-08-07");
@@ -589,21 +596,21 @@ test "a stream resolves to the model its events name, as a whole response does" 
 }
 
 test "a round robin asks for the model of the member its next call goes to" {
-    let rr = ai.clients.RoundRobin.new(
+    own rr = ai.clients.RoundRobin.new(
         [usage_client("openai", "gpt-5", 50, 5), usage_client("anthropic", "sonnet", 100, 20)],
     );
     assert.equal(rr.requested_model(), "gpt-5");
-    let _ = rr.invoke(usage_input());
+    own _ = rr.invoke(usage_input());
     assert.equal(rr.requested_model(), "sonnet")
 }
 
 test "a streamed retry's failed attempt names the model its member asked for" {
-    let retry = ai.clients.Retry.new(
+    own retry = ai.clients.Retry.new(
         usage_client("anthropic", "sonnet", 100, 20, fail_first = 1),
         max_attempts = 2,
         backoff = no_backoff(),
     );
-    let turn = drain_turn(retry);
+    own turn = drain_turn(retry);
     assert.equal(turn.child_turns[0].error != null, true);
     assert.equal(turn.child_turns[0].requested_model, "sonnet")
 }

@@ -21,6 +21,7 @@ class DivisionByZero {
     /// The left operand, in whichever integer type the division used.
     dividend: int | bigint,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Raised when an array or string is accessed with an out-of-bounds index.
@@ -35,6 +36,7 @@ class IndexOutOfBounds {
     index: int,
     length: int,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Raised when VM field access targets a stale or invalid field slot.
@@ -43,6 +45,7 @@ class InvalidFieldAccess {
     field_index: int,
     field_count: int,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Raised when a map is accessed with a key that does not exist.
@@ -56,6 +59,7 @@ class InvalidFieldAccess {
 class MapKeyNotFound {
     key: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Raised when the call stack depth limit is exceeded.
@@ -70,6 +74,7 @@ class MapKeyNotFound {
 class StackOverflow {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Raised when an `assert` statement fails.
@@ -82,6 +87,7 @@ class StackOverflow {
 class AssertionFailed {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Used to mark a branch that should be impossible to reach,
@@ -93,6 +99,7 @@ class AssertionFailed {
 class Unreachable {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// A cancellation was requested.
@@ -109,6 +116,7 @@ class Unreachable {
 class Cancelled {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// A user-caused panic from `baml.sys.panic`.
@@ -121,6 +129,7 @@ class Cancelled {
 class UserPanic {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// A clean process-termination request from `baml.sys.exit(code)`.
@@ -137,6 +146,7 @@ class UserPanic {
 class Exit {
     code: int,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// Memory allocation failure. This happens when an operation would have caused an unrecoverable
@@ -151,6 +161,7 @@ class Exit {
 class AllocFailure {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// A required host resource is unavailable — e.g. the system entropy source
@@ -166,6 +177,7 @@ class HostUnavailable {
     resource: string,
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// The right operand of a shift (`<<` / `>>`) was negative.
@@ -179,6 +191,7 @@ class HostUnavailable {
 class NegativeBitShift {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// An internal BAML engine failure surfaced to the host. Opaque: the specific
@@ -188,6 +201,7 @@ class NegativeBitShift {
 class SdkPanic {
     message: string,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// A host callable violated its typed contract: it returned a value of the
@@ -198,10 +212,26 @@ class HostContractViolation {
     class_name: string?,
     language: string?,
     implements Panic {}
+    implements root.Clone {}
 }
 
 /// A `rust function` was called whose Rust code is still a `baml_todo!`.
 class Todo {
     message: string,
     implements Panic {}
+    implements root.Clone {}
+}
+
+/// Raised when a task attempts to lock a `baml.sync.Mutex` that it already holds.
+class ReentrantLock {
+    message: string,
+    implements Panic {}
+    implements root.Clone {}
+}
+
+/// Raised when tasks are deadlocked with no runnable peers able to make progress.
+class Deadlock {
+    message: string,
+    implements Panic {}
+    implements root.Clone {}
 }

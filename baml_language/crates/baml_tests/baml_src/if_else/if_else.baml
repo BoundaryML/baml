@@ -24,27 +24,27 @@ function if_else_with_param_true(b: bool) -> int {
 // if_else_return_expr_with_locals: main(b=true) -> if (b) { let a=1; a } else { let a=2; a }
 function if_else_return_locals(b: bool) -> int {
     if (b) {
-        let a = 1;
+        own a = 1;
         a
     } else {
-        let a = 2;
+        own a = 2;
         a
     }
 }
 
 // if_else_assignment_with_param: main(b=true) -> let i = if(b){1} else {2}; i
 function if_else_assignment_with_param(b: bool) -> int {
-    let i = if (b) { 1 } else { 2 };
+    own i = if (b) { 1 } else { 2 };
     i
 }
 
 // if_else_assignment_with_locals: main(b=true) -> let result = if(b){let a=1;a} else {let a=2;a}; result
 function if_else_assignment_with_locals_fn(b: bool) -> int {
-    let result = if (b) {
-        let a = 1;
+    own result = if (b) {
+        own a = 1;
         a
     } else {
-        let a = 2;
+        own a = 2;
         a
     };
     result
@@ -63,7 +63,7 @@ function else_if_with_param(a: bool, b: bool) -> int {
 
 // else_if_assignment: main(a=false, b=true) -> let result = if(a){1} else if(b){2} else {3}; result
 function else_if_assignment_fn(a: bool, b: bool) -> int {
-    let result = if (a) {
+    own result = if (a) {
         1
     } else if (b) {
         2
@@ -76,27 +76,27 @@ function else_if_assignment_fn(a: bool, b: bool) -> int {
 // else_if_return_expr_with_locals: main(a=false, b=true)
 function else_if_return_locals(a: bool, b: bool) -> int {
     if (a) {
-        let x = 1;
+        own x = 1;
         x
     } else if (b) {
-        let y = 2;
+        own y = 2;
         y
     } else {
-        let z = 3;
+        own z = 3;
         z
     }
 }
 
 // else_if_assignment_with_locals: main(a=false, b=true)
 function else_if_assignment_with_locals_fn(a: bool, b: bool) -> int {
-    let result = if (a) {
-        let x = 1;
+    own result = if (a) {
+        own x = 1;
         x
     } else if (b) {
-        let y = 2;
+        own y = 2;
         y
     } else {
-        let z = 3;
+        own z = 3;
         z
     };
     result
@@ -104,14 +104,14 @@ function else_if_assignment_with_locals_fn(a: bool, b: bool) -> int {
 
 // if_else_statement: main(b=true) — identity is in-scope as if_else_identity
 function if_else_statement_fn(b: bool) -> int {
-    let a = 1;
+    own a = 1;
     if (b) {
-        let x = 1;
-        let y = 2;
+        own x = 1;
+        own y = 2;
         if_else_identity(x);
     } else {
-        let x = 3;
-        let y = 4;
+        own x = 3;
+        own y = 4;
         if_else_identity(y);
     }
     a
@@ -119,10 +119,10 @@ function if_else_statement_fn(b: bool) -> int {
 
 // nested_block_with_if: complex local mutation — use helper so locals aren't boxed
 function nested_block_with_if_fn() -> int {
-    let a = 1;
+    own a = 1;
     {
-        let b = 2;
-        let c = 3;
+        own b = 2;
+        own c = 3;
         a = b + c;
         if (a == 5) {
             a = 10;
@@ -133,7 +133,7 @@ function nested_block_with_if_fn() -> int {
 
 // if_without_else: complex local mutation — use helper
 function if_without_else_fn() -> int {
-    let x = 0;
+    own x = 0;
     if (true) {
         x = 5;
     }
@@ -142,16 +142,16 @@ function if_without_else_fn() -> int {
 
 // if_without_else_with_local: complex case — use helper
 function if_without_else_with_local_fn() -> int {
-    let result = 0;
+    own result = 0;
     if (true) {
-        let temp = 10;
+        own temp = 10;
     }
     result
 }
 
 // consecutive_if_without_else: complex local mutation — use helper
 function consecutive_if_without_else_fn() -> int {
-    let x = 0;
+    own x = 0;
     if (true) { x = 1; }
     if (false) { x = 2; }
     x
@@ -159,8 +159,8 @@ function consecutive_if_without_else_fn() -> int {
 
 // block_expression: let a = { let b=1; b }; a — use helper
 function block_expression_fn() -> int {
-    let a = {
-        let b = 1;
+    own a = {
+        own b = 1;
         b
     };
     a
@@ -186,13 +186,13 @@ test "if_else_equality" {
 
 // `let x = if (true) { 42 } else { 0 }; x` — local read, so bind expected.
 test "if_else_assign_to_variable" {
-    let x = if (true) { 42 } else { 0 };
-    let expected = 42;
+    own x = if (true) { 42 } else { 0 };
+    own expected = 42;
     assert.equal(x, expected)
 }
 
 test "if_else_with_local_in_branches" {
-    assert.equal(if (true) { let a = 1; a } else { let b = 2; b }, 1)
+    assert.equal(if (true) { own a = 1; a } else { own b = 2; b }, 1)
 }
 
 test "if_else_with_parameter" {
@@ -224,7 +224,7 @@ test "else_if_chain" {
 // `let x = 5; if (x < 0) {...}` — `x` is a test-block local (boxed as
 // Object(Any)), so `x < 0` triggers a VM error. Move into a helper.
 function else_if_with_comparisons_fn() -> int {
-    let x = 5;
+    own x = 5;
     if (x < 0) {
         0
     } else if (x < 10) {
@@ -286,7 +286,7 @@ test "if_else_as_function_arg" {
 // test-block local (boxed); passing it to a function doesn't unbox it. Move
 // into a helper function where locals are not boxed.
 function if_else_assigned_then_passed_fn() -> int {
-    let tmp = if (false) { 10 } else { 20 };
+    own tmp = if (false) { 10 } else { 20 };
     if_else_identity(tmp)
 }
 
@@ -348,7 +348,7 @@ function block_then_negation_line_fn(x: int?) -> int {
 }
 
 function block_initializer_then_negation_line_fn(x: int) -> int {
-    let y = match (x) {
+    own y = match (x) {
         0 => 10,
         _ => 20,
     }
@@ -361,8 +361,8 @@ function block_then_paren_line_fn(x: int) -> int {
 }
 
 function block_same_line_continuation_fn(c: bool) -> int {
-    let a = if (c) { [1, 2] } else { [3, 4] }[1]
-    let b = if (c) { 10 } else { 20 } - 1
+    own a = if (c) { [1, 2] } else { [3, 4] }[1]
+    own b = if (c) { 10 } else { 20 } - 1
     a + b
 }
 

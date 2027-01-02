@@ -25,7 +25,7 @@ function proc_shell_stderr() -> string {
 
 // `stderr` is the raw byte buffer, not a decoded string.
 function proc_shell_stderr_prefix() -> uint8array {
-    let stderr = baml.sys.shell("echo err >&2", capture_output = true).stderr;
+    own stderr = baml.sys.shell("echo err >&2", capture_output = true).stderr;
     stderr.slice(0, 3)
 }
 
@@ -153,7 +153,7 @@ test "run_inherited_stdio_returns_status" {
 
 // Failing to launch the program at all is an `Io` error, unlike a non-zero exit.
 function proc_run_missing_executable_throws_io() -> bool {
-    let program = if (proc_is_windows()) {
+    own program = if (proc_is_windows()) {
         "Z:/definitely-missing-baml-executable.exe"
     } else {
         "/definitely-missing-baml-executable"
@@ -173,8 +173,8 @@ test "run_missing_executable_throws_io" {
 // A child that exits without reading its 1 MiB of input still yields its
 // status and output, rather than a broken-pipe error.
 function proc_run_child_closes_stdin_early() -> baml.sys.ProcessOutput {
-    let input = "x".repeat(1048576);
-    let timeout = baml.time.Duration.from_seconds(5);
+    own input = "x".repeat(1048576);
+    own timeout = baml.time.Duration.from_seconds(5);
     if (proc_is_windows()) {
         baml.sys.run("cmd.exe", args = ["/D", "/C", "echo done & exit /b 7"], input = input, timeout = timeout, capture_output = true)
     } else {
@@ -197,25 +197,25 @@ test "run_child_closing_stdin_early_keeps_stdout" {
 // Outcome of waiting on a child that blocks until it reads a line: "ok", or
 // the first property that failed.
 function proc_wait_timeout_outcome() -> string {
-    let child = if (proc_is_windows()) {
+    own child = if (proc_is_windows()) {
         baml.sys.subprocess("cmd.exe", args = ["/D", "/C", "set /p ready= & exit /b 7"], stdin = "pipe")
     } else {
         baml.sys.subprocess("sh", args = ["-c", "read line; exit 7"], stdin = "pipe")
     };
     defer { child.kill(); }
-    let timed_out = false;
+    own timed_out = false;
     { child.wait(timeout = baml.time.Duration.from_milliseconds(50)); } catch (e) { baml.errors.Timeout => { timed_out = true; } }
     if (!timed_out) {
         return "a blocked child did not time out";
     }
-    let rejected = { child.wait(timeout = baml.time.Duration.from_milliseconds(-1)); false } catch (e) { baml.errors.InvalidArgument => true };
+    own rejected = { child.wait(timeout = baml.time.Duration.from_milliseconds(-1)); false } catch (e) { baml.errors.InvalidArgument => true };
     if (!rejected) {
         return "a negative timeout was accepted";
     }
-    let input = child.stdin ?? baml.sys.panic("stdin was not piped");
+    own input = child.stdin ?? baml.sys.panic("stdin was not piped");
     input.write("finish\n");
     input.close();
-    let status = child.wait(timeout = baml.time.Duration.from_seconds(5));
+    own status = child.wait(timeout = baml.time.Duration.from_seconds(5));
     if (status.exit_code != 7) {
         return `the timed-out wait disturbed the child: exit ${status.exit_code}`;
     }
@@ -234,7 +234,7 @@ test "subprocess_wait_timeout_does_not_terminate_child" {
 // ============================================================================
 
 function proc_run_drains_output_while_sending_input() -> bool {
-    let output = baml.sys.run("sh", args = ["-c", "head -c 200000 /dev/zero; wc -c"], input = "x".repeat(200000), timeout = baml.time.Duration.from_seconds(2), capture_output = true);
+    own output = baml.sys.run("sh", args = ["-c", "head -c 200000 /dev/zero; wc -c"], input = "x".repeat(200000), timeout = baml.time.Duration.from_seconds(2), capture_output = true);
     output.ok() && output.stdout.slice(200000, output.stdout.length()).to_string().trim() == "200000"
 }
 
@@ -246,7 +246,7 @@ function proc_run_deadline_covers_blocked_stdin() -> bool {
 
 // The timeout fires well before the 5 s child would have exited.
 function proc_run_deadline_covers_blocked_stdin_promptly() -> bool {
-    let started = baml.time.Instant.now();
+    own started = baml.time.Instant.now();
     proc_run_deadline_covers_blocked_stdin();
     started.elapsed().to_milliseconds() < 4000n
 }
@@ -284,10 +284,10 @@ function proc_env_shell_isolated() -> string {
 }
 
 function proc_env_subprocess_isolated() -> string {
-    let child = baml.sys.subprocess("env", inherit_env = false, env = map { "BAML_PROCESS_TEST": "4" }, stdout = "pipe");
+    own child = baml.sys.subprocess("env", inherit_env = false, env = map { "BAML_PROCESS_TEST": "4" }, stdout = "pipe");
     defer { child.kill(); child.close(); }
-    let child_env = "";
-    for (let line in (child.stdout ?? baml.sys.panic("stdout was not piped")).lines()) {
+    own child_env = "";
+    for (borrow line in (child.stdout ?? baml.sys.panic("stdout was not piped")).lines()) {
         child_env += line;
     }
     if (!child.wait().ok()) {
@@ -300,28 +300,28 @@ function proc_env_subprocess_isolated() -> string {
 
 // The first line is readable while the child is still running.
 function proc_subprocess_first_line_before_exit() -> string {
-    let process = baml.sys.subprocess("sh", args = ["-c", "printf 'first\n'; while :; do :; done"], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "printf 'first\n'; while :; do :; done"], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
     match ((process.stdout ?? baml.sys.panic("stdout is not piped")).lines().next()) {
-        let line: string => line,
+        borrow line: string => line,
         baml.iter.Done => "",
     }
 }
 
 // A child killed after its first line does not report success.
 function proc_subprocess_killed_after_first_line_ok() -> bool {
-    let process = baml.sys.subprocess("sh", args = ["-c", "printf 'first\n'; while :; do :; done"], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "printf 'first\n'; while :; do :; done"], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
-    let _ = (process.stdout ?? baml.sys.panic("stdout is not piped")).lines().next();
+    own _ = (process.stdout ?? baml.sys.panic("stdout is not piped")).lines().next();
     process.kill();
     process.wait(timeout = baml.time.Duration.from_seconds(2)).ok()
 }
 
 // `lines()` yields a final line that has no trailing newline.
 function proc_subprocess_lines() -> string[] {
-    let process = baml.sys.subprocess("sh", args = ["-c", "printf 'one\ntwo'"], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "printf 'one\ntwo'"], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
-    let lines = (process.stdout ?? baml.sys.panic("stdout is not piped")).lines().collect();
+    own lines = (process.stdout ?? baml.sys.panic("stdout is not piped")).lines().collect();
     if (!process.wait().ok()) {
         return ["bad exit"];
     }
@@ -329,9 +329,9 @@ function proc_subprocess_lines() -> string[] {
 }
 
 function proc_subprocess_stdout_text() -> string {
-    let process = baml.sys.subprocess("sh", args = ["-c", "printf 'hello'"], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "printf 'hello'"], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
-    let stdout = (process.stdout ?? baml.sys.panic("stdout is not piped")).text();
+    own stdout = (process.stdout ?? baml.sys.panic("stdout is not piped")).text();
     if (!process.wait().ok()) {
         return "bad exit";
     }
@@ -340,17 +340,17 @@ function proc_subprocess_stdout_text() -> string {
 
 // Each write to stdin is answered before the next one is sent.
 function proc_subprocess_incremental_stdin() -> string[] {
-    let process = baml.sys.subprocess("cat", args = [], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("cat", args = [], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
-    let out = (process.stdout ?? baml.sys.panic("stdout is not piped")).lines();
+    own out = (process.stdout ?? baml.sys.panic("stdout is not piped")).lines();
     (process.stdin ?? baml.sys.panic("stdin is not piped")).write("one\n");
-    let one = match (out.next()) {
-        let line: string => line,
+    own one = match (out.next()) {
+        borrow line: string => line,
         baml.iter.Done => "",
     };
     (process.stdin ?? baml.sys.panic("stdin is not piped")).write("two\n");
-    let two = match (out.next()) {
-        let line: string => line,
+    own two = match (out.next()) {
+        borrow line: string => line,
         baml.iter.Done => "",
     };
     (process.stdin ?? baml.sys.panic("stdin is not piped")).close();
@@ -362,47 +362,54 @@ function proc_subprocess_incremental_stdin() -> string[] {
 
 // A read blocked on a silent child ends when its task is cancelled.
 function proc_subprocess_read_cancelled() -> string {
-    let process = baml.sys.subprocess("sh", args = ["-c", "while :; do :; done"], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "while :; do :; done"], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
 
-    let tok = baml.spawn.CancelToken.new();
-    let read = spawn with tok {
-        (process.stdout ?? baml.sys.panic("stdout is not piped")).lines().next()
-    };
-    let deadline = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(25n));
-        tok.cancel()
-    };
-    let outcome = (await read) catch (e) {
-        baml.panics.Cancelled => "cancelled"
+    own tok = baml.spawn.CancelToken.new();
+    own outcome = scope {
+        own read = spawn with tok {
+            (process.stdout ?? baml.sys.panic("stdout is not piped")).lines().next()
+        };
+        own deadline = spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(25n));
+            tok.cancel()
+        };
+        (await read) catch (e) {
+            baml.panics.Cancelled => "cancelled"
+        }
     };
     match (outcome) {
-        let line: string => line,
+        borrow line: string => line,
         baml.iter.Done => "eof",
     }
 }
 
 // Closing the pipe fails a read that is pending on it.
 function proc_subprocess_close_fails_pending_read() -> string {
-    let process = baml.sys.subprocess("sh", args = ["-c", "while :; do :; done"], stdin = "pipe", stdout = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "while :; do :; done"], stdin = "pipe", stdout = "pipe");
     defer { process.kill(); process.close(); }
 
-    let read = spawn { (process.stdout ?? baml.sys.panic("stdout is not piped")).read(1024) };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(25n));
-    (process.stdout ?? baml.sys.panic("stdout is not piped")).close();
-    (await read) catch (e) {
-        baml.errors.Io => { return "closed"; }
+    own closed = scope {
+        own read = spawn { (process.stdout ?? baml.sys.panic("stdout is not piped")).read(1024) };
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(25n));
+        (process.stdout ?? baml.sys.panic("stdout is not piped")).close();
+        {
+            await read;
+            false
+        } catch (e) {
+            baml.errors.Io => true
+        }
     };
-    "completed"
+    if (closed) { "closed" } else { "completed" }
 }
 
 function proc_subprocess_stderr_pipe_line() -> string {
-    let process = baml.sys.subprocess("sh", args = ["-c", "printf 'boom\n' >&2"], stdin = "pipe", stdout = "pipe", stderr = "pipe");
+    own process = baml.sys.subprocess("sh", args = ["-c", "printf 'boom\n' >&2"], stdin = "pipe", stdout = "pipe", stderr = "pipe");
     defer { process.kill(); process.close(); }
     match (process.stderr) {
         null => "no pipe",
-        let err: baml.sys.ReadPipe => match (err.lines().next()) {
-            let line: string => line,
+        borrow err: baml.sys.ReadPipe => match (err.lines().next()) {
+            borrow line: string => line,
             baml.iter.Done => "eof",
         },
     }
@@ -411,25 +418,25 @@ function proc_subprocess_stderr_pipe_line() -> string {
 // Only `stderr = "pipe"` exposes a pipe; the default (inherit) and "ignore" do
 // not, and neither disturbs the child.
 function proc_subprocess_inherited_stderr_has_no_pipe() -> bool {
-    let child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe");
+    own child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe");
     defer { child.kill(); child.close(); }
     child.stderr == null
 }
 
 function proc_subprocess_inherited_stderr_exit_ok() -> bool {
-    let child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe");
+    own child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe");
     defer { child.kill(); child.close(); }
     child.wait().ok()
 }
 
 function proc_subprocess_ignored_stderr_has_no_pipe() -> bool {
-    let child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe", stderr = "ignore");
+    own child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe", stderr = "ignore");
     defer { child.kill(); child.close(); }
     child.stderr == null
 }
 
 function proc_subprocess_ignored_stderr_exit_ok() -> bool {
-    let child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe", stderr = "ignore");
+    own child = baml.sys.subprocess("sh", args = ["-c", "printf 'x' >&2"], stdin = "pipe", stdout = "pipe", stderr = "ignore");
     defer { child.kill(); child.close(); }
     child.wait().ok()
 }
@@ -437,16 +444,16 @@ function proc_subprocess_ignored_stderr_exit_ok() -> bool {
 // ---- binary input and backpressure ----
 
 function proc_run_binary_input_round_trips() -> bool {
-    let bytes = b"\x00\xff\x80";
+    own bytes = b"\x00\xff\x80";
     baml.sys.run("cat", input = bytes, capture_output = true).stdout == bytes
 }
 
 // The child writes 200 000 bytes before it reads its 200 000 bytes of input,
 // so the input writer and the output reader must make progress together.
 function proc_subprocess_backpressure_outcome() -> string {
-    let process = baml.sys.subprocess("sh", args = ["-c", "head -c 200000 /dev/zero; wc -c"], stdin = "pipe", stdout = "pipe", input = "x".repeat(200000));
+    own process = baml.sys.subprocess("sh", args = ["-c", "head -c 200000 /dev/zero; wc -c"], stdin = "pipe", stdout = "pipe", input = "x".repeat(200000));
     defer { process.kill(); process.close(); }
-    let stdout = (process.stdout ?? baml.sys.panic("stdout is not piped")).bytes();
+    own stdout = (process.stdout ?? baml.sys.panic("stdout is not piped")).bytes();
     if (!process.wait(timeout = baml.time.Duration.from_seconds(2)).ok()) {
         return "bad exit";
     }
@@ -459,10 +466,10 @@ function proc_subprocess_backpressure_outcome() -> string {
 // (explicitly closing it twice, or leaving it to the GC). Returns whether
 // releasing the handle was prompt.
 function proc_launch_marker_child(marker: string, explicit: bool) -> bool {
-    let child = baml.sys.subprocess("sh",
+    own child = baml.sys.subprocess("sh",
         args = ["-c", "sleep 2; printf completed > \"$1\"", "sh", marker],
         stdin = "ignore", stdout = "ignore", stderr = "ignore");
-    let started = baml.time.Instant.now();
+    own started = baml.time.Instant.now();
     if (explicit) {
         child.close();
         child.close();
@@ -480,15 +487,15 @@ function proc_read_marker(marker: string) -> string {
 // Releasing a handle neither blocks nor kills the child: it runs to completion
 // and performs its side effect.
 function proc_released_child_outcome(explicit: bool) -> string {
-    let dir = baml.fs.make_temp_dir("baml-process-test-");
+    own dir = baml.fs.make_temp_dir("baml-process-test-");
     defer { baml.fs.remove_dir_all(dir) }
-    let marker = baml.path.join([dir, "completed"]);
-    let released = proc_launch_marker_child(marker, explicit);
+    own marker = baml.path.join([dir, "completed"]);
+    own released = proc_launch_marker_child(marker, explicit);
     baml.sys.collect_garbage();
     if (!released) {
         return "releasing the handle blocked";
     }
-    let started = baml.time.Instant.now();
+    own started = baml.time.Instant.now();
     // Opening the marker creates it before printf writes the contents, so wait
     // for the contents rather than the file's existence.
     while (proc_read_marker(marker) != "completed") {
@@ -502,15 +509,14 @@ function proc_released_child_outcome(explicit: bool) -> string {
 
 // A `defer`red kill in the creating scope terminates the child; further kills
 // are harmless and the status stays the same.
-function proc_scoped_kill() -> baml.sys.Subprocess {
-    let child = baml.sys.subprocess("sleep", args = ["5"]);
+function proc_scoped_kill(child: baml.sys.Subprocess) -> void {
     defer { child.kill(); }
-    child
 }
 
 function proc_scoped_kill_outcome() -> string {
-    let child = proc_scoped_kill();
-    let status = child.wait();
+    own child = baml.sys.subprocess("sleep", args = ["5"]);
+    proc_scoped_kill(child);
+    own status = child.wait();
     child.kill();
     child.kill();
     if (status.signal != 9) {
@@ -527,28 +533,30 @@ function proc_scoped_kill_outcome() -> string {
 
 // Closing the child handle does not close a pipe the caller already holds.
 function proc_close_keeps_owned_pipe() -> string {
-    let child = baml.sys.subprocess("sh", args = ["-c", "sleep 0.2; printf completed"], stdout = "pipe");
-    let pipe = child.stdout ?? baml.sys.panic("stdout missing");
-    let read = spawn { pipe.bytes().to_string() };
-    child.close();
-    await read
+    own child = baml.sys.subprocess("sh", args = ["-c", "sleep 0.2; printf completed"], stdout = "pipe");
+    own pipe = child.stdout ?? baml.sys.panic("stdout missing");
+    scope {
+        own read = spawn { pipe.bytes().to_string() };
+        child.close();
+        await read
+    }
 }
 
 function proc_launch_returning_stdout() -> baml.sys.ReadPipe {
-    let child = baml.sys.subprocess("sh", args = ["-c", "sleep 0.2; printf completed"], stdout = "pipe");
+    own child = baml.sys.subprocess("sh", args = ["-c", "sleep 0.2; printf completed"], stdout = "pipe");
     child.stdout ?? baml.sys.panic("stdout missing")
 }
 
 // Collecting the child handle does not close a pipe that is still reachable.
 function proc_gc_keeps_owned_pipe() -> string {
-    let pipe = proc_launch_returning_stdout();
+    own pipe = proc_launch_returning_stdout();
     baml.sys.collect_garbage();
     pipe.bytes().to_string()
 }
 
 // Killing a child whose input is still being written reports the kill.
 function proc_kill_with_pending_input_signal() -> int? {
-    let child = baml.sys.subprocess("sleep", args = ["5"], input = "x".repeat(200000));
+    own child = baml.sys.subprocess("sleep", args = ["5"], input = "x".repeat(200000));
     child.kill();
     child.kill();
     child.wait().signal
@@ -557,10 +565,10 @@ function proc_kill_with_pending_input_signal() -> int? {
 // `wait` returns when the child exits, even though a grandchild still holds the
 // inherited stdin open.
 function proc_wait_before_inherited_stdin_closes_outcome() -> string {
-    let child = baml.sys.subprocess("sh", args = ["-c", "sleep 2 <&0 & exit 7"],
+    own child = baml.sys.subprocess("sh", args = ["-c", "sleep 2 <&0 & exit 7"],
         input = "x".repeat(200000), stdout = "ignore", stderr = "ignore");
-    let started = baml.time.Instant.now();
-    let status = child.wait();
+    own started = baml.time.Instant.now();
+    own status = child.wait();
     child.close();
     if (status.exit_code != 7) {
         return `exit ${status.exit_code}`;

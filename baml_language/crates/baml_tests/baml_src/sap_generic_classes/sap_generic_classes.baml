@@ -49,28 +49,28 @@ test "a generic class parses through a caller's type parameter" {
 }
 
 test "two instantiations of one class align their own fields" {
-    let pair = sap.parse<BoxPair>(`{"ints": {"item": 1}, "strings": {"item": "one"}}`);
+    own pair = sap.parse<BoxPair>(`{"ints": {"item": 1}, "strings": {"item": "one"}}`);
     assert.equal(pair.ints.item, 1);
     assert.equal(pair.strings.item, "one")
 }
 
 test "a list of instantiations parses each element" {
-    let boxes = sap.parse<Box<int>[]>(`[{"item": 1}, {"item": 2}]`);
+    own boxes = sap.parse<Box<int>[]>(`[{"item": 1}, {"item": 2}]`);
     assert.equal(boxes.length(), 2);
     assert.equal(boxes.at(1)?.item, 2)
 }
 
 test "a union of instantiations picks the one the value aligns to" {
-    let parsed = sap.parse<Box<int> | Box<string>>(`{"item": "text"}`);
-    let picked = match (parsed) {
-        let ints: Box<int> => `int ${ints.item}`,
-        let strings: Box<string> => `string ${strings.item}`,
+    own parsed = sap.parse<Box<int> | Box<string>>(`{"item": "text"}`);
+    own picked = match (parsed) {
+        borrow ints: Box<int> => `int ${ints.item}`,
+        borrow strings: Box<string> => `string ${strings.item}`,
     };
     assert.equal(picked, "string text")
 }
 
 test "a recursive generic class parses at one instantiation" {
-    let tree = sap.parse<Tree<int>>(
+    own tree = sap.parse<Tree<int>>(
         `{"value": 1, "children": [{"value": 2, "children": []}]}`,
     );
     assert.equal(tree.children.at(0)?.value, 2)
@@ -81,29 +81,29 @@ test "an enum type argument aligns to its variants" {
 }
 
 test "a parsed instance carries its type arguments" {
-    let parsed: unknown = sap.parse<Box<int>>(`{"item": 3}`);
-    let kind = match (parsed) {
-        let strings: Box<string> => `Box<string> ${strings.item}`,
-        let ints: Box<int> => `Box<int> ${ints.item}`,
+    own parsed: unknown = sap.parse<Box<int>>(`{"item": 3}`);
+    own kind = match (parsed) {
+        borrow strings: Box<string> => `Box<string> ${strings.item}`,
+        borrow ints: Box<int> => `Box<int> ${ints.item}`,
         _ => "neither",
     };
     assert.equal(kind, "Box<int> 3")
 }
 
 test "a skipped field holds the empty value of its instantiated type" {
-    let parsed = sap.parse<WithSkipped<int>>(`{"item": 4}`);
+    own parsed = sap.parse<WithSkipped<int>>(`{"item": 4}`);
     assert.equal(parsed.item, 4);
     assert.equal(parsed.history.length(), 0)
 }
 
 test "coerce aligns a parsed value to a generic class" {
-    let json: json = {"item": 5};
+    own json: json = {"item": 5};
     assert.equal(sap.coerce<Box<int>>(json).item, 5)
 }
 
 function coerce_non_regular() -> string {
-    let json: json = {"inner": null};
-    let _ = sap.coerce<Nest<int>>(json) catch (e) {
+    own json: json = {"inner": null};
+    own _ = sap.coerce<Nest<int>>(json) catch (e) {
         baml.errors.ParseError { message } => {
             return message
         },
@@ -131,8 +131,8 @@ function ExtractBoxedNote_spec(input: string) -> ai.FunctionSpec<Box<Note>> {
     }
 }
 
-function ExtractBoxedNote(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Box<Note> {
-    ExtractBoxedNote_spec(input = input).call(client = client, on_event = on_event)
+function ExtractBoxedNote(input: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Box<Note> {
+    ExtractBoxedNote_spec(input = input).call(client = own client, on_event = own on_event)
 }
 
 class CannedClient {
@@ -147,7 +147,7 @@ class CannedClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/canned",
@@ -157,7 +157,7 @@ class CannedClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn {
                 child_turns: [],
                 calls: [],
@@ -169,26 +169,26 @@ class CannedClient {
 
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-            let _ = input;
-            ai.stream.TurnStream.from_chunks(self.chunks)
+            borrow _ = input;
+            ai.stream.TurnStream.from_chunks(self.chunks.clone())
         }
     }
 }
 
 test "a spec returning a generic class parses its reply" {
-    let canned = CannedClient { chunks: [`{"item": {"title": "Hi"}}`] };
-    let boxed = ai.Agent.new(client = canned).run(ExtractBoxedNote_spec("x")).value;
+    own canned = CannedClient { chunks: [`{"item": {"title": "Hi"}}`] };
+    own boxed = ai.Agent.new(client = own canned).run(ExtractBoxedNote_spec("x")).value;
     assert.equal(boxed.item.title, "Hi")
 }
 
 function stream_boxed_note(chunks: string[]) -> string {
-    let stream = ai.stream.from_spec<Box<Note>>(
+    own stream = ai.stream.from_spec<Box<Note>>(
         ExtractBoxedNote_spec("x"),
         client = CannedClient { chunks: chunks },
     );
-    let partials = 0;
-    while let partial: Box<Note> = stream.next() {
-        let _ = partial;
+    own partials = 0;
+    while own partial: Box<Note> = stream.next() {
+        own _ = partial;
         partials += 1;
     }
     `${partials > 0}|${stream.final().item.title}`
@@ -224,31 +224,31 @@ interface Speaker {
 }
 
 test "a phantom type argument lands on the instance" {
-    let parsed: unknown = sap.parse<Tagged<Shade>>(`{"name": "a"}`);
-    let kind = match (parsed) {
-        let tagged: Tagged<Shade> => `Tagged<Shade> ${tagged.name}`,
+    own parsed: unknown = sap.parse<Tagged<Shade>>(`{"name": "a"}`);
+    own kind = match (parsed) {
+        borrow tagged: Tagged<Shade> => `Tagged<Shade> ${tagged.name}`,
         _ => "other",
     };
     assert.equal(kind, "Tagged<Shade> a")
 }
 
 test "a type argument only a skipped field uses lands on the instance" {
-    let parsed = sap.parse<SkipOnly<Note>>(`{"name": "b"}`);
+    own parsed = sap.parse<SkipOnly<Note>>(`{"name": "b"}`);
     assert.equal(parsed.name, "b");
     assert.equal(parsed.cache, null)
 }
 
 test "an interface type argument lands on the instance" {
-    let parsed: unknown = sap.parse<Tagged<Speaker>>(`{"name": "c"}`);
-    let kind = match (parsed) {
-        let tagged: Tagged<Speaker> => `Tagged<Speaker> ${tagged.name}`,
+    own parsed: unknown = sap.parse<Tagged<Speaker>>(`{"name": "c"}`);
+    own kind = match (parsed) {
+        borrow tagged: Tagged<Speaker> => `Tagged<Speaker> ${tagged.name}`,
         _ => "other",
     };
     assert.equal(kind, "Tagged<Speaker> c")
 }
 
 test "a class that is not generic parses its generic fields" {
-    let parsed = sap.parse<TaggedNotes>(`{"tags": [{"name": "d"}]}`);
+    own parsed = sap.parse<TaggedNotes>(`{"tags": [{"name": "d"}]}`);
     assert.equal(parsed.tags.at(0)?.name, "d")
 }
 
@@ -256,16 +256,16 @@ test "a class that is not generic parses its generic fields" {
 // build: nothing parses as one.
 
 test "an interface member of a union never matches" {
-    let parsed = sap.parse<Speaker | int>(`3`);
-    let kind = match (parsed) {
-        let n: int => `int ${n}`,
+    own parsed = sap.parse<Speaker | int>(`3`);
+    own kind = match (parsed) {
+        borrow n: int => `int ${n}`,
         _ => "other",
     };
     assert.equal(kind, "int 3")
 }
 
 function parse_interface() -> string {
-    let _ = sap.parse<Speaker>(`{"name": "e"}`) catch (e) {
+    own _ = sap.parse<Speaker>(`{"name": "e"}`) catch (e) {
         baml.errors.ParseError { message } => {
             return "ParseError"
         },
@@ -305,44 +305,44 @@ class Pong<T> {
 }
 
 test "a recursion through optionals parses at its instantiations" {
-    let parsed = sap.parse<Opt<string>>(
+    own parsed = sap.parse<Opt<string>>(
         `{"value": "a", "inner": {"value": null, "inner": {"value": "c", "inner": null}}}`,
     );
-    let inner: unknown = parsed.inner?.inner;
-    let kind = match (inner) {
-        let opt: Opt<string?> => `Opt<string?> ${opt.value ?? "null"}`,
+    own inner: unknown = parsed.inner?.inner;
+    own kind = match (inner) {
+        borrow opt: Opt<string?> => `Opt<string?> ${opt.value ?? "null"}`,
         _ => "other",
     };
     assert.equal(kind, "Opt<string?> c")
 }
 
 test "a recursion through a union with a constant parses at its instantiations" {
-    let parsed = sap.parse<Grow<string>>(
+    own parsed = sap.parse<Grow<string>>(
         `{"value": "s", "next": {"value": 1, "next": {"value": "t", "next": null}}}`,
     );
-    let next: unknown = parsed.next?.next;
-    let kind = match (next) {
-        let grow: Grow<string | int> => "Grow<string | int>",
+    own next: unknown = parsed.next?.next;
+    own kind = match (next) {
+        borrow grow: Grow<string | int> => "Grow<string | int>",
         _ => "other",
     };
     assert.equal(kind, "Grow<string | int>")
 }
 
 test "a recursion that permutes its union arguments parses" {
-    let parsed = sap.parse<Swap<int, string>>(
+    own parsed = sap.parse<Swap<int, string>>(
         `{"first": 1, "next": {"first": "x", "next": {"first": 2, "next": null}}}`,
     );
-    let next: unknown = parsed.next;
-    let kind = match (next) {
-        let swap: Swap<string, int | string> => "Swap<string, int | string>",
+    borrow next: unknown = parsed.next;
+    own kind = match (next) {
+        borrow swap: Swap<string, int | string> => "Swap<string, int | string>",
         _ => "other",
     };
     assert.equal(kind, "Swap<string, int | string>")
 }
 
 function coerce_mutual_non_regular() -> string {
-    let json: json = {"pong": null};
-    let _ = sap.coerce<Ping<int>>(json) catch (e) {
+    own json: json = {"pong": null};
+    own _ = sap.coerce<Ping<int>>(json) catch (e) {
         baml.errors.ParseError { message } => {
             return message
         },
@@ -368,13 +368,13 @@ function ExtractOptNote_spec(input: string) -> ai.FunctionSpec<Opt<string>> {
     }
 }
 
-function ExtractOptNote(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Opt<string> {
-    ExtractOptNote_spec(input = input).call(client = client, on_event = on_event)
+function ExtractOptNote(input: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Opt<string> {
+    ExtractOptNote_spec(input = input).call(client = own client, on_event = own on_event)
 }
 
 test "a spec returning a recursion through optionals renders and parses" {
-    let canned = CannedClient { chunks: [`{"value": "a", "inner": {"value": null, "inner": null}}`] };
-    let parsed = ai.Agent.new(client = canned).run(ExtractOptNote_spec("x")).value;
+    own canned = CannedClient { chunks: [`{"value": "a", "inner": {"value": null, "inner": null}}`] };
+    own parsed = ai.Agent.new(client = own canned).run(ExtractOptNote_spec("x")).value;
     assert.equal(parsed.value, "a");
     assert.equal(parsed.inner?.value, null)
 }
@@ -382,15 +382,15 @@ test "a spec returning a recursion through optionals renders and parses" {
 // A generic class reflected without its arguments names no type.
 
 function coerce_unspecialized_generic() -> string {
-    let package = reflect.Package.compile({ "main.baml": `
+    own package = reflect.Package.compile({ "main.baml": `
         class RBox<T> {
             item: T,
         }
     ` });
-    let class_type = package.get_class("RBox");
+    own class_type = package.get_class("RBox");
     let type T = class_type;
-    let json: json = {"item": 1};
-    let _ = sap.coerce<T>(json) catch (e) {
+    own json: json = {"item": 1};
+    own _ = sap.coerce<T>(json) catch (e) {
         baml.errors.ParseError { message } => {
             return message
         },

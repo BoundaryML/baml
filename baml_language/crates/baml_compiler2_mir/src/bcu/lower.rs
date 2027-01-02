@@ -6,7 +6,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use baml_base::{LangItem, LangPackage, SourceRoot, lang_item};
+#[cfg(test)]
+use baml_base::lang_item;
+use baml_base::{LangItem, LangPackage, SourceRoot};
 use baml_bcu::{
     BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal,
     LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, WellKnownType, mir as bcu_mir,
@@ -14,7 +16,7 @@ use baml_bcu::{
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{function_data, let_source_map},
-    loc::{FunctionLoc, LetLoc},
+    loc::{ClassLoc, FunctionLoc, ImplLoc, LetLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::package_interface::interface_digest;
@@ -37,79 +39,88 @@ use crate::{
 /// A class added to, renamed in, or removed from either namespace must be
 /// changed here too; `every_stdlib_panic_and_error_class_is_in_the_table`
 /// fails and names the class otherwise.
+#[cfg(test)]
 pub(super) const PANIC_AND_ERROR_CLASSES: &[(LangItem, Option<WellKnownType>)] = &[
     (
-        lang_item!(Baml: panics.DivisionByZero),
+        WellKnownType::DivisionByZero.lang_item(),
         Some(WellKnownType::DivisionByZero),
     ),
     (
-        lang_item!(Baml: panics.IndexOutOfBounds),
+        WellKnownType::IndexOutOfBounds.lang_item(),
         Some(WellKnownType::IndexOutOfBounds),
     ),
     (
-        lang_item!(Baml: panics.InvalidFieldAccess),
+        WellKnownType::InvalidFieldAccess.lang_item(),
         Some(WellKnownType::InvalidFieldAccess),
     ),
     (
-        lang_item!(Baml: panics.MapKeyNotFound),
+        WellKnownType::MapKeyNotFound.lang_item(),
         Some(WellKnownType::MapKeyNotFound),
     ),
     (
-        lang_item!(Baml: panics.StackOverflow),
+        WellKnownType::StackOverflow.lang_item(),
         Some(WellKnownType::StackOverflow),
     ),
     (
-        lang_item!(Baml: panics.AssertionFailed),
+        WellKnownType::AssertionFailed.lang_item(),
         Some(WellKnownType::AssertionFailed),
     ),
     (
-        lang_item!(Baml: panics.Unreachable),
+        WellKnownType::Unreachable.lang_item(),
         Some(WellKnownType::Unreachable),
     ),
     (
-        lang_item!(Baml: panics.Cancelled),
+        WellKnownType::Cancelled.lang_item(),
         Some(WellKnownType::Cancelled),
     ),
     (
-        lang_item!(Baml: panics.UserPanic),
+        WellKnownType::UserPanic.lang_item(),
         Some(WellKnownType::UserPanic),
     ),
-    (lang_item!(Baml: panics.Exit), Some(WellKnownType::Exit)),
+    (WellKnownType::Exit.lang_item(), Some(WellKnownType::Exit)),
     (
-        lang_item!(Baml: panics.AllocFailure),
+        WellKnownType::AllocFailure.lang_item(),
         Some(WellKnownType::AllocFailure),
     ),
     (
-        lang_item!(Baml: panics.HostUnavailable),
+        WellKnownType::HostUnavailable.lang_item(),
         Some(WellKnownType::HostUnavailable),
     ),
     (
-        lang_item!(Baml: panics.NegativeBitShift),
+        WellKnownType::NegativeBitShift.lang_item(),
         Some(WellKnownType::NegativeBitShift),
     ),
-    (lang_item!(Baml: panics.Todo), Some(WellKnownType::Todo)),
+    (WellKnownType::Todo.lang_item(), Some(WellKnownType::Todo)),
     (
-        lang_item!(Baml: panics.SdkPanic),
+        WellKnownType::SdkPanic.lang_item(),
         Some(WellKnownType::SdkPanic),
     ),
     (
-        lang_item!(Baml: panics.HostContractViolation),
+        WellKnownType::HostContractViolation.lang_item(),
         Some(WellKnownType::HostContractViolation),
     ),
     (
-        lang_item!(Baml: errors.InvalidArgument),
+        WellKnownType::ReentrantLock.lang_item(),
+        Some(WellKnownType::ReentrantLock),
+    ),
+    (
+        WellKnownType::Deadlock.lang_item(),
+        Some(WellKnownType::Deadlock),
+    ),
+    (
+        WellKnownType::InvalidArgument.lang_item(),
         Some(WellKnownType::InvalidArgument),
     ),
     (
-        lang_item!(Baml: errors.Context),
+        WellKnownType::ErrorContext.lang_item(),
         Some(WellKnownType::ErrorContext),
     ),
     (
-        lang_item!(Baml: errors.StackTrace),
+        WellKnownType::StackTrace.lang_item(),
         Some(WellKnownType::StackTrace),
     ),
     (
-        lang_item!(Baml: errors.StackFrame),
+        WellKnownType::StackFrame.lang_item(),
         Some(WellKnownType::StackFrame),
     ),
     (lang_item!(Baml: errors.ParseError), None),
@@ -160,37 +171,11 @@ fn collect_baml_well_known_types(
         )
     };
 
-    let mut out = Vec::with_capacity(24);
-
-    for &(item, wk) in PANIC_AND_ERROR_CLASSES {
-        if let Some(wk) = wk {
-            out.push(resolve_and_validate(item, wk));
-        }
-    }
-
-    for (item, wk) in [
-        (
-            lang_item!(Baml: json.ParseError),
-            WellKnownType::JsonParseError,
-        ),
-        (
-            lang_item!(Baml: json.DecodeError),
-            WellKnownType::JsonDecodeError,
-        ),
-        (
-            lang_item!(Baml: json.SerializationError),
-            WellKnownType::JsonSerializationError,
-        ),
-        (
-            lang_item!(Baml: hash.DefaultHasher),
-            WellKnownType::DefaultHasher,
-        ),
-        (lang_item!(Baml: sys.OsThread), WellKnownType::OsThread),
-        (lang_item!(Baml: ops.Ordering), WellKnownType::OrderingEnum),
-    ] {
-        out.push(resolve_and_validate(item, wk));
-    }
-
+    let mut out: Vec<(WellKnownType, TypeDefId)> = WellKnownType::ALL
+        .iter()
+        .copied()
+        .map(|wk| resolve_and_validate(wk.lang_item(), wk))
+        .collect();
     out.sort_by_key(|&(wk, _)| wk);
     out
 }
@@ -496,6 +481,10 @@ fn lower_one_local_func<'db>(
             function: FunctionLoc<'db>,
             index: u32,
         },
+        AutoClone {
+            impl_loc: ImplLoc<'db>,
+            class_loc: ClassLoc<'db>,
+        },
     }
     let step = match interner.local_func_specs[idx] {
         LocalFuncSpec::Declared(loc) => Step::Declared(loc),
@@ -515,6 +504,13 @@ fn lower_one_local_func<'db>(
         LocalFuncSpec::FunctionTagThunk { function, index } => {
             Step::FunctionTagThunk { function, index }
         }
+        LocalFuncSpec::AutoClone {
+            impl_loc,
+            class_loc,
+        } => Step::AutoClone {
+            impl_loc,
+            class_loc,
+        },
     };
     let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
 
@@ -646,6 +642,22 @@ fn lower_one_local_func<'db>(
                     function: Box::new(interner.source_func_key(function)),
                     index,
                 },
+                file: Some(bcu_file),
+                body: mir,
+                tags: Vec::new(),
+            })
+        }
+        Step::AutoClone {
+            impl_loc,
+            class_loc,
+        } => {
+            let mir = crate::lower::lower_auto_clone_direct(
+                db, interner, func_id, impl_loc, class_loc, opt,
+            )?;
+            let key = interner.auto_clone_func_key(impl_loc);
+            let bcu_file = interner.intern_file(class_loc.file(db));
+            Ok(LocalFunc {
+                key,
                 file: Some(bcu_file),
                 body: mir,
                 tags: Vec::new(),

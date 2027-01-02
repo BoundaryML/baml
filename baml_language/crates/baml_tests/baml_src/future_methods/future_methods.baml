@@ -12,15 +12,21 @@
 // is_error / is_cancelled are false; cancel() returns false (the future is
 // already terminal, no transition performed).
 function methods_after_successful_settle() -> bool[] {
-    let f = spawn { 42 };
-    let _ = await f;
-    [
-        f.is_settled(),
-        f.is_result(),
-        f.is_error(),
-        f.is_cancelled(),
-        f.cancel(),
-    ]
+    scope {
+        own f = spawn { 42 };
+        while (!f.is_settled()) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
+        }
+        own observed = [
+            f.is_settled(),
+            f.is_result(),
+            f.is_error(),
+            f.is_cancelled(),
+            f.cancel(),
+        ];
+        own _ = await f;
+        observed
+    }
 }
 
 test "methods_after_successful_settle" {
@@ -35,11 +41,14 @@ test "methods_after_successful_settle" {
 // shutdown. Capture the Pending state, then cancel it so it settles promptly
 // (a cancelled sleep is interrupted immediately, not run to term).
 function methods_on_pending_future() -> baml.future.State {
-    let f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
-    let _ = f.is_settled();
-    let observed = f.state();
-    let _ = f.cancel();
-    observed
+    scope {
+        own f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
+        own _ = f.is_settled();
+        own observed = f.state();
+        own _ = f.cancel();
+        own _ = (await f) catch (e) { baml.panics.Cancelled => 0 };
+        observed
+    }
 }
 
 test "methods_on_pending_future" {
@@ -53,14 +62,29 @@ test "methods_on_pending_future" {
 class Running { set: bool }
 
 function methods_after_cancel() -> baml.future.State {
-    let running = Running { set: false };
-    let f = spawn { running.set = true; baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
-    while (!running.set) {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
+    own running = baml.sync.Mutex.new(false);
+    scope {
+        own f = spawn {
+            running.with((r) -> {
+                r = true;
+            });
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n));
+            42
+        };
+        while (true) {
+            if (running.with((r) -> { r })) {
+                break;
+            }
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
+        }
+        own _ = f.cancel();
+        while (!f.is_settled()) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
+        }
+        own observed = f.state();
+        own _ = (await f) catch (e) { baml.panics.Cancelled => 0 };
+        observed
     }
-    let _ = f.cancel();
-    let _ = (await f) catch (e) { baml.panics.Cancelled => 0 };
-    f.state()
 }
 
 test "methods_after_cancel" {
@@ -74,9 +98,15 @@ function fail_io() -> int throws baml.errors.Io {
 
 // After awaiting an errored future (catch swallows the throw): state() returns Error.
 function methods_on_errored_future() -> baml.future.State {
-    let f = spawn { fail_io() };
-    let _ = (await f) catch (e) { baml.errors.Io => 0 };
-    f.state()
+    scope {
+        own f = spawn { fail_io() };
+        while (!f.is_settled()) {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
+        }
+        own observed = f.state();
+        own _ = (await f) catch (e) { baml.errors.Io => 0 };
+        observed
+    }
 }
 
 test "methods_on_errored_future" {

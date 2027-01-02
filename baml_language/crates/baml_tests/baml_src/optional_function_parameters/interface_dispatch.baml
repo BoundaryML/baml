@@ -34,8 +34,8 @@ test "static_call_names_the_implementation_optional" {
 }
 
 function ofp_narrowed_method_value(f: OfpFormatter) -> string[] {
-    let render: (string) -> string throws never = f.format;
-    ["Ada", "Bob"].map(render)
+    own render: (string) -> string throws never = f.format;
+    ["Ada", "Bob"].map((s) -> { render(s) })
 }
 
 test "captured_interface_method_dispatches_through_a_native_builtin" {
@@ -43,8 +43,8 @@ test "captured_interface_method_dispatches_through_a_native_builtin" {
 }
 
 function ofp_class_method_value() -> string[] {
-    let fancy = OfpFancy {};
-    ["Ada", "Bob"].map(fancy.format)
+    own fancy = OfpFancy {};
+    ["Ada", "Bob"].map((s) -> { fancy.format(s) })
 }
 
 test "captured_class_method_dispatches_through_a_native_builtin" {
@@ -52,10 +52,10 @@ test "captured_class_method_dispatches_through_a_native_builtin" {
 }
 
 function ofp_indirect_named_call() -> string {
-    let fancy = OfpFancy {};
+    own fancy = OfpFancy {};
     // Drops `extra`, keeps `prefix`: the named slot must land on the
     // implementation's `prefix`, not its `extra`.
-    let render: (value: string, prefix?: string) -> string throws never = fancy.format;
+    own render: (value: string, prefix?: string) -> string throws never = fancy.format;
     render("Ada", prefix = "<")
 }
 

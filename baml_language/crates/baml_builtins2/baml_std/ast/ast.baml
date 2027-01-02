@@ -19,6 +19,8 @@ class _Piece {
     /// Where the text starts in the file that the macro runs on. `-1` for text
     /// that is not from there.
     at: int,
+
+    implements baml.Clone {}
 }
 
 /// (internal) Text that no file has.
@@ -34,6 +36,8 @@ function _made_up(text: string) -> _Piece throws never {
 /// (internal) Code as its pieces. Its text is what it is equal by.
 class _Source {
     pieces: _Piece[],
+
+    implements baml.Clone {}
 
     /// The text for the compiler.
     function text(self) -> string throws never {
@@ -54,10 +58,10 @@ class _Source {
     /// in their names.
     implements baml.ToString {
         function to_string(self) -> string throws never {
-            let parts = self.text().split("__baml_macro");
-            let out = parts[0];
-            for (let part in parts.slice(1, parts.length())) {
-                let digits = 0;
+            own parts = self.text().split("__baml_macro");
+            own out = parts[0];
+            for (own part in parts.slice(1, parts.length())) {
+                own digits = 0;
                 while (
                     digits < part.length() && "0123456789".includes(part.slice(digits, digits + 1))
                 ) {
@@ -75,8 +79,8 @@ function _joined(parts: (string | _Source)[]) -> _Source throws never {
     _Source {
         pieces: parts.flat_map((part) -> {
             match (part) {
-                let text: string => [_made_up(text)],
-                let source: _Source => source.pieces,
+                borrow text: string => [_made_up(text)],
+                borrow source: _Source => source.pieces.clone(),
             }
         }),
     }
@@ -84,7 +88,9 @@ function _joined(parts: (string | _Source)[]) -> _Source throws never {
 
 /// (internal) `sources` in a row, with `separator` between them.
 function _separated(sources: _Source[], separator: string) -> _Source throws never {
-    let all = sources.flat_map((source) -> { [_made_up(separator), ...source.pieces] });
+    own all = sources.flat_map((source) -> {
+        [_made_up(separator), ...source.pieces.clone()]
+    });
     _Source {
         pieces: all.slice(1, all.length()),
     }
@@ -92,7 +98,7 @@ function _separated(sources: _Source[], separator: string) -> _Source throws nev
 
 /// (internal)
 function _in_parens(source: _Source) -> _Source throws never {
-    _joined(["(", source, ")"])
+    _joined(["(", source.clone(), ")"])
 }
 
 /// (internal) The code that a user gave as `text`. A comment at its end must not
@@ -107,7 +113,7 @@ function _code(text: string) -> _Source throws never {
 
 /// (internal) `text` as a BAML string literal.
 function _string_literal(text: string) -> string throws never {
-    let escaped = text
+    own escaped = text
         .replace_all("\\", "\\\\")
         .replace_all("\"", "\\\"")
         .replace_all("\n", "\\n")
@@ -118,9 +124,9 @@ function _string_literal(text: string) -> string throws never {
 
 /// (internal) A copy of `old`, which shares nothing with it, after `change` of the
 /// copy.
-function _changed<T>(old: T, change: (T) -> void throws never) -> T throws never {
-    let copy = baml.deep_copy(old);
-    change(copy);
+function _changed<T extends baml.Clone>(old: T, mut change: mut (mut T) -> void throws never) -> T throws never {
+    own copy = old.clone();
+    change(mut copy);
     copy
 }
 
@@ -130,6 +136,8 @@ function _changed<T>(old: T, change: (T) -> void throws never) -> T throws never
 /// when their text is the same, wherever each was written.
 class Name {
     _source: _Source,
+
+    implements baml.Clone {}
 
     /// A name with the given text.
     function new(text: string) -> Name throws never {
@@ -148,8 +156,8 @@ class Name {
 /// (internal) A name given as text or as a name.
 function _name(name: string | Name) -> Name throws never {
     match (name) {
-        let text: string => Name.new(text),
-        let name: Name => name,
+        borrow text: string => Name.new(text),
+        borrow name: Name => name.clone(),
     }
 }
 
@@ -160,6 +168,8 @@ function _name(name: string | Name) -> Name throws never {
 /// Two types are equal when their text is the same, wherever each was written.
 class Type {
     _source: _Source,
+
+    implements baml.Clone {}
 
     /// The type written as `text`.
     function new(text: string) -> Type throws never {
@@ -200,6 +210,8 @@ class Type {
 class Expr {
     _source: _Source,
 
+    implements baml.Clone {}
+
     /// The expression written as `text`. The text of other code does not say which
     /// of two variables with one name it means: splice the code itself instead.
     function new(text: string) -> Expr throws never {
@@ -231,6 +243,8 @@ class Block {
     /// (internal) The code with its braces.
     _source: _Source,
 
+    implements baml.Clone {}
+
     /// The code as a tree, to look into it or to change a part of it.
     function node(self) -> Node throws never {
         _ask("a block", self._source)
@@ -257,8 +271,12 @@ class Block {
     ///     }))]
     /// }
     /// ```
-    function map<E>(self, change: (Node) -> Code? throws E, skip: Kind[] = []) -> Block throws E {
-        self.node().map(change, skip = skip).to_block()
+    function map<E>(
+        self,
+        mut change: mut (Node) -> Code? throws E,
+        skip: Kind[] = [],
+    ) -> Block throws E {
+        self.node().map(mut change, skip = skip).to_block()
     }
 
     /// A copy with other lines.
@@ -283,7 +301,7 @@ class Block {
 
 /// (internal) Whether a `?` or a `[]` after the type is only of its last part.
 function _is_open(t: Type) -> bool throws never {
-    let text = t.to_string();
+    own text = t.to_string();
     text.includes("|") || text.includes("->")
 }
 
@@ -305,20 +323,20 @@ function _is_open(t: Type) -> bool throws never {
 /// }
 /// ```
 function optional(t: Type) -> Type throws never {
-    let text = t.to_string();
+    own text = t.to_string();
     // The `?` of `() -> int?` is not of the function.
     if (text.ends_with("?") && !text.includes("->")) {
-        return t;
+        return t.clone();
     }
     // `?` binds to the last member of a union and to the return type of a
     // function type.
-    let code = if (_is_open(t) || text.includes("//")) {
+    own code = if (_is_open(t) || text.includes("//")) {
         _in_parens(t._source)
     } else {
-        t._source
+        t._source.clone()
     };
     Type {
-        _source: _joined([code, "?"]),
+        _source: _joined([own code, "?"]),
     }
 }
 
@@ -326,67 +344,71 @@ function optional(t: Type) -> Type throws never {
 
 /// A parameter of a function: `a: int = 0`.
 class Param {
-    name: Name,
+    mut name: Name,
     /// Null for `self`.
-    type: Type?,
+    mut type: Type?,
     /// The default value, or null without one.
-    default: Expr?,
+    mut default: Expr?,
+
+    implements baml.Clone {}
 
     /// A parameter with no default value. Only `self` has no type.
     function new(name: string | Name, type: Type?) -> Param throws never {
         Param {
             name: _name(name),
-            type: type,
+            type: type.clone(),
             default: null,
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Param throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with another type.
     function with_type(self, type: Type) -> Param throws never {
-        _changed(self, (copy) -> {
-            copy.type = type;
+        _changed(self, (mut copy) -> {
+            copy.type = type.clone();
         })
     }
 
     /// A copy with another default value, or with none.
     function with_default(self, value: Expr?) -> Param throws never {
-        _changed(self, (copy) -> {
-            copy.default = value;
+        _changed(self, (mut copy) -> {
+            copy.default = value.clone();
         })
     }
 }
 
 /// A generic parameter: `T extends Check`.
 class Generic {
-    name: Name,
-    bounds: Type[],
+    mut name: Name,
+    mut bounds: Type[],
+
+    implements baml.Clone {}
 
     /// A generic parameter that can be any type that meets all of `bounds`.
     function new(name: string | Name, bounds: Type[]) -> Generic throws never {
         Generic {
             name: _name(name),
-            bounds: bounds,
+            bounds: bounds.clone(),
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Generic throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other bounds.
     function with_bounds(self, bounds: Type[]) -> Generic throws never {
-        _changed(self, (copy) -> {
-            copy.bounds = bounds;
+        _changed(self, (mut copy) -> {
+            copy.bounds = bounds.clone();
         })
     }
 }
@@ -394,34 +416,38 @@ class Generic {
 /// One argument of a tag: `value = 1`.
 class TagArg {
     /// Null for a positional argument.
-    name: Name?,
-    value: Expr,
+    mut name: Name?,
+    mut value: Expr,
+
+    implements baml.Clone {}
 
     /// An argument with a name, or a positional one without.
     function new(name: string | Name | null, value: Expr) -> TagArg throws never {
         TagArg {
             name: if (name == null) { null } else { _name(name) },
-            value: value,
+            value: value.clone(),
         }
     }
 
     /// A copy with another name, or with none.
     function with_name(self, name: string | Name | null) -> TagArg throws never {
-        TagArg.new(name, baml.deep_copy(self.value))
+        TagArg.new(name, self.value)
     }
 
     /// A copy with another value.
     function with_value(self, value: Expr) -> TagArg throws never {
-        _changed(self, (copy) -> {
-            copy.value = value;
+        _changed(self, (mut copy) -> {
+            copy.value = value.clone();
         })
     }
 }
 
 /// A tag on a declaration: `@Min(value = 1)`.
 class Tag {
-    name: Name,
-    args: TagArg[],
+    mut name: Name,
+    mut args: TagArg[],
+
+    implements baml.Clone {}
 
     /// A tag with positional arguments. `with_args` takes those with a name.
     function new(name: string | Name, args: Expr[]) -> Tag throws never {
@@ -433,33 +459,35 @@ class Tag {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Tag throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other arguments.
     function with_args(self, args: TagArg[]) -> Tag throws never {
-        _changed(self, (copy) -> {
-            copy.args = args;
+        _changed(self, (mut copy) -> {
+            copy.args = args.clone();
         })
     }
 }
 
 /// A field of a class: `total: int`.
 class Field {
-    name: Name,
-    type: Type,
-    docs: string?,
-    tags: Tag[],
+    mut name: Name,
+    mut type: Type,
+    mut docs: string?,
+    mut tags: Tag[],
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// A field with no docs and no tags.
     function new(name: string | Name, type: Type) -> Field throws never {
         Field {
             name: _name(name),
-            type: type,
+            type: type.clone(),
             docs: null,
             tags: [],
             _head: _joined([]),
@@ -468,40 +496,42 @@ class Field {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Field throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with another type.
     function with_type(self, type: Type) -> Field throws never {
-        _changed(self, (copy) -> {
-            copy.type = type;
+        _changed(self, (mut copy) -> {
+            copy.type = type.clone();
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Field throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Field throws never {
-        _changed(self, (copy) -> {
-            copy.tags = tags;
+        _changed(self, (mut copy) -> {
+            copy.tags = tags.clone();
         })
     }
 }
 
 /// A variant of an enum: `Paid`.
 class Variant {
-    name: Name,
-    docs: string?,
-    tags: Tag[],
+    mut name: Name,
+    mut docs: string?,
+    mut tags: Tag[],
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// A variant with no docs and no tags.
     function new(name: string | Name) -> Variant throws never {
@@ -515,22 +545,22 @@ class Variant {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Variant throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Variant throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Variant throws never {
-        _changed(self, (copy) -> {
-            copy.tags = tags;
+        _changed(self, (mut copy) -> {
+            copy.tags = tags.clone();
         })
     }
 }
@@ -543,21 +573,23 @@ class Variant {
 
 /// `function add(a: int, b: int) -> int { a + b }`, or a method of a class.
 class Function {
-    name: Name,
+    mut name: Name,
     /// The class that it is a method of, or null. In an `implements ... for B`, it
     /// is `B`.
-    class_name: Name?,
-    docs: string?,
-    generics: Generic[],
-    params: Param[],
-    returns: Type,
+    mut class_name: Name?,
+    mut docs: string?,
+    mut generics: Generic[],
+    mut params: Param[],
+    mut returns: Type,
     /// Null when the function has no `throws`.
-    throws: Type?,
+    mut throws: Type?,
     /// Empty, without braces, for a `rust` function and for a method of an interface
     /// that has none.
-    body: Block,
+    mut body: Block,
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// A function with no docs, no generic parameters and no `throws`. With null
     /// for the body it is the signature of a function in an interface.
@@ -569,10 +601,10 @@ class Function {
             class_name: null,
             docs: null,
             generics: [],
-            params: params,
-            returns: returns,
+            params: params.clone(),
+            returns: returns.clone(),
             throws: null,
-            body: body
+            body: body.clone()
                 ?? Block {
                     _source: _joined([]),
                 },
@@ -582,50 +614,50 @@ class Function {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Function throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Function throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Function throws never {
-        _changed(self, (copy) -> {
-            copy.generics = generics;
+        _changed(self, (mut copy) -> {
+            copy.generics = generics.clone();
         })
     }
 
     /// A copy with other parameters.
     function with_params(self, params: Param[]) -> Function throws never {
-        _changed(self, (copy) -> {
-            copy.params = params;
+        _changed(self, (mut copy) -> {
+            copy.params = params.clone();
         })
     }
 
     /// A copy with another return type.
     function with_returns(self, returns: Type) -> Function throws never {
-        _changed(self, (copy) -> {
-            copy.returns = returns;
+        _changed(self, (mut copy) -> {
+            copy.returns = returns.clone();
         })
     }
 
     /// A copy with another `throws` type, or with none.
     function with_throws(self, throws: Type?) -> Function throws never {
-        _changed(self, (copy) -> {
-            copy.throws = throws;
+        _changed(self, (mut copy) -> {
+            copy.throws = throws.clone();
         })
     }
 
     /// A copy with another body. A `rust` function becomes one in BAML.
     function with_body(self, body: Block) -> Function throws never {
-        _changed(self, (copy) -> {
-            copy.body = body;
+        _changed(self, (mut copy) -> {
+            copy.body = body.clone();
             copy._head = _without_rust(copy._head);
         })
     }
@@ -634,11 +666,11 @@ class Function {
 /// (internal) The head of a function that is now in BAML. `//rust:async` goes with the
 /// `rust`.
 function _without_rust(head: _Source) -> _Source throws never {
-    let keywords = head.pieces[head.pieces.length() - 1].text;
+    own keywords = head.pieces[head.pieces.length() - 1].text;
     if (!keywords.starts_with("rust") && !keywords.starts_with("builtin")) {
-        return head;
+        return head.clone();
     }
-    let lines = head.pieces
+    own lines = head.pieces
         .slice(0, head.pieces.length() - 1)
         .filter((piece) -> { !piece.text.starts_with("//") });
     _Source {
@@ -648,16 +680,18 @@ function _without_rust(head: _Source) -> _Source throws never {
 
 /// `class Order { ... }`
 class Class {
-    name: Name,
-    docs: string?,
-    generics: Generic[],
-    fields: Field[],
-    methods: Function[],
-    implements: Implements[],
+    mut name: Name,
+    mut docs: string?,
+    mut generics: Generic[],
+    mut fields: Field[],
+    mut methods: Function[],
+    mut implements: Implements[],
     /// The `@` tags before the class.
-    tags: Tag[],
+    mut tags: Tag[],
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// A class with only fields.
     function new(name: string | Name, fields: Field[]) -> Class throws never {
@@ -665,7 +699,7 @@ class Class {
             name: _name(name),
             docs: null,
             generics: [],
-            fields: fields,
+            fields: fields.clone(),
             methods: [],
             implements: [],
             tags: [],
@@ -675,70 +709,72 @@ class Class {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Class throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Class throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Class throws never {
-        _changed(self, (copy) -> {
-            copy.generics = generics;
+        _changed(self, (mut copy) -> {
+            copy.generics = generics.clone();
         })
     }
 
     /// A copy with other fields.
     function with_fields(self, fields: Field[]) -> Class throws never {
-        _changed(self, (copy) -> {
-            copy.fields = fields;
+        _changed(self, (mut copy) -> {
+            copy.fields = fields.clone();
         })
     }
 
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Class throws never {
-        _changed(self, (copy) -> {
-            copy.methods = methods;
+        _changed(self, (mut copy) -> {
+            copy.methods = methods.clone();
         })
     }
 
     /// A copy with other `implements` blocks.
     function with_implements(self, implements: Implements[]) -> Class throws never {
-        _changed(self, (copy) -> {
-            copy.implements = implements;
+        _changed(self, (mut copy) -> {
+            copy.implements = implements.clone();
         })
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Class throws never {
-        _changed(self, (copy) -> {
-            copy.tags = tags;
+        _changed(self, (mut copy) -> {
+            copy.tags = tags.clone();
         })
     }
 }
 
 /// `enum Status { ... }`
 class Enum {
-    name: Name,
-    docs: string?,
-    variants: Variant[],
+    mut name: Name,
+    mut docs: string?,
+    mut variants: Variant[],
     /// The `@` tags before the enum.
-    tags: Tag[],
+    mut tags: Tag[],
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// An enum with no docs and no tags.
     function new(name: string | Name, variants: Variant[]) -> Enum throws never {
         Enum {
             name: _name(name),
             docs: null,
-            variants: variants,
+            variants: variants.clone(),
             tags: [],
             _head: _joined(["enum "]),
         }
@@ -746,47 +782,49 @@ class Enum {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Enum throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Enum throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other variants.
     function with_variants(self, variants: Variant[]) -> Enum throws never {
-        _changed(self, (copy) -> {
-            copy.variants = variants;
+        _changed(self, (mut copy) -> {
+            copy.variants = variants.clone();
         })
     }
 
     /// A copy with other tags.
     function with_tags(self, tags: Tag[]) -> Enum throws never {
-        _changed(self, (copy) -> {
-            copy.tags = tags;
+        _changed(self, (mut copy) -> {
+            copy.tags = tags.clone();
         })
     }
 }
 
 /// `interface Check { ... }`
 class Interface {
-    name: Name,
-    docs: string?,
-    generics: Generic[],
+    mut name: Name,
+    mut docs: string?,
+    mut generics: Generic[],
     /// The interfaces that a type must implement too: `requires Named`.
-    parents: Type[],
+    mut parents: Type[],
     /// The associated types: `type Item`.
-    types: AssocType[],
-    fields: Field[],
+    mut types: AssocType[],
+    mut fields: Field[],
     /// The body of a method is its default. It is empty for one without a default.
-    methods: Function[],
+    mut methods: Function[],
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// An interface with only methods.
     function new(name: string | Name, methods: Function[]) -> Interface throws never {
@@ -797,57 +835,57 @@ class Interface {
             parents: [],
             types: [],
             fields: [],
-            methods: methods,
+            methods: methods.clone(),
             _head: _joined(["interface "]),
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Interface throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Interface throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Interface throws never {
-        _changed(self, (copy) -> {
-            copy.generics = generics;
+        _changed(self, (mut copy) -> {
+            copy.generics = generics.clone();
         })
     }
 
     /// A copy with other parents.
     function with_parents(self, parents: Type[]) -> Interface throws never {
-        _changed(self, (copy) -> {
-            copy.parents = parents;
+        _changed(self, (mut copy) -> {
+            copy.parents = parents.clone();
         })
     }
 
     /// A copy with other associated types.
     function with_types(self, types: AssocType[]) -> Interface throws never {
-        _changed(self, (copy) -> {
-            copy.types = types;
+        _changed(self, (mut copy) -> {
+            copy.types = types.clone();
         })
     }
 
     /// A copy with other fields.
     function with_fields(self, fields: Field[]) -> Interface throws never {
-        _changed(self, (copy) -> {
-            copy.fields = fields;
+        _changed(self, (mut copy) -> {
+            copy.fields = fields.clone();
         })
     }
 
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Interface throws never {
-        _changed(self, (copy) -> {
-            copy.methods = methods;
+        _changed(self, (mut copy) -> {
+            copy.methods = methods.clone();
         })
     }
 }
@@ -856,10 +894,12 @@ class Interface {
 /// `name as title`.
 class FieldLink {
     /// The name in the interface.
-    name: Name,
+    mut name: Name,
     /// The name in the class.
-    class_field: Name,
-    docs: string?,
+    mut class_field: Name,
+    mut docs: string?,
+
+    implements baml.Clone {}
 
     /// `name as class_field`
     function new(name: string | Name, class_field: string | Name) -> FieldLink throws never {
@@ -872,21 +912,21 @@ class FieldLink {
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> FieldLink throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy for another field of the class.
     function with_class_field(self, class_field: string | Name) -> FieldLink throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.class_field = _name(class_field);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> FieldLink throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
@@ -895,18 +935,20 @@ class FieldLink {
 /// `implements Check for Order { ... }`, or `implements Check { ... }` in a class.
 class Implements {
     /// The interface: `Check`.
-    interface_type: Type,
+    mut interface_type: Type,
     /// The type that implements it, or null for a block in a class.
-    target: Type?,
-    docs: string?,
-    generics: Generic[],
+    mut target: Type?,
+    mut docs: string?,
+    mut generics: Generic[],
     /// The associated types: `type Item = int`.
-    types: AssocType[],
+    mut types: AssocType[],
     /// The fields that have another name in the class.
-    links: FieldLink[],
-    methods: Function[],
+    mut links: FieldLink[],
+    mut methods: Function[],
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// `target` implementing `interface_type`, with only methods. Without a target,
     /// it is a block for the `implements` of a class.
@@ -914,75 +956,77 @@ class Implements {
         throws never
     {
         Implements {
-            interface_type: interface_type,
-            target: target,
+            interface_type: interface_type.clone(),
+            target: target.clone(),
             docs: null,
             generics: [],
             types: [],
             links: [],
-            methods: methods,
+            methods: methods.clone(),
             _head: _joined(["implements"]),
         }
     }
 
     /// A copy for another interface.
     function with_interface_type(self, interface_type: Type) -> Implements throws never {
-        _changed(self, (copy) -> {
-            copy.interface_type = interface_type;
+        _changed(self, (mut copy) -> {
+            copy.interface_type = interface_type.clone();
         })
     }
 
     /// A copy for another type, or for a class that it is put in.
     function with_target(self, target: Type?) -> Implements throws never {
-        _changed(self, (copy) -> {
-            copy.target = target;
+        _changed(self, (mut copy) -> {
+            copy.target = target.clone();
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Implements throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> Implements throws never {
-        _changed(self, (copy) -> {
-            copy.generics = generics;
+        _changed(self, (mut copy) -> {
+            copy.generics = generics.clone();
         })
     }
 
     /// A copy with other associated types.
     function with_types(self, types: AssocType[]) -> Implements throws never {
-        _changed(self, (copy) -> {
-            copy.types = types;
+        _changed(self, (mut copy) -> {
+            copy.types = types.clone();
         })
     }
 
     /// A copy with other links of fields.
     function with_links(self, links: FieldLink[]) -> Implements throws never {
-        _changed(self, (copy) -> {
-            copy.links = links;
+        _changed(self, (mut copy) -> {
+            copy.links = links.clone();
         })
     }
 
     /// A copy with other methods.
     function with_methods(self, methods: Function[]) -> Implements throws never {
-        _changed(self, (copy) -> {
-            copy.methods = methods;
+        _changed(self, (mut copy) -> {
+            copy.methods = methods.clone();
         })
     }
 }
 
 /// `type Id = int`
 class TypeAlias {
-    name: Name,
-    docs: string?,
-    generics: Generic[],
-    type: Type,
+    mut name: Name,
+    mut docs: string?,
+    mut generics: Generic[],
+    mut type: Type,
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// `type name = type`
     function new(name: string | Name, type: Type) -> TypeAlias throws never {
@@ -990,86 +1034,88 @@ class TypeAlias {
             name: _name(name),
             docs: null,
             generics: [],
-            type: type,
+            type: type.clone(),
             _head: _joined(["type "]),
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> TypeAlias throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> TypeAlias throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with other generic parameters.
     function with_generics(self, generics: Generic[]) -> TypeAlias throws never {
-        _changed(self, (copy) -> {
-            copy.generics = generics;
+        _changed(self, (mut copy) -> {
+            copy.generics = generics.clone();
         })
     }
 
     /// A copy that names another type.
     function with_type(self, type: Type) -> TypeAlias throws never {
-        _changed(self, (copy) -> {
-            copy.type = type;
+        _changed(self, (mut copy) -> {
+            copy.type = type.clone();
         })
     }
 }
 
 /// `const limit: int = 10`, outside a function.
 class Let {
-    name: Name,
-    docs: string?,
+    mut name: Name,
+    mut docs: string?,
     /// Null when none is written.
-    type: Type?,
-    value: Expr,
+    mut type: Type?,
+    mut value: Expr,
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// `const name: type = value`
     function new(name: string | Name, type: Type, value: Expr) -> Let throws never {
         Let {
             name: _name(name),
             docs: null,
-            type: type,
-            value: value,
+            type: type.clone(),
+            value: value.clone(),
             _head: _joined(["const "]),
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> Let throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Let throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with another type, or with none.
     function with_type(self, type: Type?) -> Let throws never {
-        _changed(self, (copy) -> {
-            copy.type = type;
+        _changed(self, (mut copy) -> {
+            copy.type = type.clone();
         })
     }
 
     /// A copy with another value.
     function with_value(self, value: Expr) -> Let throws never {
-        _changed(self, (copy) -> {
-            copy.value = value;
+        _changed(self, (mut copy) -> {
+            copy.value = value.clone();
         })
     }
 }
@@ -1077,13 +1123,15 @@ class Let {
 /// `test "adds" { ... }`
 class Test {
     /// The name, which is an expression: `"adds"`.
-    name: Expr,
-    docs: string?,
+    mut name: Expr,
+    mut docs: string?,
     /// What runs it: the `a, b` of `with a, b`.
-    runners: Expr[],
-    body: Block,
+    mut runners: Expr[],
+    mut body: Block,
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// `test "name" { ... }`
     function new(name: string, body: Block) -> Test throws never {
@@ -1091,40 +1139,39 @@ class Test {
             name: Expr.new(_string_literal(name)),
             docs: null,
             runners: [],
-            body: body,
+            body: body.clone(),
             _head: _joined(["test "]),
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Expr) -> Test throws never {
-        let code = match (name) {
-            let text: string => Expr.new(_string_literal(text)),
-            let code: Expr => code,
-        };
-        _changed(self, (copy) -> {
-            copy.name = code;
+        _changed(self, (mut copy) -> {
+            copy.name = match (name) {
+                borrow text: string => Expr.new(_string_literal(text)),
+                borrow code: Expr => code.clone(),
+            };
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> Test throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy that other code runs.
     function with_runners(self, runners: Expr[]) -> Test throws never {
-        _changed(self, (copy) -> {
-            copy.runners = runners;
+        _changed(self, (mut copy) -> {
+            copy.runners = runners.clone();
         })
     }
 
     /// A copy with another body.
     function with_body(self, body: Block) -> Test throws never {
-        _changed(self, (copy) -> {
-            copy.body = body;
+        _changed(self, (mut copy) -> {
+            copy.body = body.clone();
         })
     }
 }
@@ -1132,14 +1179,16 @@ class Test {
 /// `type Item extends Bound = Default` in an interface, or `type Item = int` in an
 /// `implements`.
 class AssocType {
-    name: Name,
-    docs: string?,
+    mut name: Name,
+    mut docs: string?,
     /// What the type must implement, or null.
-    bound: Type?,
+    mut bound: Type?,
     /// The type it stands for, or the default. Null without one.
-    type: Type?,
+    mut type: Type?,
     /// (internal)
-    _head: _Source,
+    mut _head: _Source,
+
+    implements baml.Clone {}
 
     /// `type name = type`, or only `type name` in an interface.
     function new(name: string | Name, type: Type?) -> AssocType throws never {
@@ -1147,36 +1196,36 @@ class AssocType {
             name: _name(name),
             docs: null,
             bound: null,
-            type: type,
+            type: type.clone(),
             _head: _joined(["type "]),
         }
     }
 
     /// A copy with another name.
     function with_name(self, name: string | Name) -> AssocType throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
     function with_docs(self, docs: string?) -> AssocType throws never {
-        _changed(self, (copy) -> {
+        _changed(self, (mut copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with another bound, or with none.
     function with_bound(self, bound: Type?) -> AssocType throws never {
-        _changed(self, (copy) -> {
-            copy.bound = bound;
+        _changed(self, (mut copy) -> {
+            copy.bound = bound.clone();
         })
     }
 
     /// A copy with another type, or with none.
     function with_type(self, type: Type?) -> AssocType throws never {
-        _changed(self, (copy) -> {
-            copy.type = type;
+        _changed(self, (mut copy) -> {
+            copy.type = type.clone();
         })
     }
 }

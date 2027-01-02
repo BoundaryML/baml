@@ -90,6 +90,7 @@ fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
                 Some(
                     Terminator::Call { target, .. }
                     | Terminator::CallValue { target, .. }
+                    | Terminator::CallDynamic { target, .. }
                     | Terminator::VirtualCall { target, .. }
                     | Terminator::HeapCall { target, .. },
                 ) => {
@@ -198,6 +199,7 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
             | StatementKind::VirtualFieldStore { .. }
             | StatementKind::StoreGlobal { .. }
             | StatementKind::Nop => {}
+            StatementKind::Phase(never) => match *never {},
         }
         super::count_in_statement(statement, &mut test_uses);
     }
@@ -207,6 +209,10 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
             ..
         }
         | Terminator::CallValue {
+            destination: Place::Local(local),
+            ..
+        }
+        | Terminator::CallDynamic {
             destination: Place::Local(local),
             ..
         }
@@ -561,6 +567,7 @@ mod tests {
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
+                    meta: (),
                 })
                 .collect(),
         }

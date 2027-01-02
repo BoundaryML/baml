@@ -8,15 +8,15 @@ function classify_media_json_union(value: image | audio | video | pdf) -> string
 }
 
 function media_json_union_roundtrips_every_kind() -> string {
-    let image_json = baml.json.from(image.from_base64("aGk=", "image/png"));
-    let audio_json = baml.json.from(audio.from_base64("aGk=", "audio/mpeg"));
-    let video_json = baml.json.from(video.from_base64("aGk=", "video/mp4"));
-    let pdf_json = baml.json.from(pdf.from_base64("aGk=", "application/pdf"));
+    own image_json = baml.json.from(image.from_base64("aGk=", "image/png"));
+    own audio_json = baml.json.from(audio.from_base64("aGk=", "audio/mpeg"));
+    own video_json = baml.json.from(video.from_base64("aGk=", "video/mp4"));
+    own pdf_json = baml.json.from(pdf.from_base64("aGk=", "application/pdf"));
 
-    let image_value = baml.json.to<image | audio | video | pdf>(image_json);
-    let audio_value = baml.json.to<image | audio | video | pdf>(audio_json);
-    let video_value = baml.json.to<image | audio | video | pdf>(video_json);
-    let pdf_value = baml.json.to<image | audio | video | pdf>(pdf_json);
+    own image_value = baml.json.to<image | audio | video | pdf>(image_json);
+    own audio_value = baml.json.to<image | audio | video | pdf>(audio_json);
+    own video_value = baml.json.to<image | audio | video | pdf>(video_json);
+    own pdf_value = baml.json.to<image | audio | video | pdf>(pdf_json);
 
     classify_media_json_union(image_value)
         + ","
@@ -28,8 +28,8 @@ function media_json_union_roundtrips_every_kind() -> string {
 }
 
 function media_json_union_respects_reversed_order() -> string {
-    let json = baml.json.from(image.from_base64("aGk=", "image/png"));
-    let value = baml.json.to<audio | image>(json);
+    own json = baml.json.from(image.from_base64("aGk=", "image/png"));
+    own value = baml.json.to<audio | image>(json);
     match (value) {
         audio => "audio",
         image => "image",

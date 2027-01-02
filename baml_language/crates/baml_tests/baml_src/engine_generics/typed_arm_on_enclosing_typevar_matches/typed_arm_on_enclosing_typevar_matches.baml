@@ -9,14 +9,16 @@ function bad() -> int throws string {
     throw "x"
 }
 
-function helper<E>(fs: baml.future.Future<int, E>[]) -> int {
-    (await baml.future.any(fs)) catch (e) {
-        let e: baml.future.AllFailed<E> => e.errors.length()
+function helper<E>(own fs: baml.future.Future<int, E>[]) -> int {
+    (await baml.future.any(own fs)) catch (e) {
+        own e: baml.future.AllFailed<E> => e.errors.length()
     }
 }
 
 function main() -> int {
-    helper([spawn { bad() }, spawn { bad() }])
+    scope {
+        helper([spawn { bad() }, spawn { bad() }])
+    }
 }
 
 test "typed_arm_on_enclosing_typevar_matches" {

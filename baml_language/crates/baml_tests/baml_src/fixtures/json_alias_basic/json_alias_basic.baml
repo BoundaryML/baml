@@ -40,12 +40,12 @@ function ReturnMap() -> json {
 function MatchJson(j: json) -> string {
   match (j) {
     null => "null",
-    let b: bool => "bool",
-    let i: int => "int",
-    let bi: bigint => "bigint",
-    let f: float => "float",
-    let s: string => "string",
-    let arr: json[] => "array",
-    let obj: map<string, json> => "map"
+    borrow b: bool => "bool",
+    borrow i: int => "int",
+    borrow bi: bigint => "bigint",
+    borrow f: float => "float",
+    borrow s: string => "string",
+    borrow arr: json[] => "array",
+    borrow obj: map<string, json> => "map"
   }
 }

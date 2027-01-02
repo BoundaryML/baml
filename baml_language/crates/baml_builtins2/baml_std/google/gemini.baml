@@ -18,6 +18,8 @@ class SafetySetting {
     category: string,
     threshold: string,
 
+    implements baml.Clone {}
+
     /// Creates a safety setting pairing a harm `category` with a blocking
     /// `threshold`. Both strings go on the wire verbatim.
     function new(category: string, threshold: string) -> SafetySetting {
@@ -82,37 +84,37 @@ class GeminiClient {
     /// request is built.
     function new(
         model: string = "gemini-2.5-flash",
-        api_key: ai.Credential? = null,
-        base_url: ai.Credential? = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own api_key: ai.Credential? = null,
+        own base_url: ai.Credential? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         temperature: float? = null,
         max_output_tokens: int? = null,
         top_p: float? = null,
         top_k: int? = null,
-        stop_sequences: string[]? = null,
-        response_modalities: string[]? = null,
-        safety_settings: SafetySetting[]? = null,
+        own stop_sequences: string[]? = null,
+        own response_modalities: string[]? = null,
+        own safety_settings: SafetySetting[]? = null,
         capture_wire: bool = true,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
     ) -> GeminiClient {
         GeminiClient {
             model: model,
-            api_key: api_key,
-            base_url: base_url,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            api_key: own api_key,
+            base_url: own base_url,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             temperature: temperature,
             max_output_tokens: max_output_tokens,
             top_p: top_p,
             top_k: top_k,
-            stop_sequences: stop_sequences,
-            response_modalities: response_modalities,
-            safety_settings: safety_settings,
+            stop_sequences: own stop_sequences,
+            response_modalities: own response_modalities,
+            safety_settings: own safety_settings,
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: own timeout,
         }
     }
 
@@ -122,7 +124,7 @@ class GeminiClient {
     /// `ai.errors.normalize` wrapper below, so an unset variable would take the
     /// process down instead of surfacing as an `ai.errors.Failure`.
     function resolved_api_key(self) -> string {
-        if let k: string = ai.wire.resolve_credential(self.api_key, "GOOGLE_API_KEY") {
+        if own k: string = ai.wire.resolve_credential(self.api_key, "GOOGLE_API_KEY") {
             return k;
         }
         throw ai.errors.InvalidRequest {
@@ -149,13 +151,13 @@ class GeminiClient {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.preview(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.gemini_invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }
@@ -163,7 +165,7 @@ class GeminiClient {
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
             root.internal.gemini_invoke_stream(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

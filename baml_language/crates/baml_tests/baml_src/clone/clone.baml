@@ -1,8 +1,8 @@
 // `baml.Clone`: a second, independent value of the same type.
 
 class Cart {
-    customer: string,
-    items: string[],
+    mut customer: string,
+    mut items: string[],
 
     implements baml.Clone {
         function clone(self) -> Self throws never {
@@ -28,8 +28,8 @@ function cart(customer: string) -> Cart throws never {
 // ─── classes ──────────────────────────────────────────────────────────────────
 
 test "a class cloned by hand is independent of the original" {
-    let original = cart("Ada");
-    let copy = original.clone();
+    own original = cart("Ada");
+    own copy = original.clone();
     assert.equal(copy, original);
 
     original.customer = "Grace";
@@ -44,8 +44,8 @@ test "a class cloned by hand is independent of the original" {
 // ─── lists and maps ───────────────────────────────────────────────────────────
 
 test "a list clones each element" {
-    let original = [cart("Ada"), cart("Grace")];
-    let copy = original.clone();
+    own original = [cart("Ada"), cart("Grace")];
+    own copy = original.clone();
     original[0].items.push("milk");
     original.pop();
 
@@ -55,8 +55,8 @@ test "a list clones each element" {
 }
 
 test "a map clones each value and keeps its order" {
-    let original = { "b": cart("Ada"), "a": cart("Grace") };
-    let copy = original.clone();
+    own original = { "b": cart("Ada"), "a": cart("Grace") };
+    own copy = original.clone();
     original["b"].items.push("milk");
     original.delete("a");
 
@@ -66,25 +66,25 @@ test "a map clones each value and keeps its order" {
 }
 
 test "nested lists and maps are cloned all the way down" {
-    let rows = [[1, 2], [3]];
-    let rows_copy = rows.clone();
+    own rows = [[1, 2], [3]];
+    own rows_copy = rows.clone();
     rows[0].push(9);
     assert.equal(rows_copy, [[1, 2], [3]]);
 
-    let stock = { "tea": [1, 2] };
-    let stock_copy = stock.clone();
+    own stock = { "tea": [1, 2] };
+    own stock_copy = stock.clone();
     stock["tea"].push(3);
     assert.equal(stock_copy, { "tea": [1, 2] });
 }
 
 test "an empty list and an empty map can be cloned" {
-    let numbers: int[] = [];
-    let numbers_copy = numbers.clone();
+    own numbers: int[] = [];
+    own numbers_copy = numbers.clone();
     numbers.push(1);
     assert.equal(numbers_copy.length(), 0);
 
-    let counts: map<string, int> = {};
-    let counts_copy = counts.clone();
+    own counts: map<string, int> = {};
+    own counts_copy = counts.clone();
     counts["a"] = 1;
     assert.equal(counts_copy.length(), 0);
 }
@@ -96,11 +96,11 @@ function clone_null(value: null) -> null throws never {
 }
 
 test "a value that can't change clones to itself" {
-    let i = 5;
-    let big = 5n;
-    let f = 1.5;
-    let s = "tea";
-    let b = true;
+    own i = 5;
+    own big = 5n;
+    own f = 1.5;
+    own s = "tea";
+    own b = true;
     assert.equal(i.clone(), 5);
     assert.equal(big.clone(), 5n);
     assert.equal(f.clone(), 1.5);
@@ -110,8 +110,8 @@ test "a value that can't change clones to itself" {
 }
 
 test "a uint8array clones its bytes" {
-    let original = b"cab";
-    let copy = original.clone();
+    own original = b"cab";
+    own copy = original.clone();
     original.sort();
     assert.equal(original, b"abc");
     assert.equal(copy, b"cab");
@@ -124,16 +124,16 @@ function twice<T extends baml.Clone>(value: T) -> T[] throws never {
 }
 
 test "a generic function clones what its bound allows" {
-    let original = cart("Ada");
-    let copies = twice(original);
+    own original = cart("Ada");
+    own copies = twice(original);
     original.items.push("milk");
     copies[0].items.push("jam");
     assert.equal(copies[1].items, ["tea"]);
 
     assert.equal(twice(3), [3, 3]);
 
-    let rows = [[1]];
-    let row_copies = twice(rows);
+    own rows = [[1]];
+    own row_copies = twice(rows);
     rows[0].push(2);
     assert.equal(row_copies, [[[1]], [[1]]]);
 }
@@ -142,7 +142,7 @@ test "a generic function clones what its bound allows" {
 
 function clone_unknown(value: unknown) -> unknown throws never {
     match (value) {
-        let c: baml.Clone => c.clone(),
+        borrow c: baml.Clone => c.clone(),
         _ => "not Clone",
     }
 }
@@ -155,17 +155,17 @@ function can_clone<T>(value: T) -> bool throws never {
 }
 
 test "match finds Clone through unknown" {
-    let original = cart("Ada");
-    let copy = clone_unknown(original);
+    own original = cart("Ada");
+    own copy = clone_unknown(original);
     original.items.push("milk");
     assert.equal(copy, cart("Ada"));
 
-    let carts = [cart("Ada")];
-    let carts_copy = clone_unknown(carts);
+    own carts = [cart("Ada")];
+    own carts_copy = clone_unknown(carts);
     carts[0].items.push("milk");
     assert.equal(carts_copy, [cart("Ada")]);
 
-    let counts = { "a": 1 };
+    own counts = { "a": 1 };
     assert.equal(clone_unknown(counts), counts);
     assert.equal(clone_unknown(5), 5);
     assert.equal(clone_unknown(null), null);
@@ -181,9 +181,9 @@ test "match finds Clone through a type parameter without a bound" {
 }
 
 test "match does not find Clone where it is not implemented" {
-    let plain = Plain { n: 1 };
-    let plains = [plain];
-    let plains_by_name = { "a": plain };
+    own plain = Plain { n: 1 };
+    borrow plains = [plain];
+    borrow plains_by_name = { "a": plain };
     assert.equal(clone_unknown(plain), "not Clone");
     assert.equal(clone_unknown(plains), "not Clone");
     assert.equal(clone_unknown(plains_by_name), "not Clone");
@@ -205,9 +205,9 @@ function clone_optional(value: Cart?) -> Cart? throws never {
 }
 
 test "a union of types that implement Clone can be cloned" {
-    let original = cart("Ada");
-    let copy = clone_either(original);
-    let optional_copy = clone_optional(original);
+    own original = cart("Ada");
+    own copy = clone_either(original);
+    own optional_copy = clone_optional(original);
     original.items.push("milk");
     assert.equal(copy, cart("Ada"));
     assert.equal(optional_copy, cart("Ada"));

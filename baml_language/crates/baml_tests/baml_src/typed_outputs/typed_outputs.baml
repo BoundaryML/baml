@@ -131,7 +131,7 @@ function optional_class_main() -> OutputData? {
 // optional_class: OutputData? result — `!` unwrap is not a BAML operator, so
 // access a field via a helper to produce a non-optional int for comparison.
 function optional_class_value() -> int {
-    let result = optional_class_main();
+    own result = optional_class_main();
     match (result) {
         OutputData => result.value,
         null => -1

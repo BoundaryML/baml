@@ -58,7 +58,7 @@ fn extern_impl_index(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<DeclImpl
 }
 
 pub(super) fn resolve_global_by_decl<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     decl: &DeclName,
 ) -> Option<HirGlobalRef<'db>> {
     let target_root = decl.root();
@@ -225,12 +225,23 @@ pub(super) fn resolve_func_key_with<'db>(
                     .map(|ext| ResolvedFunc::Function(DeclRef::External(ext)));
             }
             let &block = source_impl_index(db, target_root).get(&target_key)?;
-            impl_block_data(db, block)
+            if let Some(m) = impl_block_data(db, block)
                 .methods
                 .iter()
                 .copied()
                 .find(|&m| function_data(db, m).name == *name)
-                .map(|m| ResolvedFunc::Function(DeclRef::Source(m)))
+            {
+                return Some(ResolvedFunc::Function(DeclRef::Source(m)));
+            }
+            if name.as_str() == baml_words::CLONE_METHOD
+                && let Some(class_loc) = crate::impl_rules::is_auto_clone_impl(db, block)
+            {
+                return Some(ResolvedFunc::AutoClone {
+                    impl_loc: block,
+                    class_loc,
+                });
+            }
+            None
         }
         FuncKey::GlobalInit(global_id) => {
             let global = lookup.resolve_global(*global_id)?;

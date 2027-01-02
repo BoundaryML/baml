@@ -16,9 +16,9 @@ class ClsFormatter {
 }
 
 function closures_bound_formatter_mapper() -> string[] {
-  let fmt = ClsFormatter { prefix: ">> " };
-  let transform = fmt.format;
-  ["a", "b"].map(transform)
+  own fmt = ClsFormatter { prefix: ">> " };
+  borrow transform = fmt.format;
+  ["a", "b"].map((s) -> { transform(s) })
 }
 
 test "bound_formatter_mapper" {
@@ -34,11 +34,11 @@ class ClsEmployee {
 }
 
 function closures_unbound_in_map() -> string[] {
-  let employees = [
+  own employees = [
     ClsEmployee { first: "Alice", last: "Smith" },
     ClsEmployee { first: "Bob", last: "Jones" },
   ];
-  employees.map(ClsEmployee.full_name)
+  employees.map((e) -> { ClsEmployee.full_name(e) })
 }
 
 test "unbound_in_map" {
@@ -54,9 +54,9 @@ class ClsRangeCheck {
 }
 
 function closures_bound_validator_mapped() -> bool[] {
-  let valid = ClsRangeCheck { min: 10, max: 50 };
-  let check = valid.is_valid;
-  [5, 15, 25, 75].map(check)
+  own valid = ClsRangeCheck { min: 10, max: 50 };
+  borrow check = valid.is_valid;
+  [5, 15, 25, 75].map((n) -> { check(n) })
 }
 
 test "bound_validator_mapped" {
@@ -65,16 +65,22 @@ test "bound_validator_mapped" {
 
 // ─── mutation_after_bind ──────────────────────────────────────────────────────
 
-// Uses a separate Counter class to avoid collision with assignments.Counter.
+// Uses separate Counter classes to avoid collision with assignments.Counter.
+class ClsSharedCounter {
+  value: baml.sync.Mutex<int>
+  function increment(self) -> int { self.value.with((v) -> { v += 1; v }) }
+  function set(self, n: int) -> void { self.value.with((v) -> { v = n; }) }
+}
+
 class ClsCounter {
-  value: int
-  function increment(self) -> int { self.value += 1; self.value }
+  mut value: int
+  function increment(mut self) -> int { self.value += 1; self.value }
 }
 
 function closures_mutation_after_bind() -> int {
-  let c = ClsCounter { value: 0 };
-  let inc = c.increment;
-  c.value = 100;
+  own c = ClsSharedCounter { value: baml.sync.Mutex.new(0) };
+  borrow inc = c.increment;
+  c.set(100);
   inc()
 }
 
@@ -85,8 +91,8 @@ test "mutation_after_bind" {
 // ─── repeated_bound_calls ─────────────────────────────────────────────────────
 
 function closures_repeated_bound_calls() -> int {
-  let c = ClsCounter { value: 0 };
-  let inc = c.increment;
+  own c = ClsCounter { value: 0 };
+  borrow mut inc = c.increment;
   inc();
   inc();
   inc()
@@ -108,8 +114,8 @@ class ClsConfig {
 }
 
 function closures_field_chain_bind() -> string {
-  let cfg = ClsConfig { encoder: ClsEncoder { charset: "utf8" } };
-  let enc = cfg.encoder.encode;
+  own cfg = ClsConfig { encoder: ClsEncoder { charset: "utf8" } };
+  borrow enc = cfg.encoder.encode;
   enc("hi")
 }
 
@@ -129,10 +135,10 @@ class ClsCalculator {
 function closures_apply(f: (int, int) -> int, a: int, b: int) -> int { f(a, b) }
 
 function closures_strategy_swap() -> int[] {
-  let add_calc = ClsCalculator { op: "add" };
-  let mul_calc = ClsCalculator { op: "mul" };
-  let do_add = add_calc.compute;
-  let do_mul = mul_calc.compute;
+  own add_calc = ClsCalculator { op: "add" };
+  own mul_calc = ClsCalculator { op: "mul" };
+  borrow do_add = add_calc.compute;
+  borrow do_mul = mul_calc.compute;
   [closures_apply(do_add, 3, 4), closures_apply(do_mul, 3, 4)]
 }
 
@@ -144,12 +150,15 @@ test "strategy_swap" {
 
 class ClsBox<T> {
   value: T
-  function unwrap(self) -> T { self.value }
+  function unwrap(own self) -> T {
+    own ClsBox<T> { value } = self;
+    value
+  }
 }
 
 function closures_generic_unwrap() -> int {
-  let b = ClsBox { value: 42 };
-  let get = b.unwrap;
+  own b = ClsBox { value: 42 };
+  own get = b.unwrap;
   get()
 }
 
@@ -167,10 +176,12 @@ class ClsEmployee2 {
 }
 
 function closures_bound_in_lambda() -> string {
-  let emp = ClsEmployee2 { first: "Alice", last: "Smith" };
-  let make_greeter = () -> { emp.greet };
-  let greeter = make_greeter();
-  greeter("Hello")
+  own emp = ClsEmployee2 { first: "Alice", last: "Smith" };
+  borrow run_greeter = (greeting: string) -> string {
+    borrow greeter = emp.greet;
+    greeter(greeting)
+  };
+  run_greeter("Hello")
 }
 
 test "bound_in_lambda" {
@@ -188,8 +199,8 @@ class ClsWorker {
 }
 
 function closures_bound_throwing_method_reference_catches_error() -> int {
-  let worker = ClsWorker { factor: 2 };
-  let run = worker.risky;
+  own worker = ClsWorker { factor: 2 };
+  borrow run = worker.risky;
   run(-1) catch (e) {
     "negative" => -1,
     _ => -2

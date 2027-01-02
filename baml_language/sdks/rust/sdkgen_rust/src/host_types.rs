@@ -53,19 +53,24 @@ fn widen_literals(ty: &Ty) -> Ty {
                 .collect(),
         ),
         Ty::Function {
+            kind,
             params,
             ret,
+            lends,
             throws,
         } => Ty::Function {
+            kind: *kind,
             params: params
                 .iter()
                 .map(|param| CallableParam {
                     name: param.name.clone(),
                     ty: widen_literals(&param.ty),
                     mode: param.mode,
+                    ownership: param.ownership,
                 })
                 .collect(),
             ret: Box::new(widen_literals(ret)),
+            lends: lends.clone(),
             throws: Box::new(widen_literals(throws)),
         },
         Ty::Future(value, error) => Ty::Future(

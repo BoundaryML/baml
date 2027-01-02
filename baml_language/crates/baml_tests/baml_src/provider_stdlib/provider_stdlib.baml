@@ -9,7 +9,7 @@ function provider_schema() -> json {
 }
 
 function provider_schema_values() -> string {
-  let schema = provider_schema()
+  own schema = provider_schema()
   baml.json.path<string>(schema, ".type")
     + "|"
     + baml.json.path<string>(schema, ".properties.name.type")
@@ -56,11 +56,11 @@ function provider_schema_save_gym(gym: ProviderSchemaGym) -> string {
 // A tool's schema is reflected from its signature, so the documentation on the
 // argument types is what tells the model how to fill them in.
 function provider_schema_tool_descriptions() -> string[] {
-  let schema = baml.json.from(ai.tools.tool(provider_schema_save_gym).input_schema)
-  let gym = baml.json.path<string>(schema, ".properties.gym.description")
-  let name = baml.json.path<string>(schema, ".properties.gym.properties.name.description")
-  let gym_type = baml.json.path<string>(schema, ".properties.gym.properties.gym_type.description")
-  let notes = baml.json.path_or<string>(schema, ".properties.gym.properties.notes.description", "none");
+  own schema = baml.json.from(ai.tools.tool(provider_schema_save_gym).input_schema)
+  own gym = baml.json.path<string>(schema, ".properties.gym.description")
+  own name = baml.json.path<string>(schema, ".properties.gym.properties.name.description")
+  own gym_type = baml.json.path<string>(schema, ".properties.gym.properties.gym_type.description")
+  own notes = baml.json.path_or<string>(schema, ".properties.gym.properties.notes.description", "none");
   [gym, name, gym_type, notes]
 }
 
@@ -98,12 +98,12 @@ function provider_schema_book(
 // schema root. The definitions they name must be at the tool schema's root,
 // scoped by parameter, and not under the parameter that reached them.
 function provider_schema_tool_definitions() -> string {
-  let schema = baml.json.from(ai.tools.tool(provider_schema_book).input_schema)
-  let reference = baml.json.path<string>(schema, ".properties.venue.properties.address.anyOf[0].$ref")
-  let name = reference.replace("#/$defs/", "")
-  let root_definitions = baml.json.path_or<map<string, unknown>>(schema, ".$defs", {})
-  let resolved = baml.json.from(root_definitions.get(name))
-  let nested = baml.json.path_or<map<string, unknown>>(schema, ".properties.venue.$defs", {}).length()
+  own schema = baml.json.from(ai.tools.tool(provider_schema_book).input_schema)
+  own reference = baml.json.path<string>(schema, ".properties.venue.properties.address.anyOf[0].$ref")
+  own name = reference.replace("#/$defs/", "")
+  own root_definitions = baml.json.path_or<map<string, unknown>>(schema, ".$defs", {})
+  own resolved = baml.json.from(root_definitions.get(name))
+  own nested = baml.json.path_or<map<string, unknown>>(schema, ".properties.venue.$defs", {}).length()
     + baml.json.path_or<map<string, unknown>>(schema, ".properties.backup.$defs", {}).length()
     + baml.json.path_or<map<string, unknown>>(schema, ".properties.billing.$defs", {}).length()
   `${reference.starts_with("#/$defs/")}|${root_definitions.length()}|${baml.json.path_or<string>(resolved, ".properties.city.type", "unresolved")}|${nested}`
@@ -119,14 +119,14 @@ function provider_schema_pair<A, B>(first: A, second: B) -> string {
 }
 
 test "a reflected tool keeps same-name parameter definitions distinct" {
-  let left = reflect.Class.new("Collision", { "left": int.type() });
-  let right = reflect.Class.new("Collision", { "right": string.type() });
+  own left = reflect.Class.new("Collision", { "left": int.type() });
+  own right = reflect.Class.new("Collision", { "right": string.type() });
   let type Left = left;
   let type Right = right;
-  let schema = baml.json.from(ai.tools.tool(provider_schema_pair<Left[], Right[]>).input_schema);
-  let left_ref = baml.json.path<string>(schema, ".properties.first.items.$ref");
-  let right_ref = baml.json.path<string>(schema, ".properties.second.items.$ref");
-  let definitions = baml.json.path<map<string, json>>(schema, ".$defs");
+  own schema = baml.json.from(ai.tools.tool(provider_schema_pair<Left[], Right[]>).input_schema);
+  own left_ref = baml.json.path<string>(schema, ".properties.first.items.$ref");
+  own right_ref = baml.json.path<string>(schema, ".properties.second.items.$ref");
+  own definitions = baml.json.path<map<string, json>>(schema, ".$defs");
   assert.is_true(left_ref != right_ref);
   assert.equal(baml.json.path<string>(definitions.get(left_ref.replace("#/$defs/", "")), ".properties.left.type"), "integer");
   assert.equal(baml.json.path<string>(definitions.get(right_ref.replace("#/$defs/", "")), ".properties.right.type"), "string");
@@ -139,20 +139,20 @@ class ProviderSchemaNode {
 }
 
 test "a reflected tool rebases recursive refs without changing documentation" {
-  let schema = baml.json.from(ai.tools.tool(provider_schema_pair<ProviderSchemaNode, ProviderSchemaNode>).input_schema);
-  let definitions = baml.json.path<map<string, json>>(schema, ".$defs");
-  let left_ref = baml.json.path<string>(schema, ".properties.first.properties.next.anyOf[0].$ref");
-  let right_ref = baml.json.path<string>(schema, ".properties.second.properties.next.anyOf[0].$ref");
+  own schema = baml.json.from(ai.tools.tool(provider_schema_pair<ProviderSchemaNode, ProviderSchemaNode>).input_schema);
+  own definitions = baml.json.path<map<string, json>>(schema, ".$defs");
+  own left_ref = baml.json.path<string>(schema, ".properties.first.properties.next.anyOf[0].$ref");
+  own right_ref = baml.json.path<string>(schema, ".properties.second.properties.next.anyOf[0].$ref");
   assert.is_true(left_ref != right_ref);
-  for (let reference in [left_ref, right_ref]) {
-    let definition = definitions.get(reference.replace("#/$defs/", ""));
+  for (borrow reference in [left_ref, right_ref]) {
+    borrow definition = definitions.get(reference.replace("#/$defs/", ""));
     assert.equal(baml.json.path<string>(definition, ".properties.next.anyOf[0].$ref"), reference);
     assert.equal(baml.json.path<string>(definition, ".properties.value.description"), "Keep #/$defs/Node as documentation.");
   }
 }
 
 test "provider stdlib JSON paths preserve brackets in quoted keys" {
-  let value: json = {
+  own value: json = {
     "key[part]": {
       "tail]": 7,
     },
@@ -175,9 +175,9 @@ function provider_schema_open(extra: unknown) -> string {
 // An `unknown` parameter receives the argument as the model sent it, so its
 // schema is that of `json`, not the empty schema.
 test "a reflected tool describes an unknown parameter as json" {
-  let schema = baml.json.from(ai.tools.tool(provider_schema_open).input_schema);
-  let reference = baml.json.path<string>(schema, ".properties.extra.$ref");
+  own schema = baml.json.from(ai.tools.tool(provider_schema_open).input_schema);
+  own reference = baml.json.path<string>(schema, ".properties.extra.$ref");
   assert.equal(reference, "#/$defs/extra.baml.json.json");
-  let definitions = baml.json.path<map<string, json>>(schema, ".$defs");
+  own definitions = baml.json.path<map<string, json>>(schema, ".$defs");
   assert.is_true(definitions.has("extra.baml.json.json"));
 }

@@ -5,16 +5,16 @@
 // work around the test-block local-boxing VM bug.
 
 function const_bindings_with_let() -> int {
-    let sum = 0;
-    for (let i = 0; i < 4; i += 1) {
+    own sum = 0;
+    for (own i = 0; i < 4; i += 1) {
         sum += i;
     }
     sum
 }
 
 function const_bindings_with_const() -> int {
-    const sum = 0;
-    for (const i = 0; i < 4; i += 1) {
+    own sum = 0;
+    for (own i = 0; i < 4; i += 1) {
         sum += i;
     }
     sum

@@ -25,6 +25,8 @@
 class Instant {
     _nanoseconds: bigint,
 
+    implements root.Clone {}
+
     /// The current point in time, read from the host's wall clock. Mirrors
     /// `Temporal.Now.instant()`.
     ///
@@ -124,7 +126,7 @@ class Instant {
     }
 
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        let (let days, let time_ns) = _split_civil_nanos(
+        own (days, time_ns) = _split_civil_nanos(
             self._nanoseconds,
             "Instant.to_string",
         ) catch (_) {
@@ -195,17 +197,17 @@ class Instant {
     /// The later of `self` and `other`; `self` if they are the same instant.
     function max(self, other: Instant) -> Instant throws never {
         if (other._nanoseconds > self._nanoseconds) {
-            other
+            Instant { _nanoseconds: other._nanoseconds }
         } else {
-            self
+            Instant { _nanoseconds: self._nanoseconds }
         }
     }
     /// The earlier of `self` and `other`; `self` if they are the same instant.
     function min(self, other: Instant) -> Instant throws never {
         if (other._nanoseconds < self._nanoseconds) {
-            other
+            Instant { _nanoseconds: other._nanoseconds }
         } else {
-            self
+            Instant { _nanoseconds: self._nanoseconds }
         }
     }
     /// How far apart `self` and `other` are, regardless of which came first.

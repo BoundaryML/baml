@@ -10,8 +10,8 @@
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
 function strings_concat() -> string {
-    let a = "Hello";
-    let b = " World";
+    own a = "Hello";
+    own b = " World";
     a + b
 }
 
@@ -290,7 +290,7 @@ test "string_at_and_code_point_at_agree_on_range" {
 
 // Every in-range code point round-trips through from_code_points.
 test "string_code_point_at_round_trips_through_from_code_points" {
-    if let cp: int = ("é").code_point_at(0) {
+    if own cp: int = ("é").code_point_at(0) {
         assert.equal(string.from_code_points([cp]), "é")
     } else {
         baml.sys.panic("code_point_at(0) of a one-character string is never null")
@@ -453,7 +453,7 @@ test "string_from_utf8_multibyte_round_trip" {
 // 0xFF is never a valid UTF-8 byte.
 test "string_from_utf8_invalid_throws" {
     {
-        let _ = strings_from_utf8_invalid();
+        own _ = strings_from_utf8_invalid();
         baml.sys.panic("expected from_utf8 to throw")
     } catch (e) {
         baml.errors.InvalidArgument => null
@@ -487,7 +487,7 @@ test "string_to_code_points_empty" {
 
 // from_code_points ∘ to_code_points is the identity over arbitrary text.
 test "string_to_code_points_round_trips" {
-    let s = "Hëllo 🐑 World";
+    own s = "Hëllo 🐑 World";
     assert.equal(string.from_code_points(s.to_code_points()), s)
 }
 
@@ -513,7 +513,7 @@ test "string_from_code_points_empty" {
 
 test "string_from_code_points_negative_throws" {
     {
-        let _ = strings_from_code_points_negative();
+        own _ = strings_from_code_points_negative();
         baml.sys.panic("expected from_code_points to throw")
     } catch (e) {
         baml.errors.InvalidArgument => null
@@ -523,7 +523,7 @@ test "string_from_code_points_negative_throws" {
 // U+D800 (55296) is the start of the high-surrogate range; not a valid scalar.
 test "string_from_code_points_surrogate_throws" {
     {
-        let _ = strings_from_code_points_surrogate();
+        own _ = strings_from_code_points_surrogate();
         baml.sys.panic("expected from_code_points to throw")
     } catch (e) {
         baml.errors.InvalidArgument => null
@@ -533,7 +533,7 @@ test "string_from_code_points_surrogate_throws" {
 // U+110000 (1114112) is one past the maximum Unicode code point.
 test "string_from_code_points_too_large_throws" {
     {
-        let _ = strings_from_code_points_too_large();
+        own _ = strings_from_code_points_too_large();
         baml.sys.panic("expected from_code_points to throw")
     } catch (e) {
         baml.errors.InvalidArgument => null

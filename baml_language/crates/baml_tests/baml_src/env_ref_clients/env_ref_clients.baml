@@ -35,8 +35,8 @@ function EnvRefEcho_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function EnvRefEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    EnvRefEcho_spec(question = question).call(client = client, on_event = on_event)
+function EnvRefEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // A dynamic default client: the variable is unset, so the `??` fallback selects the
@@ -56,8 +56,8 @@ function EnvRefDynamicEcho_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function EnvRefDynamicEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    EnvRefDynamicEcho_spec(question = question).call(client = client, on_event = on_event)
+function EnvRefDynamicEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefDynamicEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // The same thing written explicitly, for the case where the selector is built
@@ -76,15 +76,15 @@ function EnvRefResolvedEcho_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function EnvRefResolvedEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    EnvRefResolvedEcho_spec(question = question).call(client = client, on_event = on_event)
+function EnvRefResolvedEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefResolvedEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // ---------------------------------------------------------------------------
 // 1. `env.NAME` is data, and the value is read at request time.
 
 function env_ref_is_pure_data() -> string {
-    let r = env.HOME;
+    own r = env.HOME;
     `${r.name}|${r.get() == baml.env.get("HOME")}|${env.BAML_TEST_ENV_REF_UNSET.get() == null}`
 }
 
@@ -103,14 +103,14 @@ test "env_ref_or_falls_back" {
 // The whole point of carrying the NAME: the constructed client never holds the
 // secret, so printing / journaling / serializing it cannot leak one.
 function env_ref_keeps_the_secret_out_of_the_client() -> string {
-    let cl = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = env.HOME);
+    own cl = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = env.HOME);
     cl.to_string()
 }
 
 // Both halves of that claim as one comparable string: the NAME is there, and
 // the VALUE is not.
 function env_ref_secret_visibility() -> string {
-    let rendered = env_ref_keeps_the_secret_out_of_the_client();
+    own rendered = env_ref_keeps_the_secret_out_of_the_client();
     `name=${rendered.includes("HOME")}|value=${rendered.includes(baml.env.get_or_panic("HOME"))}`
 }
 
@@ -122,16 +122,16 @@ test "env_ref_keeps_the_secret_out_of_the_client" {
 // 2. A client credential given as `env.NAME` reaches the wire.
 
 function env_ref_api_key_reaches_the_wire() -> string {
-    let canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
+    own canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = env.HOME,
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(EnvRefEcho_spec("Say pong."));
+            own result = ai.Agent.new(client = own cl).run(EnvRefEcho_spec("Say pong."));
             `${result.value}|${mock.last_request().header("authorization") ?? "<absent>"}`
         },
     )
@@ -147,16 +147,16 @@ test "env_ref_api_key_reaches_the_wire" {
 // A plain string in the same position still works, positionally, exactly as
 // before the union — this is the shape every other corpus namespace uses.
 function plain_string_api_key_still_works() -> string {
-    let canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
+    own canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(EnvRefEcho_spec("Say pong."));
+            own result = ai.Agent.new(client = own cl).run(EnvRefEcho_spec("Say pong."));
             `${result.value}|${mock.last_request().header("authorization") ?? "<absent>"}`
         },
     )
@@ -175,26 +175,26 @@ test "plain_string_api_key_still_works" {
 // rung) rather than blowing up; and a literal in the same option reaches the
 // wire.
 function env_ref_base_url_resolves_at_request_time() -> string {
-    let canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
+    own canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
             // construction never reads env: this is safe even though the
             // variable does not exist anywhere ...
-            let unset_ref = openai.ResponsesClient.new(
+            own unset_ref = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = env.BAML_TEST_ENV_REF_UNSET_BASE_URL,
             );
             // ... and the read happens HERE, resolving to null — "not
             // configured", which is what selects the provider default.
-            let fell_through = unset_ref.resolved_base_url() == null;
-            let cl = openai.ResponsesClient.new(
+            own fell_through = unset_ref.resolved_base_url() == null;
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(EnvRefEcho_spec("Say pong."));
+            own result = ai.Agent.new(client = own cl).run(EnvRefEcho_spec("Say pong."));
             `${fell_through}|${result.value}|${mock.last_request().path()}`
         },
     )
@@ -214,7 +214,7 @@ test "env_ref_base_url_resolves_at_request_time" {
 //    provider keys the developer happens to have exported.
 
 function unset_ref_base_url_is_a_configuration_error() -> string {
-    let cl = openai.GenericClient.new(model = "m", base_url = env.BAML_TEST_ENV_REF_UNSET_BASE_URL);
+    own cl = openai.GenericClient.new(model = "m", base_url = env.BAML_TEST_ENV_REF_UNSET_BASE_URL);
     // A TYPED `ai.errors.InvalidRequest`, not `baml.errors.InvalidArgument`:
     // the class survives `ai.errors.normalize`, which is what lets an
     // `ai.Fallback` skip a misconfigured member instead of aborting.
@@ -237,7 +237,7 @@ test "unset_ref_base_url_is_a_configuration_error" {
 
 // The same error, with no ref involved at all: the two must not diverge.
 function unset_base_url_is_the_same_configuration_error() -> string {
-    let cl = openai.GenericClient.new(model = "m");
+    own cl = openai.GenericClient.new(model = "m");
     cl.resolved_base_url() catch (e) {
         ai.errors.InvalidRequest => e.detail,
     }
@@ -277,7 +277,7 @@ function resolve_credential_arms() -> string {
 
 // The expected joined value, built where a local is safe.
 function resolve_credential_arms_expected() -> string {
-    let home = baml.env.get_or_panic("HOME");
+    own home = baml.env.get_or_panic("HOME");
     `sk-literal|${home}|${home}|${home}|<null>|${home}|<null>|<null>`
 }
 
@@ -370,8 +370,8 @@ function explicit_credential_wins_per_client_family() -> string {
 
 // One entry per client in the list above, in the same order.
 function explicit_credential_expected() -> string {
-    let home = baml.env.get_or_panic("HOME");
-    let literal = "sk-explicit";
+    own home = baml.env.get_or_panic("HOME");
+    own literal = "sk-explicit";
     [literal, home, literal, literal, literal, literal, literal, literal, literal, literal, literal]
         .join("|")
 }
@@ -403,9 +403,12 @@ test "resolve_shorthand_ids" {
 // A `root.Client` value passes straight through — resolve is the identity on
 // anything already built, including a wrapper client.
 function resolve_of_a_client_value_is_identity() -> string {
-    let inner = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key");
-    let wrapped = ai.clients.Retry.new(inner = inner, max_attempts = 2);
-    `${ai.clients.resolve(inner).requested_model()}|${ai.clients.resolve(wrapped).requested_model()}`
+    own inner = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key");
+    own wrapped = ai.clients.Retry.new(
+        inner = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key"),
+        max_attempts = 2,
+    );
+    `${ai.clients.resolve(own inner).requested_model()}|${ai.clients.resolve(own wrapped).requested_model()}`
 }
 
 test "resolve_of_a_client_value_is_identity" {
@@ -429,7 +432,7 @@ function resolve_azure_shorthand_is_typed() -> string {
 }
 
 test "resolve_azure_shorthand_is_typed" {
-    let got = resolve_azure_shorthand_is_typed();
+    own got = resolve_azure_shorthand_is_typed();
     assert.contains(got, "ai.clients|");
     assert.contains(got, `there is no "azure/<model>" shorthand`);
     assert.contains(got, `openai.AzureClient.new(model = "gpt-4o", deployment_id = ...`)
@@ -464,8 +467,8 @@ test "resolve_without_a_slash_is_typed" {
 // typed, CATCHABLE failure naming the variable — not a panic that escapes the
 // caller's catch_all.
 function resolve_of_a_ref_reads_at_call_time() -> string {
-    let selector: ai.Selector = env.BAML_TEST_ENV_REF_UNSET_CLIENT;
-    ai.clients.resolve(selector).requested_model() catch (e) {
+    own selector: ai.Selector = env.BAML_TEST_ENV_REF_UNSET_CLIENT;
+    ai.clients.resolve(own selector).requested_model() catch (e) {
         ai.errors.InvalidRequest => e.detail,
     }
 }
@@ -484,20 +487,20 @@ test "resolve_of_a_ref_reads_at_call_time" {
 //    and not a string that merely type-checked.
 
 function dynamic_client_selector_runs_against_the_mock() -> string {
-    let canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
+    own canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
             // The spec's default client selected openai/gpt-4o-mini through the
             // `??` fallback; the run is pointed at the mock explicitly, since
             // the ephemeral port cannot appear in a declaration.
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = EnvRefDynamicEcho_spec("Say pong.");
-            let result = ai.Agent.new(client = cl).run(spec);
+            own spec = EnvRefDynamicEcho_spec("Say pong.");
+            own result = ai.Agent.new(client = own cl).run(spec);
             `${spec.default_client.requested_model()}|${result.value}`
         },
     )
@@ -508,17 +511,17 @@ test "dynamic_client_selector_runs_against_the_mock" {
 }
 
 function explicit_resolve_selector_runs_against_the_mock() -> string {
-    let canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
+    own canned = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = EnvRefResolvedEcho_spec("Say pong.");
-            let result = ai.Agent.new(client = cl).run(spec);
+            own spec = EnvRefResolvedEcho_spec("Say pong.");
+            own result = ai.Agent.new(client = own cl).run(spec);
             `${spec.default_client.requested_model()}|${result.value}`
         },
     )
@@ -541,7 +544,7 @@ test "explicit_resolve_selector_runs_against_the_mock" {
 // A client whose credential is a late-bound `env.OPENAI_API_KEY` ref — the
 // declaration shape that used to be impossible, since reading env during
 // `$init` is not allowed.
-const LiveEnvRefOpenAi = openai.ResponsesClient.new(
+global LiveEnvRefOpenAi = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.OPENAI_API_KEY,
 );
@@ -551,7 +554,10 @@ function LiveEnvRefEcho_spec(question: string) -> ai.FunctionSpec<string> {
         spec_name: "LiveEnvRefEcho",
         target_function: LiveEnvRefEcho,
         args: { "question": question },
-        default_client: ai.clients.resolve(LiveEnvRefOpenAi),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = env.OPENAI_API_KEY,
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
         Reply with exactly one word.
@@ -560,8 +566,8 @@ function LiveEnvRefEcho_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function LiveEnvRefEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    LiveEnvRefEcho_spec(question = question).call(client = client, on_event = on_event)
+function LiveEnvRefEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveEnvRefEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // Call-time client selection: the variable is unset, so `??` picks the default,
@@ -580,8 +586,8 @@ function LiveEnvRefFallbackEcho_spec(question: string) -> ai.FunctionSpec<string
     }
 }
 
-function LiveEnvRefFallbackEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    LiveEnvRefFallbackEcho_spec(question = question).call(client = client, on_event = on_event)
+function LiveEnvRefFallbackEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    LiveEnvRefFallbackEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // Deliberately weak: these prove the credential/selection path reaches a real

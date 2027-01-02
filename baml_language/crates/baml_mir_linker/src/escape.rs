@@ -322,6 +322,35 @@ impl ProgramEscape {
                 destination,
                 ..
             } => graph.unknown(args, destination, Some(callee)),
+            Terminator::CallDynamic {
+                callee,
+                kind,
+                destination,
+                ..
+            } => {
+                graph.leak(callee);
+                match kind {
+                    baml_bcu::mir::DynamicCallKind::Named {
+                        args_map,
+                        allow_coercion,
+                        ret_ty,
+                    } => {
+                        graph.leak(args_map);
+                        graph.leak(allow_coercion);
+                        if let Some(rt) = ret_ty {
+                            graph.leak(rt);
+                        }
+                    }
+                    baml_bcu::mir::DynamicCallKind::Positional {
+                        args_array,
+                        marks_array,
+                    } => {
+                        graph.leak(args_array);
+                        graph.leak(marks_array);
+                    }
+                }
+                graph.write_shared(destination);
+            }
             Terminator::VirtualCall {
                 args, destination, ..
             } => graph.unknown(args, destination, None),
@@ -354,6 +383,7 @@ impl ProgramEscape {
                 graph.leak(value);
                 graph.leak(context);
             }
+            Terminator::Phase(never) => match *never {},
         }
     }
 }
@@ -1200,9 +1230,7 @@ impl<'a> Graph<'a> {
                         self.leak(arg);
                     }
                 }
-                IntrinsicOp::BindType { .. }
-                | IntrinsicOp::BuiltinTraceHook(_)
-                | IntrinsicOp::KeepAlive => {}
+                IntrinsicOp::BindType { .. } | IntrinsicOp::BuiltinTraceHook(_) => {}
             },
             StatementKind::VirtualFieldStore {
                 receiver, value, ..
@@ -1213,6 +1241,7 @@ impl<'a> Graph<'a> {
                 self.flow(contents, value);
             }
             StatementKind::StoreGlobal { value, .. } => self.leak(value),
+            StatementKind::Phase(never) => match *never {},
         }
     }
 
@@ -1325,6 +1354,7 @@ impl<'a> Graph<'a> {
         }
         match effect.returns {
             HeapEscapeReturn::Nothing => None,
+            HeapEscapeReturn::Receiver => receiver,
             HeapEscapeReturn::Element => contents,
             HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();

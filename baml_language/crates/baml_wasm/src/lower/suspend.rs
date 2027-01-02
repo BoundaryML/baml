@@ -66,9 +66,10 @@ fn rvalue_may_suspend(rv: &Rvalue) -> bool {
                 Lowering::ArrayAtFast | Lowering::ChannelTryRecv | Lowering::Unimplemented(_) => {
                     false
                 }
-                Lowering::ChannelSend | Lowering::ChannelRecv | Lowering::ChannelRecvTimeout => {
-                    true
-                }
+                Lowering::ChannelSend
+                | Lowering::ChannelRecv
+                | Lowering::ChannelRecvTimeout
+                | Lowering::MutexLock => true,
             };
             imp_suspends || args.iter().any(op_may_suspend)
         }
@@ -131,6 +132,7 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
                     }
                 }
                 StatementKind::FreshCell { .. } | StatementKind::Nop => {}
+                StatementKind::Phase(never) => match *never {},
             }
         }
         if let Some(term) = &bb.terminator {
@@ -240,6 +242,7 @@ pub(crate) fn analyze_may_suspend(
                 Some(
                     MirTerminator::Await { .. }
                     | MirTerminator::CallValue { .. }
+                    | MirTerminator::CallDynamic { .. }
                     | MirTerminator::VirtualCall { .. },
                 ) => local = true,
                 Some(MirTerminator::HeapCall { op, .. }) => {
@@ -252,7 +255,8 @@ pub(crate) fn analyze_may_suspend(
                         | Lowering::Unimplemented(_) => false,
                         Lowering::ChannelSend
                         | Lowering::ChannelRecv
-                        | Lowering::ChannelRecvTimeout => true,
+                        | Lowering::ChannelRecvTimeout
+                        | Lowering::MutexLock => true,
                     };
                     if susp {
                         local = true;
@@ -428,11 +432,17 @@ impl FnCx<'_, '_> {
         plan: &MOp,
         future: &Place,
         resume: MirBlockId,
+        is_global: bool,
     ) -> R<()> {
         let pv = self.lower_operand(plan)?;
         let packed = self.plan_packed_slots()?;
+        let imp = if is_global {
+            RtImport::GlobalSpawnPlanDirect
+        } else {
+            RtImport::SpawnPlanDirect
+        };
         let fut = self.rt_out_check(
-            RtImport::SpawnPlanDirect,
+            imp,
             &[A::W, A::V(pv), A::I64(Operand::I64(packed.cast_signed()))],
         )?;
         self.write_place(future, fut)?;
@@ -447,13 +457,19 @@ impl FnCx<'_, '_> {
         ty: Option<&TyTemplate>,
         future: &Place,
         resume: MirBlockId,
+        is_global: bool,
     ) -> R<()> {
         let bv = self.lower_operand(body)?;
         let tv = match ty {
             Some(t) => self.eval_ty_template_val(t, "Terminator::Spawn")?,
             None => self.null_val(),
         };
-        let fut = self.rt_out_check(RtImport::SpawnClosure, &[A::W, A::V(bv), A::V(tv)])?;
+        let imp = if is_global {
+            RtImport::GlobalSpawnClosure
+        } else {
+            RtImport::SpawnClosure
+        };
+        let fut = self.rt_out_check(imp, &[A::W, A::V(bv), A::V(tv)])?;
         self.write_place_val(future, Val::Boxed(fut))?;
         self.jump_mir(bb, resume.0);
         Ok(())

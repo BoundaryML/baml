@@ -889,7 +889,12 @@ impl FnCx<'_, '_> {
             }
             self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span);
             match &mir_bb.terminator {
-                Some(MirTerminator::Spawn { future, resume, .. }) if plain_spawn.is_some() => {
+                Some(MirTerminator::Spawn {
+                    future,
+                    resume,
+                    is_global,
+                    ..
+                }) if plain_spawn.is_some() => {
                     let ps = plain_spawn.expect("checked");
                     self.lower_plain_spawn(
                         bb_idx,
@@ -897,6 +902,7 @@ impl FnCx<'_, '_> {
                         ps.future_ty_template.as_ref(),
                         future,
                         *resume,
+                        *is_global,
                     )?;
                 }
                 Some(t) => self.lower_terminator(bb_idx, t)?,
@@ -988,15 +994,9 @@ impl FnCx<'_, '_> {
                     let dst = self.type_args[slot];
                     self.assign_val(dst, v);
                 }
-                IntrinsicOp::KeepAlive => {
-                    for arg in args {
-                        if let Val::Boxed(v) = self.lower_operand_val(arg)? {
-                            self.inst(Inst::KeepAlive(v.header, v.payload));
-                        }
-                    }
-                }
                 IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_) => {}
             },
+            StatementKind::Phase(never) => match *never {},
         }
         Ok(())
     }

@@ -18,8 +18,9 @@ use baml_bcu::{
     mir::{
         AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp,
         InPlaceMutAllocHeapOp, IndexKind, InlineHeapOp, InlineScopeId, IntrinsicOp, Landing, Local,
-        MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RuntimeTy, Rvalue,
-        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
+        MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, PureHeapOp, RuntimeTy,
+        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        UnaryOp,
     },
 };
 use baml_mir_linker::{
@@ -34,34 +35,35 @@ use baml_native_plan::{
 use baml_type::{Literal, typetag};
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
-    ARRAY_STORAGE_LARGE_MIN_CAPACITY, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET,
-    BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET,
-    CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET,
-    HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET,
-    HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET,
-    HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
-    INSTANCE_CLASS_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
-    INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
-    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
-    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
-    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
-    RUST_INSTANCE_TYPE_ARGS_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
-    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
-    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, VIRTUAL_FRAME_ARGS_APPENDED_OFFSET,
-    VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE, VIRTUAL_FRAME_ARGS_SPILLED_OFFSET,
-    WORD_SIZE, instance_alloc_size, truncate_class_tag, truncate_enum_tag,
+    ARRAY_STORAGE_LARGE_MIN_CAPACITY, BORROWED_BIT, BOUND_METHOD_ENTRY_OFFSET,
+    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
+    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
+    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
+    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_SLOTS_OFFSET,
+    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
+    OBJECT_HEADER_FLAGS_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
+    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
+    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_SLOT_REF,
+    TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE,
+    TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+    VIRTUAL_FRAME_ARGS_APPENDED_OFFSET, VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE,
+    VIRTUAL_FRAME_ARGS_SPILLED_OFFSET, WORD_SIZE, instance_alloc_size, truncate_class_tag,
+    truncate_enum_tag,
 };
 use bex2_heap_types::{
-    FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TYPE_CANONICAL_ID_BIGINT,
-    TYPE_CANONICAL_ID_BOOL, TYPE_CANONICAL_ID_FLOAT, TYPE_CANONICAL_ID_INT,
-    TYPE_CANONICAL_ID_NOMINAL_MIN, TYPE_CANONICAL_ID_NULL, TYPE_CANONICAL_ID_STRING,
-    TYPE_CANONICAL_ID_TYPE, TYPE_CANONICAL_ID_UINT8ARRAY, TYPE_OBJECT_CANONICAL_ID_OFFSET,
-    TruncatedTypeTag, TypeTag,
+    FUTURE_READY, ObjectHeaderFlags, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM,
+    TYPE_CANONICAL_ID_BIGINT, TYPE_CANONICAL_ID_BOOL, TYPE_CANONICAL_ID_FLOAT,
+    TYPE_CANONICAL_ID_INT, TYPE_CANONICAL_ID_NOMINAL_MIN, TYPE_CANONICAL_ID_NULL,
+    TYPE_CANONICAL_ID_STRING, TYPE_CANONICAL_ID_TYPE, TYPE_CANONICAL_ID_UINT8ARRAY,
+    TYPE_OBJECT_CANONICAL_ID_OFFSET, TruncatedTypeTag, TypeTag,
 };
 use cranelift_codegen::{
     ir::{
@@ -447,14 +449,6 @@ mod gc_guard {
     fn pack_val(builder: &mut FunctionBuilder<'_>, hdr: ir::Value, pay: ir::Value) -> GcVal {
         let v = builder.ins().iconcat(hdr, pay);
         GcVal::from_tracked(builder, v)
-    }
-
-    /// Emits a zero-runtime-cost SSA use of `val` so `FunctionBuilder::finalize`
-    /// keeps `val` rooted in GC stack maps across every preceding safepoint up
-    /// to this program point. The dead `isplit` result is eliminated after
-    /// `finalize()` has already inserted the spill and attached stack-map entries.
-    pub(super) fn emit_keep_alive(builder: &mut FunctionBuilder<'_>, val: GcVal) {
-        let _ = builder.ins().isplit(val.0);
     }
 
     fn value_array_slot(builder: &mut FunctionBuilder<'_>, count: usize) -> ir::StackSlot {
@@ -1859,12 +1853,21 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.lower_type_arg_switch_chain(bb_idx, chain)?;
             } else {
                 match (&plain_spawn, &mir_bb.terminator) {
-                    (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
+                    (
+                        Some(ps),
+                        Some(Terminator::Spawn {
+                            future,
+                            resume,
+                            is_global,
+                            ..
+                        }),
+                    ) => {
                         self.lower_spawn(
                             bb_idx,
                             SpawnSource::Closure(ps),
                             future,
                             *resume,
+                            *is_global,
                             unwind,
                         )?;
                     }
@@ -2211,20 +2214,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 let tval = self.lower_operand(first, unwind)?;
                 self.def_gc_var(self.type_arg_vars[slot_idx], tval);
             }
-            StatementKind::Intrinsic {
-                op: IntrinsicOp::KeepAlive,
-                args,
-            } => {
-                for arg in args {
-                    let val = self.lower_operand(arg, unwind)?;
-                    gc_guard::emit_keep_alive(self.builder, val);
-                }
-            }
             StatementKind::Nop
             | StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
                 ..
             } => {}
+            StatementKind::Phase(never) => match *never {},
         }
         Ok(())
     }
@@ -2422,14 +2417,45 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    fn with_field_addr<R>(
+    fn emit_use_after_drop_check(&mut self, base_val: GcVal) {
+        let (abort_bb, cont_bb) = self.no_safepoint(|ns| {
+            let (_, base_ptr) = ns.unpack_val(base_val);
+            let flags = ns.ins().load(
+                types::I8,
+                MemFlagsData::trusted(),
+                base_ptr,
+                off(OBJECT_HEADER_FLAGS_OFFSET),
+            );
+            let dropped = ns
+                .ins()
+                .band_imm_u(flags, i64::from(ObjectHeaderFlags::DROPPED.bits()));
+            let is_dropped = ns.ins().icmp_imm_s(IntCC::NotEqual, dropped, 0);
+            let abort_bb = ns.create_block();
+            let cont_bb = ns.create_block();
+            ns.ins().brif(is_dropped, abort_bb, &[], cont_bb, &[]);
+            (abort_bb, cont_bb)
+        });
+        self.builder.set_cold_block(abort_bb);
+        self.builder.switch_to_block(abort_bb);
+        self.builder.seal_block(abort_bb);
+        self.call_rt(|r| &r.assert_not_dropped, &[RtArg::Val(base_val)]);
+        self.builder.ins().jump(cont_bb, &[]);
+        self.builder.switch_to_block(cont_bb);
+        self.builder.seal_block(cont_bb);
+    }
+
+    fn eval_field_base_and_offset(
         &mut self,
         base: &Place,
         field: usize,
         unwind: Option<ValidUnwindTarget>,
-        f: impl FnOnce(&mut NoSafepoint<'a, '_>, ir::Value) -> R,
-    ) -> Result<R, UnsupportedMir> {
+    ) -> Result<(GcVal, ir::Value), UnsupportedMir> {
         let base_val = self.read_place(base, unwind)?;
+        if self.profile == RuntimeProfile::Checked
+            && matches!(self.static_place_ty(base), Some(RuntimeTy::Class(..)))
+        {
+            self.emit_use_after_drop_check(base_val);
+        }
         let tuple_off = imm(TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET);
         let static_off = match self.static_place_ty(base) {
             Some(RuntimeTy::Class(cid, _)) => match &self.program.type_def(*cid).1.decl {
@@ -2465,6 +2491,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 )
             }),
         };
+        Ok((base_val, off))
+    }
+
+    fn with_field_addr<R>(
+        &mut self,
+        base: &Place,
+        field: usize,
+        unwind: Option<ValidUnwindTarget>,
+        f: impl FnOnce(&mut NoSafepoint<'a, '_>, ir::Value) -> R,
+    ) -> Result<R, UnsupportedMir> {
+        let (base_val, off) = self.eval_field_base_and_offset(base, field, unwind)?;
         Ok(self.no_safepoint(|ns| {
             let (_, base_ptr) = ns.unpack_val(base_val);
             let field_addr = ns.ins().iadd(base_ptr, off);
@@ -2569,9 +2606,16 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Deref(cell) => self.load_cell_value(*cell),
             Place::Field { base, field } => {
                 let sharing = self.access.of(base);
-                self.with_field_addr(base, *field, unwind, |ns, addr| {
+                let val = self.with_field_addr(base, *field, unwind, |ns, addr| {
                     ns.load_value(addr, 0, sharing)
-                })
+                })?;
+                if self.symbols.has_slot_refs
+                    && matches!(self.static_place_ty(base), Some(RuntimeTy::Class(..)))
+                {
+                    Ok(self.emit_slot_ref_deref_if_needed(val, unwind))
+                } else {
+                    Ok(val)
+                }
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
@@ -2603,6 +2647,37 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
         }
+    }
+
+    fn emit_slot_ref_deref_if_needed(
+        &mut self,
+        val: GcVal,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> GcVal {
+        let is_sr = self.no_safepoint(|ns| {
+            let (hdr, _) = ns.unpack_val(val);
+            ns.has_tag(hdr, TAG_OBJ_SLOT_REF)
+        });
+        let sr_bb = self.builder.create_block();
+        let merge_bb = self.builder.create_block();
+        let result = self.append_gc_block_param(merge_bb);
+        self.builder.set_cold_block(sr_bb);
+        self.builder
+            .ins()
+            .brif(is_sr, sr_bb, &[], merge_bb, &[val.as_block_arg()]);
+
+        self.builder.switch_to_block(sr_bb);
+        self.builder.seal_block(sr_bb);
+        let loaded = self.call_rt_checked(
+            |r| &r.slot_ref_load,
+            &[RtArg::Mutator, RtArg::Val(val)],
+            unwind,
+        );
+        self.builder.ins().jump(merge_bb, &[loaded.as_block_arg()]);
+
+        self.builder.switch_to_block(merge_bb);
+        self.builder.seal_block(merge_bb);
+        result
     }
 
     fn emit_array_get_fast(
@@ -2846,9 +2921,50 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Deref(cell) => self.store_cell_value(*cell, val),
             Place::Field { base, field } => {
                 let sharing = self.access.of(base);
-                self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.store_value(addr, 0, val, sharing);
-                })
+                if self.symbols.has_slot_refs
+                    && matches!(self.static_place_ty(base), Some(RuntimeTy::Class(..)))
+                {
+                    let (base_val, off) = self.eval_field_base_and_offset(base, *field, unwind)?;
+                    let (cur, is_sr) = self.no_safepoint(|ns| {
+                        let (_, base_ptr) = ns.unpack_val(base_val);
+                        let addr = ns.ins().iadd(base_ptr, off);
+                        let cur = ns.load_value(addr, 0, sharing);
+                        let (hdr, _) = ns.unpack_val(cur);
+                        let is_sr = ns.has_tag(hdr, TAG_OBJ_SLOT_REF);
+                        (cur, is_sr)
+                    });
+                    let sr_bb = self.builder.create_block();
+                    let direct_bb = self.builder.create_block();
+                    let merge_bb = self.builder.create_block();
+                    self.builder.set_cold_block(sr_bb);
+                    self.builder.ins().brif(is_sr, sr_bb, &[], direct_bb, &[]);
+
+                    self.builder.switch_to_block(sr_bb);
+                    self.builder.seal_block(sr_bb);
+                    self.call_rt_checked(
+                        |r| &r.slot_ref_store,
+                        &[RtArg::Mutator, RtArg::Val(cur), RtArg::Val(val)],
+                        unwind,
+                    );
+                    self.builder.ins().jump(merge_bb, &[]);
+
+                    self.builder.switch_to_block(direct_bb);
+                    self.builder.seal_block(direct_bb);
+                    self.no_safepoint(|ns| {
+                        let (_, base_ptr) = ns.unpack_val(base_val);
+                        let addr = ns.ins().iadd(base_ptr, off);
+                        ns.store_value(addr, 0, val, sharing);
+                    });
+                    self.builder.ins().jump(merge_bb, &[]);
+
+                    self.builder.switch_to_block(merge_bb);
+                    self.builder.seal_block(merge_bb);
+                    Ok(())
+                } else {
+                    self.with_field_addr(base, *field, unwind, |ns, addr| {
+                        ns.store_value(addr, 0, val, sharing);
+                    })
+                }
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
@@ -3316,6 +3432,29 @@ impl<'a> FuncLowerer<'a, '_> {
                     &[RtArg::Mutator, RtArg::Raw(idx_val)],
                     unwind,
                 )
+            }
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::IsOwned),
+                args,
+            } if args.len() == 1 => {
+                let val = self.lower_operand(&args[0], unwind)?;
+                let is_owned = self.no_safepoint(|ns| {
+                    let (hdr, _) = ns.unpack_val(val);
+                    let masked = ns.ins().band_imm_u(hdr, BORROWED_BIT.cast_signed());
+                    ns.ins().icmp_imm_s(IntCC::Equal, masked, 0)
+                });
+                return Ok(LoweredVal::Bool(is_owned));
+            }
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::ClearBorrowed),
+                args,
+            } if args.len() == 1 => {
+                let val = self.lower_operand(&args[0], unwind)?;
+                self.no_safepoint(|ns| {
+                    let (hdr, pay) = ns.unpack_val(val);
+                    let cleared = ns.ins().band_imm_u(hdr, (!BORROWED_BIT).cast_signed());
+                    ns.pack_val(cleared, pay)
+                })
             }
             Rvalue::Heap {
                 op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
@@ -5180,6 +5319,70 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.write_place(destination, res, eff_unwind)?;
                 self.jump_edge(cur_bb, *target);
             }
+            Terminator::CallDynamic {
+                callee,
+                kind,
+                destination,
+                target,
+                unwind,
+            } => {
+                let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
+                let callee_val = self.lower_operand(callee, eff_unwind)?;
+                let res = match kind {
+                    baml_bcu::mir::DynamicCallKind::Named {
+                        args_map,
+                        allow_coercion,
+                        ret_ty,
+                    } => {
+                        let args_val = self.lower_operand(args_map, eff_unwind)?;
+                        let coerce_val = self.lower_operand(allow_coercion, eff_unwind)?;
+                        let coerce_raw = self.unpack_known_scalar(coerce_val);
+                        let coerce_i8 = self.builder.ins().ireduce(types::I8, coerce_raw);
+                        let ret_ty_val = match ret_ty {
+                            Some(op) => self.lower_operand(op, eff_unwind)?,
+                            None => self.null_val(),
+                        };
+                        let r = self.prepare_and_call_trampoline(
+                            |r| &r.call_dynamic_prepare,
+                            &[
+                                RtArg::Mutator,
+                                RtArg::Val(callee_val),
+                                RtArg::Val(args_val),
+                                RtArg::Raw(coerce_i8),
+                                RtArg::Val(ret_ty_val),
+                            ],
+                            eff_unwind,
+                        );
+                        if ret_ty.is_some() {
+                            self.call_rt(
+                                |r| &r.call_any_check_ret,
+                                &[RtArg::Mutator, RtArg::Val(r), RtArg::Val(ret_ty_val)],
+                            );
+                            self.emit_exception_check(eff_unwind);
+                        }
+                        r
+                    }
+                    baml_bcu::mir::DynamicCallKind::Positional {
+                        args_array,
+                        marks_array,
+                    } => {
+                        let args_val = self.lower_operand(args_array, eff_unwind)?;
+                        let marks_val = self.lower_operand(marks_array, eff_unwind)?;
+                        self.prepare_and_call_trampoline(
+                            |r| &r.call_dynamic_positional_prepare,
+                            &[
+                                RtArg::Mutator,
+                                RtArg::Val(callee_val),
+                                RtArg::Val(args_val),
+                                RtArg::Val(marks_val),
+                            ],
+                            eff_unwind,
+                        )
+                    }
+                };
+                self.write_place(destination, res, eff_unwind)?;
+                self.jump_edge(cur_bb, *target);
+            }
             Terminator::VirtualCall {
                 has_trace,
                 layout,
@@ -5329,11 +5532,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 plan,
                 future,
                 resume,
+                is_global,
             } => self.lower_spawn(
                 cur_bb,
                 SpawnSource::Plan(plan),
                 future,
                 *resume,
+                *is_global,
                 block_unwind,
             )?,
             Terminator::Await {
@@ -5471,6 +5676,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.write_place(destination, result, eff_unwind)?;
                 self.jump_edge(cur_bb, *target);
             }
+            Terminator::Phase(never) => match *never {},
         }
         Ok(())
     }
@@ -5490,6 +5696,7 @@ impl<'a> FuncLowerer<'a, '_> {
         source: SpawnSource<'_>,
         future: &Place,
         resume: BlockId,
+        is_global: bool,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<(), UnsupportedMir> {
         let fut_val = match source {
@@ -5502,7 +5709,13 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, packed_slots.cast_signed());
                 self.call_rt_checked(
-                    |r| &r.spawn_plan_direct,
+                    |r| {
+                        if is_global {
+                            &r.global_spawn_plan_direct
+                        } else {
+                            &r.spawn_plan_direct
+                        }
+                    },
                     &[RtArg::Mutator, RtArg::Val(plan_val), RtArg::Raw(packed_val)],
                     unwind,
                 )
@@ -5514,7 +5727,13 @@ impl<'a> FuncLowerer<'a, '_> {
                     None => self.null_val(),
                 };
                 self.call_rt_checked(
-                    |r| &r.spawn_closure,
+                    |r| {
+                        if is_global {
+                            &r.global_spawn_closure
+                        } else {
+                            &r.spawn_closure
+                        }
+                    },
                     &[RtArg::Mutator, RtArg::Val(body_val), RtArg::Val(ty_val)],
                     unwind,
                 )
@@ -5868,9 +6087,6 @@ impl<'a> FuncLowerer<'a, '_> {
         let reach = self.reach;
         let key = || &self.program.func(fid).1.key;
         match &reach.builtins[&fid] {
-            BuiltinCallee::NativeIntrinsic => {
-                self.lower_reflect_call_any(type_arg_vals, eval_args, unwind)
-            }
             BuiltinCallee::ReflectRenderCause => {
                 let val = *eval_args.first().ok_or_else(|| {
                     self.unsupported("reflect._render_cause", "missing `value` argument")
@@ -5913,45 +6129,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers `reflect.call_any<R, E>(f, args)` via our scheduler-safe 3-step sequence
-    /// (ZERO Rust frames on `BexTaskStack` while `f` executes, so `spawn`/`await`/`sleep`/GC
-    /// and `E` exception unwinding all work natively!):
-    /// 1. `baml_rt_call_any_prepare(m, f, args, &prepared) -> trampoline_ptr`
-    /// 2. Direct Cranelift `call_indirect(trampoline_sig, trampoline_ptr, &[m, argv_ptr, argc, &out_ret, ta_ptr, nta])`
-    /// 3. `baml_rt_call_any_check_ret(m, out_ret, expected_R)`
-    fn lower_reflect_call_any(
-        &mut self,
-        type_arg_vals: &[GcVal],
-        eval_args: &[GcVal],
-        unwind: Option<ValidUnwindTarget>,
-    ) -> Result<GcVal, UnsupportedMir> {
-        let f_val = *eval_args
-            .first()
-            .ok_or_else(|| self.unsupported("reflect.call_any", "missing callee argument `f`"))?;
-        let args_val = *eval_args
-            .get(1)
-            .ok_or_else(|| self.unsupported("reflect.call_any", "missing `args` map argument"))?;
-        let expected_r = type_arg_vals
-            .first()
-            .copied()
-            .unwrap_or_else(|| self.unknown_type_val());
-
-        let ret_val = self.prepare_and_call_trampoline(
-            |r| &r.call_any_prepare,
-            &[RtArg::Mutator, RtArg::Val(f_val), RtArg::Val(args_val)],
-            unwind,
-        );
-
-        self.call_rt(
-            |r| &r.call_any_check_ret,
-            &[RtArg::Mutator, RtArg::Val(ret_val), RtArg::Val(expected_r)],
-        );
-        self.emit_exception_check(unwind);
-
-        Ok(ret_val)
-    }
-
-    /// Runs `prepare` (`baml_rt_call_any_prepare` or `baml_rt_call_value_prepare`) and calls
+    /// Runs `prepare` (`baml_rt_call_dynamic_prepare` or `baml_rt_call_value_prepare`) and calls
     /// the trampoline it returns. The prepared argument slices are owned by the worker and
     /// not GC-traced, so nothing that can allocate or suspend may go between the two calls.
     fn prepare_and_call_trampoline(
@@ -6322,7 +6500,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let required = match lowering {
             Lowering::Rt { args, .. } => Opnd::required_args(args),
             Lowering::ArrayAtFast => 2,
-            Lowering::ChannelTryRecv | Lowering::ChannelRecv => 1,
+            Lowering::ChannelTryRecv | Lowering::ChannelRecv | Lowering::MutexLock => 1,
             Lowering::ChannelSend | Lowering::ChannelRecvTimeout => 3,
             Lowering::Unimplemented(_) => 0,
         };
@@ -6368,6 +6546,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Lowering::ChannelRecvTimeout => {
                 return Ok(self.lower_channel_recv(args[0], Some((args[1], args[2])), unwind));
             }
+            Lowering::MutexLock => {
+                return Ok(self.lower_mutex_lock(args[0], unwind));
+            }
             Lowering::Unimplemented(name) => {
                 return Ok(self.emit_unimplemented_native_stdlib(name, unwind));
             }
@@ -6383,6 +6564,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     Opnd::M => RtArg::Mutator,
                     Opnd::V(i) => RtArg::Val(args[i]),
                     Opnd::I(i) => RtArg::Raw(self.unpack_known_scalar(args[i])),
+                    Opnd::Payload(i) => RtArg::Payload(args[i]),
                     Opnd::IOr0(i) => RtArg::Raw(match args.get(i) {
                         Some(&a) => self.unpack_known_scalar(a),
                         None => self.builder.ins().iconst(types::I64, 0),
@@ -6714,6 +6896,67 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_res
     }
 
+    /// Cooperative `Mutex` lock acquisition: fast-path leaf lock attempt
+    /// (`baml_rt_mutex_try_lock_fast`), falling back to naked `baml_rt_mutex_wait` when
+    /// contended (zero Rust frames on `BexTaskStack`), or delegating error paths
+    /// (re-entrant / invalid receiver) to `baml_rt_mutex_lock`.
+    fn lower_mutex_lock(&mut self, mutex: GcVal, unwind: Option<ValidUnwindTarget>) -> GcVal {
+        let status = self.call_rt(
+            |r| &r.mutex_try_lock_fast,
+            &[RtArg::Mutator, RtArg::Val(mutex)],
+        );
+
+        let slow_bb = self.builder.create_block();
+        let park_bb = self.builder.create_block();
+        let err_bb = self.builder.create_block();
+        let merge_bb = self.builder.create_block();
+        self.builder.set_cold_block(slow_bb);
+        self.builder.set_cold_block(park_bb);
+        self.builder.set_cold_block(err_bb);
+
+        let is_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 0);
+        self.builder.ins().brif(is_ok, merge_bb, &[], slow_bb, &[]);
+
+        self.builder.switch_to_block(slow_bb);
+        self.builder.seal_block(slow_bb);
+        let is_contended = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 1);
+        self.builder
+            .ins()
+            .brif(is_contended, park_bb, &[], err_bb, &[]);
+
+        self.builder.switch_to_block(park_bb);
+        self.builder.seal_block(park_bb);
+        let shielded = self.shielded_flag();
+        if !self.symbols.supports_stack_switch {
+            self.call_rt_checked(
+                |r| &r.mutex_lock,
+                &[RtArg::Mutator, RtArg::Val(mutex), RtArg::Raw(shielded)],
+                unwind,
+            );
+        } else {
+            let _ = self.call_rt_checked(
+                |r| &r.mutex_wait,
+                &[RtArg::Val(mutex), RtArg::Raw(shielded)],
+                unwind,
+            );
+        }
+        self.builder.ins().jump(merge_bb, &[]);
+
+        self.builder.switch_to_block(err_bb);
+        self.builder.seal_block(err_bb);
+        let shielded_err = self.shielded_flag();
+        self.call_rt_checked(
+            |r| &r.mutex_lock,
+            &[RtArg::Mutator, RtArg::Val(mutex), RtArg::Raw(shielded_err)],
+            unwind,
+        );
+        self.builder.ins().jump(merge_bb, &[]);
+
+        self.builder.switch_to_block(merge_bb);
+        self.builder.seal_block(merge_bb);
+        self.null_val()
+    }
+
     fn lower_bep092_rust_call(
         &mut self,
         spec: &Bep092RustFnSpec,
@@ -6924,9 +7167,7 @@ impl NoSafepoint<'_, '_> {
                 inst_ptr,
                 off(slot_base + VALUE_PAYLOAD_OFFSET),
             );
-            let is_ty = self
-                .ins()
-                .icmp_imm_s(IntCC::Equal, hdr, i64::from(TAG_OBJ_TYPE.raw()));
+            let is_ty = self.has_tag(hdr, TAG_OBJ_TYPE);
             let non_null = self.ins().icmp_imm_s(IntCC::NotEqual, ptr, 0);
             let ok = self.ins().band(is_ty, non_null);
             (ptr, ok)

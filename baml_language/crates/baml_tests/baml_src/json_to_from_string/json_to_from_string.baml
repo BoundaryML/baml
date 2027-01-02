@@ -21,7 +21,7 @@ test "to_string_simple_class" {
 }
 
 function from_string_simple_class_name() -> string {
-    let u: User = baml.json.decode<User>("{\"name\":\"Ada\",\"age\":30}");
+    own u: User = baml.json.decode<User>("{\"name\":\"Ada\",\"age\":30}");
     u.name
 }
 
@@ -30,7 +30,7 @@ test "from_string_simple_class" {
 }
 
 function from_string_infers_simple_class_name() -> string {
-    let u: User = baml.json.decode("{\"name\":\"Ada\",\"age\":30}");
+    own u: User = baml.json.decode("{\"name\":\"Ada\",\"age\":30}");
     u.name
 }
 
@@ -47,9 +47,9 @@ test "to_string_infers_simple_class" {
 }
 
 function roundtrip_simple_age() -> int {
-    let u: User = User { name: "Ada", age: 30 };
-    let s: string = baml.json.stringify(u);
-    let v: User = baml.json.decode<User>(s);
+    own u: User = User { name: "Ada", age: 30 };
+    own s: string = baml.json.stringify(u);
+    own v: User = baml.json.decode<User>(s);
     v.age
 }
 
@@ -60,24 +60,24 @@ test "roundtrip_simple" {
 class BigintRecord { id: bigint  exact: 42n }
 
 function bigint_record_json_roundtrip_is_exact() -> bool {
-    let expected = 123456789012345678901234567890n;
-    let record = baml.json.decode<BigintRecord>(
+    own expected = 123456789012345678901234567890n;
+    own record = baml.json.decode<BigintRecord>(
         "{\"id\":123456789012345678901234567890,\"exact\":42}",
     );
     record.id == expected && record.exact == 42n
 }
 
 function bigint_record_numeric_strings_decode_exactly() -> bool {
-    let expected = 123456789012345678901234567890n;
-    let record = baml.json.decode<BigintRecord>(
+    own expected = 123456789012345678901234567890n;
+    own record = baml.json.decode<BigintRecord>(
         "{\"id\":\"123456789012345678901234567890\",\"exact\":\"42\"}",
     );
     record.id == expected && record.exact == 42n
 }
 
 test "bigint_and_literal_bigint_json_roundtrip" {
-    let large = 123456789012345678901234567890n;
-    let encoded = baml.json.stringify(large);
+    own large = 123456789012345678901234567890n;
+    own encoded = baml.json.stringify(large);
     assert.equal(encoded, "123456789012345678901234567890");
     assert.equal(baml.json.decode<bigint>(encoded), large);
     assert.equal(baml.json.decode<42n>("42"), 42n);
@@ -87,13 +87,13 @@ test "bigint_and_literal_bigint_json_roundtrip" {
 
 test "literal_bigint_json_rejects_wrong_value" {
     {
-        let wrong: 42n = baml.json.decode<42n>("43");
+        own wrong: 42n = baml.json.decode<42n>("43");
         baml.sys.panic("expected literal bigint mismatch")
     } catch (e) {
         baml.json.DecodeError => null
     };
     {
-        let wrong: 42n = baml.json.decode<42n>("\"43\"");
+        own wrong: 42n = baml.json.decode<42n>("\"43\"");
         baml.sys.panic("expected numeric-string literal bigint mismatch")
     } catch (e) {
         baml.json.DecodeError => null
@@ -113,8 +113,8 @@ test "bigint_json_accepts_numeric_strings" {
 }
 
 function bigint_numeric_string_collections_decode_exactly() -> bool {
-    let items = baml.json.decode<bigint[]>("[\"1\",\"-2\"]");
-    let by_name = baml.json.decode<map<string, bigint>>("{\"a\":\"9\"}");
+    own items = baml.json.decode<bigint[]>("[\"1\",\"-2\"]");
+    own by_name = baml.json.decode<map<string, bigint>>("{\"a\":\"9\"}");
     items.at(0) == 1n && items.at(1) == -2n && by_name.get("a") == 9n
 }
 
@@ -123,17 +123,17 @@ test "bigint_numeric_string_collections" {
 }
 
 function bigint_first_numeric_string_union_selects_bigint() -> bool {
-    let value: bigint | string = baml.json.decode<bigint | string>("\"42\"");
+    own value: bigint | string = baml.json.decode<bigint | string>("\"42\"");
     match (value) {
-        let n: bigint => n == 42n
+        borrow n: bigint => n == 42n
         _ => false
     }
 }
 
 function string_first_numeric_string_union_selects_string() -> bool {
-    let value: string | bigint = baml.json.decode<string | bigint>("\"42\"");
+    own value: string | bigint = baml.json.decode<string | bigint>("\"42\"");
     match (value) {
-        let s: string => s == "42"
+        borrow s: string => s == "42"
         _ => false
     }
 }
@@ -145,31 +145,31 @@ test "bigint_numeric_string_union_order" {
 
 test "bigint_json_rejects_fractions_exponents_and_non_numeric_strings" {
     {
-        let wrong: bigint = baml.json.decode<bigint>("12.5");
+        own wrong: bigint = baml.json.decode<bigint>("12.5");
         baml.sys.panic("expected fractional JSON number to fail")
     } catch (e) {
         baml.json.DecodeError => null
     };
     {
-        let wrong: bigint = baml.json.decode<bigint>("1e3");
+        own wrong: bigint = baml.json.decode<bigint>("1e3");
         baml.sys.panic("expected exponential JSON number to fail")
     } catch (e) {
         baml.json.DecodeError => null
     };
     {
-        let wrong: bigint = baml.json.decode<bigint>("\"12.5\"");
+        own wrong: bigint = baml.json.decode<bigint>("\"12.5\"");
         baml.sys.panic("expected fractional numeric string to fail")
     } catch (e) {
         baml.json.DecodeError => null
     };
     {
-        let wrong: bigint = baml.json.decode<bigint>("\"1e3\"");
+        own wrong: bigint = baml.json.decode<bigint>("\"1e3\"");
         baml.sys.panic("expected exponential numeric string to fail")
     } catch (e) {
         baml.json.DecodeError => null
     };
     {
-        let wrong: bigint = baml.json.decode<bigint>("\" 42\"");
+        own wrong: bigint = baml.json.decode<bigint>("\" 42\"");
         baml.sys.panic("expected whitespace-padded numeric string to fail")
     } catch (e) {
         baml.json.DecodeError => null
@@ -177,7 +177,7 @@ test "bigint_json_rejects_fractions_exponents_and_non_numeric_strings" {
 }
 
 test "all_bigint_decoders_accept_numeric_strings" {
-    let j: json = baml.json.parse("\"+00042\"");
+    own j: json = baml.json.parse("\"+00042\"");
     assert.equal(baml.json.to<bigint>(j), 42n);
     assert.equal(baml.json.to<bigint>(j), 42n);
     assert.equal(baml.json.decode<bigint>("\"+00042\""), 42n);
@@ -194,16 +194,16 @@ test "all_bigint_decoders_accept_numeric_strings" {
 }
 
 function to_bigint_numeric_string_collections_decode_exactly() -> bool {
-    let records = baml.json.to<BigintRecord[]>(
+    own records = baml.json.to<BigintRecord[]>(
         baml.json.parse("[{\"id\":\"123456789012345678901234567890\",\"exact\":\"42\"}]"),
     );
-    let record = records.at(0);
+    borrow record = records.at(0);
     if (record == null) {
         return false;
     }
-    let items = baml.json.to<bigint[]>(baml.json.parse("[\"1\",\"-2\"]"));
-    let by_name = baml.json.to<map<string, 42n>>(baml.json.parse("{\"a\":\"42\"}"));
-    let optional = baml.json.to<bigint?>("42");
+    own items = baml.json.to<bigint[]>(baml.json.parse("[\"1\",\"-2\"]"));
+    own by_name = baml.json.to<map<string, 42n>>(baml.json.parse("{\"a\":\"42\"}"));
+    own optional = baml.json.to<bigint?>("42");
     record.id == 123456789012345678901234567890n
         && record.exact == 42n
         && items.at(0) == 1n
@@ -218,17 +218,17 @@ test "to_bigint_numeric_string_collections" {
 }
 
 function to_bigint_first_numeric_string_union_selects_bigint() -> bool {
-    let value = baml.json.to<bigint | string>("42");
+    own value = baml.json.to<bigint | string>("42");
     match (value) {
-        let n: bigint => n == 42n,
+        borrow n: bigint => n == 42n,
         _ => false,
     }
 }
 
 function to_string_first_numeric_string_union_selects_string() -> bool {
-    let value = baml.json.to<string | bigint>("42");
+    own value = baml.json.to<string | bigint>("42");
     match (value) {
-        let s: string => s == "42",
+        borrow s: string => s == "42",
         _ => false,
     }
 }
@@ -239,9 +239,9 @@ test "to_bigint_numeric_string_union_order" {
 }
 
 test "to_bigint_rejects_invalid_strings_and_literal_mismatches" {
-    for (let text in ["", "12.5", "1e3", " 42", "0x2a", "hello"]) {
+    for (borrow text in ["", "12.5", "1e3", " 42", "0x2a", "hello"]) {
         {
-            let wrong = baml.json.to<bigint>(text);
+            own wrong = baml.json.to<bigint>(text);
             baml.sys.panic("expected invalid bigint string to fail")
         } catch (e) {
             baml.json.DecodeError => null
@@ -249,7 +249,7 @@ test "to_bigint_rejects_invalid_strings_and_literal_mismatches" {
     }
     ;
     {
-        let wrong = baml.json.to<42n>("43");
+        own wrong = baml.json.to<42n>("43");
         baml.sys.panic("expected numeric-string literal bigint mismatch")
     } catch (e) {
         baml.json.DecodeError => null
@@ -261,9 +261,9 @@ test "to_bigint_rejects_invalid_strings_and_literal_mismatches" {
 class Container<T> { item: T }
 
 function composite_generic_roundtrip_name() -> string {
-    let c: Container<User> = Container<User> { item: User { name: "Ada", age: 30 } };
-    let s: string = baml.json.stringify(c);
-    let d: Container<User> = baml.json.decode<Container<User>>(s);
+    own c: Container<User> = Container<User> { item: User { name: "Ada", age: 30 } };
+    own s: string = baml.json.stringify(c);
+    own d: Container<User> = baml.json.decode<Container<User>>(s);
     d.item.name
 }
 
@@ -278,7 +278,7 @@ function fetch_as<T>(s: string) -> T throws baml.json.ParseError | baml.json.Dec
 }
 
 function generic_forwarding_user_name() -> string {
-    let u: User = fetch_as<User>("{\"name\":\"Ada\",\"age\":30}");
+    own u: User = fetch_as<User>("{\"name\":\"Ada\",\"age\":30}");
     u.name
 }
 
@@ -287,7 +287,7 @@ test "generic_forwarding_user" {
 }
 
 function generic_forwarding_composite_name() -> string {
-    let c: Container<User> = fetch_as<Container<User>>("{\"item\":{\"name\":\"Ada\",\"age\":30}}");
+    own c: Container<User> = fetch_as<Container<User>>("{\"item\":{\"name\":\"Ada\",\"age\":30}}");
     c.item.name
 }
 
@@ -310,7 +310,7 @@ function level3<T>(s: string) -> T throws baml.json.ParseError | baml.json.Decod
 }
 
 function three_level_name() -> string {
-    let u: UserSimple = level3<UserSimple>("{\"name\":\"Ada\"}");
+    own u: UserSimple = level3<UserSimple>("{\"name\":\"Ada\"}");
     u.name
 }
 
@@ -325,8 +325,8 @@ function make_decoder<T>() -> (string) -> T throws baml.json.ParseError | baml.j
 }
 
 function closure_captures_type_arg_name() -> string {
-    let f = make_decoder<UserSimple>();
-    let u: UserSimple = f("{\"name\":\"Ada\"}");
+    own f = make_decoder<UserSimple>();
+    own u: UserSimple = f("{\"name\":\"Ada\"}");
     u.name
 }
 
@@ -343,7 +343,7 @@ test "enum_variant_to_string" {
 }
 
 function enum_variant_from_string_name() -> string {
-    let c: Color = baml.json.decode<Color>("\"Blue\"");
+    own c: Color = baml.json.decode<Color>("\"Blue\"");
     match (c) {
         Color.Blue => "Blue"
         _ => "other"
@@ -370,7 +370,7 @@ test "optional_field_null" {
 }
 
 function optional_field_decode_missing_is_null() -> bool {
-    let p: Profile = baml.json.decode<Profile>("{}");
+    own p: Profile = baml.json.decode<Profile>("{}");
     p.nickname == null
 }
 
@@ -383,15 +383,15 @@ test "optional_field_decode_missing" {
 class Tree { value: int  children: Tree[] }
 
 function recursive_class_roundtrip_value() -> int {
-    let t: Tree = Tree {
+    own t: Tree = Tree {
         value: 1,
         children: [
             Tree { value: 2, children: [] },
             Tree { value: 3, children: [Tree { value: 4, children: [] }] },
         ]
     };
-    let s: string = baml.json.stringify(t);
-    let d: Tree = baml.json.decode<Tree>(s);
+    own s: string = baml.json.stringify(t);
+    own d: Tree = baml.json.decode<Tree>(s);
     d.children[1].children[0].value
 }
 
@@ -403,7 +403,7 @@ test "recursive_class_roundtrip" {
 
 test "parse_throws_on_bad_json" {
     {
-        let u: User = baml.json.decode<User>("{[");
+        own u: User = baml.json.decode<User>("{[");
         baml.sys.panic("expected from_string to throw")
     } catch (e) {
         baml.json.ParseError => null
@@ -412,7 +412,7 @@ test "parse_throws_on_bad_json" {
 
 test "decode_throws_on_missing_field" {
     {
-        let u: User = baml.json.decode<User>("{}");
+        own u: User = baml.json.decode<User>("{}");
         baml.sys.panic("expected from_string to throw")
     } catch (e) {
         baml.json.DecodeError => null
@@ -421,7 +421,7 @@ test "decode_throws_on_missing_field" {
 
 test "serialize_throws_uint8array" {
     {
-        let b: Bad = Bad { x: baml.Uint8Array.from_hex("00ff") };
+        own b: Bad = Bad { x: baml.Uint8Array.from_hex("00ff") };
         baml.json.stringify(b);
         baml.sys.panic("expected to_string to throw")
     } catch (e) {
@@ -438,10 +438,10 @@ class Outer { inner: Inner }
 
 function check_decode_error_path_contains_field() -> bool {
     {
-        let u: Outer = baml.json.decode<Outer>("{\"inner\":{}}");
+        own u: Outer = baml.json.decode<Outer>("{\"inner\":{}}");
         false
     } catch (e) {
-        let err: baml.json.DecodeError => {
+        own err: baml.json.DecodeError => {
             assert.equal(err.path, ".inner");
             assert.contains(err.message, "missing required field `value`");
             true
@@ -456,9 +456,9 @@ test "decode_error_path_points_at_missing_field" {
 // ─── Enum round-trip (combined) ──────────────────────────────────────────────
 
 function enum_variant_roundtrip_eq() -> bool {
-    let c: Color = Color.Blue;
-    let s: string = baml.json.stringify(c);
-    let d: Color = baml.json.decode<Color>(s);
+    own c: Color = Color.Blue;
+    own s: string = baml.json.stringify(c);
+    own d: Color = baml.json.decode<Color>(s);
     d == Color.Blue
 }
 
@@ -478,9 +478,9 @@ test "media_field_to_string" {
 }
 
 function media_field_roundtrip_str() -> string {
-    let p: ProfileMedia = ProfileMedia { avatar: image.from_url("https://example.com/a.png", "image/png") };
-    let s: string = baml.json.stringify(p);
-    let d: ProfileMedia = baml.json.decode<ProfileMedia>(s);
+    own p: ProfileMedia = ProfileMedia { avatar: image.from_url("https://example.com/a.png", "image/png") };
+    own s: string = baml.json.stringify(p);
+    own d: ProfileMedia = baml.json.decode<ProfileMedia>(s);
     baml.json.stringify(d)
 }
 
@@ -503,7 +503,7 @@ test "alias_field_uses_raw_name_in_json" {
 }
 
 function alias_field_decodes_raw_name_val() -> string {
-    let d: ProfileAlias = baml.json.decode<ProfileAlias>("{\"display_name\":\"Ada\"}");
+    own d: ProfileAlias = baml.json.decode<ProfileAlias>("{\"display_name\":\"Ada\"}");
     d.display_name
 }
 
@@ -529,9 +529,9 @@ test "skip_field_still_emitted_in_json" {
 // ─── json passthrough via TypeAlias ──────────────────────────────────────────
 
 function from_string_json_passthrough_int_match() -> bool {
-    let j: json = baml.json.decode<json>("42");
+    own j: json = baml.json.decode<json>("42");
     match (j) {
-        let n: int => true
+        borrow n: int => true
         _ => false
     }
 }
@@ -541,9 +541,9 @@ test "from_string_json_passthrough_int" {
 }
 
 function from_string_json_passthrough_numeric_string_match() -> bool {
-    let j: json = baml.json.decode<json>("\"42\"");
+    own j: json = baml.json.decode<json>("\"42\"");
     match (j) {
-        let s: string => s == "42"
+        borrow s: string => s == "42"
         _ => false
     }
 }
@@ -553,9 +553,9 @@ test "from_string_json_passthrough_numeric_string" {
 }
 
 function from_string_json_passthrough_object_len() -> int {
-    let j: json = baml.json.decode<json>("{\"x\":7}");
+    own j: json = baml.json.decode<json>("{\"x\":7}");
     match (j) {
-        let m: map<string, json> => m.length()
+        borrow m: map<string, json> => m.length()
         _ => -1
     }
 }
@@ -565,7 +565,7 @@ test "from_string_json_passthrough_object" {
 }
 
 function to_string_json_passthrough_str() -> string {
-    let j: json = baml.json.parse("[1,2,3]");
+    own j: json = baml.json.parse("[1,2,3]");
     baml.json.stringify(j)
 }
 

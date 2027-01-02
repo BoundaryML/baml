@@ -1,35 +1,35 @@
-class Box { value: int }
+class Box { mut value: int }
 
-function and_inline(a: bool, box: Box) -> int {
+function and_inline(a: bool, own box: Box) -> int {
     a && { box.value = box.value + 1; true }
     box.value
 }
 
-function or_inline(a: bool, box: Box) -> int {
+function or_inline(a: bool, own box: Box) -> int {
     a || { box.value = box.value + 1; true }
     box.value
 }
 
-function and_index(a: bool, values: int[]) -> int {
+function and_index(a: bool, own values: int[]) -> int {
     a && { values[0] = values[0] + 1; true }
     values[0]
 }
 
 function and_capture(a: bool) -> int {
-    let value = 0
-    let read = () => { value }
+    own value = 0
+    own read = () => { value }
     a && { value = 1; true }
     read()
 }
 
 function unused_division(x: int) -> int {
-    { let unused = 1 / x; 42 } catch (e) {
+    { own unused = 1 / x; 42 } catch (e) {
         baml.panics.DivisionByZero => 7
     }
 }
 
 function unused_index(values: int[], index: int) -> int {
-    { let unused = values[index]; 42 } catch (e) {
+    { own unused = values[index]; 42 } catch (e) {
         baml.panics.IndexOutOfBounds => 7
     }
 }

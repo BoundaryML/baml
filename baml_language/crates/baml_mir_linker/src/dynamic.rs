@@ -449,71 +449,11 @@ fn stub_local_func(key: FuncKey, func: Option<&ExportedFunction<WireName>>) -> L
 fn collect_stub_well_known_types(
     local_type_index: &FxHashMap<(Vec<Name>, Name), TypeDefId>,
 ) -> Vec<(WellKnownType, TypeDefId)> {
-    const MAP: &[(&[&str], &str, WellKnownType)] = &[
-        (&["panics"], "DivisionByZero", WellKnownType::DivisionByZero),
-        (
-            &["panics"],
-            "IndexOutOfBounds",
-            WellKnownType::IndexOutOfBounds,
-        ),
-        (
-            &["panics"],
-            "InvalidFieldAccess",
-            WellKnownType::InvalidFieldAccess,
-        ),
-        (&["panics"], "MapKeyNotFound", WellKnownType::MapKeyNotFound),
-        (&["panics"], "StackOverflow", WellKnownType::StackOverflow),
-        (
-            &["panics"],
-            "AssertionFailed",
-            WellKnownType::AssertionFailed,
-        ),
-        (&["panics"], "Unreachable", WellKnownType::Unreachable),
-        (&["panics"], "Cancelled", WellKnownType::Cancelled),
-        (&["panics"], "UserPanic", WellKnownType::UserPanic),
-        (&["panics"], "Exit", WellKnownType::Exit),
-        (&["panics"], "AllocFailure", WellKnownType::AllocFailure),
-        (
-            &["panics"],
-            "HostUnavailable",
-            WellKnownType::HostUnavailable,
-        ),
-        (
-            &["panics"],
-            "NegativeBitShift",
-            WellKnownType::NegativeBitShift,
-        ),
-        (&["panics"], "SdkPanic", WellKnownType::SdkPanic),
-        (
-            &["panics"],
-            "HostContractViolation",
-            WellKnownType::HostContractViolation,
-        ),
-        (&["panics"], "Todo", WellKnownType::Todo),
-        (
-            &["errors"],
-            "InvalidArgument",
-            WellKnownType::InvalidArgument,
-        ),
-        (&["errors"], "Context", WellKnownType::ErrorContext),
-        (&["errors"], "StackTrace", WellKnownType::StackTrace),
-        (&["errors"], "StackFrame", WellKnownType::StackFrame),
-        (&["json"], "ParseError", WellKnownType::JsonParseError),
-        (&["json"], "DecodeError", WellKnownType::JsonDecodeError),
-        (
-            &["json"],
-            "SerializationError",
-            WellKnownType::JsonSerializationError,
-        ),
-        (&["hash"], "DefaultHasher", WellKnownType::DefaultHasher),
-        (&["sys"], "OsThread", WellKnownType::OsThread),
-        (&["ops"], "Ordering", WellKnownType::OrderingEnum),
-    ];
-
     let mut out = Vec::new();
-    for &(ns, name, wk) in MAP {
-        let ns_vec: Vec<Name> = ns.iter().map(|s| Name::new(*s)).collect();
-        if let Some(&tid) = local_type_index.get(&(ns_vec, Name::new(name))) {
+    for &wk in WellKnownType::ALL {
+        let item = wk.lang_item();
+        let ns_vec: Vec<Name> = item.namespace().to_vec();
+        if let Some(&tid) = local_type_index.get(&(ns_vec, item.name().clone())) {
             out.push((wk, tid));
         }
     }
@@ -536,6 +476,7 @@ mod tests {
             generic_param_bounds: Vec::new(),
             params: Vec::new(),
             return_type: Ty::Int,
+            lends: None,
             callable_throws: Ty::Never,
             builtin_kind: None,
             is_language_internal: false,

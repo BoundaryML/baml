@@ -18,13 +18,13 @@ class Plain {
 }
 
 test "a specialized bound method of a generic receiver" {
-    let b = Box<int> { value: 1 };
-    let spec = b.describe<string>;
+    own b = Box<int> { value: 1 };
+    borrow spec = b.describe<string>;
     assert.equal(spec(reflect.Type.of<bool>()), "int|string|bool")
 }
 
 test "a specialized bound method of a plain receiver" {
-    let p = Plain {};
-    let p_spec = p.tag<float>;
+    own p = Plain {};
+    borrow p_spec = p.tag<float>;
     assert.equal(p_spec(reflect.Type.of<int[]>()), "float|int[]")
 }

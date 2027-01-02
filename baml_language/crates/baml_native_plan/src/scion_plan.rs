@@ -44,7 +44,8 @@ use bex2_heap_types::{
     PackageObjectRecipe, Place, Pointer, RawFunctionObject, RawFunctionObjectRecipe,
     RawFunctionTypeParamRecipe, RawFunctionValueParamRecipe, RustPayloadKind, SlotIndex,
     StringObject, StringObjectRecipe, Symbol, TagEntryRecipe, TypeAliasObject,
-    TypeAliasObjectRecipe, TypeDesc, TypeHead, TypeObject, TypeObjectRecipe, section,
+    TypeAliasObjectRecipe, TypeDesc, TypeHead, TypeObject, TypeObjectRecipe, closure_kind_to_u8,
+    param_ownership_to_u8, section,
 };
 use rustc_hash::FxHashMap;
 
@@ -52,6 +53,14 @@ use crate::reach::{
     CompiledFuncId, HookKind, ReachableSet, TypeKey, interface_req_ty_to_type_key,
     template_to_type_key,
 };
+
+struct BakedFnSignature {
+    docstring: Option<String>,
+    value_args: Vec<RawFunctionValueParamRecipe<HostSymbol>>,
+    signature: Option<BakedPtr<FunctionSignatureMeta, HostSymbol>>,
+    closure_kind: u8,
+    has_lends: bool,
+}
 
 pub struct DynamicPackagePlan<'a> {
     pub program: &'a LinkedMirProgram,
@@ -886,6 +895,84 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
+    let build_fn_signature_recipe = |body: &baml_bcu::mir::MirFunction,
+                                     arena: &mut ArenaDefinition<C, HostSymbol>|
+     -> BakedFnSignature {
+        match &body.signature {
+            Some(sig) => {
+                let mut params = Vec::with_capacity(sig.param_names.len());
+                for (i, pname) in sig.param_names.iter().enumerate() {
+                    let is_kwarg = body.layout.0.get(i).map_or_else(
+                        || sig.param_has_default.get(i).copied().unwrap_or(false),
+                        Option::is_some,
+                    );
+                    let ownership = sig
+                        .param_ownership
+                        .get(i)
+                        .copied()
+                        .map_or(0, param_ownership_to_u8);
+                    let ty = if let Some(t) = sig.param_types.get(i) {
+                        intern_template(arena, t)
+                    } else {
+                        arena.type_desc(TypeDesc::Unknown)
+                    };
+                    params.push(RawFunctionValueParamRecipe {
+                        name: pname.clone(),
+                        is_kwarg,
+                        ownership,
+                        ty,
+                    });
+                }
+                let ret_ty = intern_template(arena, &sig.return_type);
+                let throws_ty = intern_template(arena, &sig.throws_type);
+                let sig_place: Place<FunctionSignatureMeta> = Place::new(arena);
+                let sig_ptr = sig_place.pointer();
+                sig_place.fill(FunctionSignatureMetaRecipe { ret_ty, throws_ty }, arena);
+                BakedFnSignature {
+                    docstring: sig.docstring.clone(),
+                    value_args: params,
+                    signature: Some(BakedPtr::Local(sig_ptr)),
+                    closure_kind: closure_kind_to_u8(sig.closure_kind),
+                    has_lends: sig.has_lends,
+                }
+            }
+            None => {
+                let unknown = arena.type_desc(TypeDesc::Unknown);
+                let params: Vec<RawFunctionValueParamRecipe<HostSymbol>> =
+                    if body.layout.0.is_empty() {
+                        (0..body.arity)
+                            .map(|_| RawFunctionValueParamRecipe {
+                                name: String::new(),
+                                is_kwarg: false,
+                                ownership: 0,
+                                ty: unknown,
+                            })
+                            .collect()
+                    } else {
+                        body.layout
+                            .0
+                            .iter()
+                            .map(|slot| RawFunctionValueParamRecipe {
+                                name: slot
+                                    .as_ref()
+                                    .map_or_else(String::new, |n| n.as_str().to_owned()),
+                                is_kwarg: slot.is_some(),
+                                ownership: 0,
+                                ty: unknown,
+                            })
+                            .collect()
+                    };
+                BakedFnSignature {
+                    docstring: None,
+                    value_args: params,
+                    signature: None,
+                    closure_kind: 0,
+                    has_lends: false,
+                }
+            }
+        }
+    };
+
     for (fid, cfid, sym, place) in func_places {
         let (_, lf) = program.func(fid);
         let spec = &reach.funcs[cfid.as_usize()];
@@ -949,64 +1036,13 @@ pub fn bake_dynamic_package_arena<C>(
             })
             .collect();
 
-        let (docstring, value_args, signature) = match &lf.body.signature {
-            Some(sig) => {
-                let mut params = Vec::with_capacity(sig.param_names.len());
-                for (i, pname) in sig.param_names.iter().enumerate() {
-                    let is_kwarg = lf.body.layout.0.get(i).map_or_else(
-                        || sig.param_has_default.get(i).copied().unwrap_or(false),
-                        Option::is_some,
-                    );
-                    let ty = if let Some(t) = sig.param_types.get(i) {
-                        intern_template(arena, t)
-                    } else {
-                        arena.type_desc(TypeDesc::Unknown)
-                    };
-                    params.push(RawFunctionValueParamRecipe {
-                        name: pname.clone(),
-                        is_kwarg,
-                        ty,
-                    });
-                }
-                let ret_ty = intern_template(arena, &sig.return_type);
-                let throws_ty = intern_template(arena, &sig.throws_type);
-                let sig_place: Place<FunctionSignatureMeta> = Place::new(arena);
-                let sig_ptr = sig_place.pointer();
-                sig_place.fill(FunctionSignatureMetaRecipe { ret_ty, throws_ty }, arena);
-                (
-                    sig.docstring.clone(),
-                    params,
-                    Some(BakedPtr::Local(sig_ptr)),
-                )
-            }
-            None => {
-                let unknown = arena.type_desc(TypeDesc::Unknown);
-                let params: Vec<RawFunctionValueParamRecipe<HostSymbol>> =
-                    if lf.body.layout.0.is_empty() {
-                        (0..lf.body.arity)
-                            .map(|_| RawFunctionValueParamRecipe {
-                                name: String::new(),
-                                is_kwarg: false,
-                                ty: unknown,
-                            })
-                            .collect()
-                    } else {
-                        lf.body
-                            .layout
-                            .0
-                            .iter()
-                            .map(|slot| RawFunctionValueParamRecipe {
-                                name: slot
-                                    .as_ref()
-                                    .map_or_else(String::new, |n| n.as_str().to_owned()),
-                                is_kwarg: slot.is_some(),
-                                ty: unknown,
-                            })
-                            .collect()
-                    };
-                (None, params, None)
-            }
-        };
+        let BakedFnSignature {
+            docstring,
+            value_args,
+            signature,
+            closure_kind,
+            has_lends,
+        } = build_fn_signature_recipe(&lf.body, arena);
 
         let tags = lf
             .tags
@@ -1034,7 +1070,12 @@ pub fn bake_dynamic_package_arena<C>(
                 tags,
                 capture_count: 0,
                 body_required_type_args: spec.body_required_type_args,
-                is_macro: lf.body.origin == FunctionOrigin::Macro,
+                is_macro: matches!(
+                    lf.body.origin,
+                    FunctionOrigin::Macro | FunctionOrigin::Internal
+                ),
+                closure_kind,
+                has_lends,
             },
             arena,
         );
@@ -1051,30 +1092,13 @@ pub fn bake_dynamic_package_arena<C>(
                 bounds: Vec::new(),
             })
             .collect();
-        let unknown = arena.type_desc(TypeDesc::Unknown);
-        let value_args: Vec<RawFunctionValueParamRecipe<HostSymbol>> = if mir_fn.layout.0.is_empty()
-        {
-            (0..mir_fn.arity)
-                .map(|_| RawFunctionValueParamRecipe {
-                    name: String::new(),
-                    is_kwarg: false,
-                    ty: unknown,
-                })
-                .collect()
-        } else {
-            mir_fn
-                .layout
-                .0
-                .iter()
-                .map(|slot| RawFunctionValueParamRecipe {
-                    name: slot
-                        .as_ref()
-                        .map_or_else(String::new, |n| n.as_str().to_owned()),
-                    is_kwarg: slot.is_some(),
-                    ty: unknown,
-                })
-                .collect()
-        };
+        let BakedFnSignature {
+            docstring,
+            value_args,
+            signature,
+            closure_kind,
+            has_lends,
+        } = build_fn_signature_recipe(mir_fn, arena);
         place.fill(
             RawFunctionObjectRecipe {
                 layout: CalleeLayout::EMPTY,
@@ -1085,14 +1109,16 @@ pub fn bake_dynamic_package_arena<C>(
                 }),
                 owner: BakedPtr::Local(root_pkg_ptr),
                 namespace: None,
-                docstring: None,
+                docstring,
                 type_args,
                 value_args,
-                signature: None,
+                signature,
                 tags: Vec::new(),
                 capture_count,
                 body_required_type_args: spec.body_required_type_args,
                 is_macro: false,
+                closure_kind,
+                has_lends,
             },
             arena,
         );
@@ -1657,10 +1683,17 @@ fn bake_class<C>(
                 capture_count: 0,
                 body_required_type_args: 0,
                 is_macro: false,
+                closure_kind: 0,
+                has_lends: false,
             },
             arena,
         );
         method_entries.push((hook_name.clone(), hook_ptr));
+    }
+    if let Some(drop_fid) = cls.drop_hook
+        && let Some(&fn_ptr) = local_functions.get(&drop_fid)
+    {
+        method_entries.push((bex2_abi::CLASS_HOOK_DROP_BAML.to_owned(), fn_ptr));
     }
     for (mname, mfid) in &cls.methods {
         if method_entries.iter().any(|(n, _)| n == mname.as_str()) {
@@ -1800,21 +1833,30 @@ fn intern_type_key<C>(
         TypeKey::LiteralString(s) => TypeDesc::LiteralString(s.clone()),
         TypeKey::LiteralFloat(bits) => TypeDesc::LiteralFloat(*bits),
         TypeKey::LiteralBigint(s) => TypeDesc::LiteralBigInt(s.clone()),
-        TypeKey::Function(params, ret, throws) => {
+        TypeKey::Function {
+            kind,
+            params,
+            ret,
+            throws,
+            has_lends,
+        } => {
             let params = params
                 .iter()
-                .map(|(name, ty, mode)| FunctionParamDesc {
+                .map(|(name, ty, mode, ownership)| FunctionParamDesc {
                     name: name.clone(),
                     ty: intern_type_key(arena, ty, resolve_head),
                     mode: *mode,
+                    ownership: param_ownership_to_u8(*ownership),
                 })
                 .collect();
             let ret = intern_type_key(arena, ret, resolve_head);
             let throws = intern_type_key(arena, throws, resolve_head);
             TypeDesc::Function {
+                kind: closure_kind_to_u8(*kind),
                 params,
                 ret,
                 throws,
+                has_lends: *has_lends,
             }
         }
         TypeKey::Future(ok, throws) => {
@@ -1972,6 +2014,7 @@ mod tests {
                     generic_param_bounds: Vec::new(),
                     params: Vec::new(),
                     return_type: baml_type::Ty::Int,
+                    lends: None,
                     callable_throws: baml_type::Ty::Never,
                     builtin_kind: None,
                     is_language_internal: false,

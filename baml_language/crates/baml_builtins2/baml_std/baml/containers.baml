@@ -23,39 +23,42 @@
 /// before the first call, so a callback may mutate `self` without changing
 /// which elements are visited. An error thrown by a callback propagates
 /// immediately, stopping the walk and discarding any partial result.
+/// (internal) Constrains `Array.filled` to cloneable element types without
+/// shadowing `Array`'s class type parameter `T`.
+interface _CloneInto<Out> {
+    function _clone_into(self) -> Out throws never;
+}
+
+implement<X extends root.Clone> _CloneInto<X> for X {
+    function _clone_into(self) -> X throws never {
+        self.clone()
+    }
+}
+
 class Array<T> {
-    /// Returns an array of `length` elements, every one of them `value`.
+    /// Returns an array of `length` elements, each an independent clone of `value`.
     ///
-    /// The idiomatic way to allocate a runtime-sized, pre-initialized buffer —
-    /// Fenwick trees, DP tables, adjacency lists — without a `while`/`push`
-    /// loop.
-    ///
-    /// Every slot holds that one `value`, so for a reference type all slots
-    /// alias the same object and mutating one slot mutates them all. Use
-    /// `baml.Array.generate` for an independent value per slot.
+    /// Requires `T` to implement `baml.Clone`. Zero or negative `length` produces
+    /// an empty array without cloning `value`.
     ///
     /// # Parameters
     /// - `length`: how many elements to create. Zero or negative produces an
     ///   empty array.
-    /// - `value`: the value stored in every slot.
+    /// - `value`: the value cloned into every slot.
     ///
     /// # Examples
     /// ```baml
     /// baml.Array.filled(3, 0)     // [0, 0, 0]
     /// baml.Array.filled(-1, 0)    // []
-    ///
-    /// let shared: int[] = [];
-    /// let rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
-    /// rows[0].push(1);                      // rows is now [[1], [1], [1]]
     /// ```
-    //baml:trust_me_bro
-    function filled(length: int, value: T) -> T[] throws never {
-        `
-            bb0: {
-                _0 = heap.array_filled(copy _1, copy _2);
-                return;
-            }
-        `
+    function filled<U extends _CloneInto<T>>(length: int, value: U) -> T[] throws never {
+        own out: T[] = [];
+        own i = 0;
+        while (i < length) {
+            out.push(value._clone_into());
+            i += 1;
+        }
+        out
     }
 
     /// Returns an array of `length` elements, where element `i` is `f(i)`.
@@ -78,9 +81,9 @@ class Array<T> {
     /// // A 2D grid whose rows can be mutated independently:
     /// baml.Array.generate(rows, (r: int) -> int[] { baml.Array.filled(cols, 0) })
     /// ```
-    function generate<E>(length: int, f: (int) -> T throws E) -> T[] throws E {
-        let out: T[] = [];
-        let i = 0;
+    function generate<E>(length: int, mut f: mut (int) -> T throws E) -> T[] throws E {
+        own out: T[] = [];
+        own i = 0;
         while (i < length) {
             out.push(f(i));
             i += 1;
@@ -130,11 +133,12 @@ class Array<T> {
     /// [10, 20, 30].at(99)   // null
     /// ```
     //baml:trust_me_bro
-    function at(self, index: int) -> T? throws never {
+    function at(self, index: int) -> T? lends { self } throws never {
         `
             bb0: {
-                _0 = heap.array_at(copy _1, copy _2);
-                return;
+                _0 = heap.array_at(borrow _1, copy _2);
+                _0 = heap.mark_borrowed(borrow _0);
+                lend _0;
             }
         `
     }
@@ -142,10 +146,10 @@ class Array<T> {
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
     //baml:trust_me_bro
-    function push(self, item: T) -> int throws never {
+    function push(mut self, own item: T) -> int throws never {
         `
             bb0: {
-                _0 = heap.array_push(copy _1, copy _2);
+                _0 = heap.array_push(borrow mut _1, own _2);
                 return;
             }
         `
@@ -158,10 +162,10 @@ class Array<T> {
     /// last element was `null`". Drive a drain loop off `length()` in that
     /// case.
     //baml:trust_me_bro
-    function pop(self) -> T? throws never {
+    function pop(mut self) -> T? throws never {
         `
             bb0: {
-                _0 = heap.array_pop(copy _1);
+                _0 = heap.array_pop(borrow mut _1);
                 return;
             }
         `
@@ -181,52 +185,102 @@ class Array<T> {
     /// xs.remove_at(99)  // null
     /// ```
     //baml:trust_me_bro
-    function remove_at(self, index: int) -> T? throws never {
+    function remove_at(mut self, index: int) -> T? throws never {
         `
             bb0: {
-                _0 = heap.array_remove_at(copy _1, copy _2);
+                _0 = heap.array_remove_at(borrow mut _1, copy _2);
                 return;
             }
         `
     }
 
-    /// Returns the elements of `self` followed by the elements of `other`.
-    /// Neither input is mutated.
+    //baml:internal
     //baml:trust_me_bro
-    function concat(self, other: T[]) -> T[] throws never {
+    function _pop_unchecked(mut self) -> T throws never {
         `
             bb0: {
-                _0 = heap.array_concat(copy _1, copy _2);
+                _0 = heap.array_pop(borrow mut _1);
                 return;
             }
         `
+    }
+
+    //baml:internal
+    //baml:trust_me_bro
+    function _remove_at_unchecked(mut self, index: int) -> T throws never {
+        `
+            bb0: {
+                _0 = heap.array_remove_at(borrow mut _1, copy _2);
+                return;
+            }
+        `
+    }
+
+    //baml:internal
+    //baml:trust_me_bro
+    function _reverse_in_place(mut self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.array_reverse_in_place(borrow mut _1);
+                return;
+            }
+        `
+    }
+
+    /// Removes and returns the element at `index`.
+    ///
+    /// Negative indices count from the end (`-1` is the last element). `O(n)`,
+    /// because later elements shift backward — `pop` is the `O(1)` removal
+    /// from the end.
+    ///
+    /// # Throws
+    /// - `baml.errors.InvalidArgument` if `index` is out of bounds.
+    function remove(mut self, index: int) -> T throws root.errors.InvalidArgument {
+        own len = self.length();
+        own i = if (index < 0) { len + index } else { index };
+        if (i < 0 || i >= len) {
+            throw root.errors.InvalidArgument {
+                message: `index ${index} out of bounds for array of length ${len}`,
+            };
+        }
+        self._remove_at_unchecked(i)
+    }
+
+    /// Swaps the elements at indices `i` and `j` in place.
+    ///
+    /// Negative indices count from the end (`-1` is the last element).
+    ///
+    /// # Throws
+    /// - `baml.errors.InvalidArgument` if either index is out of bounds.
+    function swap(mut self, i: int, j: int) -> void throws root.errors.InvalidArgument {
+        own len = self.length();
+        own a = if (i < 0) { len + i } else { i };
+        own b = if (j < 0) { len + j } else { j };
+        if (a < 0 || a >= len) {
+            throw root.errors.InvalidArgument {
+                message: `index ${i} out of bounds for array of length ${len}`,
+            };
+        }
+        if (b < 0 || b >= len) {
+            throw root.errors.InvalidArgument {
+                message: `index ${j} out of bounds for array of length ${len}`,
+            };
+        }
+        if (a != b) {
+            own lo = if (a < b) { a } else { b };
+            own hi = if (a < b) { b } else { a };
+            own vhi = self.remove(hi);
+            own vlo = self.remove(lo);
+            self.insert(own vhi, lo);
+            self.insert(own vlo, hi);
+        }
     }
 
     /// Calls `fn` once for each element, left to right.
-    function for_each<E>(self, fn: (T) -> void throws E) -> void throws E {
-        for (let x in self.slice(0, self.length())) {
+    function for_each<E>(self, mut fn: mut (T) -> void throws E) -> void throws E {
+        for (borrow x in self) {
             fn(x);
         }
-    }
-
-    /// Returns the elements matching `predicate`, in order.
-    ///
-    /// JavaScript's
-    /// [`Array.prototype.filter`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter).
-    /// For a lazy version, use `iter().filter(predicate)`.
-    function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
-        let items = self.slice(0, self.length());
-        let out: T[] = [];
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            let x = items[i];
-            if (predicate(x)) {
-                out.push(x);
-            }
-            i += 1;
-        }
-        out
     }
 
     /// Returns the non-null results of `fn` — mapping and filtering in one
@@ -235,40 +289,17 @@ class Array<T> {
     /// A `null` result drops that element, which makes a mapped-to `null`
     /// indistinguishable from a drop when `U` is itself nullable. For a lazy
     /// version, use `iter().filter_map(fn)`.
-    function filter_map<U, E>(self, fn: (T) -> U? throws E) -> U[] throws E {
-        let out: U[] = [];
-        for (let x in self.slice(0, self.length())) {
-            match (fn(x)) {
+    function filter_map<U, E>(self, mut fn: mut (T) -> U? throws E) -> U[] throws E {
+        own out: U[] = [];
+        for (borrow x in self) {
+            match (own fn(x)) {
                 null => {},
-                let y: U => {
-                    out.push(y);
+                own y: U => {
+                    out.push(own y);
                 },
             }
         }
         out
-    }
-
-    /// Returns the elements in reverse order.
-    ///
-    /// Unlike JavaScript's `Array.prototype.reverse`, which reverses in place,
-    /// this is the copying form — the equivalent is
-    /// [`toReversed`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/toReversed).
-    ///
-    /// # Examples
-    ///
-    /// ```baml
-    /// let arr = [1, 2, 3];
-    /// let reversed = arr.reverse();
-    /// assert.equal(reversed, [3, 2, 1]);
-    /// ```
-    //baml:trust_me_bro
-    function reverse(self) -> T[] throws never {
-        `
-            bb0: {
-                _0 = heap.array_reverse(copy _1);
-                return;
-            }
-        `
     }
 
     /// Sorts the array in place using a comparator and returns `self` — the
@@ -286,37 +317,44 @@ class Array<T> {
     /// a particular comparison sequence.
     ///
     /// The write-back happens only once the whole sort completes. A comparator
-    /// that throws therefore leaves `self` in its pre-sort order, and one that
-    /// mutates `self` has those mutations discarded.
+    /// that throws therefore leaves `self` in its pre-sort order.
     ///
     /// # Examples
     ///
     /// ```baml
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
-    function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        let n = self.length();
+    function sort_by<E>(mut self, compare: (T, T) -> root.ops.Ordering throws E) -> T[]
+        lends mut { mut self }
+        throws E
+    {
+        own n = self.length();
         if (n <= 1) {
-            return self;
+            lend self;
         }
-        let source = self.slice(0, n);
-        let merged: T[] = [];
-        let width = 1;
+        own source: int[] = [];
+        own k = 0;
+        while (k < n) {
+            source.push(k);
+            k += 1;
+        }
+        own merged: int[] = [];
+        own width = 1;
         while (width < n) {
-            let run_start = 0;
+            own run_start = 0;
             while (run_start < n) {
-                let middle = run_start + width;
+                own middle = run_start + width;
                 if (middle > n) {
                     middle = n;
                 }
-                let run_end = middle + width;
+                own run_end = middle + width;
                 if (run_end > n) {
                     run_end = n;
                 }
-                let left = run_start;
-                let right = middle;
+                own left = run_start;
+                own right = middle;
                 while (left < middle && right < run_end) {
-                    match (compare(source[left], source[right])) {
+                    match (compare(self[source[left]], self[source[right]])) {
                         root.ops.Ordering.Greater => {
                             merged.push(source[right]);
                             right += 1;
@@ -337,19 +375,18 @@ class Array<T> {
                 }
                 run_start = run_end;
             }
-            let tmp = source;
-            source = merged;
-            merged = tmp;
-            merged.clear();
+            source = merged.take_all();
             width *= 2;
         }
-        self.clear();
-        let i = 0;
-        while (i < n) {
-            self.push(source[i]);
-            i += 1;
+        own snapshot = self.take_all();
+        own slots: T[][] = [];
+        while (snapshot.length() > 0) {
+            slots.push([snapshot._pop_unchecked()]);
         }
-        self
+        for (own idx in source) {
+            self.push(slots[n - 1 - idx]._pop_unchecked());
+        }
+        lend self;
     }
 
     /// Sorts the array in place by a key, then returns `self` — the same array
@@ -362,54 +399,50 @@ class Array<T> {
     /// elements with equal keys keep their original order.
     ///
     /// Like `sort_by`, the write-back happens only on success: a `key` that
-    /// throws leaves `self` in its pre-sort order, and a `key` that mutates
-    /// `self` has those mutations discarded.
+    /// throws leaves `self` in its pre-sort order.
     ///
     /// The key type must implement `baml.ops.Compare`, whose ordering is total
     /// and `throws never`, so the only error is the key callback's own `E`.
-    function sort_by_key<U extends root.ops.Compare, E>(self, key: (T) -> U throws E) -> T[]
+    function sort_by_key<U extends root.ops.Compare, E>(mut self, key: (T) -> U throws E) -> T[]
+        lends mut { mut self }
         throws E
     {
-        let n = self.length();
+        own n = self.length();
         if (n <= 1) {
-            return self;
+            lend self;
         }
-        let items = self.slice(0, n);
-        let decorated: (U, T)[] = [];
-        for (let item in items) {
-            decorated.push((key(item), item));
+        own keys: U[] = [];
+        for (borrow item in self) {
+            keys.push(key(item));
         }
-        decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
-            a.0.cmp(b.0)
+        own order: int[] = [];
+        own k = 0;
+        while (k < n) {
+            order.push(k);
+            k += 1;
+        }
+        order.sort_by((a: int, b: int) -> root.ops.Ordering throws never {
+            keys[a].cmp(keys[b])
         });
-        self.clear();
-        for (let pair in decorated) {
-            self.push(pair.1);
+        own items = self.take_all();
+        own slots: T[][] = [];
+        while (items.length() > 0) {
+            slots.push([items._pop_unchecked()]);
         }
-        return self;
+        for (own idx in order) {
+            self.push(slots[n - 1 - idx]._pop_unchecked());
+        }
+        lend self;
     }
 
-    /// Returns the elements from `start` (inclusive) to `end` (exclusive).
-    ///
-    /// Negative bounds count from the end. Unlike `at` and the subscript, an
-    /// out-of-range bound is clamped into `[0, length()]` rather than reported,
-    /// and an `end` at or before `start` yields an empty array — so `slice`
-    /// never fails. This is JavaScript's
-    /// [`Array.prototype.slice`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/slice),
-    /// with both bounds required. `slice(0, length())` is the idiomatic shallow
-    /// copy.
-    ///
-    /// # Examples
-    /// ```baml
-    /// [1, 2, 3, 4].slice(1, 3)   // [2, 3]
-    /// [1, 2, 3].slice(-2, 3)     // [2, 3]
-    /// [1, 2, 3].slice(2, 1)      // []
-    /// ```
+    /// (internal) Raw shallow slice used by `take_all`, `splice`, and internal
+    /// stdlib snapshots of non-`Drop` handles. Never expose for arbitrary `T`.
+    //baml:internal
     //baml:trust_me_bro
-    function slice(self, start: int, end: int) -> T[] throws never {
+    function _slice_raw(self, start: int, end: int) -> T[] throws never {
         `
             bb0: {
-                _0 = heap.array_slice(copy _1, copy _2, copy _3);
+                _0 = heap.array_slice(borrow _1, copy _2, copy _3);
                 return;
             }
         `
@@ -433,7 +466,7 @@ class Array<T> {
     function join(self, separator: string) -> string throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call array_join(copy _1, copy _2) -> [bb1];
+                _0 = do_not_use_heap_call array_join(borrow _1, borrow _2) -> [bb1];
             }
             bb1: {
                 return;
@@ -453,14 +486,10 @@ class Array<T> {
     /// [1, 2, 3].map((x: int) -> int { x * 2 })                   // [2, 4, 6]
     /// ["a", "bb", "ccc"].map((x: string) -> int { x.length() })  // [1, 2, 3]
     /// ```
-    function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
-        let items = self.slice(0, self.length());
-        let out: U[] = [];
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            out.push(f(items[i]));
-            i += 1;
+    function map<U, E>(self, mut f: mut (T) -> U throws E) -> U[] throws E {
+        own out: U[] = [];
+        for (borrow x in self) {
+            out.push(f(x));
         }
         out
     }
@@ -478,15 +507,11 @@ class Array<T> {
     /// [1, 2, 3].some((x: int) -> bool { x > 2 })   // true
     /// [].some((x: int) -> bool { true })           // false
     /// ```
-    function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            if (predicate(items[i])) {
+    function some<E>(self, mut predicate: mut (T) -> bool throws E) -> bool throws E {
+        for (borrow x in self) {
+            if (predicate(x)) {
                 return true;
             }
-            i += 1;
         }
         false
     }
@@ -503,15 +528,11 @@ class Array<T> {
     /// [2, 4, 6].every((x: int) -> bool { x % 2 == 0 })   // true
     /// [].every((x: int) -> bool { false })               // true
     /// ```
-    function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            if (!predicate(items[i])) {
+    function every<E>(self, mut predicate: mut (T) -> bool throws E) -> bool throws E {
+        for (borrow x in self) {
+            if (!predicate(x)) {
                 return false;
             }
-            i += 1;
         }
         true
     }
@@ -527,18 +548,13 @@ class Array<T> {
     /// [1, 2, 3, 4].find((x: int) -> bool { x > 2 })   // 3
     /// [1, 2, 3].find((x: int) -> bool { x > 9 })      // null
     /// ```
-    function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            let x = items[i];
+    function find<E>(self, mut predicate: mut (T) -> bool throws E) -> T? lends { self } throws E {
+        for (borrow x in self) {
             if (predicate(x)) {
-                return x;
+                lend x;
             }
-            i += 1;
         }
-        null
+        lend null;
     }
 
     /// Returns the index of the first element matching `predicate`, or `null`
@@ -552,12 +568,10 @@ class Array<T> {
     /// [1, 2, 3, 4].find_index((x: int) -> bool { x > 2 })   // 2
     /// [1, 2].find_index((x: int) -> bool { x > 9 })         // null
     /// ```
-    function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            if (predicate(items[i])) {
+    function find_index<E>(self, mut predicate: mut (T) -> bool throws E) -> int? throws E {
+        own i = 0;
+        while (i < self.length()) {
+            if (predicate(self[i])) {
                 return i;
             }
             i += 1;
@@ -575,17 +589,18 @@ class Array<T> {
     /// [1, 2, 3, 4].find_last((x: int) -> bool { x > 1 })   // 4
     /// [1, 2, 3].find_last((x: int) -> bool { x > 9 })      // null
     /// ```
-    function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        let items = self.slice(0, self.length());
-        let i = items.length() - 1;
+    function find_last<E>(self, mut predicate: mut (T) -> bool throws E) -> T?
+        lends { self }
+        throws E
+    {
+        own i = self.length() - 1;
         while (i >= 0) {
-            let x = items[i];
-            if (predicate(x)) {
-                return x;
+            if (i < self.length() && predicate(self[i])) {
+                lend self[i];
             }
             i -= 1;
         }
-        null
+        lend null;
     }
 
     /// Returns the index of the *last* element matching `predicate`, or `null`
@@ -598,11 +613,10 @@ class Array<T> {
     /// ```baml
     /// [1, 2, 1, 2].find_last_index((x: int) -> bool { x == 1 })   // 2
     /// ```
-    function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        let items = self.slice(0, self.length());
-        let i = items.length() - 1;
+    function find_last_index<E>(self, mut predicate: mut (T) -> bool throws E) -> int? throws E {
+        own i = self.length() - 1;
         while (i >= 0) {
-            if (predicate(items[i])) {
+            if (i < self.length() && predicate(self[i])) {
                 return i;
             }
             i -= 1;
@@ -618,10 +632,12 @@ class Array<T> {
     /// ```baml
     /// ```
     function includes(self, item: T) -> bool throws never {
-        for (let element in self) {
-            if (element == item) {
+        own i = 0;
+        while (i < self.length()) {
+            if (self[i] == item) {
                 return true;
             }
+            i += 1;
         }
         false
     }
@@ -636,10 +652,12 @@ class Array<T> {
     /// [10, 20].index_of(99)       // null
     /// ```
     function index_of(self, item: T) -> int? throws never {
-        for (let (let index, let element) in self.enumerate()) {
-            if (element == item) {
-                return index;
+        own i = 0;
+        while (i < self.length()) {
+            if (self[i] == item) {
+                return i;
             }
+            i += 1;
         }
         null
     }
@@ -655,7 +673,7 @@ class Array<T> {
     /// [10, 20].last_index_of(99)       // null
     /// ```
     function last_index_of(self, item: T) -> int? throws never {
-        let index = self.length() - 1;
+        own index = self.length() - 1;
         while (index >= 0) {
             if (index < self.length() && self[index] == item) {
                 return index;
@@ -680,14 +698,10 @@ class Array<T> {
     /// [1, 2, 3, 4].reduce((acc: int, x: int) -> int { acc + x }, 0)   // 10
     /// [].reduce((acc: int, x: int) -> int { acc + x }, 42)            // 42
     /// ```
-    function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let acc = initial;
-        let i = 0;
-        while (i < n) {
-            acc = reducer(acc, items[i]);
-            i += 1;
+    function reduce<A, E>(self, mut reducer: mut (A, T) -> A throws E, own initial: A) -> A throws E {
+        own acc = initial;
+        for (borrow x in self) {
+            acc = reducer(acc, x);
         }
         acc
     }
@@ -705,37 +719,37 @@ class Array<T> {
     ///   // [1, 10, 2, 20, 3, 30]
     /// [1, 2].flat_map((x: int) -> int[] { [] })   // []
     /// ```
-    function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E {
-        let items = self.slice(0, self.length());
-        let out: U[] = [];
-        let n = items.length();
-        let i = 0;
-        while (i < n) {
-            let sub = f(items[i]);
-            let m = sub.length();
-            let j = 0;
-            while (j < m) {
-                out.push(sub[j]);
-                j += 1;
+    function flat_map<U, E>(self, mut f: mut (T) -> U[] throws E) -> U[] throws E {
+        own out: U[] = [];
+        for (borrow x in self) {
+            for (own y in f(x)) {
+                out.push(own y);
             }
-            i += 1;
         }
         out
     }
 
-    /// Removes every element, leaving `length() == 0`.
+    /// (internal) Resets length to 0 without running element drops.
+    //baml:internal
+    //baml:trust_me_bro
+    function _clear_raw(mut self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.array_clear(borrow mut _1);
+                return;
+            }
+        `
+    }
+
+    /// Removes every element, leaving `length() == 0`, and deterministically
+    /// drops any removed `baml.Drop` elements.
     ///
     /// The array object is emptied, not replaced, so every other reference to
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
-    //baml:trust_me_bro
-    function clear(self) -> null throws never {
-        `
-            bb0: {
-                _0 = heap.array_clear(copy _1);
-                return;
-            }
-        `
+    function clear(mut self) -> null throws never {
+        own _ = self.take_all();
+        null
     }
 
     /// Removes every element and returns them in a new array, leaving
@@ -753,9 +767,9 @@ class Array<T> {
     /// xs              // []
     /// xs.take_all()   // []
     /// ```
-    function take_all(self) -> T[] throws never {
-        let taken = self.slice(0, self.length());
-        self.clear();
+    function take_all(mut self) -> T[] throws never {
+        own taken = self._slice_raw(0, self.length());
+        self._clear_raw();
         taken
     }
 
@@ -772,7 +786,7 @@ class Array<T> {
     /// xs              // [2, 3]
     /// [].shift()      // null
     /// ```
-    function shift(self) -> T? throws never {
+    function shift(mut self) -> T? throws never {
         self.remove_at(0)
     }
 
@@ -787,10 +801,25 @@ class Array<T> {
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
-    function unshift(self, item: T) -> int throws never {
-        self.insert(item, 0) catch (e) {
+    function unshift(mut self, own item: T) -> int throws never {
+        self.insert(own item, 0) catch (e) {
             _ => self.length(),
         }
+    }
+
+    //baml:internal
+    //baml:trust_me_bro
+    function _insert_raw(mut self, own item: T, idx: int) -> int
+        throws root.errors.InvalidArgument
+    {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_insert(borrow mut _1, own _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Inserts `item` at index `idx` and returns the new length. `O(n)`, since
@@ -813,11 +842,25 @@ class Array<T> {
     /// xs.insert(9, -1)       // 5   inserts before the last; xs is now [1, 2, 3, 9, 4]
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
+    function insert(mut self, own item: T, idx: int) -> int throws root.errors.InvalidArgument {
+        own len = self.length();
+        own pos = if (idx < 0) { len + idx } else { idx };
+        if (pos < 0 || pos > len) {
+            throw root.errors.InvalidArgument {
+                message: `Array.insert: index ${idx} out of range for length ${len}`,
+            };
+        }
+        self._insert_raw(own item, pos)
+    }
+
+    //baml:internal
     //baml:trust_me_bro
-    function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
+    function _splice_raw(mut self, start: int, count: int, own replace: T[]) -> null
+        throws root.errors.InvalidArgument
+    {
         `
             bb0: {
-                _0 = do_not_use_heap_call array_insert(copy _1, copy _2, copy _3) -> [bb1];
+                _0 = do_not_use_heap_call array_splice(borrow mut _1, copy _2, copy _3, own _4) -> [bb1];
             }
             bb1: {
                 return;
@@ -826,7 +869,7 @@ class Array<T> {
     }
 
     /// Replaces the elements at `[start, start + count)` with the contents of
-    /// `replace`.
+    /// `replace`, deterministically dropping any removed `baml.Drop` elements.
     ///
     /// The replacement may be longer or shorter than `count`, so the array
     /// grows or shrinks; `count == 0` makes this a pure insertion at `start`.
@@ -838,8 +881,7 @@ class Array<T> {
     /// Unlike JavaScript's
     /// [`Array.prototype.splice`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/splice),
     /// the removed elements are *not* returned — take a `slice` first if you
-    /// need them. The elements of `replace` are moved in as-is, so a reference
-    /// type stays shared between `replace` and `self`.
+    /// need them.
     ///
     /// # Throws
     /// - `baml.errors.InvalidArgument` if `start` falls outside
@@ -854,18 +896,107 @@ class Array<T> {
     /// xs.splice(-1, 1, [])         // removes the last element: [-1, 0, 9, 9, 9, 3]
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
-    //baml:trust_me_bro
-    function splice(self, start: int, count: int, replace: T[]) -> null
+    function splice(mut self, start: int, count: int, own replace: T[]) -> null
         throws root.errors.InvalidArgument
     {
-        `
-            bb0: {
-                _0 = do_not_use_heap_call array_splice(copy _1, copy _2, copy _3, copy _4) -> [bb1];
+        if (count < 0) {
+            throw root.errors.InvalidArgument {
+                message: `Array.splice: count ${count} must be non-negative`,
+            };
+        }
+        own len = self.length();
+        own pos = if (start < 0) { len + start } else { start };
+        if (pos < 0 || pos > len) {
+            throw root.errors.InvalidArgument {
+                message: `Array.splice: start ${start} out of range for length ${len}`,
+            };
+        }
+        own avail = len - pos;
+        own del = if (count < avail) { count } else { avail };
+        own removed: T[] = if (del > 0) { self._slice_raw(pos, pos + del) } else { [] };
+        self._splice_raw(pos, del, own replace);
+        null
+    }
+}
+
+/// Copying operations on arrays whose elements implement `baml.Clone`.
+interface ArrayCloneOps {
+    /// The array's element type.
+    type Elem;
+
+    /// Returns clones of the elements of `self` followed by clones of the
+    /// elements of `other`. Neither input is mutated.
+    function concat(self, other: Self) -> Self throws never;
+
+    /// Returns clones of the elements matching `predicate`, in order.
+    function filter<E>(self, mut predicate: mut (Self.Elem) -> bool throws E) -> Self throws E;
+
+    /// Returns clones of the elements in reverse order.
+    function reverse(self) -> Self throws never;
+
+    /// Returns clones of the elements from `start` (inclusive) to `end` (exclusive).
+    function slice(self, start: int, end: int) -> Self throws never;
+}
+
+implement<T extends root.Clone> ArrayCloneOps for T[] {
+    type Elem = T;
+
+    function concat(self, other: T[]) -> T[] throws never {
+        own out: T[] = [];
+        for (borrow x in self) {
+            out.push(x.clone());
+        }
+        for (borrow y in other) {
+            out.push(y.clone());
+        }
+        out
+    }
+
+    function filter<E>(self, mut predicate: mut (T) -> bool throws E) -> T[] throws E {
+        own out: T[] = [];
+        for (borrow x in self) {
+            if (predicate(x)) {
+                out.push(x.clone());
             }
-            bb1: {
-                return;
-            }
-        `
+        }
+        out
+    }
+
+    function reverse(self) -> T[] throws never {
+        own out: T[] = [];
+        own i = self.length() - 1;
+        while (i >= 0) {
+            out.push(self[i].clone());
+            i -= 1;
+        }
+        out
+    }
+
+    function slice(self, start: int, end: int) -> T[] throws never {
+        own len = self.length();
+        own s = if (start < 0) {
+            own shifted = len + start;
+            if (shifted < 0) { 0 } else if (shifted > len) { len } else { shifted }
+        } else if (start > len) {
+            len
+        } else {
+            start
+        };
+        own e = if (end < 0) {
+            own shifted = len + end;
+            if (shifted < 0) { 0 } else if (shifted > len) { len } else { shifted }
+        } else if (end > len) {
+            len
+        } else {
+            end
+        };
+        own out: T[] = [];
+        own i = s;
+        while (i < e) {
+            out.push(self[i].clone());
+            i += 1;
+        }
+        out
     }
 }
 
@@ -914,30 +1045,12 @@ class Map<K, V> {
     function has(self, key: K) -> bool throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call map_has(copy _1, copy _2) -> [bb1];
+                _0 = do_not_use_heap_call map_has(borrow _1, borrow _2) -> [bb1];
             }
             bb1: {
                 return;
             }
         `
-    }
-
-    /// Lazily yields keys in insertion order. The map is read as the iterator
-    /// advances; call `collect()` to capture an array. The caller must prevent
-    /// writes to the map during iteration, including writes from other tasks.
-    function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never {
-        self.entries().map((pair: (K, V)) -> K throws never {
-            pair.0
-        })
-    }
-
-    /// Lazily yields values in insertion order, sharing reference values with
-    /// the map. Call `collect()` to capture an array. The caller must prevent
-    /// writes to the map during iteration, including writes from other tasks.
-    function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never {
-        self.entries().map((pair: (K, V)) -> V throws never {
-            pair.1
-        })
     }
 
     /// (internal) Returns every key and every value in one step, each in
@@ -949,50 +1062,46 @@ class Map<K, V> {
     /// another task change the map between the two reads, and pair a key with
     /// a value it never had. The values are not copied: a reference type is
     /// shared with the map.
+    //baml:internal
     //baml:trust_me_bro
     function _entries(self) -> (K[], V[]) throws never {
         `
             bb0: {
-                _0 = heap.map_entries(copy _1);
+                _0 = heap.map_entries(borrow _1);
                 return;
             }
         `
     }
 
-    /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
-    /// when the iterator advances; creating the iterator does not copy entries.
-    /// Call `collect()` to capture an array. The caller must prevent writes to
-    /// the map during iteration, including writes from other tasks.
-    function entries(self) -> root.iter.Iterator<Item = (K, V), Error = never> throws never {
-        self.iter()
-    }
-
     /// (internal) Reads one insertion-ordered pair, or `null` past the end.
     /// The pair's declared slot types and reference sharing are preserved.
+    //baml:internal
     //baml:trust_me_bro
-    function _entry_at(self, index: int) -> (K, V)? throws never {
+    function _entry_at(self, index: int) -> (K, V)? lends { self } throws never {
         `
             bb0: {
-                _0 = heap.map_entry_at(copy _1, copy _2);
-                return;
+                _0 = heap.map_entry_at(borrow _1, copy _2);
+                _0 = heap.mark_borrowed(borrow _0);
+                lend _0;
             }
         `
     }
 
     /// Builds a map from pairs in source order. A repeated key replaces its
     /// value while keeping its first insertion position. Source errors propagate.
-    function from_entries<E>(entries: root.iter.Iterable<Item = (K, V), Error = E>) -> map<K, V>
+    function from_entries<E>(own entries: root.iter.Iterable<Item = (K, V), Error = E>) -> map<K, V>
         throws E
     {
-        let result: map<K, V> = {};
-        let iterator = entries.iter();
+        own result: map<K, V> = {};
+        own iterator = entries.iter();
         while (true) {
-            match (iterator.next()) {
+            match (own iterator.next()) {
                 root.iter.Done => {
                     break;
                 },
-                let pair: (K, V) => {
-                    result.set(pair.0, pair.1);
+                own pair: (K, V) => {
+                    own (k, v) = pair;
+                    result.set(own k, own v);
                 },
             }
         }
@@ -1013,10 +1122,10 @@ class Map<K, V> {
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
     //baml:trust_me_bro
-    function set(self, key: K, value: V) -> V? throws never {
+    function set(mut self, own key: K, own value: V) -> V? throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call map_set(copy _1, copy _2, copy _3) -> [bb1];
+                _0 = do_not_use_heap_call map_set(borrow mut _1, own _2, own _3) -> [bb1];
             }
             bb1: {
                 return;
@@ -1036,26 +1145,28 @@ class Map<K, V> {
     /// m.get("b")     // null
     /// ```
     //baml:trust_me_bro
-    function get(self, key: K) -> V? throws never {
+    function get(self, key: K) -> V? lends { self } throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call map_get(copy _1, copy _2) -> [bb1];
+                _0 = do_not_use_heap_call map_get(borrow _1, borrow _2) -> [bb1];
             }
             bb1: {
-                return;
+                _0 = heap.mark_borrowed(borrow _0);
+                lend _0;
             }
         `
     }
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
     //baml:trust_me_bro
-    function index(self, key: K) -> V throws never {
+    function index(self, key: K) -> V lends { self } throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call map_index(copy _1, copy _2) -> [bb1];
+                _0 = do_not_use_heap_call map_index(borrow _1, borrow _2) -> [bb1];
             }
             bb1: {
-                return;
+                _0 = heap.mark_borrowed(borrow _0);
+                lend _0;
             }
         `
     }
@@ -1075,10 +1186,10 @@ class Map<K, V> {
     /// m.delete("a")     // null  (already gone)
     /// ```
     //baml:trust_me_bro
-    function delete(self, key: K) -> V? throws never {
+    function delete(mut self, key: K) -> V? throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call map_delete(copy _1, copy _2) -> [bb1];
+                _0 = do_not_use_heap_call map_delete(borrow mut _1, borrow _2) -> [bb1];
             }
             bb1: {
                 return;
@@ -1104,30 +1215,40 @@ class Map<K, V> {
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
     //baml:trust_me_bro
-    function get_or_insert(self, key: K, default: V) -> V throws never {
+    function get_or_insert(mut self, own key: K, own default: V) -> V lends { self } throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call map_get_or_insert(copy _1, copy _2, copy _3) -> [bb1];
+                _0 = do_not_use_heap_call map_get_or_insert(borrow mut _1, own _2, own _3) -> [bb1];
             }
             bb1: {
+                _0 = heap.mark_borrowed(borrow _0);
+                lend _0;
+            }
+        `
+    }
+
+    /// (internal) Empties backing storage without running element drops.
+    //baml:internal
+    //baml:trust_me_bro
+    function _clear_raw(mut self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.map_clear(borrow mut _1);
                 return;
             }
         `
     }
 
-    /// Removes every entry, leaving `length() == 0`.
+    /// Removes every entry, leaving `length() == 0`, and deterministically
+    /// drops any removed `baml.Drop` keys and values.
     ///
     /// The map object is emptied, not replaced, so every other reference to it
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
-    //baml:trust_me_bro
-    function clear(self) -> null throws never {
-        `
-            bb0: {
-                _0 = heap.map_clear(copy _1);
-                return;
-            }
-        `
+    function clear(mut self) -> null throws never {
+        own (keys, values) = self._entries();
+        self._clear_raw();
+        null
     }
 
     /// Removes every entry and returns them in a new map, in the same order,
@@ -1145,10 +1266,100 @@ class Map<K, V> {
     /// m              // {}
     /// m.take_all()   // {}
     /// ```
-    function take_all(self) -> map<K, V> throws never {
-        let taken: map<K, V> = { ...self };
-        self.clear();
+    function take_all(mut self) -> map<K, V> throws never {
+        own (keys, values) = self._entries();
+        self._clear_raw();
+        own rev_keys: K[] = [];
+        own rev_values: V[] = [];
+        while (keys.length() > 0) {
+            rev_keys.push(keys._pop_unchecked());
+            rev_values.push(values._pop_unchecked());
+        }
+        own taken: map<K, V> = {};
+        while (rev_keys.length() > 0) {
+            own k = rev_keys._pop_unchecked();
+            own v = rev_values._pop_unchecked();
+            taken.set(own k, own v);
+        }
         taken
+    }
+}
+
+/// Copying key iteration on maps whose keys implement `baml.Clone`.
+interface MapKeyCloneOps<K> {
+    /// Yields cloned keys in insertion order.
+    function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never;
+}
+
+implement<K extends root.Clone, V> MapKeyCloneOps<K> for map<K, V> {
+    function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never {
+        own out: K[] = [];
+        own n = self.length();
+        own i = 0;
+        while (i < n) {
+            match (self._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    out.push(pair.0.clone());
+                },
+            }
+            i += 1;
+        }
+        out.iter()
+    }
+}
+
+/// Copying value iteration on maps whose values implement `baml.Clone`.
+interface MapValueCloneOps<V> {
+    /// Yields cloned values in insertion order.
+    function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never;
+}
+
+implement<K, V extends root.Clone> MapValueCloneOps<V> for map<K, V> {
+    function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never {
+        own out: V[] = [];
+        own n = self.length();
+        own i = 0;
+        while (i < n) {
+            match (self._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    out.push(pair.1.clone());
+                },
+            }
+            i += 1;
+        }
+        out.iter()
+    }
+}
+
+/// Copying entry iteration on maps whose keys and values implement `baml.Clone`.
+interface MapEntryCloneOps<K, V> {
+    /// Yields cloned `(key, value)` pairs in insertion order.
+    function entries(self) -> root.iter.Iterator<Item = (K, V), Error = never> throws never;
+}
+
+implement<K extends root.Clone, V extends root.Clone> MapEntryCloneOps<K, V> for map<K, V> {
+    function entries(self) -> root.iter.Iterator<Item = (K, V), Error = never> throws never {
+        own out: (K, V)[] = [];
+        own n = self.length();
+        own i = 0;
+        while (i < n) {
+            match (self._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    out.push((pair.0.clone(), pair.1.clone()));
+                },
+            }
+            i += 1;
+        }
+        out.iter()
     }
 }
 
@@ -1168,7 +1379,7 @@ class Map<K, V> {
 /// return a fresh set without mutating either input.
 class Set<T> {
     /// Backing storage mapping each element to `null` in insertion order.
-    _entries: map<T, null>,
+    mut _entries: map<T, null>,
 
     /// Returns a new, empty set.
     ///
@@ -1178,8 +1389,8 @@ class Set<T> {
     /// let s2 = baml.Set.new<string>();
     /// ```
     function new() -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        Set<T> { _entries: entries }
+        own entries: map<T, null> = {};
+        Set<T> { _entries: own entries }
     }
 
     /// Creates a set containing the unique elements of `items`, preserving
@@ -1190,21 +1401,21 @@ class Set<T> {
     /// let s = set.from([1, 2, 2, 3]);
     /// s.values()  // [1, 2, 3]
     /// ```
-    function from(items: T[]) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in items) {
-            entries.set(item, null);
+    function from(own items: T[]) -> Set<T> throws never {
+        own entries: map<T, null> = {};
+        for (own item in items) {
+            entries.set(own item, null);
         }
-        Set<T> { _entries: entries }
+        Set<T> { _entries: own entries }
     }
 
     /// Inserts `item` into the set. Returns `true` if `item` was newly
     /// inserted, or `false` if it was already present. `O(1)`.
-    function add(self, item: T) -> bool throws never {
+    function add(mut self, own item: T) -> bool throws never {
         if (self._entries.has(item)) {
             return false;
         }
-        self._entries.set(item, null);
+        self._entries.set(own item, null);
         true
     }
 
@@ -1216,7 +1427,7 @@ class Set<T> {
     /// Removes `item` from the set. Returns `true` if `item` was present and
     /// removed, or `false` if it was absent. Preserves the insertion order of
     /// the remaining elements.
-    function remove(self, item: T) -> bool throws never {
+    function remove(mut self, item: T) -> bool throws never {
         if (!self._entries.has(item)) {
             return false;
         }
@@ -1236,51 +1447,8 @@ class Set<T> {
     }
 
     /// Removes every element from the set, leaving `length() == 0`.
-    function clear(self) -> void throws never {
+    function clear(mut self) -> void throws never {
         self._entries.clear();
-    }
-
-    /// Returns the elements of the set as an array in insertion order.
-    function values(self) -> T[] throws never {
-        self._entries.keys().collect()
-    }
-
-    /// Returns a new set containing every element present in `self` or
-    /// `other`, preserving `self`'s insertion order followed by new elements
-    /// from `other`. Neither input is mutated.
-    function union(self, other: Set<T>) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in self._entries.keys()) {
-            entries.set(item, null);
-        }
-        for (let item in other._entries.keys()) {
-            entries.set(item, null);
-        }
-        Set<T> { _entries: entries }
-    }
-
-    /// Returns a new set containing elements present in both `self` and
-    /// `other`, preserving `self`'s insertion order. Neither input is mutated.
-    function intersection(self, other: Set<T>) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in self._entries.keys()) {
-            if (other._entries.has(item)) {
-                entries.set(item, null);
-            }
-        }
-        Set<T> { _entries: entries }
-    }
-
-    /// Returns a new set containing elements present in `self` but not in
-    /// `other`, preserving `self`'s insertion order. Neither input is mutated.
-    function difference(self, other: Set<T>) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in self._entries.keys()) {
-            if (!other._entries.has(item)) {
-                entries.set(item, null);
-            }
-        }
-        Set<T> { _entries: entries }
     }
 
     implements root.iter.Iterable {
@@ -1289,8 +1457,10 @@ class Set<T> {
 
         /// Returns a lazy iterator over this set's elements in insertion order.
         /// baml:$trace=trace.hidden
-        function iter(self) -> root.iter.Iterator<Item = T, Error = never> throws never {
-            self._entries.keys()
+        function iter(own self) -> root.iter.Iterator<Item = T, Error = never> throws never {
+            own (keys, _) = self._entries._entries();
+            self._entries._clear_raw();
+            keys.iter()
         }
     }
 
@@ -1301,10 +1471,20 @@ class Set<T> {
             if (self._entries.length() != other._entries.length()) {
                 return false;
             }
-            for (let item in self._entries.keys()) {
-                if (!other._entries.has(item)) {
-                    return false;
+            own n = self._entries.length();
+            own i = 0;
+            while (i < n) {
+                match (self._entries._entry_at(i)) {
+                    null => {
+                        break;
+                    },
+                    borrow pair => {
+                        if (!other._entries.has(pair.0)) {
+                            return false;
+                        }
+                    },
                 }
+                i += 1;
             }
             true
         }
@@ -1317,8 +1497,139 @@ class Set<T> {
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            "set {" + self.values().join(", ") + "}"
+            own parts: string[] = [];
+            own n = self._entries.length();
+            own i = 0;
+            while (i < n) {
+                match (self._entries._entry_at(i)) {
+                    null => {
+                        break;
+                    },
+                    borrow pair => {
+                        parts.push(string.from(pair.0));
+                    },
+                }
+                i += 1;
+            }
+            "set {" + parts.join(", ") + "}"
         }
+    }
+}
+
+/// Copying operations on sets whose elements implement `baml.Clone`.
+interface SetCloneOps {
+    /// The set's element type.
+    type Elem;
+
+    /// Returns clones of the elements of the set as an array in insertion order.
+    function values(self) -> Self.Elem[] throws never;
+
+    /// Returns a new set containing clones of every element present in `self` or
+    /// `other`, preserving `self`'s insertion order followed by new elements
+    /// from `other`. Neither input is mutated.
+    function union(self, other: Self) -> Self throws never;
+
+    /// Returns a new set containing clones of elements present in both `self` and
+    /// `other`, preserving `self`'s insertion order. Neither input is mutated.
+    function intersection(self, other: Self) -> Self throws never;
+
+    /// Returns a new set containing clones of elements present in `self` but not in
+    /// `other`, preserving `self`'s insertion order. Neither input is mutated.
+    function difference(self, other: Self) -> Self throws never;
+}
+
+implement<T extends root.Clone> SetCloneOps for Set<T> {
+    type Elem = T;
+
+    function values(self) -> T[] throws never {
+        own out: T[] = [];
+        own n = self._entries.length();
+        own i = 0;
+        while (i < n) {
+            match (self._entries._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    out.push(pair.0.clone());
+                },
+            }
+            i += 1;
+        }
+        out
+    }
+
+    function union(self, other: Set<T>) -> Set<T> throws never {
+        own entries: map<T, null> = {};
+        own n1 = self._entries.length();
+        own i = 0;
+        while (i < n1) {
+            match (self._entries._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    entries.set(pair.0.clone(), null);
+                },
+            }
+            i += 1;
+        }
+        own n2 = other._entries.length();
+        own j = 0;
+        while (j < n2) {
+            match (other._entries._entry_at(j)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    if (!entries.has(pair.0)) {
+                        entries.set(pair.0.clone(), null);
+                    }
+                },
+            }
+            j += 1;
+        }
+        Set<T> { _entries: own entries }
+    }
+
+    function intersection(self, other: Set<T>) -> Set<T> throws never {
+        own entries: map<T, null> = {};
+        own n = self._entries.length();
+        own i = 0;
+        while (i < n) {
+            match (self._entries._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    if (other._entries.has(pair.0)) {
+                        entries.set(pair.0.clone(), null);
+                    }
+                },
+            }
+            i += 1;
+        }
+        Set<T> { _entries: own entries }
+    }
+
+    function difference(self, other: Set<T>) -> Set<T> throws never {
+        own entries: map<T, null> = {};
+        own n = self._entries.length();
+        own i = 0;
+        while (i < n) {
+            match (self._entries._entry_at(i)) {
+                null => {
+                    break;
+                },
+                borrow pair => {
+                    if (!other._entries.has(pair.0)) {
+                        entries.set(pair.0.clone(), null);
+                    }
+                },
+            }
+            i += 1;
+        }
+        Set<T> { _entries: own entries }
     }
 }
 
@@ -1358,8 +1669,8 @@ implement Summable for int[] {
     /// [].sum()          // 0
     /// ```
     function sum(self) -> int throws never {
-        let total = 0;
-        for (let x in self) {
+        own total = 0;
+        for (borrow x in self) {
             total += x;
         }
         total
@@ -1384,8 +1695,8 @@ implement Summable for float[] {
     /// [].sum()                // 0.0
     /// ```
     function sum(self) -> float throws never {
-        let total = 0.0;
-        for (let x in self) {
+        own total = 0.0;
+        for (borrow x in self) {
             total += x;
         }
         total
@@ -1461,22 +1772,22 @@ implement FloatStats for float[] {
     /// [].median()                     // throws InvalidArgument
     /// ```
     function median(self) -> float throws root.errors.InvalidArgument {
-        let n = self.length();
+        own n = self.length();
         if (n == 0) {
             throw root.errors.InvalidArgument {
                 message: "float[].median: cannot take the median of an empty array",
             };
         }
-        let sorted = self.slice(0, n);
+        own sorted = self.slice(0, n);
         sorted.sort_by((a: float, b: float) -> root.ops.Ordering throws never {
             a.cmp(b)
         });
-        let mid = n / 2;
+        own mid = n / 2;
         if (n % 2 == 1) {
             return sorted[mid];
         }
-        let a = sorted[mid - 1];
-        let b = sorted[mid];
+        own a = sorted[mid - 1];
+        own b = sorted[mid];
         if (a.is_infinite() || b.is_infinite() || a.is_nan() || b.is_nan()) {
             return (a + b) / 2.0;
         }

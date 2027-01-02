@@ -3,8 +3,8 @@
 // whose arguments are parameters, so none of it is folded at compile time.
 
 function lsv_measure(s: string, xs: int[]) -> int {
-    let second = match (xs.at(1)) {
-        let v: int => v,
+    own second = match (xs.at(1)) {
+        borrow v: int => v,
         null => 0,
     };
     s.length() + s.byte_length() + second

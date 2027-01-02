@@ -865,13 +865,15 @@ fn render_describe_builtin_string() {
 }
 
 #[test]
-fn render_describe_builtin_deep_copy() {
+fn render_describe_builtin_deep_copy_removed() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
     let descs = baml_ide::describe(&db, package(&db), &files, "deep_copy");
-    assert_eq!(descs.len(), 1);
-    let output = capture_description(&db, &descs[0], 30);
-    insta::assert_snapshot!(output);
+    assert!(
+        descs.is_empty(),
+        "baml.deep_copy should be removed from stdlib, got {} matches",
+        descs.len()
+    );
 }
 
 #[test]
@@ -1255,7 +1257,7 @@ fn describe_builtin_method_drill_in_via_class_name() {
     let cases = [
         (
             "Array.reduce",
-            "function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E",
+            "function reduce<A, E>(self, mut reducer: mut (A, T) -> A throws E, own initial: A) -> A throws E",
         ),
         (
             "String.split",
@@ -1383,7 +1385,7 @@ fn render_describe_methods_respect_budget() {
     // every impl the class falls under, rustdoc parity — is part of it). What
     // the test pins is the *property* the helper checks — the hinted budget
     // is minimal and renders everything.
-    assert_eq!(assert_reported_budget_is_minimum(&db, &descs[0], 5), 134);
+    assert_eq!(assert_reported_budget_is_minimum(&db, &descs[0], 5), 135);
 }
 
 #[test]

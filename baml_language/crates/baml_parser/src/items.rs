@@ -3,17 +3,17 @@ use baml_syntax::{
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
         AnyItem, AnyType, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef,
-        Attribute, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
-        EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
-        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, MacroAttribute, MethodSig, Name, Param, ParamList, PathSegment, RequiresClause,
-        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
-        TypeBindingStmt,
+        Attribute, BindingIntroducer, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind,
+        DocLine, DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam,
+        GenericParamBounds, GenericParamList, GlobalDef, ImplementsBlock, ImplementsFor,
+        InterfaceDef, InterfaceFieldLink, LendsClause, LetItem, MacroAttribute, MethodSig, Name,
+        Param, ParamList, PathSegment, RequiresClause, ReturnType, SourceFile, StringLit, TestDef,
+        ThrowsClause, TypeAliasDef, TypeAscription, TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, punct,
         sets::{
-            FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken,
+            FunctionModifier, ImplementsKw, MemberSep, NameToken, ParamOwnershipKw, StringToken,
             TestKw,
         },
     },
@@ -24,10 +24,13 @@ use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     expr::{EXPR_NAME, Restrictions, at_expression_start, expr, with_clause},
-    lookahead::{at_binding_intro, at_implements_head},
+    lookahead::{at_binding_intro, at_global_def, at_implements_head},
     parser::{Parse, Parser},
-    stmts::{Semi, at_let_type, block, body_block, let_stmt},
-    types::{MEMBER_NAME, any_type, eat_throws, is_at_type_start, reject_unmatched_greater},
+    stmts::{Semi, at_let_type, block, body_block, eat_binding_introducer, let_stmt},
+    types::{
+        MEMBER_NAME, TypeOpts, any_type, any_type_with, eat_lends, eat_throws, is_at_type_start,
+        reject_unmatched_greater,
+    },
 };
 
 pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
@@ -91,7 +94,8 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         || at_macro_attribute(cur)
         || at_macro_function(cur)
         || (cur.at(TokenKind::At) && cur.has_newline_ahead())
-        || cur.at_in::<LetIntroducer>()
+        || at_global_def(cur)
+        || at_binding_intro(cur)
         || at_inline_function(cur)
         || at_function_modifier(cur)
         || at_rust_class(cur)
@@ -813,6 +817,13 @@ pub(crate) fn param_list(
 
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
+    let modifier = if p.cur.at_in::<ParamOwnershipKw>()
+        && p.cur.kind(1).is_some_and(|k| EXPR_NAME.contains(k))
+    {
+        p.cur.eat_in::<ParamOwnershipKw>()
+    } else {
+        None
+    };
     let is_self = p.cur.at(TokenKind::SelfValue);
     let Some(name) = eat_parameter_name(p) else {
         p.unexpected("parameter name");
@@ -839,6 +850,7 @@ fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     Some(p.alloc(
         mark,
         Param {
+            modifier,
             name,
             ascription,
             default,
@@ -863,6 +875,7 @@ struct Signature {
     generics: Option<Id<GenericParamList>>,
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
 }
 
@@ -899,13 +912,14 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
 
     // `=>` is accepted in place of `->`; the formatter canonicalizes.
     let ret = if let Some(arrow) = p.cur.eat_in::<baml_syntax::token::sets::AnyArrow>() {
-        let ty = any_type(p);
+        let ty = any_type_with(p, TypeOpts::NO_LENDS);
         reject_unmatched_greater(p);
         Ok(p.alloc(Mark::of(arrow), ReturnType { arrow, ty }))
     } else {
         Err(p.missing("return type (->)"))
     };
 
+    let lends = eat_lends(p).map(|kw| LendsClause::parse(p, kw));
     let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
 
     Signature {
@@ -914,6 +928,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         generics,
         params,
         ret,
+        lends,
         throws,
     }
 }
@@ -953,6 +968,7 @@ fn function_def(
             generics: sig.generics,
             params: sig.params,
             ret: sig.ret,
+            lends: sig.lends,
             throws: sig.throws,
             body,
         },
@@ -987,6 +1003,7 @@ fn interface_method(
                 generics: sig.generics,
                 params: sig.params,
                 ret: sig.ret,
+                lends: sig.lends,
                 throws: sig.throws,
                 body,
             },
@@ -1006,6 +1023,7 @@ fn interface_method(
             generics: sig.generics,
             params: sig.params,
             ret: sig.ret,
+            lends: sig.lends,
             throws: sig.throws,
             semi,
         },
@@ -1177,8 +1195,15 @@ fn class_def(
                     p,
                     (docs, kw),
                 )));
+            } else if let Some(mut_kw) = eat_field_mut(p, MEMBER_NAME, false)
+                && let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME)
+            {
+                members.push(AnyClassMember::Field(Field::parse(
+                    p,
+                    (docs, Some(mut_kw), name),
+                )));
             } else if let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME) {
-                members.push(AnyClassMember::Field(Field::parse(p, (docs, name))));
+                members.push(AnyClassMember::Field(Field::parse(p, (docs, None, name))));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 if p.cur.at(TokenKind::RBrace) || p.cur.at_end() {
@@ -1208,10 +1233,30 @@ fn class_def(
     }
 }
 
+fn eat_field_mut(
+    p: &mut Parser<'_, '_>,
+    name_set: KindSet,
+    allow_as_link: bool,
+) -> Option<Token![Mut]> {
+    if !p.cur.at(TokenKind::Mut)
+        || p.cur.newline_between_sig(p.cur.pos(), p.cur.pos() + 1)
+        || !p.cur.kind(1).is_some_and(|k| name_set.contains(k))
+    {
+        return None;
+    }
+    if allow_as_link && p.cur.nth_is(1, TokenKind::As) && !p.cur.nth_is(2, TokenKind::Colon) {
+        return None;
+    }
+    p.cur.eat::<ctx::Mut>()
+}
+
 impl Parse for Field {
-    type Head = (Vec<DocPart>, Token![NameToken]);
-    fn parse(p: &mut Parser<'_, '_>, (docs, name): Self::Head) -> Id<Self> {
-        let mark = prefixed_mark(&docs, name);
+    type Head = (Vec<DocPart>, Option<Token![Mut]>, Token![NameToken]);
+    fn parse(p: &mut Parser<'_, '_>, (docs, mut_kw, name): Self::Head) -> Id<Self> {
+        let mark = match mut_kw {
+            Some(mut_kw) => prefixed_mark(&docs, mut_kw),
+            None => prefixed_mark(&docs, name),
+        };
         let docs = alloc_docs(p, docs, DocOwner::Data);
         let docs = p.out.alloc_list(docs);
         let name = p.name(name);
@@ -1222,6 +1267,7 @@ impl Parse for Field {
             mark,
             Field {
                 docs,
+                mut_kw,
                 name,
                 colon,
                 ty,
@@ -1284,8 +1330,18 @@ fn interface_def(
                     p,
                     (docs, kw),
                 )));
+            } else if let Some(mut_kw) = eat_field_mut(p, Ident::KINDS, false)
+                && let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS)
+            {
+                members.push(AnyInterfaceMember::Field(Field::parse(
+                    p,
+                    (docs, Some(mut_kw), name),
+                )));
             } else if let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS) {
-                members.push(AnyInterfaceMember::Field(Field::parse(p, (docs, name))));
+                members.push(AnyInterfaceMember::Field(Field::parse(
+                    p,
+                    (docs, None, name),
+                )));
             } else {
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 // After trailing docs the body may be over: nothing to skip.
@@ -1475,13 +1531,21 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
                 Ok(AnyImplMember::AssocType(AssocTypeDef::parse(p, (docs, kw))))
             } else if !at_top_level_keyword(p.cur)
+                && let Some(mut_kw) = eat_field_mut(p, MEMBER_NAME, true)
+                && let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME)
+            {
+                Ok(AnyImplMember::Field(Field::parse(
+                    p,
+                    (docs, Some(mut_kw), name),
+                )))
+            } else if !at_top_level_keyword(p.cur)
                 && let Some(name) = p.cur.eat_set::<NameToken>(MEMBER_NAME)
             {
                 Ok(match p.cur.eat::<ctx::As>() {
                     Some(as_kw) => {
                         AnyImplMember::FieldLink(InterfaceFieldLink::parse(p, (docs, name, as_kw)))
                     }
-                    None => AnyImplMember::Field(Field::parse(p, (docs, name))),
+                    None => AnyImplMember::Field(Field::parse(p, (docs, None, name))),
                 })
             } else if let Some(bogus) = reject_docs(p, &docs) {
                 Ok(AnyImplMember::Bogus(bogus))
@@ -1810,9 +1874,12 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         return AnyItem::Test(test_def(p, docs, kw, TestPosition::Item));
     } else if let Some(kw) = p.cur.eat::<ctx::Type>() {
         return AnyItem::TypeAlias(TypeAliasDef::parse(p, (docs, kw)));
+    } else if at_global_def(p.cur)
+        && let Some(kw) = p.cur.eat::<ctx::Global>()
+    {
+        return AnyItem::Global(GlobalDef::parse(p, (docs, kw)));
     } else if !at_let_type(p.cur)
-        && at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
+        && let Some(introducer) = eat_binding_introducer(p)
     {
         return AnyItem::Let(let_item(p, docs, introducer));
     }
@@ -1869,12 +1936,46 @@ fn class_body_ends(cur: Cursor<'_>) -> bool {
         && !cur.at(TokenKind::Implement)
 }
 
+impl Parse for GlobalDef {
+    type Head = (Vec<DocPart>, Token![Global]);
+    fn parse(p: &mut Parser<'_, '_>, (docs, kw): Self::Head) -> Id<Self> {
+        let mark = prefixed_mark(&docs, kw);
+        let docs = alloc_docs(p, docs, DocOwner::Other);
+        let docs = p.out.alloc_list(docs);
+        let name = expect_name(p, "binding name");
+        let ascription = p.cur.at(TokenKind::Colon).then(|| {
+            let ascription_mark = p.cur.mark();
+            let (colon, ty) = colon_type(p);
+            p.alloc(ascription_mark, TypeAscription { colon, ty })
+        });
+        let eq = p.expect_as::<punct::Equals>("initializer (=)");
+        let init = match eq {
+            Ok(_) => expr(p, Restrictions::STATEMENT),
+            Err(missing) => Err(missing),
+        };
+        reject_trailing_attributes(p);
+        let semi = p.cur.eat::<punct::Semicolon>();
+        p.alloc(
+            mark,
+            GlobalDef {
+                docs,
+                kw,
+                name,
+                ascription,
+                eq,
+                init,
+                semi,
+            },
+        )
+    }
+}
+
 fn let_item(
     p: &mut Parser<'_, '_>,
     docs: Vec<DocPart>,
-    introducer: Token![LetIntroducer],
+    introducer: BindingIntroducer,
 ) -> Id<LetItem> {
-    let mark = prefixed_mark(&docs, introducer);
+    let mark = prefixed_mark(&docs, introducer.kw);
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
     let stmt = let_stmt(p, introducer, Semi::Own);

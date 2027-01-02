@@ -112,6 +112,15 @@ pub struct LocalBinding {
     pub visible_from: TextSize,
 }
 
+/// One explicit capture entry (`|mut x, own y, mut a.b|`) on a lambda or spawn
+/// scope, paired with the resolved enclosing binding of its root name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplicitCapture {
+    pub mode: baml_compiler2_ast::CaptureMode,
+    pub path: Vec<Name>,
+    pub root_binding: Option<BindingId>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeBindings {
     pub bindings: Vec<LocalBinding>,
@@ -122,6 +131,9 @@ pub struct ScopeBindings {
     /// of first reference.
     pub captures: Vec<(Name, BindingId)>,
     pub captured_bindings: HashSet<BindingId>,
+    /// Explicit capture list entries (`|mut x, own y|`) in written order (for
+    /// Lambda / Spawn / `GlobalSpawn` scopes).
+    pub explicit_captures: Vec<ExplicitCapture>,
 }
 
 /// The value recorded for `key` in a table sorted by key.

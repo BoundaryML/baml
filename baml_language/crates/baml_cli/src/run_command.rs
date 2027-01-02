@@ -1281,8 +1281,9 @@ fn expression_source(
     if entry.is_none_or(|entry| function_body(db, entry).has_final_expr()) {
         return Ok(as_body);
     }
+    let own_kw = baml_words::OWN;
     let as_lambda = format!(
-        "function {EXPRESSION_ENTRY}() -> unknown {{ let baml_run_expr_body__ = () -> {{\n{expr_body}\n}}\n; baml_run_expr_body__() }}"
+        "function {EXPRESSION_ENTRY}() -> unknown {{ {own_kw} baml_run_expr_body__ = () -> {{\n{expr_body}\n}}\n; baml_run_expr_body__() }}"
     );
     db.add_or_update_file_in(package, path, &as_lambda)?;
     Ok(as_lambda)

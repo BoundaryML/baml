@@ -8,7 +8,7 @@ class Settings {
     retries: int
 }
 
-const reflect = Settings { retries: 4 };
+global reflect = Settings { retries: 4 };
 
 function reads_the_global() -> int {
     reflect.retries

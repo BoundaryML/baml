@@ -22,17 +22,17 @@ function CompileDiagnostics(
     files: map<string, string>,
     packages: map<string, reflect.Package> = {},
 ) -> reflect.Diagnostic[] throws never {
-    let artifact = reflect.Package._compile(files, packages, {}) catch (error) {
+    own artifact = reflect.Package._compile(files, packages, {}) catch (error) {
         reflect.errors.CompilationError => {
             // A mounted package may already carry diagnostics of its own.
             // Assertions about this compilation should only see diagnostics
             // emitted for its input files (plus diagnostics without a span).
             return error.diagnostics.filter((diagnostic) -> bool {
-                let span = diagnostic.span;
+                borrow span = diagnostic.span;
                 if (span == null) {
                     true
                 } else {
-                    let file = span.file;
+                    own file = span.file;
                     if (file == null) {
                         true
                     } else {
@@ -52,7 +52,7 @@ function CompileSuccessDiagnostics(
     files: map<string, string>,
     packages: map<string, reflect.Package> = {},
 ) -> reflect.Diagnostic[] throws never {
-    let package = reflect.Package.compile(files, packages = packages) catch_all (error) {
+    own package = reflect.Package.compile(files, packages = packages) catch_all (error) {
         _ => {
             baml.sys.panic(`expected compiler fixture to succeed: ${reflect._render_cause(error)}`)
         },
@@ -65,7 +65,7 @@ function AssertSuccessHasMessage(
     needle: string,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    for (let diagnostic in CompileSuccessDiagnostics(files, packages = packages)) {
+    for (borrow diagnostic in CompileSuccessDiagnostics(files, packages = packages)) {
         if (diagnostic.message.includes(needle)) {
             return;
         }
@@ -78,7 +78,7 @@ function AssertSuccessLacksMessage(
     needle: string,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    for (let diagnostic in CompileSuccessDiagnostics(files, packages = packages)) {
+    for (borrow diagnostic in CompileSuccessDiagnostics(files, packages = packages)) {
         if (diagnostic.message.includes(needle)) {
             baml.sys.panic(`unexpected successful compiler diagnostic containing ${needle}`)
         }
@@ -91,7 +91,7 @@ function CompileFixturePackage(
     files: map<string, string>,
     packages: map<string, reflect.Package> = {},
 ) -> reflect.Package throws never {
-    let artifact = reflect.Package._compile(files, packages, {}) catch (error) {
+    own artifact = reflect.Package._compile(files, packages, {}) catch (error) {
         reflect.errors.CompilationError => {
             baml.sys.panic(`compiler fixture failed to compile: ${error.message}`)
         },
@@ -115,8 +115,8 @@ function AssertHasCode(
     code: string,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    let diagnostics = CompileDiagnostics(files, packages = packages);
-    for (let diagnostic in diagnostics) {
+    own diagnostics = CompileDiagnostics(files, packages = packages);
+    for (borrow diagnostic in diagnostics) {
         if (diagnostic.code == code) {
             return;
         }
@@ -129,8 +129,8 @@ function AssertHasMessage(
     needle: string,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    let diagnostics = CompileDiagnostics(files, packages = packages);
-    for (let diagnostic in diagnostics) {
+    own diagnostics = CompileDiagnostics(files, packages = packages);
+    for (borrow diagnostic in diagnostics) {
         if (diagnostic.message.includes(needle)) {
             return;
         }
@@ -143,8 +143,8 @@ function AssertLacksMessage(
     needle: string,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    let diagnostics = CompileDiagnostics(files, packages = packages);
-    for (let diagnostic in diagnostics) {
+    own diagnostics = CompileDiagnostics(files, packages = packages);
+    for (borrow diagnostic in diagnostics) {
         if (diagnostic.message.includes(needle)) {
             baml.sys.panic(`unexpected compiler diagnostic containing ${needle}`)
         }
@@ -157,8 +157,8 @@ function AssertMessageCount(
     expected: int,
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    let count = 0;
-    for (let diagnostic in CompileDiagnostics(files, packages = packages)) {
+    own count = 0;
+    for (borrow diagnostic in CompileDiagnostics(files, packages = packages)) {
         if (diagnostic.message.includes(needle)) {
             count += 1;
         }
@@ -179,12 +179,12 @@ function AssertMultiRejected(
     expected: DiagnosticExpectation[],
     packages: map<string, reflect.Package> = {},
 ) -> void throws never {
-    let actual = CompileDiagnostics(files, packages = packages);
+    own actual = CompileDiagnostics(files, packages = packages);
     if (actual.length() != expected.length()) {
-        let rendered = actual.map((diagnostic) -> string {
-            let location = match (diagnostic.span) {
+        own rendered = actual.map((diagnostic) -> string {
+            own location = match (diagnostic.span) {
                 null => "<no span>",
-                let span: reflect.Span => {
+                borrow span: reflect.Span => {
                     `${span.file ?? "<unknown file>"}:${span.start}-${span.end}`
                 },
             };
@@ -194,7 +194,7 @@ function AssertMultiRejected(
             `expected ${expected.length()} compiler diagnostic(s), got ${actual.length()}:\n${rendered.join("\n")}`,
         )
     }
-    for (let index = 0; index < expected.length(); index += 1) {
+    for (own index = 0; index < expected.length(); index += 1) {
         expected[index].assert_matches(actual[index]);
     }
 }

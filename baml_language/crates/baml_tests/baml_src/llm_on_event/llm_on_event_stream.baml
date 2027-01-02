@@ -4,8 +4,7 @@
 // token counts are deterministic on both drain paths.
 
 class StreamScript {
-    events: (ai.stream.Event | ai.stream.Done)[],
-    cursor: int,
+    events: baml.sync.Mutex<(ai.stream.Event | ai.stream.Done)[]>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -16,26 +15,25 @@ class StreamScript {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/x", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn { child_turns: [], calls: [], content: [], stop_reason: ai.content.StopReason.Complete }
         }
     }
 
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-            let _ = input;
+            borrow _ = input;
+            own events = self.events.clone();
             ai.stream.TurnStream.from_event_source(
-                () -> {
-                    let e = self.events.at(self.cursor);
-                    self.cursor += 1;
-                    match (e) {
-                        let ev: ai.stream.Event => [ev],
-                        let d: ai.stream.Done => d,
+                () -> |own events| {
+                    match (own events.with((mut q) -> { q.shift() })) {
+                        own ev: ai.stream.Event => [own ev],
+                        own d: ai.stream.Done => own d,
                         null => ai.stream.Done {  },
                     }
                 },
@@ -47,7 +45,7 @@ class StreamScript {
 
 function make_script() -> StreamScript {
     StreamScript {
-        events: [
+        events: baml.sync.Mutex.new<(ai.stream.Event | ai.stream.Done)[]>([
             ai.stream.TextDelta { text: "{\"message\":" },
             ai.stream.TextDelta { text: " \"hi\"}" },
             ai.stream.TurnMeta {
@@ -55,57 +53,58 @@ function make_script() -> StreamScript {
                 usage: ai.events.Usage { input_tokens: 7, output_tokens: 11 },
             },
             ai.stream.TurnDone {  },
-        ],
-        cursor: 0,
+        ]),
     }
 }
 
 test "stream drained via next delivers settle events exactly once" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
-        probe.labels.push(label_of(e));
+    own probe = Probe.new();
+    own probe_hook = probe.clone();
+    own cb = (e: ai.events.Event) -> void |own probe_hook| {
+        probe_hook.push(label_of(e));
     };
-    let s = Greet_stream("world", client = make_script(), on_event = cb);
+    own s = Greet_stream("world", client = make_script(), on_event = own cb);
     while (true) {
         match (s.next()) {
-            let d: ai.stream.Done => {
+            borrow d: ai.stream.Done => {
                 break;
             },
             _ => {},
         };
     }
     // extra pulls after Done must not re-emit
-    let _ = s.next();
-    let f = s.final();
+    own _ = s.next();
+    own f = s.final();
     assert.equal(f.message, "hi");
-    assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall"])
+    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall"])
 }
 
 test "stream drained via final recovers streamed usage" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
+    own probe = Probe.new();
+    own probe_hook = probe.clone();
+    own cb = (e: ai.events.Event) -> void |own probe_hook| {
         match (e) {
-            let c: ai.events.ModelCall => {
-                probe.labels.push(
+            borrow c: ai.events.ModelCall => {
+                probe_hook.push(
                     `ModelCall:${c.resolved_model.provider}/${c.resolved_model.model ?? "-"}:${c.usage?.input_tokens ?? -1}/${c.usage?.output_tokens ?? -1}`,
                 );
             },
             _ => {
-                probe.labels.push(label_of(e));
+                probe_hook.push(label_of(e));
             },
         };
     };
-    let s = Greet_stream("world", client = make_script(), on_event = cb);
-    let f = s.final();
+    own s = Greet_stream("world", client = make_script(), on_event = own cb);
+    own f = s.final();
     assert.equal(f.message, "hi");
-    assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall:scripted/scripted-model:7/11"])
+    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall:scripted/scripted-model:7/11"])
 }
 
 test "throwing listener does not alter the stream result" {
-    let cb = (e: ai.events.Event) -> void {
+    own cb = (e: ai.events.Event) -> void {
         throw baml.errors.InvalidArgument { message: "listener boom" }
     };
-    let s = Greet_stream("world", client = make_script(), on_event = cb);
-    let f = s.final();
+    own s = Greet_stream("world", client = make_script(), on_event = own cb);
+    own f = s.final();
     assert.equal(f.message, "hi")
 }

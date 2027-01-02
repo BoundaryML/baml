@@ -49,7 +49,7 @@ SourceFile@0..110
               token: Word "x" @60..61
           r: RBrace "}" @62..63
       stmts: LetStmt@66..110
-        introducer: Let "let" @66..69
+        kw: Let "let" @66..69
         pattern: BindingPattern@70..71
           name: Name@70..71
             token: Word "t" @70..71

@@ -99,11 +99,11 @@ function _is_runtime_owned_class(cls: reflect.Class) -> bool throws never {
         },
         reflect.class.Kind.Baml => {},
     };
-    let ty = cls.as_type();
+    own ty = cls.as_type();
     if (ty == reflect.Type.of<reflect.Package>() || ty == reflect.Type.of<baml.host.Value>()) {
         return true;
     }
-    let decl = cls.declaration_name();
+    own decl = cls.declaration_name();
     decl == "ai.Prompt"
 }
 
@@ -121,58 +121,64 @@ function _contains_under_ctor(
     outer: reflect.Type,
     inner: reflect.Type,
     under_ctor: bool,
-    active_aliases: reflect.TypeAlias[],
+    mut active_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     if (under_ctor && outer == inner) {
         return true;
     }
-    match (outer.kind()) {
-        let a: reflect.Array => _contains_under_ctor(a.element_type(), inner, true, active_aliases),
-        let m: reflect.Map => {
-            _contains_under_ctor(m.key_type(), inner, true, active_aliases)
-                || _contains_under_ctor(m.value_type(), inner, true, active_aliases)
+    match (own outer.kind()) {
+        borrow a: reflect.Array => _contains_under_ctor(
+            a.element_type(),
+            inner,
+            true,
+            mut active_aliases,
+        ),
+        borrow m: reflect.Map => {
+            _contains_under_ctor(m.key_type(), inner, true, mut active_aliases)
+                || _contains_under_ctor(m.value_type(), inner, true, mut active_aliases)
         },
-        let t: reflect.Tuple => {
-            for (let elem in t.element_types()) {
-                if (_contains_under_ctor(elem, inner, true, active_aliases)) {
+        borrow t: reflect.Tuple => {
+            for (borrow elem in t.element_types()) {
+                if (_contains_under_ctor(elem, inner, true, mut active_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let c: reflect.Class => {
-            for (let arg in c.type_args()) {
-                if (_contains_under_ctor(arg, inner, true, active_aliases)) {
+        borrow c: reflect.Class => {
+            for (borrow arg in c.type_args()) {
+                if (_contains_under_ctor(arg, inner, true, mut active_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let iface: reflect.Interface => {
-            for (let arg in iface.type_args()) {
-                if (_contains_under_ctor(arg, inner, true, active_aliases)) {
+        borrow iface: reflect.Interface => {
+            for (borrow arg in iface.type_args()) {
+                if (_contains_under_ctor(arg, inner, true, mut active_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
-                if (_contains_under_ctor(mem, inner, under_ctor, active_aliases)) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
+                if (_contains_under_ctor(mem, inner, under_ctor, mut active_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let ta: reflect.TypeAlias => {
-            for (let seen in active_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow seen in active_aliases) {
                 if (seen.same_declaration(ta)) {
                     return false;
                 }
             }
-            active_aliases.push(ta);
-            let res = _contains_under_ctor(ta.target(), inner, under_ctor, active_aliases);
-            let _ = active_aliases.pop();
+            own target = ta.target();
+            active_aliases.push(own ta);
+            own res = _contains_under_ctor(target, inner, under_ctor, mut active_aliases);
+            own _ = active_aliases.pop();
             res
         },
         _ => false,
@@ -180,15 +186,15 @@ function _contains_under_ctor(
 }
 
 function _args_expand_non_regularly(anc: reflect.Class, cls: reflect.Class) -> bool throws never {
-    let anc_args = anc.type_args();
-    let cls_args = cls.type_args();
+    own anc_args = anc.type_args();
+    own cls_args = cls.type_args();
     if (anc_args.is_empty() || cls_args.is_empty()) {
         return false;
     }
-    for (let ca in cls_args) {
-        for (let aa in anc_args) {
-            let active: reflect.TypeAlias[] = [];
-            if (_contains_under_ctor(ca, aa, false, active)) {
+    for (borrow ca in cls_args) {
+        for (borrow aa in anc_args) {
+            own active: reflect.TypeAlias[] = [];
+            if (_contains_under_ctor(ca, aa, false, mut active)) {
                 return true;
             }
         }
@@ -198,20 +204,20 @@ function _args_expand_non_regularly(anc: reflect.Class, cls: reflect.Class) -> b
 
 class _ModelBuilder {
     from_llm_output_iface: reflect.Type,
-    shapes: map<reflect.Type, reflect.Type>,
-    shape_checked: map<reflect.Type, bool>,
-    classes: map<reflect.Type, _ClassInfo>,
-    enums: map<reflect.Type, _EnumInfo>,
-    seen_classes: set<reflect.Type>,
-    seen_enums: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
-    ancestry: reflect.Class[],
-    def_order: reflect.Type[],
-    def_is_shaped: map<reflect.Type, bool>,
-    alias_targets: reflect.Type[],
+    mut shapes: map<reflect.Type, reflect.Type>,
+    mut shape_checked: map<reflect.Type, bool>,
+    mut classes: map<reflect.Type, _ClassInfo>,
+    mut enums: map<reflect.Type, _EnumInfo>,
+    mut seen_classes: set<reflect.Type>,
+    mut seen_enums: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut ancestry: reflect.Class[],
+    mut def_order: reflect.Type[],
+    mut def_is_shaped: map<reflect.Type, bool>,
+    mut alias_targets: reflect.Type[],
 
     function _has_seen_alias(self, ta: reflect.TypeAlias) -> bool throws never {
-        for (let seen in self.seen_aliases) {
+        for (borrow seen in self.seen_aliases) {
             if (seen.same_declaration(ta)) {
                 return true;
             }
@@ -220,7 +226,7 @@ class _ModelBuilder {
     }
 
     function _find_alias_index(self, ta: reflect.TypeAlias) -> int? throws never {
-        let i = 0;
+        own i = 0;
         while (i < self.seen_aliases.length()) {
             if (self.seen_aliases[i].same_declaration(ta)) {
                 return i;
@@ -232,41 +238,42 @@ class _ModelBuilder {
 
     /// Checks whether `ty` (a class or enum) implements `sap.FromLlmOutput`.
     /// On first sight, records its `Shape` and walks it.
-    function visit_shaped(self, ty: reflect.Type) -> bool throws baml.errors.ParseError {
-        if let cached: bool = self.shape_checked.get(ty) {
+    function visit_shaped(mut self, ty: reflect.Type) -> bool throws baml.errors.ParseError {
+        if (borrow cached: bool = self.shape_checked.get(ty)) {
             return cached;
         }
         if (_is_media_class(ty)) {
-            let _ = self.shape_checked.set(ty, false);
+            own _ = self.shape_checked.set(ty.as_type(), false);
             return false;
         }
-        let shape_opt = ty.associated_type(self.from_llm_output_iface, "Shape");
-        match (shape_opt) {
+        own shape_opt = ty.associated_type(self.from_llm_output_iface, "Shape");
+        match (own shape_opt) {
             null => {
-                let _ = self.shape_checked.set(ty, false);
+                own _ = self.shape_checked.set(ty.as_type(), false);
                 false
             },
-            let shape: reflect.Type => {
-                let _ = self.shape_checked.set(ty, true);
+            own shape: reflect.Type => {
+                own _ = self.shape_checked.set(ty.as_type(), true);
                 if (self.shapes.length() >= _max_reach_types()) {
                     throw baml.errors.ParseError {
                         message: `schema-aligned parsing cannot model this type: the \`sap.FromLlmOutput\` shapes reached from \`${ty.to_string()}\` reach more than ${_max_reach_types()} types`,
                     };
                 }
-                let _ = self.shapes.set(ty, shape);
-                let _ = self.def_is_shaped.set(ty, true);
-                self.def_order.push(ty);
-                self.visit(shape);
+                own shape_for_visit = shape.as_type();
+                own _ = self.shapes.set(ty.as_type(), own shape);
+                own _ = self.def_is_shaped.set(ty.as_type(), true);
+                self.def_order.push(ty.as_type());
+                self.visit(shape_for_visit);
                 true
             },
         }
     }
 
-    function visit(self, ty: reflect.Type) -> void throws baml.errors.ParseError {
-        match (ty.kind()) {
-            let gc: reflect.GenericClass => {
-                let expected = gc.type_param_count();
-                let arg_word = if (expected == 1) {
+    function visit(mut self, ty: reflect.Type) -> void throws baml.errors.ParseError {
+        match (own ty.kind()) {
+            borrow gc: reflect.GenericClass => {
+                own expected = gc.type_param_count();
+                own arg_word = if (expected == 1) {
                     "argument"
                 } else {
                     "arguments"
@@ -275,45 +282,46 @@ class _ModelBuilder {
                     message: `schema-aligned parsing cannot model this type: class \`${gc.declaration_name()}\` takes ${expected} type ${arg_word}, but is given 0`,
                 };
             },
-            let cls: reflect.Class => {
-                self.visit_class(cls);
+            own cls: reflect.Class => {
+                self.visit_class(own cls);
             },
-            let en: reflect.Enum => {
+            borrow en: reflect.Enum => {
                 if (self.visit_shaped(ty)) {
                     return;
                 }
                 self.visit_enum(en);
             },
-            let ev: reflect.EnumVariant => {
+            borrow ev: reflect.EnumVariant => {
                 self.visit_enum(ev.enum_type());
             },
-            let ta: reflect.TypeAlias => {
+            own ta: reflect.TypeAlias => {
                 if (self._has_seen_alias(ta)) {
                     return;
                 }
-                let target = ta.target();
-                self.seen_aliases.push(ta);
-                self.alias_targets.push(target);
-                self.visit(target);
+                own target = ta.target();
+                own target_for_visit = target.as_type();
+                self.seen_aliases.push(own ta);
+                self.alias_targets.push(own target);
+                self.visit(target_for_visit);
             },
-            let arr: reflect.Array => {
+            borrow arr: reflect.Array => {
                 self.visit(arr.element_type());
             },
-            let tup: reflect.Tuple => {
-                for (let elem in tup.element_types()) {
+            borrow tup: reflect.Tuple => {
+                for (borrow elem in tup.element_types()) {
                     self.visit(elem);
                 }
             },
-            let m: reflect.Map => {
+            borrow m: reflect.Map => {
                 self.visit(m.key_type());
                 self.visit(m.value_type());
             },
-            let u: reflect.Union => {
-                for (let mem in u.member_types()) {
+            borrow u: reflect.Union => {
+                for (borrow mem in u.member_types()) {
                     self.visit(mem);
                 }
             },
-            let p: reflect.Primitive => {
+            borrow p: reflect.Primitive => {
                 match (p.kind()) {
                     reflect.primitive.Kind.Unknown => {
                         throw baml.errors.ParseError {
@@ -323,59 +331,59 @@ class _ModelBuilder {
                     _ => {},
                 }
             },
-            let _: reflect.Interface => {},
-            let _: reflect.GenericInterface => {},
-            let _: reflect.Literal => {},
-            let _: reflect.Function => {},
+            borrow _: reflect.Interface => {},
+            borrow _: reflect.GenericInterface => {},
+            borrow _: reflect.Literal => {},
+            borrow _: reflect.Function => {},
         }
     }
 
-    function visit_enum(self, en: reflect.Enum) -> void throws never {
-        let ty = en.as_type();
+    function visit_enum(mut self, en: reflect.Enum) -> void throws never {
+        own ty = en.as_type();
         if (self.seen_enums.has(ty)) {
             return;
         }
-        let _ = self.seen_enums.add(ty);
-        let declared = en.values();
-        let variants: _VariantInfo[] = [];
-        for (let v in declared) {
+        own _ = self.seen_enums.add(ty.as_type());
+        own declared = en.values();
+        own variants: _VariantInfo[] = [];
+        for (borrow v in declared) {
             if (v.has_tag<Skip>()) {
                 continue;
             }
-            let aliases: string[] = [];
-            if let a: Alias = v.tag<Alias>() {
+            own aliases: string[] = [];
+            if (borrow a: Alias = v.tag<Alias>()) {
                 aliases.push(a.name);
             }
-            if let r: baml.json.Rename = v.tag<baml.json.Rename>() {
+            if (borrow r: baml.json.Rename = v.tag<baml.json.Rename>()) {
                 if (aliases.is_empty()) {
                     aliases.push(v.name);
                 }
                 aliases.push(r.key);
             }
-            let desc = _rendered_variant_description(v);
+            own desc = _rendered_variant_description(v);
             variants.push(_VariantInfo {
                 name: v.name,
-                aliases: aliases,
+                aliases: own aliases,
                 description: desc,
             });
         }
-        let _ = self.enums.set(ty, _EnumInfo {
-            ty: ty,
+        own _ = self.enums.set(ty.as_type(), _EnumInfo {
+            ty: own ty,
             name: en.name(),
-            variants: variants,
+            variants: own variants,
             declared_count: declared.length(),
         });
     }
 
-    function visit_class(self, cls: reflect.Class) -> void throws baml.errors.ParseError {
-        let ty = cls.as_type();
+    function visit_class(mut self, own cls: reflect.Class) -> void throws baml.errors.ParseError {
+        own ty = cls.as_type();
         if (self.visit_shaped(ty)) {
             return;
         }
         if (self.seen_classes.has(ty)) {
             return;
         }
-        for (let anc in self.ancestry) {
+        for (borrow anc in self.ancestry) {
             if (anc.same_declaration(cls) && _args_expand_non_regularly(anc, cls)) {
                 throw baml.errors.ParseError {
                     message: `schema-aligned parsing cannot model this type: non-regular recursive generic class \`${cls.declaration_name()}\` expands from \`${anc.name()}\` to \`${cls.name()}\``,
@@ -388,11 +396,11 @@ class _ModelBuilder {
             };
         }
 
-        let builtin_media = _builtin_media_kind(ty);
+        own builtin_media = _builtin_media_kind(ty);
         if (builtin_media != null) {
-            let _ = self.seen_classes.add(ty);
-            let _ = self.classes.set(ty, _ClassInfo {
-                ty: ty,
+            own _ = self.seen_classes.add(ty.as_type());
+            own _ = self.classes.set(ty.as_type(), _ClassInfo {
+                ty: own ty,
                 name: cls.name(),
                 fields: [],
                 skipped_fields: [],
@@ -410,9 +418,9 @@ class _ModelBuilder {
         }
 
         if (_is_runtime_owned_class(cls)) {
-            let _ = self.seen_classes.add(ty);
-            let _ = self.classes.set(ty, _ClassInfo {
-                ty: ty,
+            own _ = self.seen_classes.add(ty.as_type());
+            own _ = self.classes.set(ty.as_type(), _ClassInfo {
+                ty: ty.as_type(),
                 name: cls.name(),
                 fields: [],
                 skipped_fields: [],
@@ -421,75 +429,81 @@ class _ModelBuilder {
                 media: null,
                 unfillable_field: null,
             });
-            self.def_order.push(ty);
+            self.def_order.push(own ty);
             return;
         }
 
-        let _ = self.seen_classes.add(ty);
-        let declared_fields = cls.fields();
-        let fields: _FieldInfo[] = [];
-        let skipped_fields: _SkippedFieldInfo[] = [];
-        let unfillable_field: string? = null;
-        for (let f in declared_fields) {
+        own _ = self.seen_classes.add(ty.as_type());
+        own declared_fields = cls.fields();
+        own fields: _FieldInfo[] = [];
+        own field_types: reflect.Type[] = [];
+        own skipped_fields: _SkippedFieldInfo[] = [];
+        own unfillable_field: string? = null;
+        for (borrow f in declared_fields) {
             if (f.has_tag<Skip>()) {
                 skipped_fields.push(_SkippedFieldInfo {
                     name: f.name,
-                    ty: f.type,
+                    ty: f.type.as_type(),
                 });
-                if (unfillable_field == null && !_has_empty_value(f.type, [], [])) {
-                    unfillable_field = f.name;
+                if (unfillable_field == null) {
+                    own empty_classes: reflect.Class[] = [];
+                    own empty_aliases: reflect.TypeAlias[] = [];
+                    if (!_has_empty_value(f.type, mut empty_classes, mut empty_aliases)) {
+                        unfillable_field = f.name;
+                    }
                 }
             } else {
-                let aliases: string[] = [];
-                if let a: Alias = f.tag<Alias>() {
+                own aliases: string[] = [];
+                if (borrow a: Alias = f.tag<Alias>()) {
                     aliases.push(a.name);
                 }
-                if let r: baml.json.Rename = f.tag<baml.json.Rename>() {
+                if (borrow r: baml.json.Rename = f.tag<baml.json.Rename>()) {
                     if (aliases.is_empty()) {
                         aliases.push(f.name);
                     }
                     aliases.push(r.key);
                 }
+                field_types.push(f.type.as_type());
                 fields.push(_FieldInfo {
                     name: f.name,
-                    ty: f.type,
-                    aliases: aliases,
+                    ty: f.type.as_type(),
+                    aliases: own aliases,
                     stream_done: f.has_tag<root.stream.Done>(),
                     must_exist: f.has_tag<root.stream.MustExist>(),
                 });
             }
         }
-        let info = _ClassInfo {
-            ty: ty,
+        own info = _ClassInfo {
+            ty: ty.as_type(),
             name: cls.name(),
-            fields: fields,
-            skipped_fields: skipped_fields,
+            fields: own fields,
+            skipped_fields: own skipped_fields,
             stream_done: cls.has_tag<root.stream.Done>(),
             runtime_owned: false,
             media: null,
             unfillable_field: unfillable_field,
         };
-        let _ = self.classes.set(ty, info);
-        self.def_order.push(ty);
+        own _ = self.classes.set(ty.as_type(), own info);
+        self.def_order.push(own ty);
 
-        self.ancestry.push(cls);
-        for (let f in fields) {
-            self.visit(f.ty);
+        self.ancestry.push(own cls);
+        for (borrow fty in field_types) {
+            self.visit(fty);
         }
-        let _ = self.ancestry.pop();
+        own _ = self.ancestry.pop();
     }
 }
 
 function _rendered_variant_description(v: reflect.enum.Value) -> string? throws never {
-    let parts: string[] = [];
-    if let d: Description = v.tag<Description>() {
-        let trimmed = d.text.trim();
+    own parts: string[] = [];
+    if (borrow d: Description = v.tag<Description>()) {
+        own trimmed = d.text.trim();
         if (!trimmed.is_empty()) {
             parts.push(trimmed);
         }
     }
-    if let doc: string = v.docstring() {
-        let trimmed = doc.trim();
+    if (borrow doc: string = v.docstring()) {
+        own trimmed = doc.trim();
         if (!trimmed.is_empty()) {
             parts.push(trimmed);
         }
@@ -504,86 +518,87 @@ function _shape_reaches(
     shapes: map<reflect.Type, reflect.Type>,
     ty: reflect.Type,
     target_shaped: reflect.Type,
-    seen_shaped: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
+    mut seen_shaped: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
-    match (ty.kind()) {
-        let _: reflect.Class => {
+    match (own ty.kind()) {
+        borrow _: reflect.Class => {
             if (ty == target_shaped) {
                 return true;
             }
-            if let inner_shape: reflect.Type = shapes.get(ty) {
-                if (seen_shaped.add(ty)) {
+            if (borrow inner_shape: reflect.Type = shapes.get(ty)) {
+                if (seen_shaped.add(ty.as_type())) {
                     return _shape_reaches(
                         shapes,
                         inner_shape,
                         target_shaped,
-                        seen_shaped,
-                        seen_aliases,
+                        mut seen_shaped,
+                        mut seen_aliases,
                     );
                 }
             }
             false
         },
-        let _: reflect.Enum => {
+        borrow _: reflect.Enum => {
             if (ty == target_shaped) {
                 return true;
             }
-            if let inner_shape: reflect.Type = shapes.get(ty) {
-                if (seen_shaped.add(ty)) {
+            if (borrow inner_shape: reflect.Type = shapes.get(ty)) {
+                if (seen_shaped.add(ty.as_type())) {
                     return _shape_reaches(
                         shapes,
                         inner_shape,
                         target_shaped,
-                        seen_shaped,
-                        seen_aliases,
+                        mut seen_shaped,
+                        mut seen_aliases,
                     );
                 }
             }
             false
         },
-        let ta: reflect.TypeAlias => {
-            for (let s in seen_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow s in seen_aliases) {
                 if (s.same_declaration(ta)) {
                     return false;
                 }
             }
-            seen_aliases.push(ta);
-            let res = _shape_reaches(
+            own target = ta.target();
+            seen_aliases.push(own ta);
+            own res = _shape_reaches(
                 shapes,
-                ta.target(),
+                target,
                 target_shaped,
-                seen_shaped,
-                seen_aliases,
+                mut seen_shaped,
+                mut seen_aliases,
             );
-            let _ = seen_aliases.pop();
+            own _ = seen_aliases.pop();
             res
         },
-        let a: reflect.Array => _shape_reaches(
+        borrow a: reflect.Array => _shape_reaches(
             shapes,
             a.element_type(),
             target_shaped,
-            seen_shaped,
-            seen_aliases,
+            mut seen_shaped,
+            mut seen_aliases,
         ),
-        let m: reflect.Map => {
+        borrow m: reflect.Map => {
             _shape_reaches(
                 shapes,
                 m.key_type(),
                 target_shaped,
-                seen_shaped,
-                seen_aliases,
+                mut seen_shaped,
+                mut seen_aliases,
             ) || _shape_reaches(
                 shapes,
                 m.value_type(),
                 target_shaped,
-                seen_shaped,
-                seen_aliases,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
-                if (_shape_reaches(shapes, mem, target_shaped, seen_shaped, seen_aliases)) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
+                if (_shape_reaches(shapes, mem, target_shaped, mut seen_shaped, mut seen_aliases)) {
                     return true;
                 }
             }
@@ -596,10 +611,10 @@ function _shape_reaches(
 function _reject_self_holding_shapes(shapes: map<reflect.Type, reflect.Type>) -> void
     throws baml.errors.ParseError
 {
-    for (let (let ty, let shape) in shapes.entries()) {
-        let seen_shaped: set<reflect.Type> = set.new();
-        let seen_aliases: reflect.TypeAlias[] = [];
-        if (_shape_reaches(shapes, shape, ty, seen_shaped, seen_aliases)) {
+    for (own (ty, shape) in shapes.entries()) {
+        own seen_shaped: set<reflect.Type> = set.new();
+        own seen_aliases: reflect.TypeAlias[] = [];
+        if (_shape_reaches(shapes, shape, ty, mut seen_shaped, mut seen_aliases)) {
             throw baml.errors.ParseError {
                 message: `schema-aligned parsing cannot model this type: The sap.FromLlmOutput shape of '${ty.to_string()}' holds '${ty.to_string()}' itself`,
             };
@@ -608,8 +623,8 @@ function _reject_self_holding_shapes(shapes: map<reflect.Type, reflect.Type>) ->
 }
 
 function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.ParseError {
-    let iface = reflect.Type.of<FromLlmOutput<Shape = unknown>>();
-    let builder = _ModelBuilder {
+    own iface = reflect.Type.of<FromLlmOutput<Shape = unknown>>();
+    own builder = _ModelBuilder {
         from_llm_output_iface: iface,
         shapes: {},
         shape_checked: {},
@@ -626,30 +641,30 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
     builder.visit(target);
     _reject_self_holding_shapes(builder.shapes);
 
-    let def_count = builder.def_order.length();
-    let alias_count = builder.seen_aliases.length();
+    own def_count = builder.def_order.length();
+    own alias_count = builder.seen_aliases.length();
 
-    let def_inhabited: map<reflect.Type, bool> = {};
-    for (let d in builder.def_order) {
-        let _ = def_inhabited.set(d, true);
+    own def_inhabited: map<reflect.Type, bool> = {};
+    for (borrow d in builder.def_order) {
+        own _ = def_inhabited.set(d.as_type(), true);
     }
-    let alias_inhabited: bool[] = baml.Array.filled(alias_count, true);
+    own alias_inhabited: bool[] = baml.Array.filled(alias_count, true);
 
-    let changed = true;
+    own changed = true;
     while (changed) {
         changed = false;
-        let i = 0;
+        own i = 0;
         while (i < def_count) {
-            let d = builder.def_order[i];
+            borrow d = builder.def_order[i];
             if (def_inhabited.get(d) == true) {
-                let ok = if let shape: reflect.Type = builder.shapes.get(d) {
+                own ok = if (borrow shape: reflect.Type = builder.shapes.get(d)) {
                     _ty_inhabited(shape, builder, def_inhabited, alias_inhabited)
-                } else if let info: _ClassInfo = builder.classes.get(d) {
+                } else if (borrow info: _ClassInfo = builder.classes.get(d)) {
                     if (info.runtime_owned) {
                         true
                     } else {
-                        let all_ok = true;
-                        for (let f in info.fields) {
+                        own all_ok = true;
+                        for (borrow f in info.fields) {
                             if (!_ty_inhabited(f.ty, builder, def_inhabited, alias_inhabited)) {
                                 all_ok = false;
                                 break;
@@ -661,13 +676,13 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
                     true
                 };
                 if (!ok) {
-                    let _ = def_inhabited.set(d, false);
+                    own _ = def_inhabited.set(d.as_type(), false);
                     changed = true;
                 }
             }
             i += 1;
         }
-        let j = 0;
+        own j = 0;
         while (j < alias_count) {
             if (alias_inhabited[j]) {
                 if (
@@ -686,17 +701,17 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         }
     }
 
-    let def_status: map<reflect.Type, _JsonStatus> = {};
-    for (let d in builder.def_order) {
-        let st = if (def_inhabited.get(d) == true) {
+    own def_status: map<reflect.Type, _JsonStatus> = {};
+    for (borrow d in builder.def_order) {
+        own st = if (def_inhabited.get(d) == true) {
             _JsonStatus.Json
         } else {
             _JsonStatus.Empty
         };
-        let _ = def_status.set(d, st);
+        own _ = def_status.set(d.as_type(), st);
     }
-    let alias_status: _JsonStatus[] = [];
-    let j = 0;
+    own alias_status: _JsonStatus[] = [];
+    own j = 0;
     while (j < alias_count) {
         alias_status.push(if (alias_inhabited[j]) {
             _JsonStatus.Json
@@ -707,28 +722,28 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
     }
 
     // 2. Alternate greatest fixpoint of Json and least fixpoint of finite JSON value.
-    let outer_changed = true;
+    own outer_changed = true;
     while (outer_changed) {
         outer_changed = false;
-        let inner_changed = true;
+        own inner_changed = true;
         while (inner_changed) {
             inner_changed = false;
-            let i = 0;
+            own i = 0;
             while (i < def_count) {
-                let d = builder.def_order[i];
+                borrow d = builder.def_order[i];
                 if (_status_is_json(def_status.get(d))) {
-                    let body_st = _def_body_status(d, builder, def_status, alias_status);
+                    own body_st = _def_body_status(d, builder, def_status, alias_status);
                     if (_status_is_no_json(body_st)) {
-                        let _ = def_status.set(d, _JsonStatus.NoJson);
+                        own _ = def_status.set(d.as_type(), _JsonStatus.NoJson);
                         inner_changed = true;
                     }
                 }
                 i += 1;
             }
-            let k = 0;
+            own k = 0;
             while (k < alias_count) {
                 if (_status_is_json(alias_status[k])) {
-                    let body_st =
+                    own body_st =
                         _ty_status(builder.alias_targets[k], builder, def_status, alias_status);
                     if (_status_is_no_json(body_st)) {
                         alias_status[k] = _JsonStatus.NoJson;
@@ -739,17 +754,17 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             }
         }
 
-        let def_finite: map<reflect.Type, bool> = {};
-        for (let d in builder.def_order) {
-            let _ = def_finite.set(d, false);
+        own def_finite: map<reflect.Type, bool> = {};
+        for (borrow d in builder.def_order) {
+            own _ = def_finite.set(d.as_type(), false);
         }
-        let alias_finite: bool[] = baml.Array.filled(alias_count, false);
-        let fin_changed = true;
+        own alias_finite: bool[] = baml.Array.filled(alias_count, false);
+        own fin_changed = true;
         while (fin_changed) {
             fin_changed = false;
-            let i = 0;
+            own i = 0;
             while (i < def_count) {
-                let d = builder.def_order[i];
+                borrow d = builder.def_order[i];
                 if (_status_is_json(def_status.get(d)) && def_finite.get(d) != true) {
                     if (
                         _def_body_finite(
@@ -761,13 +776,13 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
                             alias_finite,
                         )
                     ) {
-                        let _ = def_finite.set(d, true);
+                        own _ = def_finite.set(d.as_type(), true);
                         fin_changed = true;
                     }
                 }
                 i += 1;
             }
-            let k = 0;
+            own k = 0;
             while (k < alias_count) {
                 if (_status_is_json(alias_status[k]) && !alias_finite[k]) {
                     if (
@@ -789,16 +804,16 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         }
 
         // Any Json definition without a finite value has only cyclic values -> NoJson.
-        let i = 0;
+        own i = 0;
         while (i < def_count) {
-            let d = builder.def_order[i];
+            borrow d = builder.def_order[i];
             if (_status_is_json(def_status.get(d)) && def_finite.get(d) != true) {
-                let _ = def_status.set(d, _JsonStatus.NoJson);
+                own _ = def_status.set(d.as_type(), _JsonStatus.NoJson);
                 outer_changed = true;
             }
             i += 1;
         }
-        let k = 0;
+        own k = 0;
         while (k < alias_count) {
             if (_status_is_json(alias_status[k]) && !alias_finite[k]) {
                 alias_status[k] = _JsonStatus.NoJson;
@@ -808,19 +823,35 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         }
     }
 
-    let model = _ParseModel {
-        target: target,
-        has_shapes: builder.shapes.length() > 0,
-        shapes: builder.shapes,
-        classes: builder.classes,
-        enums: builder.enums,
-        def_status: def_status,
-        alias_decls: builder.seen_aliases,
-        alias_status: alias_status,
-        from_llm_output_iface: iface,
+    own has_shapes = builder.shapes.length() > 0;
+    own model = match (own builder) {
+        own _ModelBuilder {
+            from_llm_output_iface,
+            shapes,
+            classes,
+            enums,
+            seen_aliases,
+            shape_checked: _,
+            seen_classes: _,
+            seen_enums: _,
+            ancestry: _,
+            def_order: _,
+            def_is_shaped: _,
+            alias_targets: _,
+        } => _ParseModel {
+            target: target.as_type(),
+            has_shapes: has_shapes,
+            shapes: own shapes,
+            classes: own classes,
+            enums: own enums,
+            def_status: own def_status,
+            alias_decls: own seen_aliases,
+            alias_status: own alias_status,
+            from_llm_output_iface: own from_llm_output_iface,
+        },
     };
 
-    let root_status = _model_status(model, target);
+    own root_status = _model_status(model, target);
     match (root_status) {
         _JsonStatus.Json => {},
         _JsonStatus.NoJson => {
@@ -855,7 +886,7 @@ function _status_is_no_json(s: _JsonStatus?) -> bool throws never {
 function _enum_status(en: reflect.Enum, enums: map<reflect.Type, _EnumInfo>) -> _JsonStatus
     throws never
 {
-    if let info: _EnumInfo = enums.get(en.as_type()) {
+    if (borrow info: _EnumInfo = enums.get(en.as_type())) {
         if (info.declared_count == 0) {
             return _JsonStatus.Empty;
         }
@@ -880,36 +911,36 @@ function _ty_inhabited(
     alias_inhabited: bool[],
 ) -> bool throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Never => false,
                 _ => true,
             }
         },
-        let _: reflect.Literal => true,
-        let _: reflect.Array => true,
-        let _: reflect.Map => true,
-        let _: reflect.Function => true,
-        let _: reflect.Interface => false,
-        let _: reflect.GenericInterface => false,
-        let _: reflect.GenericClass => false,
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
+        borrow _: reflect.Literal => true,
+        borrow _: reflect.Array => true,
+        borrow _: reflect.Map => true,
+        borrow _: reflect.Function => true,
+        borrow _: reflect.Interface => false,
+        borrow _: reflect.GenericInterface => false,
+        borrow _: reflect.GenericClass => false,
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
                 if (!_ty_inhabited(elem, builder, def_inhabited, alias_inhabited)) {
                     return false;
                 }
             }
             true
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
                 if (_ty_inhabited(mem, builder, def_inhabited, alias_inhabited)) {
                     return true;
                 }
             }
             false
         },
-        let en: reflect.Enum => {
+        borrow en: reflect.Enum => {
             if (builder.shapes.has(ty)) {
                 return def_inhabited.get(ty) ?? true;
             }
@@ -918,15 +949,15 @@ function _ty_inhabited(
                 _ => true,
             }
         },
-        let _: reflect.EnumVariant => true,
-        let _: reflect.Class => {
+        borrow _: reflect.EnumVariant => true,
+        borrow _: reflect.Class => {
             if (_builtin_media_kind(ty) != null) {
                 return true;
             }
             def_inhabited.get(ty) ?? true
         },
-        let ta: reflect.TypeAlias => {
-            if let idx: int = builder._find_alias_index(ta) {
+        borrow ta: reflect.TypeAlias => {
+            if (borrow idx: int = builder._find_alias_index(ta)) {
                 return alias_inhabited[idx];
             }
             true
@@ -941,7 +972,7 @@ function _ty_status(
     alias_status: _JsonStatus[],
 ) -> _JsonStatus throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
@@ -953,26 +984,26 @@ function _ty_status(
                 _ => _JsonStatus.NoJson,
             }
         },
-        let _: reflect.Literal => _JsonStatus.Json,
-        let _: reflect.Function => _JsonStatus.NoJson,
-        let _: reflect.Interface => _JsonStatus.Empty,
-        let _: reflect.GenericInterface => _JsonStatus.Empty,
-        let _: reflect.GenericClass => _JsonStatus.NoJson,
-        let a: reflect.Array => {
+        borrow _: reflect.Literal => _JsonStatus.Json,
+        borrow _: reflect.Function => _JsonStatus.NoJson,
+        borrow _: reflect.Interface => _JsonStatus.Empty,
+        borrow _: reflect.GenericInterface => _JsonStatus.Empty,
+        borrow _: reflect.GenericClass => _JsonStatus.NoJson,
+        borrow a: reflect.Array => {
             match (_ty_status(a.element_type(), builder, def_status, alias_status)) {
                 _JsonStatus.NoJson => _JsonStatus.NoJson,
                 _ => _JsonStatus.Json,
             }
         },
-        let m: reflect.Map => {
+        borrow m: reflect.Map => {
             match (_ty_status(m.value_type(), builder, def_status, alias_status)) {
                 _JsonStatus.NoJson => _JsonStatus.NoJson,
                 _ => _JsonStatus.Json,
             }
         },
-        let tup: reflect.Tuple => {
-            let has_no_json = false;
-            for (let elem in tup.element_types()) {
+        borrow tup: reflect.Tuple => {
+            own has_no_json = false;
+            for (borrow elem in tup.element_types()) {
                 match (_ty_status(elem, builder, def_status, alias_status)) {
                     _JsonStatus.Empty => {
                         return _JsonStatus.Empty;
@@ -989,9 +1020,9 @@ function _ty_status(
                 _JsonStatus.Json
             }
         },
-        let u: reflect.Union => {
-            let all_empty = true;
-            for (let mem in u.member_types()) {
+        borrow u: reflect.Union => {
+            own all_empty = true;
+            for (borrow mem in u.member_types()) {
                 match (_ty_status(mem, builder, def_status, alias_status)) {
                     _JsonStatus.Json => {
                         return _JsonStatus.Json;
@@ -1008,21 +1039,21 @@ function _ty_status(
                 _JsonStatus.NoJson
             }
         },
-        let en: reflect.Enum => {
+        borrow en: reflect.Enum => {
             if (builder.shapes.has(ty)) {
                 return def_status.get(ty) ?? _JsonStatus.Json;
             }
             _enum_status(en, builder.enums)
         },
-        let ev: reflect.EnumVariant => _enum_variant_status(ev),
-        let _: reflect.Class => {
+        borrow ev: reflect.EnumVariant => _enum_variant_status(ev),
+        borrow _: reflect.Class => {
             if (_builtin_media_kind(ty) != null) {
                 return _JsonStatus.Json;
             }
             def_status.get(ty) ?? _JsonStatus.Json
         },
-        let ta: reflect.TypeAlias => {
-            if let idx: int = builder._find_alias_index(ta) {
+        borrow ta: reflect.TypeAlias => {
+            if (borrow idx: int = builder._find_alias_index(ta)) {
                 return alias_status[idx];
             }
             _JsonStatus.Json
@@ -1036,14 +1067,14 @@ function _def_body_status(
     def_status: map<reflect.Type, _JsonStatus>,
     alias_status: _JsonStatus[],
 ) -> _JsonStatus throws never {
-    if let shape: reflect.Type = builder.shapes.get(d) {
+    if (borrow shape: reflect.Type = builder.shapes.get(d)) {
         return _ty_status(shape, builder, def_status, alias_status);
     }
-    if let info: _ClassInfo = builder.classes.get(d) {
+    if (borrow info: _ClassInfo = builder.classes.get(d)) {
         if (info.runtime_owned || info.unfillable_field != null) {
             return _JsonStatus.NoJson;
         }
-        for (let f in info.fields) {
+        for (borrow f in info.fields) {
             if (!_status_is_json(_ty_status(f.ty, builder, def_status, alias_status))) {
                 return _JsonStatus.NoJson;
             }
@@ -1062,7 +1093,7 @@ function _ty_finite(
     alias_finite: bool[],
 ) -> bool throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
@@ -1073,11 +1104,11 @@ function _ty_finite(
                 _ => false,
             }
         },
-        let _: reflect.Literal => true,
-        let _: reflect.Array => true,
-        let _: reflect.Map => true,
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
+        borrow _: reflect.Literal => true,
+        borrow _: reflect.Array => true,
+        borrow _: reflect.Map => true,
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
                 if (
                     !_ty_finite(
                         elem,
@@ -1093,8 +1124,8 @@ function _ty_finite(
             }
             true
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
                 if (
                     _status_is_json(_ty_status(mem, builder, def_status, alias_status))
                         && _ty_finite(
@@ -1111,21 +1142,21 @@ function _ty_finite(
             }
             false
         },
-        let en: reflect.Enum => {
+        borrow en: reflect.Enum => {
             if (builder.shapes.has(ty)) {
                 return def_finite.get(ty) ?? true;
             }
             _status_is_json(_enum_status(en, builder.enums))
         },
-        let ev: reflect.EnumVariant => _status_is_json(_enum_variant_status(ev)),
-        let _: reflect.Class => {
+        borrow ev: reflect.EnumVariant => _status_is_json(_enum_variant_status(ev)),
+        borrow _: reflect.Class => {
             if (_builtin_media_kind(ty) != null) {
                 return true;
             }
             def_finite.get(ty) ?? true
         },
-        let ta: reflect.TypeAlias => {
-            if let idx: int = builder._find_alias_index(ta) {
+        borrow ta: reflect.TypeAlias => {
+            if (borrow idx: int = builder._find_alias_index(ta)) {
                 return alias_finite[idx];
             }
             true
@@ -1142,7 +1173,7 @@ function _def_body_finite(
     def_finite: map<reflect.Type, bool>,
     alias_finite: bool[],
 ) -> bool throws never {
-    if let shape: reflect.Type = builder.shapes.get(d) {
+    if (borrow shape: reflect.Type = builder.shapes.get(d)) {
         return _ty_finite(
             shape,
             builder,
@@ -1152,11 +1183,11 @@ function _def_body_finite(
             alias_finite,
         );
     }
-    if let info: _ClassInfo = builder.classes.get(d) {
+    if (borrow info: _ClassInfo = builder.classes.get(d)) {
         if (info.runtime_owned || info.unfillable_field != null) {
             return false;
         }
-        for (let f in info.fields) {
+        for (borrow f in info.fields) {
             if (
                 !_ty_finite(
                     f.ty,
@@ -1177,7 +1208,7 @@ function _def_body_finite(
 
 function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
@@ -1189,26 +1220,26 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
                 _ => _JsonStatus.NoJson,
             }
         },
-        let _: reflect.Literal => _JsonStatus.Json,
-        let _: reflect.Function => _JsonStatus.NoJson,
-        let _: reflect.Interface => _JsonStatus.Empty,
-        let _: reflect.GenericInterface => _JsonStatus.Empty,
-        let _: reflect.GenericClass => _JsonStatus.NoJson,
-        let a: reflect.Array => {
+        borrow _: reflect.Literal => _JsonStatus.Json,
+        borrow _: reflect.Function => _JsonStatus.NoJson,
+        borrow _: reflect.Interface => _JsonStatus.Empty,
+        borrow _: reflect.GenericInterface => _JsonStatus.Empty,
+        borrow _: reflect.GenericClass => _JsonStatus.NoJson,
+        borrow a: reflect.Array => {
             match (_model_status(model, a.element_type())) {
                 _JsonStatus.NoJson => _JsonStatus.NoJson,
                 _ => _JsonStatus.Json,
             }
         },
-        let m: reflect.Map => {
+        borrow m: reflect.Map => {
             match (_model_status(model, m.value_type())) {
                 _JsonStatus.NoJson => _JsonStatus.NoJson,
                 _ => _JsonStatus.Json,
             }
         },
-        let tup: reflect.Tuple => {
-            let has_no_json = false;
-            for (let elem in tup.element_types()) {
+        borrow tup: reflect.Tuple => {
+            own has_no_json = false;
+            for (borrow elem in tup.element_types()) {
                 match (_model_status(model, elem)) {
                     _JsonStatus.Empty => {
                         return _JsonStatus.Empty;
@@ -1225,9 +1256,9 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
                 _JsonStatus.Json
             }
         },
-        let u: reflect.Union => {
-            let all_empty = true;
-            for (let mem in u.member_types()) {
+        borrow u: reflect.Union => {
+            own all_empty = true;
+            for (borrow mem in u.member_types()) {
                 match (_model_status(model, mem)) {
                     _JsonStatus.Json => {
                         return _JsonStatus.Json;
@@ -1244,21 +1275,21 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
                 _JsonStatus.NoJson
             }
         },
-        let en: reflect.Enum => {
+        borrow en: reflect.Enum => {
             if (model.shapes.has(ty)) {
                 return model.def_status.get(ty) ?? _JsonStatus.Json;
             }
             _enum_status(en, model.enums)
         },
-        let ev: reflect.EnumVariant => _enum_variant_status(ev),
-        let _: reflect.Class => {
+        borrow ev: reflect.EnumVariant => _enum_variant_status(ev),
+        borrow _: reflect.Class => {
             if (_builtin_media_kind(ty) != null) {
                 return _JsonStatus.Json;
             }
             model.def_status.get(ty) ?? _JsonStatus.Json
         },
-        let ta: reflect.TypeAlias => {
-            let i = 0;
+        borrow ta: reflect.TypeAlias => {
+            own i = 0;
             while (i < model.alias_decls.length()) {
                 if (model.alias_decls[i].same_declaration(ta)) {
                     return model.alias_status[i];
@@ -1272,11 +1303,11 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
 
 function _has_empty_value(
     ty: reflect.Type,
-    within_classes: reflect.Class[],
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: reflect.Class[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
-    match (ty.kind()) {
-        let p: reflect.Primitive => {
+    match (own ty.kind()) {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Null
                 | reflect.primitive.Kind.Unknown
@@ -1289,42 +1320,42 @@ function _has_empty_value(
                 _ => false,
             }
         },
-        let _: reflect.Literal => true,
-        let _: reflect.Array => true,
-        let _: reflect.Map => true,
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
-                if (!_has_empty_value(elem, within_classes, within_aliases)) {
+        borrow _: reflect.Literal => true,
+        borrow _: reflect.Array => true,
+        borrow _: reflect.Map => true,
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
+                if (!_has_empty_value(elem, mut within_classes, mut within_aliases)) {
                     return false;
                 }
             }
             true
         },
-        let en: reflect.Enum => {
-            for (let v in en.values()) {
+        borrow en: reflect.Enum => {
+            for (borrow v in en.values()) {
                 if (!v.has_tag<Skip>()) {
                     return true;
                 }
             }
             false
         },
-        let _: reflect.EnumVariant => true,
-        let u: reflect.Union => {
-            let members = u.member_types();
-            for (let mem in members) {
+        borrow _: reflect.EnumVariant => true,
+        borrow u: reflect.Union => {
+            own members = u.member_types();
+            for (borrow mem in members) {
                 if (_is_null_type(mem)) {
                     return true;
                 }
             }
-            for (let mem in members) {
-                if (_has_empty_value(mem, within_classes, within_aliases)) {
+            for (borrow mem in members) {
+                if (_has_empty_value(mem, mut within_classes, mut within_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let cls: reflect.Class => {
-            for (let seen in within_classes) {
+        own cls: reflect.Class => {
+            for (borrow seen in within_classes) {
                 if (seen.same_declaration(cls)) {
                     return false;
                 }
@@ -1332,26 +1363,28 @@ function _has_empty_value(
             if (_is_media_class(ty) || _is_runtime_owned_class(cls)) {
                 return false;
             }
-            within_classes.push(cls);
-            let ok = true;
-            for (let f in cls.fields()) {
-                if (!_has_empty_value(f.type, within_classes, within_aliases)) {
+            own cls_fields = cls.fields();
+            within_classes.push(own cls);
+            own ok = true;
+            for (borrow f in cls_fields) {
+                if (!_has_empty_value(f.type, mut within_classes, mut within_aliases)) {
                     ok = false;
                     break;
                 }
             }
-            let _ = within_classes.pop();
+            own _ = within_classes.pop();
             ok
         },
-        let ta: reflect.TypeAlias => {
-            for (let seen in within_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow seen in within_aliases) {
                 if (seen.same_declaration(ta)) {
                     return false;
                 }
             }
-            within_aliases.push(ta);
-            let ok = _has_empty_value(ta.target(), within_classes, within_aliases);
-            let _ = within_aliases.pop();
+            own target = ta.target();
+            within_aliases.push(own ta);
+            own ok = _has_empty_value(target, mut within_classes, mut within_aliases);
+            own _ = within_aliases.pop();
             ok
         },
         _ => false,
@@ -1365,24 +1398,24 @@ class _DefaultBox {
 
 function _make_empty_array(elem_ty: reflect.Type) -> unknown throws never {
     let type E = elem_ty;
-    let out: E[] = [];
+    own out: E[] = [];
     out
 }
 
 function _make_empty_map(key_ty: reflect.Type, val_ty: reflect.Type) -> unknown throws never {
     let type K = key_ty;
     let type V = val_ty;
-    let out: map<K, V> = {};
+    own out: map<K, V> = {};
     out
 }
 
 function _empty_value(
     ty: reflect.Type,
-    within_classes: reflect.Class[],
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: reflect.Class[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> _DefaultBox? throws never {
-    match (ty.kind()) {
-        let p: reflect.Primitive => {
+    match (own ty.kind()) {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Null | reflect.primitive.Kind.Unknown =>
                     _DefaultBox { value: null },
@@ -1395,66 +1428,66 @@ function _empty_value(
                 _ => null,
             }
         },
-        let lit: reflect.Literal => _DefaultBox { value: lit.value() },
-        let a: reflect.Array => _DefaultBox {
+        borrow lit: reflect.Literal => _DefaultBox { value: lit.value() },
+        borrow a: reflect.Array => _DefaultBox {
             value: _make_empty_array(a.element_type()),
         },
-        let m: reflect.Map => _DefaultBox {
+        borrow m: reflect.Map => _DefaultBox {
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
-        let tup: reflect.Tuple => {
-            let items: unknown[] = [];
-            for (let elem in tup.element_types()) {
-                match (_empty_value(elem, within_classes, within_aliases)) {
+        borrow tup: reflect.Tuple => {
+            own items: unknown[] = [];
+            for (borrow elem in tup.element_types()) {
+                match (own _empty_value(elem, mut within_classes, mut within_aliases)) {
                     null => {
                         return null;
                     },
-                    let b: _DefaultBox => {
-                        items.push(b.value);
+                    own _DefaultBox { value } => {
+                        items.push(own value);
                     },
                 }
             }
             let type T = ty;
-            let built: unknown = reflect.Tuple.instantiate<T>(items) catch (_) {
+            own built: unknown = reflect.Tuple.instantiate<T>(own items) catch (_) {
                 reflect.errors.InvalidArgument => {
                     return null;
                 },
             };
-            _DefaultBox { value: built }
+            _DefaultBox { value: own built }
         },
-        let en: reflect.Enum => {
+        borrow en: reflect.Enum => {
             let type E = ty;
-            for (let v in en.values()) {
+            for (borrow v in en.values()) {
                 if (!v.has_tag<Skip>()) {
-                    let built: unknown = reflect.Enum.value_of<E>(v.name) catch (_) {
+                    own built: unknown = reflect.Enum.value_of<E>(v.name) catch (_) {
                         reflect.errors.InvalidArgument => {
                             return null;
                         },
                     };
-                    return _DefaultBox { value: built };
+                    return _DefaultBox { value: own built };
                 }
             }
             null
         },
-        let ev: reflect.EnumVariant => _DefaultBox {
+        borrow ev: reflect.EnumVariant => _DefaultBox {
             value: ev.variant_value(),
         },
-        let u: reflect.Union => {
-            let members = u.member_types();
-            for (let mem in members) {
+        borrow u: reflect.Union => {
+            own members = u.member_types();
+            for (borrow mem in members) {
                 if (_is_null_type(mem)) {
                     return _DefaultBox { value: null };
                 }
             }
-            for (let mem in members) {
-                if let b: _DefaultBox = _empty_value(mem, within_classes, within_aliases) {
+            for (borrow mem in members) {
+                if (own b: _DefaultBox = _empty_value(mem, mut within_classes, mut within_aliases)) {
                     return b;
                 }
             }
             null
         },
-        let cls: reflect.Class => {
-            for (let seen in within_classes) {
+        own cls: reflect.Class => {
+            for (borrow seen in within_classes) {
                 if (seen.same_declaration(cls)) {
                     return null;
                 }
@@ -1462,37 +1495,39 @@ function _empty_value(
             if (_is_media_class(ty) || _is_runtime_owned_class(cls)) {
                 return null;
             }
-            within_classes.push(cls);
-            let field_map: map<string, unknown> = {};
-            for (let f in cls.fields()) {
-                match (_empty_value(f.type, within_classes, within_aliases)) {
+            own cls_fields = cls.fields();
+            within_classes.push(own cls);
+            own field_map: map<string, unknown> = {};
+            for (borrow f in cls_fields) {
+                match (own _empty_value(f.type, mut within_classes, mut within_aliases)) {
                     null => {
-                        let _ = within_classes.pop();
+                        own _ = within_classes.pop();
                         return null;
                     },
-                    let b: _DefaultBox => {
-                        let _ = field_map.set(f.name, b.value);
+                    own _DefaultBox { value } => {
+                        own _ = field_map.set(f.name, own value);
                     },
                 }
             }
-            let _ = within_classes.pop();
+            own _ = within_classes.pop();
             let type C = ty;
-            let inst: unknown = reflect.Class.instantiate<C>(field_map) catch (_) {
+            own inst: unknown = reflect.Class.instantiate<C>(own field_map) catch (_) {
                 reflect.errors.InvalidArgument => {
                     return null;
                 },
             };
-            _DefaultBox { value: inst }
+            _DefaultBox { value: own inst }
         },
-        let ta: reflect.TypeAlias => {
-            for (let seen in within_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow seen in within_aliases) {
                 if (seen.same_declaration(ta)) {
                     return null;
                 }
             }
-            within_aliases.push(ta);
-            let res = _empty_value(ta.target(), within_classes, within_aliases);
-            let _ = within_aliases.pop();
+            own target = ta.target();
+            within_aliases.push(own ta);
+            own res = _empty_value(target, mut within_classes, mut within_aliases);
+            own _ = within_aliases.pop();
             res
         },
         _ => null,
@@ -1501,7 +1536,7 @@ function _empty_value(
 
 function _is_null_type(ty: reflect.Type) -> bool throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Null => true,
                 _ => false,
@@ -1511,33 +1546,34 @@ function _is_null_type(ty: reflect.Type) -> bool throws never {
     }
 }
 
-function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]) -> bool
+function _is_optional_type(ty: reflect.Type, mut active_aliases: reflect.TypeAlias[]) -> bool
     throws never
 {
-    match (ty.kind()) {
-        let p: reflect.Primitive => {
+    match (own ty.kind()) {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Null => true,
                 _ => false,
             }
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
-                if (_is_optional_type(mem, active_aliases)) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
+                if (_is_optional_type(mem, mut active_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let ta: reflect.TypeAlias => {
-            for (let seen in active_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow seen in active_aliases) {
                 if (seen.same_declaration(ta)) {
                     return false;
                 }
             }
-            active_aliases.push(ta);
-            let res = _is_optional_type(ta.target(), active_aliases);
-            let _ = active_aliases.pop();
+            own target = ta.target();
+            active_aliases.push(own ta);
+            own res = _is_optional_type(target, mut active_aliases);
+            own _ = active_aliases.pop();
             res
         },
         _ => false,
@@ -1547,8 +1583,8 @@ function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]
 function _partial_default(
     model: _ParseModel,
     ty: reflect.Type,
-    within_classes: set<reflect.Type>,
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: set<reflect.Type>,
+    mut within_aliases: reflect.TypeAlias[],
 ) -> _DefaultBox? throws never {
     if (!_status_is_json(_model_status(model, ty))) {
         return null;
@@ -1556,122 +1592,126 @@ function _partial_default(
     if (model.shapes.has(ty)) {
         return null;
     }
-    match (ty.kind()) {
-        let p: reflect.Primitive => {
+    match (own ty.kind()) {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Null => _DefaultBox { value: null },
                 reflect.primitive.Kind.String => _DefaultBox { value: "" },
                 _ => null,
             }
         },
-        let lit: reflect.Literal => _DefaultBox { value: lit.value() },
-        let a: reflect.Array => _DefaultBox {
+        borrow lit: reflect.Literal => _DefaultBox { value: lit.value() },
+        borrow a: reflect.Array => _DefaultBox {
             value: _make_empty_array(a.element_type()),
         },
-        let m: reflect.Map => _DefaultBox {
+        borrow m: reflect.Map => _DefaultBox {
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
-        let en: reflect.Enum => {
-            if let info: _EnumInfo = model.enums.get(ty) {
+        borrow en: reflect.Enum => {
+            if (borrow info: _EnumInfo = model.enums.get(ty)) {
                 if (info.variants.length() == 1) {
                     let type E = ty;
-                    let built: unknown = reflect.Enum.value_of<E>(info.variants[0].name) catch (_) {
+                    own built: unknown = reflect.Enum.value_of<E>(info.variants[0].name) catch (_) {
                         reflect.errors.InvalidArgument => {
                             return null;
                         },
                     };
-                    return _DefaultBox { value: built };
+                    return _DefaultBox { value: own built };
                 }
             }
             null
         },
-        let ev: reflect.EnumVariant => _DefaultBox {
+        borrow ev: reflect.EnumVariant => _DefaultBox {
             value: ev.variant_value(),
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
-                if (_is_optional_type(mem, [])) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
+                own empty_aliases: reflect.TypeAlias[] = [];
+                if (_is_optional_type(mem, mut empty_aliases)) {
                     return _DefaultBox { value: null };
                 }
             }
             null
         },
-        let tup: reflect.Tuple => {
-            let items: unknown[] = [];
-            for (let elem in tup.element_types()) {
-                match (_partial_default(model, elem, within_classes, within_aliases)) {
+        borrow tup: reflect.Tuple => {
+            own items: unknown[] = [];
+            for (borrow elem in tup.element_types()) {
+                match (own _partial_default(model, elem, mut within_classes, mut within_aliases)) {
                     null => {
                         return null;
                     },
-                    let b: _DefaultBox => {
-                        items.push(b.value);
+                    own _DefaultBox { value } => {
+                        items.push(own value);
                     },
                 }
             }
             let type T = ty;
-            let built: unknown = reflect.Tuple.instantiate<T>(items) catch (_) {
+            own built: unknown = reflect.Tuple.instantiate<T>(own items) catch (_) {
                 reflect.errors.InvalidArgument => {
                     return null;
                 },
             };
-            _DefaultBox { value: built }
+            _DefaultBox { value: own built }
         },
-        let _: reflect.Class => {
+        borrow _: reflect.Class => {
             if (within_classes.has(ty)) {
                 return null;
             }
-            let info: _ClassInfo = model.classes.get(ty) else {
+            borrow info: _ClassInfo = model.classes.get(ty) else {
                 return null;
             };
             if (info.runtime_owned || info.media != null) {
                 return null;
             }
-            let _ = within_classes.add(ty);
-            let field_map: map<string, unknown> = {};
-            for (let f in info.fields) {
+            own _ = within_classes.add(ty.as_type());
+            own field_map: map<string, unknown> = {};
+            for (borrow f in info.fields) {
                 if (f.must_exist) {
-                    let _ = within_classes.remove(ty);
+                    own _ = within_classes.remove(ty);
                     return null;
                 }
-                match (_partial_default(model, f.ty, within_classes, within_aliases)) {
+                match (own _partial_default(model, f.ty, mut within_classes, mut within_aliases)) {
                     null => {
-                        let _ = within_classes.remove(ty);
+                        own _ = within_classes.remove(ty);
                         return null;
                     },
-                    let b: _DefaultBox => {
-                        let _ = field_map.set(f.name, b.value);
+                    own _DefaultBox { value } => {
+                        own _ = field_map.set(f.name, own value);
                     },
                 }
             }
-            for (let sf in info.skipped_fields) {
-                match (_empty_value(sf.ty, [], [])) {
+            for (borrow sf in info.skipped_fields) {
+                own empty_classes: reflect.Class[] = [];
+                own empty_aliases: reflect.TypeAlias[] = [];
+                match (own _empty_value(sf.ty, mut empty_classes, mut empty_aliases)) {
                     null => {
-                        let _ = within_classes.remove(ty);
+                        own _ = within_classes.remove(ty);
                         return null;
                     },
-                    let b: _DefaultBox => {
-                        let _ = field_map.set(sf.name, b.value);
+                    own _DefaultBox { value } => {
+                        own _ = field_map.set(sf.name, own value);
                     },
                 }
             }
-            let _ = within_classes.remove(ty);
+            own _ = within_classes.remove(ty);
             let type C = ty;
-            let inst: unknown = reflect.Class.instantiate<C>(field_map) catch (_) {
+            own inst: unknown = reflect.Class.instantiate<C>(own field_map) catch (_) {
                 reflect.errors.InvalidArgument => {
                     return null;
                 },
             };
-            _DefaultBox { value: inst }
+            _DefaultBox { value: own inst }
         },
-        let ta: reflect.TypeAlias => {
-            for (let seen in within_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow seen in within_aliases) {
                 if (seen.same_declaration(ta)) {
                     return null;
                 }
             }
-            within_aliases.push(ta);
-            let res = _partial_default(model, ta.target(), within_classes, within_aliases);
-            let _ = within_aliases.pop();
+            own target = ta.target();
+            within_aliases.push(own ta);
+            own res = _partial_default(model, target, mut within_classes, mut within_aliases);
+            own _ = within_aliases.pop();
             res
         },
         _ => null,
@@ -1681,7 +1721,7 @@ function _partial_default(
 function _missing_default(
     model: _ParseModel,
     ty: reflect.Type,
-    within_aliases: reflect.TypeAlias[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> _DefaultBox? throws never {
     if (!_status_is_json(_model_status(model, ty))) {
         return null;
@@ -1689,36 +1729,38 @@ function _missing_default(
     if (model.shapes.has(ty)) {
         return null;
     }
-    match (ty.kind()) {
-        let p: reflect.Primitive => {
+    match (own ty.kind()) {
+        borrow p: reflect.Primitive => {
             match (p.kind()) {
                 reflect.primitive.Kind.Null => _DefaultBox { value: null },
                 _ => null,
             }
         },
-        let a: reflect.Array => _DefaultBox {
+        borrow a: reflect.Array => _DefaultBox {
             value: _make_empty_array(a.element_type()),
         },
-        let m: reflect.Map => _DefaultBox {
+        borrow m: reflect.Map => _DefaultBox {
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
-        let u: reflect.Union => {
-            for (let mem in u.member_types()) {
-                if (_is_optional_type(mem, [])) {
+        borrow u: reflect.Union => {
+            for (borrow mem in u.member_types()) {
+                own empty_aliases: reflect.TypeAlias[] = [];
+                if (_is_optional_type(mem, mut empty_aliases)) {
                     return _DefaultBox { value: null };
                 }
             }
             null
         },
-        let ta: reflect.TypeAlias => {
-            for (let seen in within_aliases) {
+        own ta: reflect.TypeAlias => {
+            for (borrow seen in within_aliases) {
                 if (seen.same_declaration(ta)) {
                     return null;
                 }
             }
-            within_aliases.push(ta);
-            let res = _missing_default(model, ta.target(), within_aliases);
-            let _ = within_aliases.pop();
+            own target = ta.target();
+            within_aliases.push(own ta);
+            own res = _missing_default(model, target, mut within_aliases);
+            own _ = within_aliases.pop();
             res
         },
         _ => null,

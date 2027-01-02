@@ -1,23 +1,25 @@
 test "enumerate is lazy, restarts its counter, and preserves nullable slots" {
-    let values: string?[] = ["a", null];
-    let enumerated = values.enumerate();
-    values.push("c");
-    let pairs = enumerated.collect();
+    own values = baml.sync.Mutex.new<string?[]>(["a", null]);
+    own enumerated = SharedArrayIter.new(values.clone()).enumerate();
+    values.with((g) -> {
+        g.push("c");
+    });
+    own pairs = enumerated.collect();
     assert.equal(pairs, [(0, "a"), (1, null), (2, "c")]);
     assert.is_true(reflect.Type.of_value(pairs[0]) == reflect.Type.of<(int, string?)>());
-    assert.equal(values.enumerate().take(1).collect(), [(0, "a")]);
+    assert.equal(SharedArrayIter.new(values.clone()).enumerate().take(1).collect(), [(0, "a")]);
     assert.equal("ab".enumerate().collect(), [(0, "a"), (1, "b")]);
-    let cursor = [4, 5, 6].iter();
+    own cursor = [4, 5, 6].iter();
     cursor.next();
     assert.equal(cursor.enumerate().collect(), [(0, 5), (1, 6)]);
-    let empty: int[] = [];
+    own empty: int[] = [];
     assert.equal(empty.enumerate().collect().length(), 0)
 }
 
 test "enumerate errors do not spend a position" {
-    let cursor = FlakyIterator.new([10, 20], 1).enumerate();
+    own cursor = FlakyIterator.new([10, 20], 1).enumerate();
     assert.equal(cursor.next(), (0, 10));
-    let caught = false;
+    own caught = false;
     {
         cursor.next();
     } catch (e) {
@@ -30,21 +32,31 @@ test "enumerate errors do not spend a position" {
 }
 
 test "zip is lazy and stops at the shorter side" {
-    let left = [1, 2, 3];
-    let right: string?[] = ["a", null];
-    let pairs = left.zip(right);
-    left[0] = 10;
+    own left = baml.sync.Mutex.new([1, 2, 3]);
+    own right: string?[] = ["a", null];
+    own pairs = SharedArrayIter.new(left.clone()).zip(right.clone());
+    left.with((g) -> {
+        g[0] = 10;
+    });
     assert.equal(pairs.collect(), [(10, "a"), (2, null)]);
-    let empty: int[] = [];
-    assert.equal(empty.zip(right).collect().length(), 0);
-    assert.equal(left.zip(empty).collect().length(), 0);
+    own empty: int[] = [];
+    assert.equal(empty.clone().zip(own right).collect().length(), 0);
+    assert.equal(SharedArrayIter.new(left.clone()).zip(own empty).collect().length(), 0);
     assert.equal([1].zip(["a", "b"]).collect(), [(1, "a")])
 }
 
 test "zip retains its left element across a right error" {
-    let left = [1, 2, 3].iter();
-    let pairs = left.zip(FlakyIterator.new([10, 20], 0));
-    let caught = false;
+    own left_items = baml.sync.Mutex.new([1, 2, 3]);
+    own pulled = baml.sync.Mutex.new(0);
+    own pulled_cb = pulled.clone();
+    own left = SharedArrayIter.new(left_items.clone()).map((x: int) -> int |own pulled_cb| {
+        pulled_cb.with((g) -> {
+        g += 1;
+        x
+        })
+    });
+    own pairs = left.zip(FlakyIterator.new([10, 20], 0));
+    own caught = false;
     {
         pairs.next();
     } catch (e) {
@@ -54,13 +66,15 @@ test "zip retains its left element across a right error" {
     };
     assert.is_true(caught);
     assert.equal(pairs.collect(), [(1, 10), (2, 20)]);
-    assert.is_true(left.next() is baml.iter.Done)
+    pulled.with((g) -> {
+    assert.equal(g, 3)
+    })
 }
 
 test "zip propagates left errors before pulling the right side" {
-    let right = [10, 20].iter();
-    let pairs = FlakyIterator.new([1, 2], 0).zip(right);
-    let caught = false;
+    own right = [10, 20].iter();
+    own pairs = FlakyIterator.new([1, 2], 0).zip(own right);
+    own caught = false;
     {
         pairs.next();
     } catch (e) {
@@ -73,33 +87,33 @@ test "zip propagates left errors before pulling the right side" {
 }
 
 test "zip stays done after either non-fused source ends" {
-    let left_ends = ResumableIterator.new([1, 2], 1).zip([10, 20]);
+    own left_ends = ResumableIterator.new([1, 2], 1).zip([10, 20]);
     assert.equal(left_ends.next(), (1, 10));
     assert.is_true(left_ends.next() is baml.iter.Done);
     assert.is_true(left_ends.next() is baml.iter.Done);
-    let right_ends = [1, 2, 3].zip(ResumableIterator.new([10, 20], 1));
+    own right_ends = [1, 2, 3].zip(ResumableIterator.new([10, 20], 1));
     assert.equal(right_ends.next(), (1, 10));
     assert.is_true(right_ends.next() is baml.iter.Done);
     assert.is_true(right_ends.next() is baml.iter.Done)
 }
 
 test "unzip preserves order, empty types, and nullable values" {
-    let pairs: (string, int?)[] = [("a", null), ("b", 2)];
-    let (let keys, let values) = baml.iter.unzip(pairs);
+    own pairs: (string, int?)[] = [("a", null), ("b", 2)];
+    own (own keys, own values) = baml.iter.unzip(own pairs);
     assert.equal(keys, ["a", "b"]);
     assert.equal(values, [null, 2]);
     assert.is_true(reflect.Type.of_value(values) == reflect.Type.of<int?[]>());
     assert.equal(baml.iter.unzip([1, 2].zip(["a", "b"])), ([1, 2], ["a", "b"]));
-    let empty: (string, int)[] = [];
-    let result = baml.iter.unzip(empty);
+    own empty: (string, int)[] = [];
+    own result = baml.iter.unzip(own empty);
     assert.equal(result.0.length(), 0);
     assert.is_true(reflect.Type.of_value(result) == reflect.Type.of<(string[], int[])>())
 }
 
 test "partition calls its predicate once and preserves order and nullable types" {
-    let values: int?[] = [1, null, 2, null, 3];
-    let calls = 0;
-    let (let accepted, let rejected) = values.iter().partition((value: int?) -> bool {
+    own values: int?[] = [1, null, 2, null, 3];
+    own calls = 0;
+    own (own accepted, own rejected) = values.iter().partition((value: int?) -> bool |mut calls| {
         calls += 1;
         value != null
     });
@@ -107,7 +121,7 @@ test "partition calls its predicate once and preserves order and nullable types"
     assert.equal(rejected, [null, null]);
     assert.equal(calls, 5);
     assert.is_true(reflect.Type.of_value(accepted) == reflect.Type.of<int?[]>());
-    let empty: int[] = [];
+    own empty: int[] = [];
     assert.equal(
         empty.iter().partition((x: int) -> bool {
             true
@@ -117,7 +131,7 @@ test "partition calls its predicate once and preserves order and nullable types"
 }
 
 test "tuple consumers propagate source and predicate errors" {
-    let caught = 0;
+    own caught = 0;
     {
         baml.iter.unzip(FlakyIterator.new([1], 0).enumerate());
     } catch (e) {
@@ -165,16 +179,16 @@ test "tuple item inference normalizes inherited associated types" {
 }
 
 test "zip retains nullable left slots and both source error types" {
-    let left: int?[] = [null, 1];
-    let pairs = left.zip(["a", "b"]).collect();
+    own left: int?[] = [null, 1];
+    own pairs = left.zip(["a", "b"]).collect();
     assert.equal(pairs, [(null, "a"), (1, "b")]);
     assert.is_true(reflect.Type.of_value(pairs[0]) == reflect.Type.of<(int?, string)>());
-    let errors = [1].iter()
+    own errors = [1].iter()
         .map((x: int) -> int throws string {
             throw "left"
         })
         .zip(FlakyIterator.new([10], 0));
-    let caught = false;
+    own caught = false;
     {
         errors.next();
     } catch (e) {

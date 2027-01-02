@@ -19,7 +19,7 @@ interface Rng {
     /// to `int.max_value()` is equally likely. `int.random` and `float.random`
     /// map these draws onto their ranges.
     function random_int(self) -> int throws never {
-        let bytes = self.random(8);
+        own bytes = self.random(8);
         // Big-endian: the first byte lands on the sign bit.
         (bytes[0] << 56)
             | (bytes[1] << 48)
@@ -65,9 +65,6 @@ class SystemRandom {
 /// NOT cryptographically secure: its output is predictable from observed draws.
 /// Never use it for keys, tokens, nonces, or any security-sensitive value — use
 /// `SystemRandom` or a well-seeded `ChaCha20` instead.
-///
-/// `baml.deep_copy` forks the generator: the copy starts from the original's
-/// current state, so both go on to draw the same values.
 rust "std_random" class Xoshiro256PlusPlus {
     /// Creates a new `Xoshiro256PlusPlus` pseudo-random number generator.
     ///
@@ -111,10 +108,6 @@ rust "std_random" class Xoshiro256PlusPlus {
 /// with high-entropy input — e.g. 32 bytes drawn from `SystemRandom` (the
 /// default when no seed is given). A low-entropy or attacker-known seed makes
 /// its output predictable.
-///
-/// `baml.deep_copy` forks the generator: the copy starts from the original's
-/// current state, so both go on to draw the same values. Anything drawn from
-/// one is known to whoever holds the other; never draw secrets from both.
 rust "std_random" class ChaCha20 {
     /// Creates a new `ChaCha20` pseudo-random number generator.
     ///

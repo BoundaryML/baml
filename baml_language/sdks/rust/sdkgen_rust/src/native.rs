@@ -568,6 +568,7 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
             params,
             ret,
             throws,
+            ..
         } => {
             out.push_str("fn(");
             for (i, p) in params.iter().enumerate() {
@@ -3176,6 +3177,7 @@ fn exact_function(ty: &Ty, host: bool, analysis: &Analysis) -> Result<(), String
         params,
         ret,
         throws,
+        ..
     } = ty
     else {
         return Err("not a function type".to_string());

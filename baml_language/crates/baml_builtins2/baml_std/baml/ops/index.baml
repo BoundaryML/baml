@@ -41,26 +41,26 @@ interface Index<Idx> requires root.Concrete {
     /// They are all-or-nothing, so use a list's `at` or a map's `get` -
     /// both of which return an optional — when a missing element should be a
     /// value rather than a panic.
-    function index(self, idx: Idx) -> Self.Output throws never;
+    function index(self, idx: Idx) -> Self.Output lends { self } throws never;
 }
 
 implement<T> Index<int> for T[] {
     type Output = T;
-    function index(self, idx: int) -> T throws never {
-        self[idx]
+    function index(self, idx: int) -> T lends { self } throws never {
+        lend self[idx];
     }
 }
 
 implement<K, V> Index<K> for map<K, V> {
     type Output = V;
-    function index(self, idx: K) -> V throws never {
-        self[idx]
+    function index(self, idx: K) -> V lends { self } throws never {
+        lend self[idx];
     }
 }
 
 implement Index<int> for uint8array {
     type Output = int;
-    function index(self, idx: int) -> int throws never {
-        self[idx]
+    function index(self, idx: int) -> int lends { self } throws never {
+        lend self[idx];
     }
 }

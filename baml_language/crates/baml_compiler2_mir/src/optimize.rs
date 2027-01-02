@@ -18,9 +18,7 @@ use baml_bcu::mir::{
             eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
             propagate_copies, reorder_blocks_rpo,
         },
-        count_local_defs, count_local_uses,
-        keep_alive::simplify_keep_alives,
-        values,
+        count_local_defs, count_local_uses, values,
     },
     visit::{LocalUse, MirVisitor, PlaceUse},
 };
@@ -41,14 +39,15 @@ pub(crate) fn optimize_function(
     opt: crate::OptLevel,
 ) {
     let arity = func.arity;
+    let enclosing = enclosing_function(interner, callee);
     let MirFunctionKind::Bytecode(body) = &mut func.kind else {
         return;
     };
+    insert_pending_drop_drains(interner, enclosing, body);
     optimize_body(body, arity, opt);
     while resolve_dispatches(interner, callee, func)
         || match &mut func.kind {
             MirFunctionKind::Bytecode(body) => {
-                let enclosing = enclosing_function(interner, callee);
                 call_known_functions(interner, enclosing, body, arity)
             }
             MirFunctionKind::Builtin { .. } => false,
@@ -218,9 +217,18 @@ fn verify_rules<'db>(
         function: func,
     } = subject;
     if let MirFunctionKind::Bytecode(body) = &func.kind {
-        let generics = enclosing_function(lookup, callee).map_or_else(Vec::new, |function| {
-            baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
-        });
+        let generics = match callee.root_func().and_then(|id| lookup.resolve_func(id)) {
+            Some(ResolvedFunc::Function(baml_compiler2_hir::loc::DeclRef::Source(function))) => {
+                baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
+            }
+            Some(ResolvedFunc::AutoClone { impl_loc, .. }) => {
+                baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc)
+                    .resolved()
+                    .map(|h| h.generic_params.iter().map(|(p, _)| p.clone()).collect())
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let checked_self = match callee {
             InlineCallee::Func(id) => match lookup.resolve_func(*id) {
                 Some(ResolvedFunc::Function(baml_compiler2_hir::loc::DeclRef::Source(
@@ -281,6 +289,7 @@ pub(crate) fn optimize_function_body(
     opt: crate::OptLevel,
     file: baml_base::SourceFile,
 ) {
+    insert_pending_drop_drains(interner, None, body);
     optimize_body(body, 0, opt);
     let frame = crate::dispatch::Frame::of(interner.db(), None, file);
     while crate::dispatch::resolve_dispatches(interner, &frame, body)
@@ -290,6 +299,367 @@ pub(crate) fn optimize_function_body(
     }
     let facts = baml_compiler2_hir_ty::facts::Facts::new(interner.db(), BcuLookup::root(interner));
     settle_type_changes(interner, &facts, body);
+}
+
+fn is_pending_drop_helper_ref(
+    db: &dyn crate::Db,
+    func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'_>,
+) -> bool {
+    const HELPERS: &[&str] = &[
+        "_drain_pending_drops",
+        "_drop_dynamic",
+        "_drop_step",
+        "_has_pending_drops",
+        "_pop_pending_drop",
+    ];
+    HELPERS.iter().any(|name| {
+        baml_compiler2_hir_ty::callable::lang_function(db, baml_base::LangPackage::Baml, &[], name)
+            == Some(func)
+    })
+}
+
+fn is_pending_drop_helper(db: &dyn crate::Db, func: FunctionLoc<'_>) -> bool {
+    is_pending_drop_helper_ref(db, DeclRef::Source(func))
+}
+
+fn is_rust_function(
+    db: &dyn crate::Db,
+    func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'_>,
+) -> bool {
+    match func {
+        DeclRef::Source(fl) => matches!(
+            baml_compiler2_hir::body::function_body(db, fl),
+            baml_compiler2_hir::body::FunctionBody::Builtin(
+                baml_compiler2_ast::BuiltinKind::Vm | baml_compiler2_ast::BuiltinKind::Io
+            )
+        ),
+        DeclRef::External(ext) => {
+            let row = baml_compiler2_hir_ty::extern_loc::extern_function_row(db, ext);
+            matches!(
+                row.builtin_kind,
+                Some(baml_compiler2_ast::BuiltinKind::Vm | baml_compiler2_ast::BuiltinKind::Io)
+            )
+        }
+    }
+}
+
+fn block_starts_with_has_pending_drops(body: &MirFunctionBody, block: BlockId) -> bool {
+    use baml_bcu::mir::{InPlaceMutHeapOp, InlineHeapOp, Rvalue, StatementKind};
+    body.blocks
+        .get(block.0)
+        .and_then(|bb| {
+            bb.statements
+                .iter()
+                .find(|s| !matches!(s.kind, StatementKind::Nop))
+        })
+        .is_some_and(|stmt| {
+            matches!(
+                stmt.kind,
+                StatementKind::Assign {
+                    value: Rvalue::Heap {
+                        op: InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::HasPendingDrops),
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+}
+
+fn block_is_empty_unreachable(body: &MirFunctionBody, block: BlockId) -> bool {
+    body.blocks.get(block.0).is_some_and(|bb| {
+        bb.statements
+            .iter()
+            .all(|s| matches!(s.kind, baml_bcu::mir::StatementKind::Nop))
+            && matches!(bb.terminator, Some(Terminator::Unreachable))
+    })
+}
+
+fn block_has_array_index_store(body: &MirFunctionBody, bi: usize) -> bool {
+    use baml_bcu::mir::{IndexKind, StatementKind};
+    body.blocks[bi].statements.iter().any(|stmt| {
+        matches!(
+            stmt.kind,
+            StatementKind::Assign {
+                destination: Place::Index {
+                    kind: IndexKind::Array,
+                    ..
+                },
+                ..
+            }
+        )
+    })
+}
+
+/// Inserts predicted-not-taken `heap.has_pending_drops()` checks and
+/// `baml._drain_pending_drops()` calls on both the normal-return edge and the
+/// unwind edge of:
+/// - every `Terminator::HeapCall` whose op can enqueue pending drops,
+/// - every `Terminator::CallDynamic`,
+/// - every `Terminator::Call` to a `rust function` (`BuiltinKind::Vm | Io`),
+///
+/// and on the unwind edge of every block containing a `Place::Index { kind: Array }`
+/// store (whose OOB panic may enqueue the stored value into `pending_drops`).
+///
+/// Idempotent: skips any edge whose target/unwind already begins with
+/// `InPlaceMutHeapOp::HasPendingDrops`.
+pub(crate) fn insert_pending_drop_drains(
+    interner: &mut ModuleInterner<'_>,
+    enclosing: Option<FunctionLoc<'_>>,
+    body: &mut MirFunctionBody,
+) {
+    use baml_bcu::mir::{
+        BasicBlock, Constant, InPlaceMutHeapOp, InlineHeapOp, Landing, LocalDecl, RuntimeTy,
+        Rvalue, Statement, StatementKind,
+    };
+
+    let db = interner.db();
+    if enclosing.is_some_and(|f| is_pending_drop_helper(db, f)) {
+        return;
+    }
+
+    let term_sites: Vec<usize> = body
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(bi, bb)| {
+            let (target, unwind) = match &bb.terminator {
+                Some(Terminator::HeapCall {
+                    op, target, unwind, ..
+                }) if op.can_push_pending_drops() => (*target, *unwind),
+                Some(Terminator::CallDynamic { target, unwind, .. }) => (*target, *unwind),
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(fid)),
+                    target,
+                    unwind,
+                    ..
+                }) if interner.resolve_function_ref(*fid).is_some_and(|f| {
+                    is_rust_function(db, f) && !is_pending_drop_helper_ref(db, f)
+                }) =>
+                {
+                    (*target, *unwind)
+                }
+                _ => return None,
+            };
+            let already_instrumented = if block_is_empty_unreachable(body, target) {
+                unwind
+                    .or(bb.unwind)
+                    .is_some_and(|u| block_starts_with_has_pending_drops(body, u))
+            } else {
+                block_starts_with_has_pending_drops(body, target)
+            };
+            (!already_instrumented).then_some(bi)
+        })
+        .collect();
+
+    let array_store_unwind_sites: Vec<usize> = (0..body.blocks.len())
+        .filter(|&bi| {
+            block_has_array_index_store(body, bi)
+                && body.blocks[bi]
+                    .unwind
+                    .is_none_or(|u| !block_starts_with_has_pending_drops(body, u))
+        })
+        .collect();
+
+    if term_sites.is_empty() && array_store_unwind_sites.is_empty() {
+        return;
+    }
+
+    let Some(drain_fn) = baml_compiler2_hir_ty::callable::lang_function(
+        db,
+        baml_base::LangPackage::Baml,
+        &[],
+        "_drain_pending_drops",
+    ) else {
+        return;
+    };
+    let Some(ctx_class) = baml_compiler2_hir_ty::layout::lang_class(
+        db,
+        baml_base::LangPackage::Baml,
+        &["errors"],
+        "Context",
+    ) else {
+        return;
+    };
+    let drain_fn_id = interner.intern_func(drain_fn);
+    let ctx_tid = interner.intern_class(ctx_class);
+    let ctx_ty = RuntimeTy::Class(ctx_tid, Box::new([]));
+
+    let push_local = |locals: &mut Vec<LocalDecl>, ty: RuntimeTy| -> Local {
+        let id = Local(locals.len());
+        locals.push(LocalDecl {
+            name: None,
+            ty,
+            is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
+            meta: (),
+        });
+        id
+    };
+
+    let build_unwind_drain_pad = |body: &mut MirFunctionBody,
+                                  orig_unwind: Option<BlockId>,
+                                  orig_inline: Option<baml_bcu::mir::InlineScopeId>|
+     -> BlockId {
+        let err_local = push_local(&mut body.locals, RuntimeTy::Unknown);
+        let ctx_local = push_local(&mut body.locals, ctx_ty.clone());
+        let u_has_local = push_local(&mut body.locals, RuntimeTy::Bool);
+        let u_drain_res = push_local(&mut body.locals, RuntimeTy::Null);
+
+        let bb_unwind_pad_id = BlockId(body.blocks.len());
+        let bb_unwind_drain_id = BlockId(body.blocks.len() + 1);
+        let bb_rethrow_id = BlockId(body.blocks.len() + 2);
+
+        let mut bb_unwind_pad = BasicBlock::new(bb_unwind_pad_id);
+        bb_unwind_pad.unwind = orig_unwind;
+        bb_unwind_pad.handling = Some(bb_unwind_pad_id);
+        bb_unwind_pad.landing = Some(Landing {
+            error_local: err_local,
+            context_local: ctx_local,
+        });
+        bb_unwind_pad.shielded = true;
+        bb_unwind_pad.inline = orig_inline;
+        bb_unwind_pad.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(u_has_local),
+                value: Rvalue::Heap {
+                    op: InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::HasPendingDrops),
+                    args: Vec::new(),
+                },
+            },
+            span: None,
+        });
+        bb_unwind_pad.terminator = Some(Terminator::Branch {
+            condition: Operand::Copy(Place::Local(u_has_local)),
+            then_block: bb_unwind_drain_id,
+            else_block: bb_rethrow_id,
+        });
+
+        let mut bb_unwind_drain = BasicBlock::new(bb_unwind_drain_id);
+        bb_unwind_drain.unwind = orig_unwind;
+        bb_unwind_drain.handling = Some(bb_unwind_pad_id);
+        bb_unwind_drain.shielded = true;
+        bb_unwind_drain.inline = orig_inline;
+        bb_unwind_drain.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(drain_fn_id)),
+            args: Vec::new(),
+            ntypeargs: 0,
+            destination: Place::Local(u_drain_res),
+            target: bb_rethrow_id,
+            unwind: orig_unwind,
+        });
+
+        let mut bb_rethrow = BasicBlock::new(bb_rethrow_id);
+        bb_rethrow.unwind = orig_unwind;
+        bb_rethrow.handling = Some(bb_unwind_pad_id);
+        bb_rethrow.shielded = true;
+        bb_rethrow.inline = orig_inline;
+        bb_rethrow.terminator = Some(Terminator::Rethrow {
+            value: Operand::Copy(Place::Local(err_local)),
+            context: Operand::Copy(Place::Local(ctx_local)),
+        });
+
+        body.blocks.push(bb_unwind_pad);
+        body.blocks.push(bb_unwind_drain);
+        body.blocks.push(bb_rethrow);
+        bb_unwind_pad_id
+    };
+
+    for bi in term_sites {
+        let (orig_target, orig_unwind, orig_handling, orig_shielded, orig_inline) = {
+            let bb = &body.blocks[bi];
+            let (target, unwind) = match &bb.terminator {
+                Some(
+                    Terminator::HeapCall { target, unwind, .. }
+                    | Terminator::CallDynamic { target, unwind, .. }
+                    | Terminator::Call { target, unwind, .. },
+                ) => (*target, *unwind),
+                _ => continue,
+            };
+            (
+                target,
+                unwind.or(bb.unwind),
+                bb.handling,
+                bb.shielded,
+                bb.inline,
+            )
+        };
+
+        // 1. Normal-return predicted-not-taken drain (skip when `orig_target` is an empty
+        //    `unreachable` block for a `never`-returning call, preserving the MIR verifier
+        //    invariant that `never` calls continue directly to `unreachable`):
+        let new_target = if block_is_empty_unreachable(body, orig_target) {
+            orig_target
+        } else {
+            let has_local = push_local(&mut body.locals, RuntimeTy::Bool);
+            let drain_res = push_local(&mut body.locals, RuntimeTy::Null);
+
+            let bb_check_id = BlockId(body.blocks.len());
+            let bb_drain_id = BlockId(body.blocks.len() + 1);
+
+            let mut bb_check = BasicBlock::new(bb_check_id);
+            bb_check.unwind = orig_unwind;
+            bb_check.handling = orig_handling;
+            bb_check.shielded = orig_shielded;
+            bb_check.inline = orig_inline;
+            bb_check.statements.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(has_local),
+                    value: Rvalue::Heap {
+                        op: InlineHeapOp::InPlaceMut(InPlaceMutHeapOp::HasPendingDrops),
+                        args: Vec::new(),
+                    },
+                },
+                span: None,
+            });
+            bb_check.terminator = Some(Terminator::Branch {
+                condition: Operand::Copy(Place::Local(has_local)),
+                then_block: bb_drain_id,
+                else_block: orig_target,
+            });
+
+            let mut bb_drain = BasicBlock::new(bb_drain_id);
+            bb_drain.unwind = orig_unwind;
+            bb_drain.handling = orig_handling;
+            bb_drain.shielded = true;
+            bb_drain.inline = orig_inline;
+            bb_drain.terminator = Some(Terminator::Call {
+                has_trace: false,
+                callee: Operand::Constant(Constant::Function(drain_fn_id)),
+                args: Vec::new(),
+                ntypeargs: 0,
+                destination: Place::Local(drain_res),
+                target: orig_target,
+                unwind: orig_unwind,
+            });
+
+            body.blocks.push(bb_check);
+            body.blocks.push(bb_drain);
+            bb_check_id
+        };
+
+        // 2. Unwind-path cleanup pad:
+        let bb_unwind_pad_id = build_unwind_drain_pad(body, orig_unwind, orig_inline);
+
+        if let Some(
+            Terminator::HeapCall { target, unwind, .. }
+            | Terminator::CallDynamic { target, unwind, .. }
+            | Terminator::Call { target, unwind, .. },
+        ) = &mut body.blocks[bi].terminator
+        {
+            *target = new_target;
+            *unwind = Some(bb_unwind_pad_id);
+        }
+    }
+
+    for bi in array_store_unwind_sites {
+        let orig_unwind = body.blocks[bi].unwind;
+        let orig_inline = body.blocks[bi].inline;
+        let bb_unwind_pad_id = build_unwind_drain_pad(body, orig_unwind, orig_inline);
+        body.blocks[bi].unwind = Some(bb_unwind_pad_id);
+    }
 }
 
 /// Make each `narrow` or `widen` that no longer changes a type a plain
@@ -461,6 +831,7 @@ pub(crate) fn call_known_functions<'db>(
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
+                    meta: (),
                 });
                 body.blocks[*index].statements.push(crate::Statement {
                     kind: crate::StatementKind::Assign {
@@ -516,9 +887,13 @@ fn optimize_body(body: &mut MirFunctionBody, arity: usize, opt: crate::OptLevel)
         let before = size(body);
         eliminate_dead_blocks(body);
         merge_passthrough_blocks(body);
+        fold_const_bool_branches(body, arity);
+        eliminate_dead_blocks(body);
+        bypass_passthrough_unwind_pads(body);
+        eliminate_dead_blocks(body);
+        merge_passthrough_blocks(body);
         values::eliminate_dead_stores(body, arity, opt);
         propagate_copies(body, arity);
-        simplify_keep_alives(body, arity);
         eliminate_dead_locals(body, arity);
         merge_passthrough_blocks(body);
         if before == size(body) {
@@ -526,6 +901,379 @@ fn optimize_body(body: &mut MirFunctionBody, arity: usize, opt: crate::OptLevel)
         }
     }
     reorder_blocks_rpo(body);
+}
+
+/// Forward constant propagation for non-captured `bool` locals (especially
+/// compiler-generated `drop_flag`s). Folds `Terminator::Branch` whose condition
+/// is proven constant along all reaching paths into `Terminator::Goto` so dead
+/// drop calls and empty cleanup pads vanish before inlining and escape analysis.
+fn fold_const_bool_branches(body: &mut MirFunctionBody, arity: usize) {
+    use baml_bcu::mir::{Constant, IntrinsicOp, RuntimeTy, Rvalue, StatementKind};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Lattice {
+        Unreached,
+        Const(bool),
+        Overdefined,
+    }
+
+    impl Lattice {
+        fn join(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Unreached, x) | (x, Self::Unreached) => x,
+                (Self::Const(a), Self::Const(b)) if a == b => Self::Const(a),
+                _ => Self::Overdefined,
+            }
+        }
+    }
+
+    struct Propagator {
+        tracked_slot: Vec<Option<usize>>,
+        in_state: Vec<Vec<Lattice>>,
+        reached: Vec<bool>,
+        worklist: VecDeque<usize>,
+        in_queue: Vec<bool>,
+    }
+
+    impl Propagator {
+        fn eval_bool(&self, op: &Operand, state: &[Lattice]) -> Lattice {
+            match op {
+                Operand::Constant(Constant::Bool(b)) => Lattice::Const(*b),
+                Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                    self.tracked_slot[l.0].map_or(Lattice::Overdefined, |s| state[s])
+                }
+                _ => Lattice::Overdefined,
+            }
+        }
+
+        fn apply_landing(&self, block: &baml_bcu::mir::BasicBlock, state: &mut [Lattice]) {
+            if let Some(landing) = block.landing {
+                for local in [landing.error_local, landing.context_local] {
+                    if let Some(s) = self.tracked_slot[local.0] {
+                        state[s] = Lattice::Overdefined;
+                    }
+                }
+            }
+        }
+
+        fn transfer_stmt(&self, stmt: &baml_bcu::mir::Statement, state: &mut [Lattice]) {
+            let StatementKind::Assign { destination, value } = &stmt.kind else {
+                return;
+            };
+            match destination {
+                Place::Local(dst) => {
+                    if let Some(dst_slot) = self.tracked_slot[dst.0] {
+                        state[dst_slot] = match value {
+                            Rvalue::Use(op) => self.eval_bool(op, state),
+                            _ => Lattice::Overdefined,
+                        };
+                    }
+                }
+                other => {
+                    if let Some(base) = other.base_local()
+                        && let Some(slot) = self.tracked_slot[base.0]
+                    {
+                        state[slot] = Lattice::Overdefined;
+                    }
+                }
+            }
+        }
+
+        fn propagate(&mut self, target: usize, state: &[Lattice]) {
+            let mut changed = !self.reached[target];
+            self.reached[target] = true;
+            let dst = &mut self.in_state[target];
+            for (slot, &val) in state.iter().enumerate() {
+                let joined = dst[slot].join(val);
+                if joined != dst[slot] {
+                    dst[slot] = joined;
+                    changed = true;
+                }
+            }
+            if changed && !self.in_queue[target] {
+                self.in_queue[target] = true;
+                self.worklist.push_back(target);
+            }
+        }
+    }
+
+    let mut tracked_slot: Vec<Option<usize>> = vec![None; body.locals.len()];
+    let mut num_tracked = 0usize;
+    for (idx, decl) in body.locals.iter().enumerate() {
+        if idx > arity && !decl.is_captured && matches!(decl.ty, RuntimeTy::Bool) {
+            tracked_slot[idx] = Some(num_tracked);
+            num_tracked += 1;
+        }
+    }
+    if num_tracked == 0 {
+        return;
+    }
+
+    let num_blocks = body.blocks.len();
+    let entry = body.entry.0;
+    let mut prop = Propagator {
+        tracked_slot,
+        in_state: vec![vec![Lattice::Unreached; num_tracked]; num_blocks],
+        reached: vec![false; num_blocks],
+        worklist: VecDeque::from([entry]),
+        in_queue: vec![false; num_blocks],
+    };
+    prop.in_state[entry].fill(Lattice::Overdefined);
+    prop.reached[entry] = true;
+    prop.in_queue[entry] = true;
+
+    let stmt_cannot_throw = |kind: &StatementKind| -> bool {
+        match kind {
+            StatementKind::Nop
+            | StatementKind::Intrinsic {
+                op: IntrinsicOp::BuiltinTraceHook(_),
+                ..
+            } => true,
+            StatementKind::Assign {
+                destination: Place::Local(_),
+                value: Rvalue::Use(op),
+            } => matches!(
+                op,
+                Operand::Constant(_)
+                    | Operand::Copy(Place::Local(_))
+                    | Operand::Move(Place::Local(_))
+            ),
+            _ => false,
+        }
+    };
+
+    while let Some(bb_idx) = prop.worklist.pop_front() {
+        prop.in_queue[bb_idx] = false;
+        let block = &body.blocks[bb_idx];
+        let mut state = prop.in_state[bb_idx].clone();
+        prop.apply_landing(block, &mut state);
+
+        for stmt in &block.statements {
+            if let Some(unwind_bb) = block.unwind
+                && !stmt_cannot_throw(&stmt.kind)
+            {
+                prop.propagate(unwind_bb.0, &state);
+            }
+            prop.transfer_stmt(stmt, &mut state);
+        }
+
+        // Propagate pre-terminator state to any unwind edge (block or terminator).
+        let term_unwind = match block.terminator.as_ref() {
+            Some(
+                Terminator::Call { unwind, .. }
+                | Terminator::CallValue { unwind, .. }
+                | Terminator::CallDynamic { unwind, .. }
+                | Terminator::VirtualCall { unwind, .. }
+                | Terminator::Await { unwind, .. }
+                | Terminator::HeapCall { unwind, .. },
+            ) => *unwind,
+            _ => None,
+        };
+        for unwind_bb in block.unwind.into_iter().chain(term_unwind) {
+            prop.propagate(unwind_bb.0, &state);
+        }
+
+        let Some(term) = block.terminator.as_ref() else {
+            continue;
+        };
+        match term {
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => match prop.eval_bool(condition, &state) {
+                Lattice::Const(true) => prop.propagate(then_block.0, &state),
+                Lattice::Const(false) => prop.propagate(else_block.0, &state),
+                _ => {
+                    let cond_slot = match condition {
+                        Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                            prop.tracked_slot[l.0]
+                        }
+                        _ => None,
+                    };
+                    let mut then_state = state.clone();
+                    if let Some(s) = cond_slot {
+                        then_state[s] = Lattice::Const(true);
+                    }
+                    prop.propagate(then_block.0, &then_state);
+                    let mut else_state = state;
+                    if let Some(s) = cond_slot {
+                        else_state[s] = Lattice::Const(false);
+                    }
+                    prop.propagate(else_block.0, &else_state);
+                }
+            },
+            Terminator::NarrowBind {
+                destination,
+                then_block,
+                else_block,
+                ..
+            } => {
+                prop.propagate(else_block.0, &state);
+                if let Some(s) = prop.tracked_slot[destination.0] {
+                    state[s] = Lattice::Overdefined;
+                }
+                prop.propagate(then_block.0, &state);
+            }
+            other => {
+                if let Some(dest) = baml_bcu::mir::passes::call_destination(other)
+                    && let Some(base) = dest.base_local()
+                    && let Some(s) = prop.tracked_slot[base.0]
+                {
+                    state[s] = Lattice::Overdefined;
+                }
+                for succ in other.successors() {
+                    prop.propagate(succ.0, &state);
+                }
+            }
+        }
+    }
+
+    // Rewrite constant branches in reachable blocks.
+    for bb_idx in 0..num_blocks {
+        if !prop.reached[bb_idx]
+            || !matches!(
+                body.blocks[bb_idx].terminator,
+                Some(Terminator::Branch { .. })
+            )
+        {
+            continue;
+        }
+        let mut state = prop.in_state[bb_idx].clone();
+        prop.apply_landing(&body.blocks[bb_idx], &mut state);
+        for stmt in &body.blocks[bb_idx].statements {
+            prop.transfer_stmt(stmt, &mut state);
+        }
+        if let Some(Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        }) = &body.blocks[bb_idx].terminator
+        {
+            match prop.eval_bool(condition, &state) {
+                Lattice::Const(true) => {
+                    let target = *then_block;
+                    body.blocks[bb_idx].terminator = Some(Terminator::Goto { target });
+                }
+                Lattice::Const(false) => {
+                    let target = *else_block;
+                    body.blocks[bb_idx].terminator = Some(Terminator::Goto { target });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Bypass cleanup landing pads that folded down to an empty `Rethrow(err, ctx)`
+/// (containing only `Nop` statements and zero calls or allocations),
+/// redirecting incoming `unwind` edges to the pad's outer `unwind` target so dead
+/// pads vanish and tiny generic helpers remain inlineable.
+fn bypass_passthrough_unwind_pads(body: &mut MirFunctionBody) {
+    use baml_bcu::mir::StatementKind;
+
+    let is_local_op = |op: &Operand, local: Local| -> bool {
+        matches!(
+            op,
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) if *l == local
+        )
+    };
+    let is_noop_stmt = |kind: &StatementKind| -> bool { matches!(kind, StatementKind::Nop) };
+
+    let mut passthrough: Vec<Option<Option<BlockId>>> = vec![None; body.blocks.len()];
+    for (idx, block) in body.blocks.iter().enumerate() {
+        let Some(landing) = block.landing else {
+            continue;
+        };
+        if block.unwind == Some(block.id) {
+            continue;
+        }
+        // Follow any pure-noop Goto chain inside this handler pad to see if it
+        // immediately rethrows the landed error/context with no side effects.
+        let mut cur = idx;
+        let mut hops = 0usize;
+        let mut is_pure_rethrow = false;
+        while hops < body.blocks.len() {
+            let cur_block = &body.blocks[cur];
+            if !cur_block.statements.iter().all(|s| is_noop_stmt(&s.kind)) {
+                break;
+            }
+            match &cur_block.terminator {
+                Some(Terminator::Rethrow { value, context })
+                    if is_local_op(value, landing.error_local)
+                        && is_local_op(context, landing.context_local) =>
+                {
+                    is_pure_rethrow = true;
+                    break;
+                }
+                Some(Terminator::Goto { target })
+                    if body.blocks[target.0].landing.is_none()
+                        && body.blocks[target.0].unwind == block.unwind =>
+                {
+                    cur = target.0;
+                    hops += 1;
+                }
+                _ => break,
+            }
+        }
+        if is_pure_rethrow {
+            passthrough[idx] = Some(block.unwind);
+        }
+    }
+
+    if passthrough.iter().all(Option::is_none) {
+        return;
+    }
+
+    // Do not bypass a handler if another non-self block references it via `handling`
+    // unless that block is itself inside the passthrough chain (dead once bypassed).
+    for block in &body.blocks {
+        if let Some(h) = block.handling
+            && h != block.id
+            && passthrough[h.0].is_some()
+        {
+            // Check whether `block` is only a noop continuation block of `h`.
+            let is_noop_cont = block.statements.iter().all(|s| is_noop_stmt(&s.kind))
+                && matches!(
+                    &block.terminator,
+                    Some(Terminator::Rethrow { .. } | Terminator::Goto { .. })
+                );
+            if !is_noop_cont {
+                passthrough[h.0] = None;
+            }
+        }
+    }
+
+    let resolve = |mut target: Option<BlockId>| -> Option<BlockId> {
+        let mut hops = 0usize;
+        while let Some(bb) = target {
+            if hops >= passthrough.len() {
+                break;
+            }
+            if let Some(next) = passthrough[bb.0] {
+                target = next;
+                hops += 1;
+            } else {
+                break;
+            }
+        }
+        target
+    };
+
+    for block in &mut body.blocks {
+        block.unwind = resolve(block.unwind);
+        if let Some(
+            Terminator::Call { unwind, .. }
+            | Terminator::CallValue { unwind, .. }
+            | Terminator::CallDynamic { unwind, .. }
+            | Terminator::VirtualCall { unwind, .. }
+            | Terminator::Await { unwind, .. }
+            | Terminator::HeapCall { unwind, .. },
+        ) = &mut block.terminator
+        {
+            *unwind = resolve(*unwind);
+        }
+    }
 }
 
 /// Reports each whole place, with how it is used, and each local mentioned
@@ -1297,6 +2045,12 @@ fn verify_definite_assignment<'db>(
                 unwind,
                 ..
             }
+            | Terminator::CallDynamic {
+                destination,
+                target,
+                unwind,
+                ..
+            }
             | Terminator::VirtualCall {
                 destination,
                 target,
@@ -1322,6 +2076,7 @@ fn verify_definite_assignment<'db>(
             | Terminator::Unreachable
             | Terminator::Throw { .. }
             | Terminator::Rethrow { .. } => vec![],
+            Terminator::Phase(never) => match *never {},
         }
     };
 
@@ -1362,6 +2117,7 @@ fn verify_definite_assignment<'db>(
         | crate::StatementKind::VirtualFieldStore { .. }
         | crate::StatementKind::StoreGlobal { .. }
         | crate::StatementKind::Nop => {}
+        crate::StatementKind::Phase(never) => match *never {},
     };
 
     let mut entry = State {
@@ -1512,6 +2268,28 @@ fn verify_definite_assignment<'db>(
                                 }
                             }
                         }
+                        crate::Rvalue::Heap {
+                            op: crate::InlineHeapOp::Alloc(crate::AllocHeapOp::SlotRefNewCell),
+                            args,
+                        } => {
+                            for arg in args {
+                                match arg {
+                                    Operand::Copy(Place::Local(local))
+                                    | Operand::Move(Place::Local(local)) => check!(
+                                        state.celled[local.0],
+                                        "slot_ref_new_cell takes {local} in {block_id:?} of {name} before its cell exists"
+                                    ),
+                                    Operand::Copy(Place::Capture(_))
+                                    | Operand::Move(Place::Capture(_)) => {}
+                                    Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) => {
+                                        check!(
+                                            false,
+                                            "slot_ref_new_cell operand {arg:?} in {block_id:?} of {name} is not a cell pointer"
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         _ => memory::walk_rvalue_places(value, &mut |place| {
                             read_place(&state, place);
                         }),
@@ -1541,6 +2319,7 @@ fn verify_definite_assignment<'db>(
                     }
                     .visit_statement_kind(kind);
                 }
+                crate::StatementKind::Phase(never) => match *never {},
             }
             transfer(&mut state, &stmt.kind);
         }
@@ -1586,6 +2365,7 @@ mod tests {
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
+                meta: (),
             }],
         }
     }
@@ -1668,26 +2448,26 @@ mod tests {
 
         let source = r#"
 class Inner {
-    x: int
+    mut x: int
 }
 
 type InnerAlias = Inner
 
 class Outer {
-    inner: InnerAlias
+    mut inner: InnerAlias
 }
 
 function read_nested(o: Outer) -> int {
     o.inner.x
 }
 
-function write_nested(o: Outer) -> int {
+function write_nested(mut o: Outer) -> int {
     o.inner.x = 42;
     o.inner.x
 }
 
 function scalar_replaced_alias() -> int {
-    let o = Outer { inner: Inner { x: 1 } };
+    own o = Outer { inner: Inner { x: 1 } };
     o.inner = Inner { x: 2 };
     o.inner.x
 }
@@ -1764,6 +2544,7 @@ function scalar_replaced_alias() -> int {
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
+                    meta: (),
                 })
                 .collect(),
         };

@@ -21,34 +21,34 @@
 
 // Bytecode snapshot test: 1D array write on a local variable.
 function bytecode_1d_array_write_local_body() -> string {
-    let arr = ["a", "b", "c"];
+    own arr = ["a", "b", "c"];
     arr[1] = "z";
     arr[1]
 }
 
 test "bytecode_1d_array_write_local" {
-    let _ = bytecode_1d_array_write_local_body();
+    own _ = bytecode_1d_array_write_local_body();
     null
 }
 
 // Bytecode-only: 1D array write through a field on self.
 class BytecodeContainer {
-    items: string[]
+    mut items: string[]
 
-    function set(self, idx: int, val: string) -> null {
+    function set(mut self, idx: int, val: string) -> null {
         self.items[idx] = val;
         null
     }
 }
 
 function bytecode_1d_array_write_through_field_body() -> null {
-    let c = BytecodeContainer { items: ["a", "b", "c"] };
+    own c = BytecodeContainer { items: ["a", "b", "c"] };
     c.set(1, "z");
     null
 }
 
 test "bytecode_1d_array_write_through_field" {
-    let _ = bytecode_1d_array_write_through_field_body();
+    own _ = bytecode_1d_array_write_through_field_body();
     null
 }
 
@@ -62,99 +62,99 @@ class BytecodeContainerRead {
 }
 
 function bytecode_1d_array_read_through_field_body() -> string {
-    let c = BytecodeContainerRead { items: ["a", "b", "c"] };
+    own c = BytecodeContainerRead { items: ["a", "b", "c"] };
     c.get(1)
 }
 
 test "bytecode_1d_array_read_through_field" {
-    let _ = bytecode_1d_array_read_through_field_body();
+    own _ = bytecode_1d_array_read_through_field_body();
     null
 }
 
 // Bytecode-only: 2D array write on a local variable.
 function bytecode_2d_array_write_local_body() -> string {
-    let cells = [["a", "b"], ["c", "d"]];
+    own cells = [["a", "b"], ["c", "d"]];
     cells[1][0] = "x";
     cells[1][0]
 }
 
 test "bytecode_2d_array_write_local" {
-    let _ = bytecode_2d_array_write_local_body();
+    own _ = bytecode_2d_array_write_local_body();
     null
 }
 
 // Bytecode-only: 2D array write through a field on self.
 class BytecodeGrid {
-    cells: string[][]
+    mut cells: string[][]
 
-    function set(self, row: int, col: int, val: string) -> null {
+    function set(mut self, row: int, col: int, val: string) -> null {
         self.cells[row][col] = val;
         null
     }
 }
 
 function bytecode_2d_array_write_through_field_body() -> null {
-    let g = BytecodeGrid { cells: [["a", "b"], ["c", "d"]] };
+    own g = BytecodeGrid { cells: [["a", "b"], ["c", "d"]] };
     g.set(1, 0, "x");
     null
 }
 
 test "bytecode_2d_array_write_through_field" {
-    let _ = bytecode_2d_array_write_through_field_body();
+    own _ = bytecode_2d_array_write_through_field_body();
     null
 }
 
 // Bytecode-only: map write through a field on self.
 class BytecodeScores {
-    data: map<string, int>
+    mut data: map<string, int>
 
-    function set(self, key: string, val: int) -> null {
+    function set(mut self, key: string, val: int) -> null {
         self.data[key] = val;
         null
     }
 }
 
 function bytecode_map_write_through_field_body() -> null {
-    let s = BytecodeScores { data: {} };
+    own s = BytecodeScores { data: {} };
     s.set("alice", 100);
     null
 }
 
 test "bytecode_map_write_through_field" {
-    let _ = bytecode_map_write_through_field_body();
+    own _ = bytecode_map_write_through_field_body();
     null
 }
 
 // Bytecode-only: map write on a local variable.
 function bytecode_map_write_local_body() -> int {
-    let scores: map<string, int> = {};
+    own scores: map<string, int> = {};
     scores["alice"] = 100;
     scores["alice"]
 }
 
 test "bytecode_map_write_local" {
-    let _ = bytecode_map_write_local_body();
+    own _ = bytecode_map_write_local_body();
     null
 }
 
 // Bytecode-only: non-self param array write.
 class BytecodeContainerNonSelf {
-    items: string[]
+    mut items: string[]
 }
 
-function bytecode_set_item(c: BytecodeContainerNonSelf, idx: int, val: string) -> null {
+function bytecode_set_item(mut c: BytecodeContainerNonSelf, idx: int, val: string) -> null {
     c.items[idx] = val;
     null
 }
 
 function bytecode_non_self_param_array_write_body() -> null {
-    let c = BytecodeContainerNonSelf { items: ["a", "b", "c"] };
-    bytecode_set_item(c, 1, "z");
+    own c = BytecodeContainerNonSelf { items: ["a", "b", "c"] };
+    bytecode_set_item(mut c, 1, "z");
     null
 }
 
 test "bytecode_non_self_param_array_write" {
-    let _ = bytecode_non_self_param_array_write_body();
+    own _ = bytecode_non_self_param_array_write_body();
     null
 }
 
@@ -183,7 +183,7 @@ test "bytecode_non_self_param_array_write" {
 
 // Baseline: array indexing with a proper int works.
 function array_index_with_int_works_body() -> string {
-    let arr = ["a", "b", "c"];
+    own arr = ["a", "b", "c"];
     arr[1]
 }
 
@@ -197,7 +197,7 @@ function get_element_for_int_through_call(arr: string[], idx: int) -> string {
 }
 
 function int_through_function_call_as_index_works_body() -> string {
-    let arr = ["a", "b", "c"];
+    own arr = ["a", "b", "c"];
     get_element_for_int_through_call(arr, 1)
 }
 
@@ -215,7 +215,7 @@ function get_cell_for_nested_test(cells: string[][], row: int, col: int) -> stri
 }
 
 function nested_array_index_with_int_works_body() -> string {
-    let cells = [
+    own cells = [
         ["a", "b", "c"],
         ["d", "e", "f"],
         ["g", "h", "i"]
@@ -233,7 +233,7 @@ test "nested_array_index_with_int_works" {
 
 // 2D array write with literal indices.
 function array_element_assignment_2d_type_error_body() -> string {
-    let cells = [
+    own cells = [
         ["", "", ""],
         ["", "", ""],
         ["", "", ""]
@@ -248,7 +248,7 @@ test "array_element_assignment_2d_type_error" {
 
 // 1D array assignment.
 function array_element_assignment_1d_body() -> string {
-    let arr = ["a", "b", "c"];
+    own arr = ["a", "b", "c"];
     arr[1] = "z";
     arr[1]
 }
@@ -277,7 +277,7 @@ class BoardRead {
 }
 
 function class_method_array_read_works_body() -> string {
-    let board = BoardRead.new();
+    own board = BoardRead.new();
     board.get(1, 2)
 }
 
@@ -287,7 +287,7 @@ test "class_method_array_read_works" {
 
 // Class method with array WRITE — the tic-tac-toe bug.
 class BoardWrite {
-    cells: string[][]
+    mut cells: string[][]
 
     function new() -> BoardWrite {
         BoardWrite {
@@ -299,7 +299,7 @@ class BoardWrite {
         }
     }
 
-    function play(self, player: string, row: int, col: int) -> null {
+    function play(mut self, player: string, row: int, col: int) -> null {
         self.cells[row][col] = player;
         null
     }
@@ -310,7 +310,7 @@ class BoardWrite {
 }
 
 function class_method_array_write_type_error_body() -> string {
-    let board = BoardWrite.new();
+    own board = BoardWrite.new();
     board.play("x", 1, 2);
     board.get(1, 2)
 }
@@ -325,13 +325,13 @@ test "class_method_array_write_type_error" {
 
 // 2D array read with variables (not literals).
 function nested_array_read_with_variables_body() -> string {
-    let cells = [
+    own cells = [
         ["a", "b", "c"],
         ["d", "e", "f"],
         ["g", "h", "i"]
     ];
-    let row = 1;
-    let col = 2;
+    own row = 1;
+    own col = 2;
     cells[row][col]
 }
 
@@ -341,13 +341,13 @@ test "nested_array_read_with_variables" {
 
 // 2D array write with variables — isolates the assignment path.
 function nested_array_write_with_variables_body() -> string {
-    let cells = [
+    own cells = [
         ["a", "b", "c"],
         ["d", "e", "f"],
         ["g", "h", "i"]
     ];
-    let row = 1;
-    let col = 2;
+    own row = 1;
+    own col = 2;
     cells[row][col] = "x";
     cells[row][col]
 }
@@ -358,8 +358,8 @@ test "nested_array_write_with_variables" {
 
 // Simplest possible: 1D array assignment with a variable index.
 function array_write_with_variable_index_body() -> string {
-    let arr = ["a", "b", "c"];
-    let idx = 1;
+    own arr = ["a", "b", "c"];
+    own idx = 1;
     arr[idx] = "z";
     arr[idx]
 }
@@ -374,13 +374,13 @@ test "array_write_with_variable_index" {
 
 // 1D array assignment through self — is `self` the issue?
 class ContainerSelf {
-    items: string[]
+    mut items: string[]
 
     function new() -> ContainerSelf {
         ContainerSelf { items: ["a", "b", "c"] }
     }
 
-    function set(self, idx: int, val: string) -> null {
+    function set(mut self, idx: int, val: string) -> null {
         self.items[idx] = val;
         null
     }
@@ -391,7 +391,7 @@ class ContainerSelf {
 }
 
 function class_method_1d_array_write_through_self_body() -> string {
-    let c = ContainerSelf.new();
+    own c = ContainerSelf.new();
     c.set(1, "z");
     c.get(1)
 }
@@ -402,7 +402,7 @@ test "class_method_1d_array_write_through_self" {
 
 // 2D array assignment through self with literal indices — is it self + 2D?
 class GridSelf {
-    cells: string[][]
+    mut cells: string[][]
 
     function new() -> GridSelf {
         GridSelf {
@@ -414,7 +414,7 @@ class GridSelf {
         }
     }
 
-    function set(self, row: int, col: int, val: string) -> null {
+    function set(mut self, row: int, col: int, val: string) -> null {
         self.cells[row][col] = val;
         null
     }
@@ -425,7 +425,7 @@ class GridSelf {
 }
 
 function class_method_2d_array_write_through_self_literals_body() -> string {
-    let g = GridSelf.new();
+    own g = GridSelf.new();
     g.set(1, 2, "x");
     g.get(1, 2)
 }
@@ -436,7 +436,7 @@ test "class_method_2d_array_write_through_self_literals" {
 
 // Same as Board.play but without if/else guards — minimal class method.
 class BoardMinimal {
-    cells: string[][]
+    mut cells: string[][]
 
     function new() -> BoardMinimal {
         BoardMinimal {
@@ -448,14 +448,14 @@ class BoardMinimal {
         }
     }
 
-    function play(self, player: string, row: int, col: int) -> null {
+    function play(mut self, player: string, row: int, col: int) -> null {
         self.cells[row][col] = player;
         null
     }
 }
 
 function class_method_2d_array_write_minimal_body() -> null {
-    let board = BoardMinimal.new();
+    own board = BoardMinimal.new();
     board.play("x", 1, 2);
     null
 }
@@ -470,13 +470,13 @@ test "class_method_2d_array_write_minimal" {
 
 // Does self.map[key] = val hit the same bug?
 class ScoresSelf {
-    data: map<string, int>
+    mut data: map<string, int>
 
     function new() -> ScoresSelf {
         ScoresSelf { data: {} }
     }
 
-    function set(self, key: string, val: int) -> null {
+    function set(mut self, key: string, val: int) -> null {
         self.data[key] = val;
         null
     }
@@ -487,7 +487,7 @@ class ScoresSelf {
 }
 
 function class_method_map_write_through_self_body() -> int {
-    let s = ScoresSelf.new();
+    own s = ScoresSelf.new();
     s.set("alice", 100);
     s.get("alice")
 }
@@ -498,7 +498,7 @@ test "class_method_map_write_through_self" {
 
 // Map write on a local variable — control case.
 function map_write_local_variable_body() -> int {
-    let scores: map<string, int> = {};
+    own scores: map<string, int> = {};
     scores["alice"] = 100;
     scores["alice"]
 }
@@ -513,17 +513,17 @@ test "map_write_local_variable" {
 
 // Does self.inner.items[idx] = val break? (nested object field)
 class InnerItems {
-    items: string[]
+    mut items: string[]
 }
 
 class OuterItems {
-    inner: InnerItems
+    mut inner: InnerItems
 
     function new() -> OuterItems {
         OuterItems { inner: InnerItems { items: ["a", "b", "c"] } }
     }
 
-    function set(self, idx: int, val: string) -> null {
+    function set(mut self, idx: int, val: string) -> null {
         self.inner.items[idx] = val;
         null
     }
@@ -534,7 +534,7 @@ class OuterItems {
 }
 
 function class_method_nested_field_array_write_body() -> string {
-    let o = OuterItems.new();
+    own o = OuterItems.new();
     o.set(1, "z");
     o.get(1)
 }
@@ -549,13 +549,13 @@ test "class_method_nested_field_array_write" {
 
 // self.data[key] where data is map<string, int[]> — map read then array write.
 class Registry {
-    data: map<string, int[]>
+    mut data: map<string, int[]>
 
     function new() -> Registry {
         Registry { data: { "nums": [1, 2, 3] } }
     }
 
-    function set(self, key: string, idx: int, val: int) -> null {
+    function set(mut self, key: string, idx: int, val: int) -> null {
         self.data[key][idx] = val;
         null
     }
@@ -566,7 +566,7 @@ class Registry {
 }
 
 function class_method_map_then_array_write_through_self_body() -> int {
-    let r = Registry.new();
+    own r = Registry.new();
     r.set("nums", 0, 99);
     r.get("nums", 0)
 }
@@ -581,13 +581,13 @@ test "class_method_map_then_array_write_through_self" {
 
 // 3D array write through self — does more nesting make it worse?
 class Cube {
-    data: int[][][]
+    mut data: int[][][]
 
     function new() -> Cube {
         Cube { data: [[[0, 0], [0, 0]], [[0, 0], [0, 0]]] }
     }
 
-    function set(self, x: int, y: int, z: int, val: int) -> null {
+    function set(mut self, x: int, y: int, z: int, val: int) -> null {
         self.data[x][y][z] = val;
         null
     }
@@ -598,7 +598,7 @@ class Cube {
 }
 
 function class_method_3d_array_write_through_self_body() -> int {
-    let c = Cube.new();
+    own c = Cube.new();
     c.set(1, 0, 1, 42);
     c.get(1, 0, 1)
 }
@@ -614,13 +614,13 @@ test "class_method_3d_array_write_through_self" {
 // Array push through self — uses a method call, not index assignment.
 // If this works, it confirms the bug is specific to index-based assignment.
 class Stack {
-    items: int[]
+    mut items: int[]
 
     function new() -> Stack {
         Stack { items: [] }
     }
 
-    function push(self, val: int) -> null {
+    function push(mut self, val: int) -> null {
         self.items.push(val);
         null
     }
@@ -631,7 +631,7 @@ class Stack {
 }
 
 function class_method_array_push_through_self_body() -> int {
-    let s = Stack.new();
+    own s = Stack.new();
     s.push(42);
     s.peek()
 }
@@ -646,17 +646,17 @@ test "class_method_array_push_through_self" {
 
 // Pass a class instance as a regular param (not self) and write to its array.
 class ContainerNonSelf {
-    items: string[]
+    mut items: string[]
 }
 
-function set_item_non_self(c: ContainerNonSelf, idx: int, val: string) -> null {
+function set_item_non_self(mut c: ContainerNonSelf, idx: int, val: string) -> null {
     c.items[idx] = val;
     null
 }
 
 function non_self_param_array_write_body() -> string {
-    let c = ContainerNonSelf { items: ["a", "b", "c"] };
-    set_item_non_self(c, 1, "z");
+    own c = ContainerNonSelf { items: ["a", "b", "c"] };
+    set_item_non_self(mut c, 1, "z");
     c.items[1]
 }
 
@@ -672,8 +672,8 @@ test "non_self_param_array_write" {
 // the whole expression to null instead of aborting the VM (it used to crash
 // with `got any`). The base guard and the index guard are symmetric.
 function optional_index_with_null_index_body() -> int? {
-    let arr: int[]? = [10, 20, 30];
-    let i: int? = null;
+    own arr: int[]? = [10, 20, 30];
+    own i: int? = null;
     arr?.[i]
 }
 
@@ -683,8 +683,8 @@ test "optional_index_with_null_index_returns_null" {
 
 // A valid (non-null) index through `?.[]` still returns the element.
 function optional_index_with_valid_index_body() -> int? {
-    let arr: int[]? = [10, 20, 30];
-    let i: int? = 1;
+    own arr: int[]? = [10, 20, 30];
+    own i: int? = 1;
     arr?.[i]
 }
 
@@ -715,8 +715,8 @@ type TypeErrReproStrKey = string
 
 // A `map` keyed by an alias that denotes `string` type-checks and runs.
 function map_with_string_alias_key_body() -> int {
-    let counts: map<TypeErrReproStrKey, int> = {};
-    let _ = counts.set("x", 1);
+    own counts: map<TypeErrReproStrKey, int> = {};
+    own _ = counts.set("x", 1);
     counts.get("x") ?? 0
 }
 
@@ -726,8 +726,8 @@ test "map_with_string_alias_key_is_accepted" {
 
 // A union of string-denoting aliases is also a legal key type.
 function map_with_repeated_string_alias_union_key_body() -> int {
-    let counts: map<TypeErrReproStrKey | TypeErrReproStrKey, int> = {};
-    let _ = counts.set("x", 1);
+    own counts: map<TypeErrReproStrKey | TypeErrReproStrKey, int> = {};
+    own _ = counts.set("x", 1);
     counts.get("x") ?? 0
 }
 

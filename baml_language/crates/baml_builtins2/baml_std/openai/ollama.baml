@@ -41,33 +41,33 @@ class OllamaClient {
     /// request is built.
     function new(
         model: string,
-        base_url: ai.Credential? = null,
-        api_key: ai.Credential? = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own base_url: ai.Credential? = null,
+        own api_key: ai.Credential? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         temperature: float? = null,
         max_tokens: int? = null,
         top_p: float? = null,
-        stop: string[]? = null,
+        own stop: string[]? = null,
         seed: int? = null,
         capture_wire: bool = true,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
     ) -> OllamaClient {
         OllamaClient {
             model: model,
-            base_url: base_url,
-            api_key: api_key,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            base_url: own base_url,
+            api_key: own api_key,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             temperature: temperature,
             max_tokens: max_tokens,
             top_p: top_p,
-            stop: stop,
+            stop: own stop,
             seed: seed,
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: own timeout,
         }
     }
 
@@ -111,11 +111,11 @@ class OllamaClient {
             temperature = self.temperature,
             max_tokens = self.max_tokens,
             top_p = self.top_p,
-            stop = self.stop,
+            stop = self.stop.clone(),
             seed = self.seed,
-            headers = self.headers,
-            query_params = self.query_params,
-            request_body = self.request_body,
+            headers = self.headers.clone(),
+            query_params = self.query_params.clone(),
+            request_body = self.request_body.clone(),
         )
     }
 
@@ -131,7 +131,7 @@ class OllamaClient {
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal
                 .chat_preview(self.compat(), self.params(preview = true), input) catch_all (e) {
-                    _ => throw ai.errors.normalize(e),
+                    _ => throw ai.errors.normalize(own e),
                 }
         }
 
@@ -143,7 +143,7 @@ class OllamaClient {
                 capture_wire = self.capture_wire,
                 timeout_options = ai.LlmTimeoutOptions._resolve(self.timeout),
             ) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }
@@ -157,7 +157,7 @@ class OllamaClient {
                 capture_wire = self.capture_wire,
                 timeout_options = ai.LlmTimeoutOptions._resolve(self.timeout),
             ) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

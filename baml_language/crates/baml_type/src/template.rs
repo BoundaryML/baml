@@ -515,10 +515,13 @@ impl<N: crate::Head> TyTemplate<N> {
                     .collect::<Result<_, _>>()?,
             )),
             Self::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => Ok(RealizedTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| {
@@ -526,10 +529,12 @@ impl<N: crate::Head> TyTemplate<N> {
                             name: p.name.clone(),
                             ty: p.ty.substitute_with_fuel(type_args, ctx, fuel)?,
                             mode: p.mode,
+                            ownership: p.ownership,
                         })
                     })
                     .collect::<Result<_, _>>()?,
                 ret: Box::new(ret.substitute_with_fuel(type_args, ctx, fuel)?),
+                lends: lends.clone(),
                 throws: Box::new(throws.substitute_with_fuel(type_args, ctx, fuel)?),
             }),
             Self::Future(value, error) => Ok(RealizedTy::Future(
@@ -677,19 +682,24 @@ impl<N: Clone> TyTemplate<N> {
                     .collect(),
             ),
             Self::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => RuntimeTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| RuntimeFunctionParamTy {
                         name: p.name.clone(),
                         ty: p.ty.substitute_symbolic(type_args),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.substitute_symbolic(type_args)),
+                lends: lends.clone(),
                 throws: Box::new(throws.substitute_symbolic(type_args)),
             },
             Self::Future(value, error) => RuntimeTy::Future(
@@ -765,19 +775,24 @@ impl<N: Clone> TyTemplate<N> {
                     .collect(),
             ),
             Self::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => Ty::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| crate::FunctionParamTy {
                         name: p.name.clone(),
                         ty: p.ty.to_display_ty(),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.to_display_ty()),
+                lends: lends.clone(),
                 throws: Box::new(throws.to_display_ty()),
             },
             Self::Future(value, error) => Ty::Future(
@@ -959,12 +974,15 @@ mod tests {
                     Box::new([(crate::Name::new("Item"), TyTemplate::TypeArgRef(8))]),
                 ),
                 TyTemplate::Function {
+                    kind: crate::ClosureKind::Shared,
                     params: Box::new([crate::TyTemplateFunctionParamTy {
                         name: Some(crate::Name::new("a")),
                         ty: TyTemplate::TypeArgRef(9),
                         mode: crate::FunctionParamMode::Required,
+                        ownership: crate::ParamOwnership::Look,
                     }]),
                     ret: Box::new(TyTemplate::TypeArgRef(10)),
+                    lends: None,
                     throws: Box::new(TyTemplate::TypeArgRef(11)),
                 },
                 TyTemplate::Future(

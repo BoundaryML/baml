@@ -8,7 +8,7 @@ class UvShown {
 
     implements reflect.TypeView {
         function as_type(self) -> reflect.Type throws never {
-            self.ty
+            self.ty.clone()
         }
     }
 }
@@ -49,12 +49,12 @@ class UvBoxView {
     }
 }
 
-function uv_shown(ty: reflect.Type) -> UvShown {
+function uv_shown(own ty: reflect.Type) -> UvShown {
     UvShown { ty: ty }
 }
 
 test "a class field takes a user view" {
-    let row = reflect.Class.new(
+    own row = reflect.Class.new(
         "UvRow",
         {
             "count": UvInt {},
@@ -62,15 +62,15 @@ test "a class field takes a user view" {
             "note": string.type(),
         },
     );
-    let fields = row.fields();
+    own fields = row.fields();
     assert.equal(fields[0].type, int.type());
     assert.equal(fields[1].type, string.type());
     assert.equal(fields[2].type, string.type())
 }
 
 test "extends takes a user view for a field" {
-    let person = reflect.Class.extends<UvNamed>("UvPerson", { "age": UvInt {} });
-    let fields = person.fields();
+    own person = reflect.Class.extends<UvNamed>("UvPerson", { "age": UvInt {} });
+    own fields = person.fields();
     assert.equal(fields[0].name, "name");
     assert.equal(fields[1].name, "age");
     assert.equal(fields[1].type, int.type());
@@ -78,7 +78,7 @@ test "extends takes a user view for a field" {
 }
 
 test "a union takes user views" {
-    let union = reflect.Union.new([UvInt {}, uv_shown(string.type()), bool.type()]);
+    own union = reflect.Union.new([UvInt {}, uv_shown(string.type()), bool.type()]);
     assert.equal(union.as_type(), reflect.Type.of<int | string | bool>())
 }
 
@@ -90,30 +90,30 @@ test "a map takes user views for its key and value" {
 }
 
 test "a builder field and a pending union take user views" {
-    let node = reflect.Class.builder("UvNode");
+    own node = reflect.Class.builder("UvNode");
     node.field("count", UvInt {});
     node.field("next", node.type().union([UvInt {}]));
-    let fields = node.build().fields();
+    own fields = node.build().fields();
     assert.equal(fields[0].type, int.type());
     assert.equal(fields[1].type.to_string(), "UvNode | int")
 }
 
 test "with_types mounts a user view" {
-    let app = reflect.Package.compile({ "empty.baml": "" }).with_types({ "Count": UvInt {} });
-    let consumer = reflect.Package.compile(
+    own app = reflect.Package.compile({ "empty.baml": "" }).with_types({ "Count": UvInt {} });
+    own consumer = reflect.Package.compile(
         { "consumer.baml": "function twice(x: app.Count) -> int { x + x }" },
         packages = { "app": app },
     );
-    let twice = consumer.get_function<(int) -> int>("root.twice");
+    own twice = consumer.get_function<(int) -> int>("root.twice");
     assert.equal(twice(4), 8)
 }
 
 test "implements and implemented_by take user views on both sides" {
-    let sized = reflect.Type.of<UvSized>();
-    let sized_kind = sized.as_interface() ?? throw "UvSized is an interface";
-    let box_kind = UvBox.type().as_class() ?? throw "UvBox is a class";
-    let sized_view = uv_shown(sized);
-    let box_view = uv_shown(UvBox.type());
+    own sized = reflect.Type.of<UvSized>();
+    own sized_kind = sized.as_interface() ?? throw "UvSized is an interface";
+    own box_kind = UvBox.type().as_class() ?? throw "UvBox is a class";
+    own sized_view = uv_shown(sized.clone());
+    own box_view = uv_shown(UvBox.type());
 
     // A user view as the argument.
     assert.is_true(UvBox.type().implements(sized_view));
@@ -132,8 +132,8 @@ test "implements and implemented_by take user views on both sides" {
 }
 
 test "a user view of int behaves like reflect.Type.of<int>()" {
-    let view = UvInt {};
-    let int_type = reflect.Type.of<int>();
+    own view = UvInt {};
+    own int_type = reflect.Type.of<int>();
     assert.equal(view.as_type(), int_type);
     assert.equal(view.array().as_type(), int_type.array().as_type());
     assert.equal(view.optional().as_type(), int_type.optional().as_type());
@@ -174,12 +174,12 @@ function uv_type_name<V extends reflect.TypeView>(view: V) -> string {
 test "let type binds a user view" {
     let type T = UvInt {};
     assert.equal(reflect.Type.of<T>(), int.type());
-    let parsed: unknown = baml.json.to<T>(baml.json.parse("7"));
+    own parsed: unknown = baml.json.to<T>(baml.json.parse("7"));
     assert.equal(parsed, 7)
 }
 
 test "let type binds a value typed reflect.TypeView" {
-    let view: reflect.TypeView = uv_shown(string.type());
+    own view: reflect.TypeView = uv_shown(string.type());
     let type T = view;
     assert.equal(reflect.Type.of<T>(), string.type())
 }
@@ -190,9 +190,9 @@ test "let type binds a type parameter bounded by reflect.TypeView" {
 }
 
 test "let type binds a union of a user view and a type" {
-    let views: (UvInt | reflect.Type)[] = [UvInt {}, string.type()];
-    let names: string[] = [];
-    for (let view in views) {
+    own views: (UvInt | reflect.Type)[] = [UvInt {}, string.type()];
+    own names: string[] = [];
+    for (borrow view in views) {
         let type T = view;
         names.push(reflect.Type.of<T>().to_string());
     }
@@ -203,7 +203,7 @@ test "a bounded let type takes a user view" {
     let type T extends UvSized = UvBoxView {} else {
         throw "UvBoxView's type implements UvSized";
     };
-    let boxed = baml.json.decode<T>(`{"n": 4}`);
+    own boxed = baml.json.decode<T>(`{"n": 4}`);
     assert.equal(boxed.size(), 4);
     assert.equal(uv_bound_size(UvBoxView {}, `{"n": 5}`), 5)
 }

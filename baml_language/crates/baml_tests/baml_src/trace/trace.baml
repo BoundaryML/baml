@@ -1,6 +1,6 @@
 // Invocation identity tests run with BAML_TELEMETRY=medium.
 test "defaults preserve automatic capture" {
-    let settings = trace.options().inspect();
+    own settings = trace.options().inspect();
     assert.equal(settings.mode, null);
     assert.equal(settings.capture.inputs, null);
     assert.equal(settings.capture.output, null);
@@ -12,8 +12,8 @@ test "defaults preserve automatic capture" {
 }
 
 test "span defaults capture inputs outputs and errors" {
-    let direct = trace.span().inspect();
-    let chained = trace.options().span().inspect();
+    own direct = trace.span().inspect();
+    own chained = trace.options().span().inspect();
     assert.equal(direct.capture.inputs, true);
     assert.equal(direct.capture.output, true);
     assert.equal(direct.capture.error, true);
@@ -27,10 +27,10 @@ test "span defaults capture inputs outputs and errors" {
 }
 
 test "empty spans clear capture requests and preserve context" {
-    let direct = trace.empty_span().inspect();
-    let base = trace.context(metadata = { "key": "value" }).span(inputs = true);
-    let empty = base.empty_span();
-    let chained = empty.inspect();
+    own direct = trace.empty_span().inspect();
+    own base = trace.context(metadata = { "key": "value" }).span(inputs = true);
+    own empty = base.empty_span();
+    own chained = empty.inspect();
     assert.equal(direct.mode, trace.Mode.Span);
     assert.equal(direct.capture.inputs, false);
     assert.equal(direct.capture.output, false);
@@ -47,10 +47,10 @@ test "empty spans clear capture requests and preserve context" {
 }
 
 test "builders are immutable and mode preserves capture" {
-    let base = trace.span(inputs = false, output = true, error = null);
-    let hidden = base.mode(trace.Mode.Hidden);
-    let restored = hidden.mode(null);
-    let replaced = base.span(error = true);
+    own base = trace.span(inputs = false, output = true, error = null);
+    own hidden = base.mode(trace.Mode.Hidden);
+    own restored = hidden.mode(null);
+    own replaced = base.span(error = true);
     base.mode(trace.Mode.Timing);
     assert.equal(base.inspect().mode, trace.Mode.Span);
     assert.equal(hidden.inspect().mode, trace.Mode.Hidden);
@@ -65,9 +65,9 @@ test "builders are immutable and mode preserves capture" {
 }
 
 test "inspection snapshots are detached at every level" {
-    let options = trace.span(inputs = true, output = false);
-    let first = options.inspect();
-    let second = options.inspect();
+    own options = trace.span(inputs = true, output = false);
+    own first = options.inspect();
+    own second = options.inspect();
     first.mode = trace.Mode.Hidden;
     first.capture.inputs = false;
     first.capture.output = true;
@@ -79,32 +79,32 @@ test "inspection snapshots are detached at every level" {
 }
 
 test "reservation snapshots force span without changing options" {
-    let options = trace.span(error = true).mode(trace.Mode.Hidden);
-    let reserved = options.reserve();
-    let inspected = reserved.inspect();
+    own options = trace.span(error = true).mode(trace.Mode.Hidden);
+    own reserved = options.reserve();
+    own inspected = reserved.inspect();
     inspected.capture.error = false;
     inspected.mode = null;
     assert.equal(options.inspect().mode, trace.Mode.Hidden);
     assert.equal(reserved.inspect().mode, trace.Mode.Span);
     assert.equal(reserved.inspect().capture.error, true);
-    let first = reserved.id();
-    let alias = first;
+    own first = reserved.id();
+    borrow alias = first;
     assert.equal(first == alias, true);
     assert.equal(first == reserved.id(), true);
     assert.equal(first != options.reserve().id(), true);
 }
 
 function own_id() -> trace.SpanId? {
-    let first = trace.current_span_id();
+    own first = trace.current_span_id();
     assert.equal(first == trace.current_span_id(), true);
     first
 }
 
 function non_span_children() -> bool {
-    let parent = trace.current_span_id();
+    own parent = trace.current_span_id();
     assert.equal(parent != null, true);
-    let hidden = own_id($trace = trace.hidden());
-    let timing = own_id($trace = trace.timing());
+    own hidden = own_id($trace = trace.hidden());
+    own timing = own_id($trace = trace.timing());
     assert.equal(hidden, null);
     assert.equal(timing, null);
     assert.equal(parent == trace.current_span_id(), true);
@@ -116,7 +116,7 @@ test "hidden and timing children never expose ancestor identity" {
 }
 
 function check_reserved(reserved: trace.ReservedSpan) -> bool {
-    let actual = own_id($trace = reserved);
+    own actual = own_id($trace = reserved);
     assert.equal(actual == reserved.id(), true);
     assert.equal(reserved.id() == reserved.id(), true);
     assert.equal(reserved.inspect().mode, trace.Mode.Span);
@@ -125,14 +125,17 @@ function check_reserved(reserved: trace.ReservedSpan) -> bool {
 
 test "reservations retain identity and inspection after attachment" {
     assert.equal(check_reserved(trace.span(output = true).reserve()), true);
-    let shared = trace.span().reserve();
-    let task = spawn { check_reserved(shared) };
-    assert.equal(await task, true);
+    own shared = trace.span().reserve();
+    own res = scope {
+        own task = spawn { check_reserved(shared) };
+        await task
+    };
+    assert.equal(res, true);
 }
 
 function reservation_reuse_fails() -> bool {
-    let reserved = trace.span().reserve();
-    let alias = reserved;
+    own reserved = trace.span().reserve();
+    borrow alias = reserved;
     own_id($trace = reserved);
     {
         own_id($trace = alias);
@@ -147,8 +150,8 @@ test "reservation aliases cannot attach twice" {
 }
 
 function copied_reservation_reuse_fails() -> bool {
-    let reserved = trace.span().reserve();
-    let copied = baml.deep_copy(reserved);
+    own reserved = trace.span().reserve();
+    borrow copied = reserved;
     own_id($trace = reserved);
     {
         own_id($trace = copied);
@@ -163,9 +166,9 @@ test "deep copy cannot duplicate reservation attachment authority" {
 }
 
 function reusable_options() -> bool {
-    let options = trace.span();
-    let first = own_id($trace = options);
-    let second = own_id($trace = options);
+    own options = trace.span();
+    own first = own_id($trace = options);
+    own second = own_id($trace = options);
     first != null && second != null && first != second
 }
 
@@ -173,12 +176,12 @@ test "reusable options produce independent invocation identities" {
     assert.equal(reusable_options(), true);
 }
 
-function record_value(order: int[], value: int) -> int {
+function record_value(mut order: int[], value: int) -> int {
     order.push(value);
     value
 }
 
-function record_options(order: int[]) -> trace.Options {
+function record_options(mut order: int[]) -> trace.Options {
     order.push(2);
     trace.span()
 }
@@ -188,11 +191,11 @@ function sum(first: int, second: int) -> int {
 }
 
 test "reserved arguments retain source evaluation order" {
-    let order: int[] = [];
+    own order: int[] = [];
     assert.equal(sum(
-        second = record_value(order, 1),
-        $trace = record_options(order),
-        first = record_value(order, 3),
+        second = record_value(mut order, 1),
+        $trace = record_options(mut order),
+        first = record_value(mut order, 3),
     ), 4);
     assert.equal(order, [1, 2, 3]);
 }
@@ -207,19 +210,19 @@ class Counter {
 }
 
 test "attachments work on methods closures and nested calls" {
-    let counter = Counter { value: 10 };
-    let direct = trace.span().reserve();
+    own counter = Counter { value: 10 };
+    own direct = trace.span().reserve();
     assert.equal(counter.add(3, direct.id(), $trace = direct), 13);
-    let method = counter.add;
-    let bound = trace.span().reserve();
+    own method = counter.add;
+    own bound = trace.span().reserve();
     assert.equal(method(4, bound.id(), $trace = bound), 14);
-    let closure = (value: int, expected: trace.SpanId) -> int {
+    own closure = (value: int, expected: trace.SpanId) -> int {
         assert.equal(trace.current_span_id() == expected, true);
         value + 1
     };
-    let closed = trace.span().reserve();
+    own closed = trace.span().reserve();
     assert.equal(closure(5, closed.id(), $trace = closed), 6);
-    let nested = trace.span().reserve();
+    own nested = trace.span().reserve();
     assert.equal(sum(
         if (own_id($trace = trace.hidden()) == null) { 1 } else { 0 },
         closure(2, nested.id(), $trace = nested),
@@ -228,8 +231,8 @@ test "attachments work on methods closures and nested calls" {
 }
 
 function unsupported_native_does_not_leak(native: () -> trace.SpanId?) -> bool {
-    let observed_before = own_id() != null;
-    let rejected = {
+    own observed_before = own_id() != null;
+    own rejected = {
         native($trace = trace.span());
         false
     } catch_all_panics (error) {
@@ -240,6 +243,6 @@ function unsupported_native_does_not_leak(native: () -> trace.SpanId?) -> bool {
 }
 
 test "native attachment rejection does not leak pending options" {
-    let native = trace.current_span_id;
+    own native = trace.current_span_id;
     assert.equal(unsupported_native_does_not_leak(native), true);
 }

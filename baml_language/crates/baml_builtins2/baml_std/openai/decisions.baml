@@ -19,16 +19,16 @@ class DecisionsClient {
     /// OPENAI_API_KEY unless an explicit credential is provided.
     function new(
         model: string = "gpt-6-luna",
-        api_key: ai.Credential? = env.OPENAI_API_KEY,
-        base_url: ai.Credential? = "https://api.openai.com/v1",
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own api_key: ai.Credential? = env.OPENAI_API_KEY,
+        own base_url: ai.Credential? = "https://api.openai.com/v1",
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
         capture_wire: bool = true,
     ) -> DecisionsClient {
         DecisionsClient {
             model: model,
-            api_key: api_key,
-            base_url: base_url,
-            timeout: timeout,
+            api_key: own api_key,
+            base_url: own base_url,
+            timeout: own timeout,
             capture_wire: capture_wire,
         }
     }
@@ -46,13 +46,13 @@ class DecisionsClient {
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.decisions
                 .request(self, input, root.internal.decisions.plan(input), true) catch_all (e) {
-                    _ => throw ai.errors.normalize(e),
+                    _ => throw ai.errors.normalize(own e),
                 }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.decisions.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

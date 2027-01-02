@@ -1,4 +1,4 @@
-use super::{BacktickString, Name, PathSegment, ThrowsClause, TypeArgs};
+use super::{BacktickString, LendsClause, Name, PathSegment, ThrowsClause, TypeArgs};
 use crate::{
     AnyNode, Node, Walk,
     token::punct,
@@ -48,16 +48,19 @@ pub struct ParenType {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionType {
+    pub modifier: Option<Token![FnTypeModifier]>,
     pub l: Token!["("],
     pub params: Sep<Id<FunctionTypeParam>, punct::Comma>,
     pub r: Result<Token![")"], Missing>,
     pub arrow: Token!["->"],
     pub ret: Result<AnyType, Missing>,
+    pub lends: Option<Id<LendsClause>>,
     pub throws: Option<Id<ThrowsClause>>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParam {
+    pub modifier: Option<Token![ParamOwnershipKw]>,
     pub name: Option<FunctionTypeParamName>,
     pub ty: Result<AnyType, Missing>,
 }

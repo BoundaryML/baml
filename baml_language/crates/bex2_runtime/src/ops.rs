@@ -20,12 +20,13 @@ use bex2_heap_types::{
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RealizedFunctionObject, Ref, RustInstanceObject, SmallStringObject, StringObject,
-    StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
-    atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
+    RealizedFunctionObject, Ref, RustInstanceObject, SLOT_REF_CELL, SlotRefObject,
+    SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead,
+    TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
 };
 use num_bigint::{BigInt, Sign};
 
+use crate::owned_value::{OwnedValue, worker_drop_sink};
 pub(crate) use crate::static_materialize::HookKind;
 
 #[inline]
@@ -709,11 +710,12 @@ pub(crate) fn canonical_types_eq(
 
 #[inline]
 pub(crate) fn find_equals_hash_method_idx(
+    w: &OSWorker,
     equals_iface: Option<ThinPtr<InterfaceObject>>,
 ) -> Option<usize> {
     let iface_ptr = equals_iface?;
-    let iface_ref = unsafe { iface_ptr.as_ref() };
-    iface_ref.methods().iter().position(|m| &*m.name == "hash")
+    let (hash_iface, method_idx) = lookup_structural_iface(w, HookKind::Hash)?;
+    (hash_iface == iface_ptr).then_some(method_idx)
 }
 
 /// Hashes an immediate primitive receiver (for `BoundMethod`), returning `None`
@@ -2275,9 +2277,11 @@ pub unsafe fn array_len(arr: Value) -> i64 {
         }
         Some(ObjectLayout::Bytes) => {
             let obj = value_as_raw_ptr(arr).cast::<BytesObject>();
+            let len =
+                unsafe { (&*(&raw const (*obj).len).cast::<AtomicU64>()).load(Ordering::Acquire) };
             #[allow(clippy::cast_possible_wrap)]
             {
-                unsafe { (*obj).len as i64 }
+                len as i64
             }
         }
         _ => 0,
@@ -2285,7 +2289,7 @@ pub unsafe fn array_len(arr: Value) -> i64 {
 }
 
 #[inline]
-fn resolve_array_index(len: usize, index: i64) -> Option<usize> {
+pub(crate) fn resolve_array_index(len: usize, index: i64) -> Option<usize> {
     if index >= 0 {
         let idx = usize::try_from(index).ok()?;
         if idx < len { Some(idx) } else { None }
@@ -2341,6 +2345,7 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
     let layout = unsafe { value_layout(arr) };
     if layout == Some(ObjectLayout::Bytes) {
         let Some(ival) = val.as_int() else {
+            OwnedValue::new(val).drop_with(&mut worker_drop_sink(w));
             w.throw_panic(RtPanic::UserPanic(
                 "TypeError: uint8array index assignment requires int",
             ));
@@ -2390,6 +2395,7 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         return;
     }
     if layout != Some(ObjectLayout::Array) {
+        OwnedValue::new(val).drop_with(&mut worker_drop_sink(w));
         w.throw_panic(RtPanic::UserPanic("IndexOutOfBounds: expected array"));
         return;
     }
@@ -2403,7 +2409,7 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
     let st = unsafe { (*obj).ptr };
     let resolved = resolve_array_index(len, index);
     if let Some(idx) = resolved {
-        let cur_val = w.get_root(r_val);
+        let cur_val = OwnedValue::new(w.get_root(r_val)).store_into();
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         unsafe {
             w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
@@ -2413,9 +2419,11 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         return;
     }
 
-    // Release LOCKED BEFORE allocating exception string!
+    // Release LOCKED BEFORE dropping unconsumed value and allocating exception string!
+    let unconsumed = w.get_root(r_val);
     unsafe { unlock_container(obj) };
     w.pop_roots_to(mark);
+    OwnedValue::new(unconsumed).drop_with(&mut worker_drop_sink(w));
     w.throw_panic(RtPanic::IndexOutOfBounds {
         index,
         length: i64::try_from(len).unwrap_or(i64::MAX),
@@ -2428,6 +2436,7 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
 /// returns the new length computed under `LOCKED` (`NB-127`).
 pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        OwnedValue::new(val).drop_with(&mut worker_drop_sink(w));
         w.throw_panic(RtPanic::UserPanic("TypeError: expected array for push"));
         return 0;
     }
@@ -2444,7 +2453,7 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
         let cap = unsafe { *st.as_ref().capacity() } as usize;
 
         if len < cap {
-            let v = w.get_root(r_val);
+            let v = OwnedValue::new(w.get_root(r_val)).store_into();
             let new_len = len + 1;
             let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
             unsafe {
@@ -2472,7 +2481,7 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
         let cur_cap = unsafe { *cur_st.as_ref().capacity() } as usize;
 
         if cur_len < cur_cap {
-            let v = w.get_root(r_val);
+            let v = OwnedValue::new(w.get_root(r_val)).store_into();
             let new_len = cur_len + 1;
             let data = unsafe { array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>()) };
             unsafe {
@@ -2491,7 +2500,7 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
                     prealloc_raw.cast(),
                 ))
             };
-            let v = w.get_root(r_val);
+            let v = OwnedValue::new(w.get_root(r_val)).store_into();
             unsafe {
                 append_into_new_storage(w, obj, cur_st, cur_len, prealloc, v);
                 unlock_container(obj);
@@ -2520,6 +2529,7 @@ unsafe fn append_into_new_storage(
     val: Value,
 ) {
     let no_gc = w.no_gc();
+    let stored_val = OwnedValue::new(val).store_into();
     unsafe {
         let src = array_storage_data_ptr(old.addr().as_ptr().cast::<u8>());
         let dst = array_storage_data_ptr(new.addr().as_ptr().cast::<u8>());
@@ -2527,7 +2537,7 @@ unsafe fn append_into_new_storage(
             w.heap()
                 .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
         }
-        w.heap().store_slot(no_gc, &*dst.add(len), val);
+        w.heap().store_slot(no_gc, &*dst.add(len), stored_val);
         publish_array_len_and_storage(w, arr, len + 1, new);
     }
 }
@@ -2795,6 +2805,34 @@ pub unsafe fn array_reverse(w: &mut OSWorker, arr: Value) -> Value {
     out
 }
 
+/// Reverses `arr` in place in $O(n)$ with zero heap allocation.
+pub unsafe fn array_reverse_in_place(w: &mut OSWorker, arr: Value) {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        return;
+    }
+    let mark = w.root_mark();
+    let r_arr = w.push_root(arr);
+
+    let obj = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
+    let (len, storage) = unsafe { snapshot_array_len_and_storage(obj) };
+    if len > 1 {
+        let no_gc = w.no_gc();
+        let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+        let half = len / 2;
+        for i in 0..half {
+            let j = len - 1 - i;
+            unsafe {
+                let left = (*data.add(i)).get_relaxed();
+                let right = (*data.add(j)).get_relaxed();
+                w.heap().store_slot(no_gc, &*data.add(i), right);
+                w.heap().store_slot(no_gc, &*data.add(j), left);
+            }
+        }
+    }
+    unsafe { unlock_container(obj) };
+    w.pop_roots_to(mark);
+}
+
 pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     let mark = w.root_mark();
     let ra = w.push_root(a);
@@ -2833,8 +2871,8 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
                 if n_a > 0 {
                     let src = array_storage_data_ptr(st_a.addr().as_ptr().cast::<u8>());
                     for i in 0..n_a {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), (*src.add(i)).get_relaxed());
+                        let elem = mark_borrowed_value((*src.add(i)).get_relaxed());
+                        w.heap().store_slot(no_gc, &*dst.add(written), elem);
                         written += 1;
                     }
                 }
@@ -2846,8 +2884,8 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
                 if n_b > 0 {
                     let src = array_storage_data_ptr(st_b.addr().as_ptr().cast::<u8>());
                     for i in 0..n_b {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), (*src.add(i)).get_relaxed());
+                        let elem = mark_borrowed_value((*src.add(i)).get_relaxed());
+                        w.heap().store_slot(no_gc, &*dst.add(written), elem);
                         written += 1;
                     }
                 }
@@ -3102,7 +3140,7 @@ pub(crate) unsafe fn map_entry_value_if_key_unchanged(
     }
     let rec = unsafe { &*map_entries_records_ptr(entries_raw).add(entry_idx) };
     let cur_key = rec.key.get_relaxed();
-    if cur_key.header() == expected_key.header()
+    if cur_key.without_borrowed().header() == expected_key.without_borrowed().header()
         && value_raw_payload(cur_key) == value_raw_payload(expected_key)
     {
         Some(rec.value.get_relaxed())
@@ -3446,6 +3484,7 @@ fn run_sync_map_op(
         MapOpKind::GetOrNull => ("map_get_or_null", Value::NULL),
         MapOpKind::Get => ("map_get", Value::NULL),
         MapOpKind::SetReturningPrev => ("map_set", Value::NULL),
+        MapOpKind::ReplaceExisting => ("map_replace_existing", Value::NULL),
         MapOpKind::Remove => ("map_remove", Value::NULL),
         MapOpKind::GetOrInsert => ("map_get_or_insert", Value::NULL),
     };
@@ -3764,6 +3803,19 @@ pub(crate) unsafe fn map_insert_new_locked(
     hash: u32,
     bucket_opt: Option<usize>,
 ) -> Result<(), Option<usize>> {
+    unsafe { map_insert_new_locked_inner(w, obj, cur_key, cur_val, hash, bucket_opt, false) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn map_insert_new_locked_inner(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    cur_key: Value,
+    cur_val: Value,
+    hash: u32,
+    bucket_opt: Option<usize>,
+    preserve_borrowed: bool,
+) -> Result<(), Option<usize>> {
     let entries_ptr = unsafe { (*obj).entries };
     #[allow(clippy::cast_possible_truncation)]
     let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
@@ -3794,13 +3846,20 @@ pub(crate) unsafe fn map_insert_new_locked(
         ));
         return Err(None);
     };
+    let key_owned = OwnedValue::new(cur_key);
+    let val_owned = OwnedValue::new(cur_val);
+    let stored_val = if preserve_borrowed {
+        val_owned.into_return()
+    } else {
+        val_owned.store_into()
+    };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     let no_gc = w.no_gc();
     unsafe {
         let rec = &*map_entries_records_ptr(entries_raw).add(used);
         let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-        w.heap().store_slot(no_gc, &rec.key, cur_key);
-        w.heap().store_slot(no_gc, &rec.value, cur_val);
+        w.heap().store_slot(no_gc, &rec.key, key_owned.store_into());
+        w.heap().store_slot(no_gc, &rec.value, stored_val);
         (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
         if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
             fence(Ordering::Release);
@@ -3876,7 +3935,7 @@ fn hash_lean_host_key(val: Value) -> u32 {
 
 #[cfg(stackless)]
 fn eq_lean_host_key(a: Value, b: Value) -> bool {
-    if a.to_words() == b.to_words() {
+    if a.without_borrowed().to_words() == b.without_borrowed().to_words() {
         return true;
     }
     if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
@@ -3971,6 +4030,11 @@ pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Valu
 }
 
 /// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
+///
+/// When replacing an existing key, the unused incoming key is queued on the worker's
+/// GC-rooted `DropSink` via [`OwnedValue::drop_with`] and the replaced value is returned
+/// directly with zero tuple allocation.
+///
 /// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
 /// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
 /// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
@@ -3983,27 +4047,93 @@ pub(crate) unsafe fn map_finish_set_locked(
     hash: u32,
     probe_res: Result<(usize, Option<usize>), Option<usize>>,
 ) -> Result<Value, Option<usize>> {
+    unsafe { map_finish_set_locked_inner(w, obj, cur_key, cur_val, hash, probe_res, false) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn map_finish_set_locked_inner(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    cur_key: Value,
+    cur_val: Value,
+    hash: u32,
+    probe_res: Result<(usize, Option<usize>), Option<usize>>,
+    preserve_borrowed: bool,
+) -> Result<Value, Option<usize>> {
     match probe_res {
         Ok((existing_idx, _bucket)) => {
+            let discarded_key = OwnedValue::new(cur_key);
+            let new_val = OwnedValue::new(cur_val);
+            let stored_val = if preserve_borrowed {
+                new_val.into_return()
+            } else {
+                new_val.store_into()
+            };
             let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
-            let prev = unsafe {
+            let old_val = unsafe {
                 let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
-                let old = rec.value.get_relaxed();
-                w.heap().store_slot(w.no_gc(), &rec.value, cur_val);
+                let old = OwnedValue::new(rec.value.get_relaxed());
+                w.heap().store_slot(w.no_gc(), &rec.value, stored_val);
                 unlock_map_bump_version(obj);
                 old
             };
-            Ok(prev)
+            discarded_key.drop_with(&mut worker_drop_sink(w));
+            Ok(old_val.into_return())
         }
         Err(bucket_opt) => {
-            unsafe { map_insert_new_locked(w, obj, cur_key, cur_val, hash, bucket_opt)? };
+            unsafe {
+                map_insert_new_locked_inner(
+                    w,
+                    obj,
+                    cur_key,
+                    cur_val,
+                    hash,
+                    bucket_opt,
+                    preserve_borrowed,
+                )?;
+            }
             Ok(Value::NULL)
         }
     }
 }
 
+/// Replaces the value of an ALREADY-EXISTING entry on locked `obj` without taking
+/// ownership of or queueing `key` onto `worker_drop_sink`. Always unlocks `obj`.
+///
+/// Returns `Ok(old_val)` when the entry exists, or `Err(())` if concurrently removed.
+#[allow(clippy::result_unit_err)]
+pub(crate) unsafe fn map_finish_replace_existing_locked(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    cur_val: Value,
+    probe_res: Result<(usize, Option<usize>), Option<usize>>,
+) -> Result<Value, ()> {
+    match probe_res {
+        Ok((existing_idx, _bucket)) => {
+            let new_val = OwnedValue::new(cur_val);
+            let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
+            let old_val = unsafe {
+                let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
+                let old = OwnedValue::new(rec.value.get_relaxed());
+                w.heap()
+                    .store_slot(w.no_gc(), &rec.value, new_val.store_into());
+                unlock_map_bump_version(obj);
+                old
+            };
+            Ok(old_val.into_return())
+        }
+        Err(_) => {
+            unsafe { unlock_container(obj) };
+            Err(())
+        }
+    }
+}
+
+/// Removes the probed entry on locked `obj`, pushing the removed key onto the worker's
+/// GC-rooted `DropSink` via [`OwnedValue::drop_with`] and returning the old value directly
+/// (or `Value::NULL` on miss) with zero tuple allocation. Always unlocks `obj`.
 pub(crate) unsafe fn map_finish_remove_locked(
-    w: &OSWorker,
+    w: &mut OSWorker,
     obj: *mut MapObject,
     probe_res: Result<(usize, Option<usize>), Option<usize>>,
 ) -> Value {
@@ -4015,7 +4145,8 @@ pub(crate) unsafe fn map_finish_remove_locked(
             let cap = *entries_ptr.as_ref().capacity() as usize;
             let rec = &*map_entries_records_ptr(entries_raw).add(entry_idx);
             let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-            let old_val = rec.value.get_relaxed();
+            let removed_key = OwnedValue::new(rec.key.get_relaxed());
+            let old_val = OwnedValue::new(rec.value.get_relaxed());
             (&*hashes.add(entry_idx).cast::<AtomicU32>()).store(0, Ordering::Release);
             let no_gc = w.no_gc();
             w.heap()
@@ -4030,7 +4161,8 @@ pub(crate) unsafe fn map_finish_remove_locked(
             let new_len = (*obj).len.saturating_sub(1);
             (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(new_len, Ordering::Release);
             unlock_map_bump_version(obj);
-            old_val
+            removed_key.drop_with(&mut worker_drop_sink(w));
+            old_val.into_return()
         },
         Err(_) => {
             unsafe { unlock_container(obj) };
@@ -4039,7 +4171,9 @@ pub(crate) unsafe fn map_finish_remove_locked(
     }
 }
 
-/// Applies `get_or_insert` on locked `obj`. Same unlock contract as [`map_finish_set_locked`].
+/// Applies `get_or_insert` on locked `obj`. When the key is already present, queues both
+/// the discarded incoming key and discarded default onto the worker's `DropSink`. Same
+/// unlock contract as [`map_finish_set_locked`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn map_finish_get_or_insert_locked(
     w: &mut OSWorker,
@@ -4051,6 +4185,8 @@ pub(crate) unsafe fn map_finish_get_or_insert_locked(
 ) -> Result<Value, Option<usize>> {
     match probe_res {
         Ok((existing_idx, _bucket)) => {
+            let discarded_key = OwnedValue::new(cur_key);
+            let discarded_default = OwnedValue::new(cur_default);
             let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
             let existing = unsafe {
                 let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
@@ -4058,11 +4194,14 @@ pub(crate) unsafe fn map_finish_get_or_insert_locked(
                 unlock_container(obj);
                 v
             };
+            let mut sink = worker_drop_sink(w);
+            discarded_key.drop_with(&mut sink);
+            discarded_default.drop_with(&mut sink);
             Ok(existing)
         }
         Err(bucket_opt) => {
             unsafe { map_insert_new_locked(w, obj, cur_key, cur_default, hash, bucket_opt)? };
-            Ok(cur_default)
+            Ok(cur_default.without_borrowed())
         }
     }
 }
@@ -4113,7 +4252,20 @@ pub(crate) unsafe fn map_set_fast(
     key: Value,
     val: Value,
 ) -> Result<Value, NeedsResumable> {
+    unsafe { map_set_fast_inner(w, map, key, val, false) }
+}
+
+unsafe fn map_set_fast_inner(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    val: Value,
+    preserve_borrowed: bool,
+) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        let mut sink = worker_drop_sink(w);
+        OwnedValue::new(key).drop_with(&mut sink);
+        OwnedValue::new(val).drop_with(&mut sink);
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
         return Ok(Value::NULL);
     }
@@ -4129,7 +4281,14 @@ pub(crate) unsafe fn map_set_fast(
             return Err(NeedsResumable);
         }
         Err(FastHashErr::Unhashable(err)) => {
+            let k = OwnedValue::new(w.get_root(r_key));
+            let v = OwnedValue::new(w.get_root(r_val));
             w.pop_roots_to(mark);
+            {
+                let mut sink = worker_drop_sink(w);
+                k.drop_with(&mut sink);
+                v.drop_with(&mut sink);
+            }
             if !w.has_exception() {
                 w.throw_panic(RtPanic::UserPanic(&err));
             }
@@ -4154,19 +4313,39 @@ pub(crate) unsafe fn map_set_fast(
             }
         };
         let cur_val = w.get_root(r_val);
-        match unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) } {
+        match unsafe {
+            map_finish_set_locked_inner(
+                w,
+                obj,
+                cur_key,
+                cur_val,
+                hash,
+                probe_res,
+                preserve_borrowed,
+            )
+        } {
             Ok(prev) => {
                 w.pop_roots_to(mark);
                 return Ok(prev);
             }
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
+                    let k = OwnedValue::new(w.get_root(r_key));
+                    let v = OwnedValue::new(w.get_root(r_val));
                     w.pop_roots_to(mark);
+                    let mut sink = worker_drop_sink(w);
+                    k.drop_with(&mut sink);
+                    v.drop_with(&mut sink);
                     return Ok(Value::NULL);
                 }
             }
             Err(None) => {
+                let k = OwnedValue::new(w.get_root(r_key));
+                let v = OwnedValue::new(w.get_root(r_val));
                 w.pop_roots_to(mark);
+                let mut sink = worker_drop_sink(w);
+                k.drop_with(&mut sink);
+                v.drop_with(&mut sink);
                 return Ok(Value::NULL);
             }
         }
@@ -4174,14 +4353,118 @@ pub(crate) unsafe fn map_set_fast(
 }
 
 pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
-    let _ = run_sync_map_op(
+    let prev = run_sync_map_op(
         w,
         crate::resumable::MapOpKind::SetReturningPrev,
         map,
         key,
         val,
-        |w, m, k, v| unsafe { map_set_fast(w, m, k, v) }.map(|_| Value::NULL),
+        |w, m, k, v| unsafe { map_set_fast(w, m, k, v) },
     );
+    OwnedValue::new(prev).drop_with(&mut worker_drop_sink(w));
+}
+
+/// Inserts `(key, val)` into `map` while preserving any `BORROWED` flag bit on `val`
+/// (used by `reflect.Package.globals()` so dropping the returned map never drops live globals).
+pub(crate) unsafe fn map_set_preserve_borrowed(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    val: Value,
+) {
+    if let Ok(prev) = unsafe { map_set_fast_inner(w, map, key, val, true) } {
+        OwnedValue::new(prev).drop_with(&mut worker_drop_sink(w));
+    }
+}
+
+pub(crate) unsafe fn map_replace_existing_fast(
+    w: &mut OSWorker,
+    map: Value,
+    borrowed_key: Value,
+    new_val: Value,
+) -> Result<Value, NeedsResumable> {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        OwnedValue::new(new_val).drop_with(&mut worker_drop_sink(w));
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
+        return Ok(Value::NULL);
+    }
+    let mark = w.root_mark();
+    let r_map = w.push_root(map);
+    let r_key = w.push_root(borrowed_key);
+    let r_val = w.push_root(new_val);
+
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(err)) => {
+            let v = OwnedValue::new(w.get_root(r_val));
+            w.pop_roots_to(mark);
+            v.drop_with(&mut worker_drop_sink(w));
+            if !w.has_exception() {
+                w.throw_panic(RtPanic::UserPanic(&err));
+            }
+            return Ok(Value::NULL);
+        }
+    };
+
+    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    let entries_ptr = unsafe { (*obj).entries };
+    if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0 {
+        unsafe { unlock_container(obj) };
+    } else {
+        let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
+            Ok(res) => res,
+            Err(NeedsResumable) => {
+                unsafe { unlock_container(obj) };
+                w.pop_roots_to(mark);
+                return Err(NeedsResumable);
+            }
+        };
+        let cur_val = w.get_root(r_val);
+        if let Ok(old_val) =
+            unsafe { map_finish_replace_existing_locked(w, obj, cur_val, probe_res) }
+        {
+            w.pop_roots_to(mark);
+            return Ok(old_val);
+        }
+    }
+
+    let cur_key = w.get_root(r_key);
+    let cur_val = w.get_root(r_val);
+    let k_str = match unsafe { format_value_fast(w, cur_key, false) } {
+        Ok(s) => s,
+        Err(NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+    };
+    w.pop_roots_to(mark);
+    OwnedValue::new(cur_val).drop_with(&mut worker_drop_sink(w));
+    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
+    Ok(Value::NULL)
+}
+
+/// Replaces the value of an existing key in `map` in-place without taking ownership of
+/// or queueing `borrowed_key` onto `worker_drop_sink`. Returns the old value without
+/// dropping it (for `SlotRefStore` and `prepare_named_call`). Panics `MapKeyNotFound`
+/// (and drops `new_val`) if the key is missing or was concurrently removed.
+pub unsafe fn map_replace_existing(
+    w: &mut OSWorker,
+    map: Value,
+    borrowed_key: Value,
+    new_val: Value,
+) -> Value {
+    run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::ReplaceExisting,
+        map,
+        borrowed_key,
+        new_val,
+        |w, m, k, v| unsafe { map_replace_existing_fast(w, m, k, v) },
+    )
 }
 
 pub(crate) unsafe fn map_remove_fast(
@@ -4418,7 +4701,7 @@ unsafe fn instance_type_args_eq(
     for i in 0..type_args {
         let va = unsafe { (*sa.add(i)).get_relaxed() };
         let vb = unsafe { (*sb.add(i)).get_relaxed() };
-        if va.to_words() == vb.to_words() {
+        if va.without_borrowed().to_words() == vb.without_borrowed().to_words() {
             continue;
         }
         if unsafe { value_layout(va) } != Some(ObjectLayout::Type)
@@ -4663,7 +4946,7 @@ unsafe fn value_eq_core(
             let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float()) {
                 fa == fb || (fa.is_nan() && fb.is_nan())
             } else {
-                recv_a.to_words() == recv_b.to_words()
+                recv_a.without_borrowed().to_words() == recv_b.without_borrowed().to_words()
             };
             if !same_recv {
                 return Ok(false);
@@ -6090,6 +6373,20 @@ unsafe fn resolve_virtual_uncached(
             );
         }
         return fn_ptr.cast::<c_void>();
+    } else if let Some((func, realized_frame)) =
+        ctx.resolve_derived_clone_method(&self_ty, iface_ptr, &iface_args, method_idx)
+    {
+        let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
+        unsafe {
+            write_realized_frame_type_args(
+                w,
+                &realized_frame,
+                out_type_args,
+                type_arg_cap,
+                out_n_frame,
+            );
+        }
+        return fn_ptr.cast::<c_void>();
     }
 
     let iface_name: &str = iface_ref.name();
@@ -6509,6 +6806,15 @@ pub unsafe extern "C" fn baml_rt_array_reverse(
 ) {
     let val = unsafe { array_reverse(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
     unsafe { write_out(out, val) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_array_reverse_in_place(
+    worker: *mut OSWorker,
+    arr_hdr: u64,
+    arr_pay: u64,
+) {
+    unsafe { array_reverse_in_place(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
 }
 
 #[unsafe(no_mangle)]
@@ -7406,13 +7712,22 @@ pub(crate) unsafe fn array_try_remove_at(
 
 pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64) -> i64 {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        OwnedValue::new(item).drop_with(&mut worker_drop_sink(w));
         w.throw_error(RtError::InvalidArgument("Array.insert: expected array"));
         return 0;
     }
+    let mark = w.root_mark();
+    let r_item = w.push_root(item);
     match unsafe { array_try_insert(w, arr, item, index) } {
         #[allow(clippy::cast_possible_wrap)]
-        Ok(new_len) => new_len as i64,
+        Ok(new_len) => {
+            w.pop_roots_to(mark);
+            new_len as i64
+        }
         Err(len) => {
+            let unconsumed = w.get_root(r_item);
+            w.pop_roots_to(mark);
+            OwnedValue::new(unconsumed).drop_with(&mut worker_drop_sink(w));
             w.throw_error(RtError::InvalidArgument(&format!(
                 "Array.insert: index {index} out of range for length {len}"
             )));
@@ -7446,7 +7761,7 @@ pub(crate) unsafe fn array_try_insert(
         };
 
         if len < cap {
-            let v = w.get_root(r_item);
+            let v = OwnedValue::new(w.get_root(r_item)).store_into();
             let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
             let no_gc = w.no_gc();
             unsafe {
@@ -7483,7 +7798,7 @@ pub(crate) unsafe fn array_try_insert(
         };
 
         if cur_len < cur_cap {
-            let v = w.get_root(r_item);
+            let v = OwnedValue::new(w.get_root(r_item)).store_into();
             let data = unsafe { array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>()) };
             let no_gc = w.no_gc();
             unsafe {
@@ -7506,7 +7821,7 @@ pub(crate) unsafe fn array_try_insert(
                     prealloc_raw.cast(),
                 ))
             };
-            let v = w.get_root(r_item);
+            let v = OwnedValue::new(w.get_root(r_item)).store_into();
             let no_gc = w.no_gc();
             unsafe {
                 let dst = array_storage_data_ptr(prealloc_raw);
@@ -7536,10 +7851,12 @@ pub(crate) unsafe fn array_try_insert(
 
 pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64, replace: Value) {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        OwnedValue::new(replace).drop_with(&mut worker_drop_sink(w));
         w.throw_error(RtError::InvalidArgument("Array.splice: expected array"));
         return;
     }
     if count < 0 {
+        OwnedValue::new(replace).drop_with(&mut worker_drop_sink(w));
         w.throw_error(RtError::InvalidArgument(&format!(
             "Array.splice: negative count {count}"
         )));
@@ -7549,6 +7866,7 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
 
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
+    let r_replace = w.push_root(replace);
 
     // Snapshot `replace` into rooted slots up front so `replace == arr` aliasing
     // and GC relocations during storage growth are both handled safely.
@@ -7575,8 +7893,10 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
         let cap = unsafe { *st.as_ref().capacity() } as usize;
 
         let Some(pos) = resolve_insert_index(len, start) else {
+            let unconsumed = w.get_root(r_replace);
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
+            OwnedValue::new(unconsumed).drop_with(&mut worker_drop_sink(w));
             w.throw_error(RtError::InvalidArgument(&format!(
                 "Array.splice: start {start} out of range for length {len}"
             )));
@@ -7621,8 +7941,8 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
                     }
                 }
                 for (j, &r_elem) in rep_roots.iter().enumerate() {
-                    w.heap()
-                        .store_slot(no_gc, &*data.add(pos + j), w.get_root(r_elem));
+                    let elem = OwnedValue::new(w.get_root(r_elem)).store_into();
+                    w.heap().store_slot(no_gc, &*data.add(pos + j), elem);
                 }
                 publish_array_len_and_storage(w, obj, new_len, st);
                 unlock_container(obj);
@@ -7644,8 +7964,10 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
         let cur_st = unsafe { (*obj).ptr };
 
         let Some(cur_pos) = resolve_insert_index(cur_len, start) else {
+            let unconsumed = w.get_root(r_replace);
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
+            OwnedValue::new(unconsumed).drop_with(&mut worker_drop_sink(w));
             w.throw_error(RtError::InvalidArgument(&format!(
                 "Array.splice: start {start} out of range for length {cur_len}"
             )));
@@ -7684,8 +8006,8 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
                     }
                 }
                 for (j, &r_elem) in rep_roots.iter().enumerate() {
-                    w.heap()
-                        .store_slot(no_gc, &*dst.add(cur_pos + j), w.get_root(r_elem));
+                    let elem = OwnedValue::new(w.get_root(r_elem)).store_into();
+                    w.heap().store_slot(no_gc, &*dst.add(cur_pos + j), elem);
                 }
                 publish_array_len_and_storage(w, obj, cur_new_len, prealloc);
                 unlock_container(obj);
@@ -7859,7 +8181,9 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
         if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
             match attempt {
                 MapEntryAtOutcome::Found(k, v, key_ty, val_ty) => {
-                    break w.alloc_tuple_val(&[(key_ty, k), (val_ty, v)]);
+                    let kb = unsafe { mark_borrowed_value(k) };
+                    let vb = unsafe { mark_borrowed_value(v) };
+                    break w.alloc_tuple_val(&[(key_ty, kb), (val_ty, vb)]);
                 }
                 MapEntryAtOutcome::OutOfBounds => break Value::NULL,
                 MapEntryAtOutcome::Retry => {}
@@ -7886,6 +8210,9 @@ pub(crate) unsafe fn map_get_or_insert_fast(
     default: Value,
 ) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        let mut sink = worker_drop_sink(w);
+        OwnedValue::new(key).drop_with(&mut sink);
+        OwnedValue::new(default).drop_with(&mut sink);
         w.throw_panic(RtPanic::UserPanic(
             "TypeError: expected map for get_or_insert",
         ));
@@ -7903,7 +8230,14 @@ pub(crate) unsafe fn map_get_or_insert_fast(
             return Err(NeedsResumable);
         }
         Err(FastHashErr::Unhashable(err)) => {
+            let k = OwnedValue::new(w.get_root(r_key));
+            let d = OwnedValue::new(w.get_root(r_default));
             w.pop_roots_to(mark);
+            {
+                let mut sink = worker_drop_sink(w);
+                k.drop_with(&mut sink);
+                d.drop_with(&mut sink);
+            }
             if !w.has_exception() {
                 w.throw_panic(RtPanic::UserPanic(&err));
             }
@@ -7937,12 +8271,22 @@ pub(crate) unsafe fn map_get_or_insert_fast(
             }
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
+                    let k = OwnedValue::new(w.get_root(r_key));
+                    let d = OwnedValue::new(w.get_root(r_default));
                     w.pop_roots_to(mark);
+                    let mut sink = worker_drop_sink(w);
+                    k.drop_with(&mut sink);
+                    d.drop_with(&mut sink);
                     return Ok(Value::NULL);
                 }
             }
             Err(None) => {
+                let k = OwnedValue::new(w.get_root(r_key));
+                let d = OwnedValue::new(w.get_root(r_default));
                 w.pop_roots_to(mark);
+                let mut sink = worker_drop_sink(w);
+                k.drop_with(&mut sink);
+                d.drop_with(&mut sink);
                 return Ok(Value::NULL);
             }
         }
@@ -7992,6 +8336,27 @@ pub unsafe fn bytes_sort(w: &mut OSWorker, bytes_val: Value) {
         } else {
             w.poll_safepoint();
         }
+    }
+}
+
+pub unsafe fn bytes_take_all(w: &mut OSWorker, bytes_val: Value) -> Value {
+    if unsafe { value_layout(bytes_val) } != Some(ObjectLayout::Bytes) {
+        return w.alloc_bytes_val(&[]);
+    }
+    let mark = w.root_mark();
+    let r_bytes = w.push_root(bytes_val);
+
+    let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_bytes) };
+    let old_arc = unsafe { (*obj).take_arc_locked() };
+    unsafe { unlock_container(obj) };
+    w.pop_roots_to(mark);
+
+    if let Some(old) = old_arc {
+        let taken_arc = old.clone();
+        w.heap().retire_cow_bytes(old);
+        w.alloc_bytes_arc_val(taken_arc)
+    } else {
+        w.alloc_bytes_val(&[])
     }
 }
 
@@ -8153,12 +8518,13 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
             }
         }
     }
-    let res = w.get_root(r_res);
+    let res = w.get_root(r_res).without_borrowed();
     w.pop_roots_to(mark);
     res
 }
 
 unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopyState) -> Value {
+    let val = val.without_borrowed();
     let layout = unsafe { value_layout(val) };
     if matches!(
         layout,
@@ -8173,7 +8539,7 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
         )
     ) && let Some(existing) = state.visited.find(w, val)
     {
-        return existing;
+        return existing.without_borrowed();
     }
 
     match layout {
@@ -8239,7 +8605,7 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
                     w.heap().store_slot(
                         no_gc,
                         &*dst_slots.add(i),
-                        (*src_slots.add(i)).get_relaxed(),
+                        (*src_slots.add(i)).get_relaxed().without_borrowed(),
                     );
                 }
             }
@@ -8791,7 +9157,7 @@ fn hash_prim_key(val: Value) -> u32 {
 
 #[inline]
 fn eq_prim_key(a: Value, b: Value) -> bool {
-    if a.to_words() == b.to_words() {
+    if a.without_borrowed().to_words() == b.without_borrowed().to_words() {
         return true;
     }
     if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
@@ -9396,6 +9762,17 @@ pub unsafe extern "C" fn baml_rt_bytes_sort(worker: *mut OSWorker, bytes_hdr: u6
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_bytes_take_all(
+    worker: *mut OSWorker,
+    bytes_hdr: u64,
+    bytes_pay: u64,
+    out: *mut Value,
+) {
+    let res = unsafe { bytes_take_all(&mut *worker, value_from_parts(bytes_hdr, bytes_pay)) };
+    unsafe { write_out(out, res) };
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_deep_copy(
     worker: *mut OSWorker,
     val_hdr: u64,
@@ -9406,13 +9783,711 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
     unsafe { write_out(out, res) };
 }
 
+unsafe fn drop_sanitizer_class_name(val: Value) -> String {
+    match unsafe { value_layout(val) } {
+        Some(ObjectLayout::Instance) => {
+            let raw = value_as_raw_ptr(val);
+            let inst =
+                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let cls = unsafe { *inst.as_ref().class() };
+            unsafe { (**cls.as_ref().name()).to_owned() }
+        }
+        Some(ObjectLayout::RustInstance) => {
+            let raw = value_as_raw_ptr(val);
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let cls = unsafe { *ri.as_ref().class() };
+            unsafe { (**cls.as_ref().name()).to_owned() }
+        }
+        Some(other) => format!("{other:?}"),
+        None => format!("{:?}", val.type_tag()),
+    }
+}
+
+unsafe fn drop_finish_object(val: Value) {
+    if val.is_borrowed() {
+        return;
+    }
+    let Some(obj) = val.as_ptr() else {
+        return;
+    };
+    let first = unsafe { obj.as_ref() }.header().mark_dropped();
+    #[cfg(any(debug_assertions, feature = "verify-drops"))]
+    {
+        if !first && bex2_heap::verify_drops_enabled() {
+            let name = unsafe { drop_sanitizer_class_name(val) };
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("DOUBLE DROP on {name}");
+            }
+            std::process::abort();
+        }
+        if unsafe { value_layout(val) } == Some(ObjectLayout::Instance) {
+            let raw = value_as_raw_ptr(val);
+            let inst =
+                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let inst_ref = unsafe { inst.as_ref() };
+            let type_args = usize::from(*inst_ref.type_args());
+            let fields = usize::from(*inst_ref.fields());
+            let slots = unsafe { instance_slots_ptr(raw) };
+            for i in 0..fields {
+                // SAFETY: `Value::OMITTED` is an immediate value, so an unbarriered
+                // store is GC-safe (no heap pointer written).
+                unsafe { (*slots.add(type_args + i)).store_pub_unbarriered(Value::OMITTED) };
+            }
+        }
+    }
+    #[cfg(not(any(debug_assertions, feature = "verify-drops")))]
+    {
+        let _ = first;
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_drop_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     let val = value_from_parts(obj_hdr, obj_pay);
+    if val.is_borrowed() {
+        return 0;
+    }
     let Some(obj) = val.as_ptr() else {
         return 1;
     };
-    u64::from(unsafe { obj.as_ref() }.header().begin_drop_hook())
+    let header = unsafe { obj.as_ref() }.header();
+    let first = header.begin_drop_hook();
+    if !first || header.is_dropped() {
+        #[cfg(any(debug_assertions, feature = "verify-drops"))]
+        if bex2_heap::verify_drops_enabled() {
+            let name = unsafe { drop_sanitizer_class_name(val) };
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("DOUBLE DROP on {name}");
+            }
+            std::process::abort();
+        }
+        return 0;
+    }
+    1
+}
+
+/// Marks `val` with `ValueHeaderFlags::BORROWED = 1` iff it is a non-Copy heap
+/// object; primitives and Copy heap objects (`string`, `bigint`, `type`, enum
+/// variants, etc.) stay owned (`BORROWED = 0`).
+pub(crate) unsafe fn mark_borrowed_value(val: Value) -> Value {
+    if !val.is_object() {
+        return val;
+    }
+    match unsafe { value_layout(val) } {
+        Some(
+            ObjectLayout::Instance
+            | ObjectLayout::RustInstance
+            | ObjectLayout::Array
+            | ObjectLayout::Map
+            | ObjectLayout::Tuple
+            | ObjectLayout::Closure
+            | ObjectLayout::BoundMethod
+            | ObjectLayout::HostClosure
+            | ObjectLayout::RawFunction
+            | ObjectLayout::RealizedFunction
+            | ObjectLayout::Bytes
+            | ObjectLayout::Future
+            | ObjectLayout::SlotRef
+            | ObjectLayout::Cell,
+        ) => val.with_borrowed(),
+        Some(
+            ObjectLayout::String
+            | ObjectLayout::SmallString
+            | ObjectLayout::StringSlice
+            | ObjectLayout::BigInt
+            | ObjectLayout::EnumVariant
+            | ObjectLayout::Type
+            | ObjectLayout::Class
+            | ObjectLayout::Enum
+            | ObjectLayout::Interface
+            | ObjectLayout::Package
+            | ObjectLayout::TypeAlias
+            | ObjectLayout::ImplRule
+            | ObjectLayout::ImplRuleTable
+            | ObjectLayout::Tombstone
+            | ObjectLayout::ArrayStorage
+            | ObjectLayout::MapEntries
+            | ObjectLayout::MapIndex,
+        )
+        | None => val,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_mark_borrowed(val_hdr: u64, val_pay: u64, out: *mut Value) {
+    let val = value_from_parts(val_hdr, val_pay);
+    let res = unsafe { mark_borrowed_value(val) };
+    unsafe { write_out(out, res) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_clear_borrowed(val_hdr: u64, val_pay: u64, out: *mut Value) {
+    let val = value_from_parts(val_hdr, val_pay);
+    unsafe { write_out(out, val.without_borrowed()) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_is_owned(val_hdr: u64, val_pay: u64) -> u64 {
+    let val = value_from_parts(val_hdr, val_pay);
+    u64::from(val.is_owned())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_field_is_owned(
+    obj_hdr: u64,
+    obj_pay: u64,
+    name_hdr: u64,
+    name_pay: u64,
+) -> u64 {
+    let obj_val = value_from_parts(obj_hdr, obj_pay);
+    if unsafe { value_layout(obj_val) } != Some(ObjectLayout::Instance) {
+        return 0;
+    }
+    let name_val = value_from_parts(name_hdr, name_pay);
+    let Some(field_name) = (unsafe { read_str(name_val) }) else {
+        return 0;
+    };
+    let raw = value_as_raw_ptr(obj_val);
+    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+    let cls = unsafe { *inst.as_ref().class() };
+    let cls_ref = unsafe { cls.as_ref() };
+    let type_args = usize::from(*cls_ref.type_args());
+    for (idx, field) in cls_ref.fields().iter().enumerate() {
+        if &*field.name == field_name {
+            let field_val =
+                unsafe { (*instance_slots_ptr(raw).add(type_args + idx)).get_relaxed() };
+            return u64::from(field_val.is_owned());
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_drop_finish(obj_hdr: u64, obj_pay: u64) {
+    let val = value_from_parts(obj_hdr, obj_pay);
+    unsafe { drop_finish_object(val) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_assert_not_dropped(obj_hdr: u64, obj_pay: u64) {
+    let val = value_from_parts(obj_hdr, obj_pay);
+    if !val.is_object() {
+        return;
+    }
+    if !matches!(
+        unsafe { value_layout(val) },
+        Some(ObjectLayout::Instance | ObjectLayout::RustInstance)
+    ) {
+        return;
+    }
+    let Some(obj) = val.as_ptr() else {
+        return;
+    };
+    if unsafe { obj.as_ref() }.header().is_dropped() {
+        let name = unsafe { drop_sanitizer_class_name(val) };
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("USE AFTER DROP on {name}");
+        }
+        std::process::abort();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_closure_mark_drop_thunk(closure_hdr: u64, closure_pay: u64) {
+    let val = value_from_parts(closure_hdr, closure_pay);
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Closure) {
+        return;
+    }
+    let layout_ptr = unsafe {
+        value_as_raw_ptr(val)
+            .cast::<u8>()
+            .add(core::mem::offset_of!(ClosureObject, layout))
+            .cast::<bex2_heap_types::CalleeLayout>()
+    };
+    unsafe { layout_ptr.write((*layout_ptr).with_drop_thunk()) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_closure_take_drop_thunk(
+    closure_hdr: u64,
+    closure_pay: u64,
+    out: *mut Value,
+) {
+    let val = value_from_parts(closure_hdr, closure_pay);
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Closure) {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    }
+    let cl = unsafe {
+        ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(value_as_raw_ptr(val).cast()))
+    };
+    let cl_ref = unsafe { cl.as_ref() };
+    if !cl_ref.layout().has_drop_thunk() {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    }
+    let func_ref = unsafe { cl_ref.function().as_ref() };
+    if func_ref.capture_count == 0 {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    }
+    let caps = cl_ref.captures();
+    let Some(last) = caps.last() else {
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+    let cell = unsafe { last.cell.as_ref() };
+    // SAFETY: writing `Value::NULL` (an immediate non-object value) requires no write barrier.
+    let thunk = unsafe { cell.value.swap_unbarriered(Value::NULL) };
+    unsafe { write_out(out, thunk) };
+}
+
+#[inline]
+pub(crate) unsafe fn is_potentially_droppable_value(val: Value) -> bool {
+    if val.is_borrowed() || !val.is_object() {
+        return false;
+    }
+    match unsafe { value_layout(val) } {
+        Some(
+            ObjectLayout::Instance
+            | ObjectLayout::Array
+            | ObjectLayout::Map
+            | ObjectLayout::Tuple
+            | ObjectLayout::Closure
+            | ObjectLayout::Future,
+        ) => true,
+        Some(ObjectLayout::SlotRef) => {
+            let sr = unsafe { &*value_as_raw_ptr(val).cast::<SlotRefObject>() };
+            sr.kind == SLOT_REF_CELL
+        }
+        Some(ObjectLayout::BoundMethod) => {
+            let bm = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            let recv = unsafe { *bm.as_ref().receiver() };
+            unsafe { is_potentially_droppable_value(recv) }
+        }
+        Some(ObjectLayout::RustInstance) => {
+            if unsafe { bex2_scheduler::borrow_mutex(val) }.is_some()
+                || unsafe { bex2_scheduler::borrow_channel_val(val) }.is_some()
+            {
+                return true;
+            }
+            let raw = value_as_raw_ptr(val);
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let cls = unsafe { *ri.as_ref().class() };
+            unsafe { cls.as_ref().drop_hook().get().is_some() }
+        }
+        _ => false,
+    }
+}
+
+unsafe fn find_drop_baml_method(
+    cls: ThinPtr<bex2_heap_types::ClassObject>,
+) -> Option<ThinPtr<bex2_heap_types::RawFunctionObject>> {
+    let cls_ref = unsafe { cls.as_ref() };
+    cls_ref.drop_hook().get()?;
+    let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
+    methods
+        .iter()
+        .find(|e| &*e.key == bex2_abi::CLASS_HOOK_DROP_BAML)
+        .map(|e| e.value)
+}
+
+unsafe fn build_drop_baml_thunk(
+    w: &mut OSWorker,
+    r_inst: usize,
+    cls: ThinPtr<bex2_heap_types::ClassObject>,
+    raw_fn: ThinPtr<bex2_heap_types::RawFunctionObject>,
+    is_rust_instance: bool,
+) -> Value {
+    let cls_ref = unsafe { cls.as_ref() };
+    let expected_ta = usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
+    let type_args = usize::from(*cls_ref.type_args());
+    let unknown_ty = w.sentinels().unknown_type;
+    let live_inst = w.get_root(r_inst);
+    let cur_raw = value_as_raw_ptr(live_inst);
+    let mut ta_ptrs = Vec::with_capacity(expected_ta);
+    if is_rust_instance {
+        let live_ri = unsafe {
+            ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(cur_raw.cast()))
+        };
+        let slots = unsafe { live_ri.as_ref().slots() };
+        for i in 0..expected_ta {
+            ta_ptrs.push(slots.get(i).copied().unwrap_or(unknown_ty));
+        }
+    } else {
+        for i in 0..expected_ta {
+            let ptr = if i < type_args {
+                let tv = unsafe { (*instance_slots_ptr(cur_raw).add(i)).get_relaxed() };
+                if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+                    unsafe {
+                        ThinPtr::<bex2_heap_types::TypeObject>::from_addr(NonNull::new_unchecked(
+                            value_as_raw_ptr(tv).cast(),
+                        ))
+                    }
+                } else {
+                    unknown_ty
+                }
+            } else {
+                unknown_ty
+            };
+            ta_ptrs.push(ptr);
+        }
+    }
+    let bound_len = type_args.min(expected_ta);
+    unsafe {
+        crate::reflect::callable::alloc_bound_method_val(
+            w,
+            raw_fn.as_ref().entry,
+            raw_fn,
+            live_inst,
+            &ta_ptrs,
+            bound_len,
+        )
+    }
+}
+
+/// One step of dynamic deterministic drop for opaque owned values (`T`, `unknown`,
+/// non-callable interfaces) driven by `baml._drop_dynamic`:
+/// - For an `Instance` with a `baml.Drop` hook not yet dispatched, re-pushes the
+///   instance onto `stack` (when it has fields) and returns its `$hook.drop_baml`
+///   thunk so fields are inspected and dropped *after* `drop(last self)` finishes.
+/// - Otherwise pushes any potentially-droppable child elements/fields onto `stack`
+///   in reverse order so LIFO popping preserves pre-order DFS.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_drop_step(
+    worker: *mut OSWorker,
+    val_hdr: u64,
+    val_pay: u64,
+    stack_hdr: u64,
+    stack_pay: u64,
+    out: *mut Value,
+) {
+    unsafe { write_out(out, Value::NULL) };
+    let val = value_from_parts(val_hdr, val_pay);
+    if val.is_borrowed() || !unsafe { is_potentially_droppable_value(val) } {
+        return;
+    }
+    let stack = value_from_parts(stack_hdr, stack_pay);
+    let w = unsafe { &mut *worker };
+
+    match unsafe { value_layout(val) } {
+        Some(ObjectLayout::Closure) => {
+            unsafe { baml_rt_closure_take_drop_thunk(val_hdr, val_pay, out) };
+        }
+        Some(ObjectLayout::SlotRef) => {
+            let sr = unsafe { &*value_as_raw_ptr(val).cast::<SlotRefObject>() };
+            if sr.kind == SLOT_REF_CELL {
+                let base = sr.base.get_relaxed();
+                if unsafe { value_layout(base) } == Some(ObjectLayout::Cell) {
+                    let cell = unsafe { &*value_as_raw_ptr(base).cast::<CellObject>() };
+                    // SAFETY: writing `Value::NULL` (non-object) requires no GC write barrier.
+                    let cur = unsafe { cell.value.swap_unbarriered(Value::NULL) };
+                    if unsafe { is_potentially_droppable_value(cur) } {
+                        let mark = w.root_mark();
+                        let r_stack = w.push_root(stack);
+                        let r_cur = w.push_root(cur);
+                        let (cur_stack, cur_val) = (w.get_root(r_stack), w.get_root(r_cur));
+                        unsafe { array_push(w, cur_stack, cur_val) };
+                        w.pop_roots_to(mark);
+                    }
+                }
+            }
+        }
+        Some(ObjectLayout::BoundMethod) => {
+            let bm = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            let recv = unsafe { *bm.as_ref().receiver() };
+            if unsafe { is_potentially_droppable_value(recv) } {
+                let mark = w.root_mark();
+                let r_stack = w.push_root(stack);
+                let r_recv = w.push_root(recv);
+                let (cur_stack, cur_recv) = (w.get_root(r_stack), w.get_root(r_recv));
+                unsafe { array_push(w, cur_stack, cur_recv) };
+                w.pop_roots_to(mark);
+            }
+        }
+        Some(ObjectLayout::Array) => {
+            let mark = w.root_mark();
+            let r_arr = w.push_root(val);
+            let r_stack = w.push_root(stack);
+            let (len, _) = unsafe {
+                snapshot_array_len_and_storage(value_as_raw_ptr(val).cast::<ArrayObject>())
+            };
+            for i in (0..len).rev() {
+                let cur_arr = w.get_root(r_arr);
+                let (cur_len, st) = unsafe {
+                    snapshot_array_len_and_storage(value_as_raw_ptr(cur_arr).cast::<ArrayObject>())
+                };
+                if i >= cur_len {
+                    continue;
+                }
+                let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                if unsafe { is_potentially_droppable_value(elem) } {
+                    let cur_stack = w.get_root(r_stack);
+                    unsafe { array_push(w, cur_stack, elem) };
+                }
+            }
+            w.pop_roots_to(mark);
+        }
+        Some(ObjectLayout::Tuple) => {
+            let mark = w.root_mark();
+            let r_tup = w.push_root(val);
+            let r_stack = w.push_root(stack);
+            let tup = unsafe {
+                ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            let len = unsafe { *tup.as_ref().len() } as usize;
+            for i in (0..len).rev() {
+                let cur_raw = value_as_raw_ptr(w.get_root(r_tup));
+                let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
+                if unsafe { is_potentially_droppable_value(elem) } {
+                    let cur_stack = w.get_root(r_stack);
+                    unsafe { array_push(w, cur_stack, elem) };
+                }
+            }
+            w.pop_roots_to(mark);
+        }
+        Some(ObjectLayout::Map) => {
+            let mark = w.root_mark();
+            let r_map = w.push_root(val);
+            let r_stack = w.push_root(stack);
+            let entries = unsafe { snapshot_map_entries_rooted(w, r_map) };
+            let rooted: Vec<(usize, usize)> = entries
+                .into_iter()
+                .map(|(k, v, _)| (w.push_root(k), w.push_root(v)))
+                .collect();
+            for &(_, r_v) in rooted.iter().rev() {
+                let v = w.get_root(r_v);
+                if unsafe { is_potentially_droppable_value(v) } {
+                    let cur_stack = w.get_root(r_stack);
+                    unsafe { array_push(w, cur_stack, v) };
+                }
+            }
+            for &(r_k, _) in rooted.iter().rev() {
+                let k = w.get_root(r_k);
+                if unsafe { is_potentially_droppable_value(k) } {
+                    let cur_stack = w.get_root(r_stack);
+                    unsafe { array_push(w, cur_stack, k) };
+                }
+            }
+            w.pop_roots_to(mark);
+        }
+        Some(ObjectLayout::Instance) => {
+            let mark = w.root_mark();
+            let r_inst = w.push_root(val);
+            let r_stack = w.push_root(stack);
+            let inst = unsafe {
+                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            let cls = unsafe { *inst.as_ref().class() };
+            let cls_ref = unsafe { cls.as_ref() };
+            let type_args = usize::from(*cls_ref.type_args());
+            let fields = cls_ref.fields().len();
+            if let Some(raw_fn) = unsafe { find_drop_baml_method(cls) } {
+                let header = unsafe { inst.cast::<Object>().as_ref() }.header();
+                if header.try_dispatch_drop_hook() {
+                    let (cur_stack, cur_inst) = (w.get_root(r_stack), w.get_root(r_inst));
+                    unsafe { array_push(w, cur_stack, cur_inst) };
+                    let thunk = unsafe { build_drop_baml_thunk(w, r_inst, cls, raw_fn, false) };
+                    unsafe { write_out(out, thunk) };
+                } else if header.is_dropped() {
+                    unsafe { drop_finish_object(w.get_root(r_inst)) };
+                } else {
+                    for i in (0..fields).rev() {
+                        let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
+                        let fval = unsafe {
+                            (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed()
+                        };
+                        if unsafe { is_potentially_droppable_value(fval) } {
+                            let cur_stack = w.get_root(r_stack);
+                            unsafe { array_push(w, cur_stack, fval) };
+                        }
+                    }
+                    unsafe { drop_finish_object(w.get_root(r_inst)) };
+                }
+            } else {
+                for i in (0..fields).rev() {
+                    let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
+                    let fval =
+                        unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
+                    if unsafe { is_potentially_droppable_value(fval) } {
+                        let cur_stack = w.get_root(r_stack);
+                        unsafe { array_push(w, cur_stack, fval) };
+                    }
+                }
+            }
+            w.pop_roots_to(mark);
+        }
+        Some(ObjectLayout::Future) => {
+            let mark = w.root_mark();
+            let r_stack = w.push_root(stack);
+            let fut = unsafe {
+                ThinPtr::<bex2_heap_types::FutureObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            let header = unsafe { fut.cast::<Object>().as_ref() }.header();
+            if header.try_dispatch_drop_hook() {
+                let fut_ref = unsafe { fut.as_ref() };
+                // SeqCst fetch_or pairs with `future_settle_with_release`'s SeqCst CAS
+                // on `state` + `future_take_dropped_handle_payload`'s SeqCst load of
+                // `flags` (Dekker): at least one side observes both settled + dropped.
+                let prev_flags = fut_ref.flags.fetch_or(
+                    bex2_heap_types::FutureFlags::HANDLE_DROPPED.bits(),
+                    Ordering::SeqCst,
+                );
+                let state = fut_ref.state.load(Ordering::SeqCst);
+                let observed = (prev_flags & bex2_heap_types::FutureFlags::OBSERVED.bits()) != 0;
+                if !observed
+                    && matches!(
+                        state,
+                        bex2_heap_types::FUTURE_READY | bex2_heap_types::FUTURE_ERROR
+                    )
+                {
+                    let claim_prev = fut_ref.flags.fetch_or(
+                        bex2_heap_types::FutureFlags::PAYLOAD_DROPPED.bits(),
+                        Ordering::AcqRel,
+                    );
+                    if (claim_prev
+                        & (bex2_heap_types::FutureFlags::OBSERVED.bits()
+                            | bex2_heap_types::FutureFlags::PAYLOAD_DROPPED.bits()))
+                        == 0
+                    {
+                        // SAFETY: writing `Value::NULL` (non-object) requires no GC write barrier.
+                        let inner =
+                            OwnedValue::new(unsafe { fut_ref.value.swap_unbarriered(Value::NULL) });
+                        if unsafe { is_potentially_droppable_value(inner.peek()) } {
+                            let r_inner = w.push_root(inner.store_into());
+                            let (cur_stack, cur_inner) = (w.get_root(r_stack), w.get_root(r_inner));
+                            unsafe { array_push(w, cur_stack, cur_inner) };
+                        } else {
+                            inner.drop_with(&mut worker_drop_sink(w));
+                        }
+                    }
+                }
+                header.mark_dropped();
+            }
+            w.pop_roots_to(mark);
+        }
+        Some(ObjectLayout::RustInstance) => {
+            let mark = w.root_mark();
+            let r_inst = w.push_root(val);
+            let r_stack = w.push_root(stack);
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            if let Some(m) = unsafe { bex2_scheduler::borrow_mutex(val) } {
+                let header = unsafe { ri.cast::<Object>().as_ref() }.header();
+                if header.try_dispatch_drop_hook() {
+                    if let Some(inner) = m.release_handle() {
+                        let owned = OwnedValue::new(inner);
+                        if unsafe { is_potentially_droppable_value(owned.peek()) } {
+                            let r_inner = w.push_root(owned.store_into());
+                            let (cur_stack, cur_inner) = (w.get_root(r_stack), w.get_root(r_inner));
+                            unsafe { array_push(w, cur_stack, cur_inner) };
+                        } else {
+                            owned.drop_with(&mut worker_drop_sink(w));
+                        }
+                    }
+                    let cur_ri = unsafe {
+                        ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                            value_as_raw_ptr(w.get_root(r_inst)).cast(),
+                        ))
+                    };
+                    unsafe { cur_ri.cast::<Object>().as_ref() }
+                        .header()
+                        .mark_dropped();
+                } else {
+                    #[cfg(any(debug_assertions, feature = "verify-drops"))]
+                    if header.is_dropped() && bex2_heap::verify_drops_enabled() {
+                        let msg = baml_words::MUTEX;
+                        #[allow(clippy::print_stderr)]
+                        {
+                            eprintln!("DOUBLE DROP on {msg}");
+                        }
+                        std::process::abort();
+                    }
+                }
+                w.pop_roots_to(mark);
+                return;
+            }
+            if let Some(ch) = unsafe { bex2_scheduler::borrow_channel_val(val) } {
+                let header = unsafe { ri.cast::<Object>().as_ref() }.header();
+                if header.try_dispatch_drop_hook() {
+                    if let Some(drained) = ch.release_handle() {
+                        let mut rooted = Vec::new();
+                        for item in drained {
+                            let owned = OwnedValue::new(item);
+                            if unsafe { is_potentially_droppable_value(owned.peek()) } {
+                                rooted.push(w.push_root(owned.store_into()));
+                            } else {
+                                owned.drop_with(&mut worker_drop_sink(w));
+                            }
+                        }
+                        for &r_item in rooted.iter().rev() {
+                            let cur_stack = w.get_root(r_stack);
+                            let cur_item = w.get_root(r_item);
+                            unsafe { array_push(w, cur_stack, cur_item) };
+                        }
+                    }
+                    let cur_ri = unsafe {
+                        ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                            value_as_raw_ptr(w.get_root(r_inst)).cast(),
+                        ))
+                    };
+                    unsafe { cur_ri.cast::<Object>().as_ref() }
+                        .header()
+                        .mark_dropped();
+                } else {
+                    #[cfg(any(debug_assertions, feature = "verify-drops"))]
+                    if header.is_dropped() && bex2_heap::verify_drops_enabled() {
+                        #[allow(clippy::print_stderr)]
+                        {
+                            eprintln!("DOUBLE DROP on Channel");
+                        }
+                        std::process::abort();
+                    }
+                }
+                w.pop_roots_to(mark);
+                return;
+            }
+            let cls = unsafe { *ri.as_ref().class() };
+            if let Some(raw_fn) = unsafe { find_drop_baml_method(cls) } {
+                let header = unsafe { ri.cast::<Object>().as_ref() }.header();
+                if header.try_dispatch_drop_hook() {
+                    let (cur_stack, cur_inst) = (w.get_root(r_stack), w.get_root(r_inst));
+                    unsafe { array_push(w, cur_stack, cur_inst) };
+                    let thunk = unsafe { build_drop_baml_thunk(w, r_inst, cls, raw_fn, true) };
+                    unsafe { write_out(out, thunk) };
+                } else {
+                    unsafe { drop_finish_object(w.get_root(r_inst)) };
+                }
+            }
+            w.pop_roots_to(mark);
+        }
+        _ => {}
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -9704,12 +10779,30 @@ pub(crate) unsafe fn resolve_custom_interface_method(
     }
 }
 
-pub(crate) fn ordering_from_baml_value(val: Value) -> Option<std::cmp::Ordering> {
+pub(crate) fn ordering_from_baml_value(
+    w: &OSWorker,
+    ordering_enum: Option<ThinPtr<EnumObject>>,
+    val: Value,
+) -> Option<std::cmp::Ordering> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::EnumVariant) {
         return None;
     }
-    let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-    match unsafe { &*(*ev).name } {
+    let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
+    let is_ordering = if let Some(expected) = ordering_enum.or_else(|| w.runtime().ordering_enum())
+    {
+        ev.owner == expected
+    } else {
+        let owner = unsafe { ev.owner.as_ref() };
+        owner.package().is_some_and(|p| unsafe {
+            p.as_ref().kind
+                == bex2_heap_types::PackageKind::Language(bex2_heap_types::LangPackage::Baml)
+        }) && owner.namespace_path().as_deref() == Some("ops")
+            && &**owner.name() == "Ordering"
+    };
+    if !is_ordering {
+        return None;
+    }
+    match &*ev.name {
         "Less" => Some(std::cmp::Ordering::Less),
         "Equal" => Some(std::cmp::Ordering::Equal),
         "Greater" => Some(std::cmp::Ordering::Greater),
@@ -9796,7 +10889,7 @@ pub(crate) unsafe fn compare_structural_depth_fast(
     let (Some(lhs), Some(rhs)) = (unwrap_cells(lhs), unwrap_cells(rhs)) else {
         return Ok(StdOrdering::Equal);
     };
-    if lhs.to_words() == rhs.to_words() {
+    if lhs.without_borrowed().to_words() == rhs.without_borrowed().to_words() {
         return Ok(StdOrdering::Equal);
     }
 
@@ -10203,7 +11296,7 @@ pub(crate) unsafe fn hash_structural_depth_fast(
             layout,
             Some(ObjectLayout::Instance | ObjectLayout::RustInstance | ObjectLayout::EnumVariant)
         )
-        && let Some(hash_idx) = find_equals_hash_method_idx(equals_iface)
+        && let Some(hash_idx) = find_equals_hash_method_idx(w, equals_iface)
         && unsafe { resolve_custom_interface_method(w, val, equals_iface, hash_idx).is_some() }
     {
         return finish_scope(w, active, Err(NeedsResumable));
@@ -10768,5 +11861,492 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
     }
     if !out.is_null() {
         unsafe { *out = type_obj_val(ty) };
+    }
+}
+
+#[cfg(test)]
+mod borrow_drop_tests {
+    use std::ptr;
+
+    use baml_type::TyTemplate;
+    use bex2_abi::{OSWorker, value_to_parts};
+    use bex2_heap::{
+        ArenaAlloc, PackageArenaBuilder, PackageArenaSizer, StackMaps, class_alloc_size,
+    };
+    use bex2_heap_types::{
+        ArenaList, ArenaMap, ArenaOption, ClassField, ClassFieldAttributes, ClassKind, ClassObject,
+        Object, ObjectHeaderFlags, ObjectLayout, RustPayloadKind, SharedStr, ThinPtr,
+        TombstoneObject, TypeTag, Value, write_header,
+    };
+
+    use super::*;
+
+    fn make_worker() -> Box<OSWorker> {
+        OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024)
+    }
+
+    fn make_class(
+        w: &OSWorker,
+        name: &str,
+        fields: &[&str],
+        type_args: u16,
+    ) -> ThinPtr<ClassObject> {
+        make_class_with_drop_hook(w, name, fields, type_args, ArenaOption::None)
+    }
+
+    fn make_class_with_drop_hook(
+        w: &OSWorker,
+        name: &str,
+        fields: &[&str],
+        type_args: u16,
+        drop_hook: ArenaOption<u32>,
+    ) -> ThinPtr<ClassObject> {
+        let cls_size = class_alloc_size(fields.len());
+        let mut sizer = PackageArenaSizer::new();
+        sizer.alloc_unsized_object::<ClassObject>(cls_size);
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
+        let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
+        #[allow(clippy::ptr_as_ptr)]
+        let prefix =
+            ptr::slice_from_raw_parts_mut(raw.cast::<TombstoneObject>(), 0) as *mut ClassObject;
+        let cls_ptr = unsafe {
+            write_header(raw, ObjectLayout::Class);
+            (&raw mut (*prefix).field_count).write(u16::try_from(fields.len()).unwrap());
+            (&raw mut (*prefix).type_args).write(type_args);
+            (&raw mut (*prefix).kind).write(ClassKind::empty());
+            (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(700));
+            (&raw mut (*prefix).name).write(SharedStr::from(name));
+            (&raw mut (*prefix).package).write(None);
+            (&raw mut (*prefix).namespace_path).write(None);
+            (&raw mut (*prefix).docstring).write(None);
+            (&raw mut (*prefix).methods).write(ArenaMap::empty());
+            (&raw mut (*prefix).drop_hook).write(drop_hook);
+            (&raw mut (*prefix).tags).write(ArenaList::empty());
+            (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
+            let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
+            for (fi, &fname) in fields.iter().enumerate() {
+                fields_ptr.add(fi).write(ClassField {
+                    name: SharedStr::from(fname),
+                    ty: TyTemplate::Unknown,
+                    docstring: None,
+                    attrs: ClassFieldAttributes {
+                        alias: None,
+                        skip: false,
+                        json_rename: None,
+                        json_flatten: false,
+                        json_fallback: false,
+                        json_omit_null: false,
+                    },
+                    tags: ArenaList::empty(),
+                });
+            }
+            let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
+            builder.register_object_drop(ptr.cast::<Object>());
+            ptr
+        };
+        let arena = builder.finish();
+        unsafe { w.heap().register_owned_arena(arena, None) };
+        cls_ptr
+    }
+
+    fn call_mark_borrowed(val: Value) -> Value {
+        let (h, p) = value_to_parts(val);
+        let mut out = Value::NULL;
+        unsafe { baml_rt_mark_borrowed(h, p, &raw mut out) };
+        out
+    }
+
+    fn call_clear_borrowed(val: Value) -> Value {
+        let (h, p) = value_to_parts(val);
+        let mut out = Value::NULL;
+        unsafe { baml_rt_clear_borrowed(h, p, &raw mut out) };
+        out
+    }
+
+    fn call_is_owned(val: Value) -> bool {
+        let (h, p) = value_to_parts(val);
+        unsafe { baml_rt_is_owned(h, p) != 0 }
+    }
+
+    #[test]
+    fn mark_borrowed_distinguishes_copy_and_non_copy() {
+        let mut w = make_worker();
+        let cls = make_class(&w, "Boxed", &["x"], 0);
+        let unk = w.sentinels().unknown_type;
+
+        // Immediate Copy primitives must NEVER be marked borrowed.
+        for prim in [
+            Value::NULL,
+            Value::OMITTED,
+            Value::boolean(true),
+            Value::int(42),
+            Value::float(3.5),
+        ] {
+            let marked = call_mark_borrowed(prim);
+            assert!(marked.is_owned());
+            assert!(call_is_owned(marked));
+        }
+
+        // Heap-allocated Copy primitives & descriptors must NEVER be marked borrowed.
+        let small_str = w.alloc_string_val("hi");
+        let long_str =
+            w.alloc_string_val("a string definitely longer than small string inline len");
+        let slice_str = unsafe { string_slice(&mut w, long_str, 2, 12) };
+        let big = w.alloc_bigint_val(&[123_456]);
+        let ty_val = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, unk.cast::<Object>()) };
+        let cls_val = unsafe { Value::object(bex2_abi::TAG_OBJ_GENERIC, cls.cast::<Object>()) };
+        for copy_obj in [small_str, long_str, slice_str, big, ty_val, cls_val] {
+            let marked = call_mark_borrowed(copy_obj);
+            assert!(
+                marked.is_owned(),
+                "expected Copy layout {:?} to remain owned",
+                unsafe { value_layout(copy_obj) }
+            );
+            assert!(call_is_owned(marked));
+        }
+
+        // Non-Copy heap objects & SlotRef MUST be marked borrowed and cleared back to owned.
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        let rust_inst = w.alloc_rust_handle(None, 99_u64);
+        let arr = w.alloc_array_val(0, unk);
+        let map = w.alloc_map_val(0, unk, unk);
+        let tup = w.alloc_tuple_val(&[(unk, Value::int(1))]);
+        let bytes = w.alloc_bytes_val(&[1, 2, 3]);
+        let cell = w.alloc_cell_val(Value::int(7));
+        let slot_ref = w.alloc_slot_ref_val(bex2_heap_types::SLOT_REF_CELL, cell, 0, Value::NULL);
+        for non_copy in [inst, rust_inst, arr, map, tup, bytes, cell, slot_ref] {
+            assert!(call_is_owned(non_copy));
+            let marked = call_mark_borrowed(non_copy);
+            assert!(
+                marked.is_borrowed(),
+                "expected non-Copy layout {:?} to be marked borrowed",
+                unsafe { value_layout(non_copy) }
+            );
+            assert!(!call_is_owned(marked));
+            let cleared = call_clear_borrowed(marked);
+            assert!(cleared.is_owned());
+            assert!(call_is_owned(cleared));
+            assert_eq!(cleared.to_words(), non_copy.to_words());
+        }
+    }
+
+    #[test]
+    fn value_eq_and_hash_ignore_borrowed_flag() {
+        let mut w = make_worker();
+        let cls = make_class(&w, "Pair", &["a", "b"], 0);
+        let unk = w.sentinels().unknown_type;
+
+        let arr = w.alloc_array_val(0, unk);
+        let r_arr = w.push_root(arr);
+        let cur_arr = w.get_root(r_arr);
+        unsafe { array_push(&mut w, cur_arr, Value::int(10)) };
+        let cur_arr = w.get_root(r_arr);
+        unsafe { array_push(&mut w, cur_arr, Value::int(20)) };
+
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        let r_inst = w.push_root(inst);
+        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_inst))) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*slots.add(0) }, Value::int(1));
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*slots.add(1) }, w.get_root(r_arr));
+
+        let bytes = w.alloc_bytes_val(&[5, 6, 7]);
+        let r_bytes = w.push_root(bytes);
+        let tup = w.alloc_tuple_val(&[(unk, Value::int(3)), (unk, w.get_root(r_bytes))]);
+        let r_tup = w.push_root(tup);
+
+        for r in [r_arr, r_inst, r_bytes, r_tup] {
+            let owned = w.get_root(r);
+            let borrowed = call_mark_borrowed(owned);
+            assert!(borrowed.is_borrowed());
+            assert!(unsafe { value_eq(&mut w, owned, borrowed) });
+            assert!(unsafe { value_eq(&mut w, borrowed, owned) });
+            assert_eq!(
+                unsafe { hash_value(&mut w, owned) }.unwrap(),
+                unsafe { hash_value(&mut w, borrowed) }.unwrap(),
+            );
+        }
+
+        // Map lookup with a borrowed key must match the entry stored under the owned key.
+        let m = w.alloc_map_val(4, unk, unk);
+        let r_m = w.push_root(m);
+        let cur_m = w.get_root(r_m);
+        let owned_key = w.get_root(r_inst);
+        unsafe { map_set(&mut w, cur_m, owned_key, Value::int(777)) };
+        let cur_m = w.get_root(r_m);
+        let borrowed_key = call_mark_borrowed(w.get_root(r_inst));
+        assert!(unsafe { map_has(&mut w, cur_m, borrowed_key) });
+        let cur_m = w.get_root(r_m);
+        let borrowed_key = call_mark_borrowed(w.get_root(r_inst));
+        assert_eq!(
+            unsafe { map_get(&mut w, cur_m, borrowed_key) }.as_int(),
+            Some(777)
+        );
+
+        w.pop_roots_to(0);
+    }
+
+    #[test]
+    fn field_is_owned_reads_raw_slot_borrowed_bit() {
+        let mut w = make_worker();
+        let cls = make_class(&w, "Holder", &["owned_f", "borrowed_f", "prim_f"], 1);
+        let unk = w.sentinels().unknown_type;
+
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        let r_inst = w.push_root(inst);
+        let owned_arr = w.alloc_array_val(0, unk);
+        let r_owned_arr = w.push_root(owned_arr);
+        let borrowed_arr = call_mark_borrowed(w.alloc_array_val(0, unk));
+        let r_borrowed_arr = w.push_root(borrowed_arr);
+
+        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_inst))) };
+        let ty_val = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, unk.cast::<Object>()) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*slots.add(0) }, ty_val);
+        w.heap().store_slot(
+            w.no_gc(),
+            unsafe { &*slots.add(1) },
+            w.get_root(r_owned_arr),
+        );
+        w.heap().store_slot(
+            w.no_gc(),
+            unsafe { &*slots.add(2) },
+            w.get_root(r_borrowed_arr),
+        );
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*slots.add(3) }, Value::int(9));
+
+        let check = |w: &mut OSWorker, name: &str| -> u64 {
+            let s = w.alloc_string_val(name);
+            let (oh, op) = value_to_parts(w.get_root(r_inst));
+            let (nh, np) = value_to_parts(s);
+            unsafe { baml_rt_field_is_owned(oh, op, nh, np) }
+        };
+        assert_eq!(check(&mut w, "owned_f"), 1);
+        assert_eq!(check(&mut w, "borrowed_f"), 0);
+        assert_eq!(check(&mut w, "prim_f"), 1);
+        assert_eq!(check(&mut w, "missing"), 0);
+
+        w.pop_roots_to(0);
+    }
+
+    #[test]
+    fn deep_copy_strips_borrowed_on_root_and_nested() {
+        let mut w = make_worker();
+        let cls = make_class(&w, "Wrap", &["inner"], 0);
+        let unk = w.sentinels().unknown_type;
+
+        let arr = w.alloc_array_val(0, unk);
+        let r_arr = w.push_root(arr);
+        let cur_arr = w.get_root(r_arr);
+        unsafe { array_push(&mut w, cur_arr, Value::int(5)) };
+
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        let r_inst = w.push_root(inst);
+        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_inst))) };
+        w.heap().store_slot(
+            w.no_gc(),
+            unsafe { &*slots.add(0) },
+            call_mark_borrowed(w.get_root(r_arr)),
+        );
+
+        let borrowed_inst = call_mark_borrowed(w.get_root(r_inst));
+        assert!(borrowed_inst.is_borrowed());
+        let copied = unsafe { deep_copy(&mut w, borrowed_inst) };
+        assert!(copied.is_owned());
+        let copied_inner =
+            unsafe { (*instance_slots_ptr(value_as_raw_ptr(copied)).add(0)).get_relaxed() };
+        assert!(copied_inner.is_owned());
+
+        w.pop_roots_to(0);
+    }
+
+    #[test]
+    fn drop_begin_skips_borrowed_and_drop_finish_poisons_slots() {
+        let mut w = make_worker();
+        let cls = make_class(&w, "Res", &["x", "y"], 0);
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        let r_inst = w.push_root(inst);
+        let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_inst))) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*slots.add(0) }, Value::int(11));
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*slots.add(1) }, Value::int(22));
+
+        // Borrowed handle must not trigger drop_begin.
+        let borrowed = call_mark_borrowed(w.get_root(r_inst));
+        let (bh, bp) = value_to_parts(borrowed);
+        assert_eq!(unsafe { baml_rt_drop_begin(bh, bp) }, 0);
+        let obj_hdr = unsafe { w.get_root(r_inst).as_ptr().unwrap().as_ref() }.header();
+        assert!(
+            !obj_hdr
+                .flags()
+                .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
+        );
+        assert!(!obj_hdr.is_dropped());
+
+        // Owned handle transitions DROP_HOOK_STARTED, while DROPPED stays false during teardown.
+        let (oh, op) = value_to_parts(w.get_root(r_inst));
+        assert_eq!(unsafe { baml_rt_drop_begin(oh, op) }, 1);
+        assert!(
+            obj_hdr
+                .flags()
+                .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
+        );
+        assert!(!obj_hdr.is_dropped());
+
+        // drop_finish sets DROPPED and (in debug / verify-drops) poisons field slots with OMITTED.
+        unsafe { baml_rt_drop_finish(oh, op) };
+        assert!(obj_hdr.is_dropped());
+        #[cfg(any(debug_assertions, feature = "verify-drops"))]
+        {
+            let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_inst))) };
+            assert!(unsafe { (*slots.add(0)).get_relaxed() }.is_omitted());
+            assert!(unsafe { (*slots.add(1)).get_relaxed() }.is_omitted());
+        }
+
+        w.pop_roots_to(0);
+    }
+
+    #[test]
+    fn map_entry_at_and_array_concat_mark_non_copy_borrowed() {
+        let mut worker = make_worker();
+        let unk = worker.sentinels().unknown_type;
+        let str_ty = worker.sentinels().string_type;
+        let cls = make_class(&worker, "Ticket", &["id"], 0);
+
+        // map_entry_at marks non-Copy value BORROWED = 1 while leaving string key owned.
+        let map = worker.alloc_map_val(2, str_ty, unk);
+        let r_map = worker.push_root(map);
+        let key = worker.alloc_string_val("k1");
+        let r_key = worker.push_root(key);
+        let inst = unsafe { worker.alloc_instance_val(cls) };
+        let r_inst = worker.push_root(inst);
+        let mv = worker.get_root(r_map);
+        let kv = worker.get_root(r_key);
+        let iv = worker.get_root(r_inst);
+        unsafe { map_set(&mut worker, mv, kv, iv) };
+
+        let mv = worker.get_root(r_map);
+        let entry = unsafe { map_entry_at(&mut worker, mv, 0) };
+        assert!(!entry.is_null());
+        let tup_slots = unsafe { bex2_abi::tuple_data_ptr(value_as_raw_ptr(entry)) };
+        let entry_k = unsafe { (*tup_slots.add(0)).value };
+        let entry_v = unsafe { (*tup_slots.add(1)).value };
+        assert!(entry_k.is_owned(), "Copy string key must stay owned");
+        assert!(
+            entry_v.is_borrowed(),
+            "non-Copy map value from map_entry_at must be marked BORROWED = 1"
+        );
+
+        // array_concat marks non-Copy elements BORROWED = 1 while leaving Copy elements owned.
+        let lhs = worker.alloc_array_val(1, unk);
+        let r_lhs = worker.push_root(lhs);
+        let av = worker.get_root(r_lhs);
+        let iv = worker.get_root(r_inst);
+        unsafe { array_push(&mut worker, av, iv) };
+        let rhs = worker.alloc_array_val(1, unk);
+        let r_rhs = worker.push_root(rhs);
+        let bv = worker.get_root(r_rhs);
+        unsafe { array_push(&mut worker, bv, Value::int(42)) };
+
+        let av = worker.get_root(r_lhs);
+        let bv = worker.get_root(r_rhs);
+        let joined = unsafe { array_concat(&mut worker, av, bv) };
+        let e0 = unsafe { array_get(&mut worker, joined, 0) };
+        let e1 = unsafe { array_get(&mut worker, joined, 1) };
+        assert!(
+            e0.is_borrowed(),
+            "non-Copy element from array_concat must be marked BORROWED = 1"
+        );
+        assert!(
+            e1.is_owned(),
+            "Copy int element from array_concat must stay owned"
+        );
+
+        worker.pop_roots_to(0);
+    }
+
+    fn make_class_with_drop(w: &OSWorker, name: &str, fields: &[&str]) -> ThinPtr<ClassObject> {
+        make_class_with_drop_hook(w, name, fields, 0, ArenaOption::Some(0))
+    }
+
+    fn assert_sanitizer_aborts(test_name: &str, trigger: &str, expected_stderr: &str) {
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = std::process::Command::new(exe)
+            .env("BAML_VERIFY_DROPS", "1")
+            .env("BAML_SANITIZER_CHILD", trigger)
+            .arg("--exact")
+            .arg(test_name)
+            .arg("--nocapture")
+            .output()
+            .expect("spawn sanitizer child");
+        assert!(
+            !out.status.success(),
+            "expected sanitizer abort for `{trigger}`, got exit {:?}",
+            out.status
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_stderr),
+            "expected stderr containing `{expected_stderr}` for `{trigger}`, got:\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn drop_sanitizer_aborts_on_double_drop() {
+        if std::env::var("BAML_SANITIZER_CHILD").as_deref() == Ok("double_drop") {
+            let mut w = make_worker();
+            let cls = make_class_with_drop(&w, "SanRes", &["x"]);
+            let inst = unsafe { w.alloc_instance_val(cls) };
+            let (h, p) = value_to_parts(inst);
+            assert_eq!(unsafe { baml_rt_drop_begin(h, p) }, 1);
+            // Second drop_begin on the same object must abort with DOUBLE DROP.
+            let _ = unsafe { baml_rt_drop_begin(h, p) };
+            return;
+        }
+        assert_sanitizer_aborts(
+            "ops::borrow_drop_tests::drop_sanitizer_aborts_on_double_drop",
+            "double_drop",
+            "DOUBLE DROP on SanRes",
+        );
+    }
+
+    #[test]
+    fn drop_sanitizer_aborts_on_use_after_drop() {
+        if std::env::var("BAML_SANITIZER_CHILD").as_deref() == Ok("use_after_drop") {
+            let mut w = make_worker();
+            let cls = make_class_with_drop(&w, "SanRes", &["x"]);
+            let inst = unsafe { w.alloc_instance_val(cls) };
+            let (h, p) = value_to_parts(inst);
+            assert_eq!(unsafe { baml_rt_drop_begin(h, p) }, 1);
+            unsafe { baml_rt_drop_finish(h, p) };
+            // Accessing a dropped object must abort with USE AFTER DROP.
+            unsafe { baml_rt_assert_not_dropped(h, p) };
+            return;
+        }
+        assert_sanitizer_aborts(
+            "ops::borrow_drop_tests::drop_sanitizer_aborts_on_use_after_drop",
+            "use_after_drop",
+            "USE AFTER DROP on SanRes",
+        );
+    }
+
+    #[test]
+    fn drop_sanitizer_aborts_on_missed_drop() {
+        if std::env::var("BAML_SANITIZER_CHILD").as_deref() == Ok("missed_drop") {
+            let mut w = make_worker();
+            let cls = make_class_with_drop(&w, "SanRes", &["x"]);
+            // Allocate a `baml.Drop` instance and abandon it without dropping.
+            let _leaked = unsafe { w.alloc_instance_val(cls) };
+            let _ = w.collect_minor(0);
+            return;
+        }
+        assert_sanitizer_aborts(
+            "ops::borrow_drop_tests::drop_sanitizer_aborts_on_missed_drop",
+            "missed_drop",
+            "MISSED DROP on SanRes",
+        );
     }
 }

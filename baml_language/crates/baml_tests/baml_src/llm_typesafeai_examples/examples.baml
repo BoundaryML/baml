@@ -170,8 +170,8 @@ function IsUrgent_spec(tier: string, message: string) -> ai.FunctionSpec<bool> {
     }
 }
 
-function IsUrgent(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
-    IsUrgent_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function IsUrgent(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    IsUrgent_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function IsUrgent_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -195,8 +195,8 @@ function UrgencyProbability_spec(tier: string, message: string) -> ai.FunctionSp
     }
 }
 
-function UrgencyProbability(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> float {
-    UrgencyProbability_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function UrgencyProbability(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> float {
+    UrgencyProbability_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function UrgencyProbability_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -217,8 +217,8 @@ function IsUrgentNoInstructions_spec(tier: string, message: string) -> ai.Functi
     }
 }
 
-function IsUrgentNoInstructions(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> bool {
-    IsUrgentNoInstructions_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function IsUrgentNoInstructions(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> bool {
+    IsUrgentNoInstructions_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Team> {
@@ -235,8 +235,8 @@ function RouteTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Team
     }
 }
 
-function RouteTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
-    RouteTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function RouteTicket(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    RouteTicket_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteTicket_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -257,8 +257,8 @@ function Prioritize_spec(tier: string, message: string) -> ai.FunctionSpec<Prior
     }
 }
 
-function Prioritize(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Priority {
-    Prioritize_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function Prioritize(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Priority {
+    Prioritize_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function Prioritize_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -282,8 +282,8 @@ function RouteTicketWithContext_spec(tier: string, message: string) -> ai.Functi
     }
 }
 
-function RouteTicketWithContext(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
-    RouteTicketWithContext_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function RouteTicketWithContext(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    RouteTicketWithContext_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteTicketWithContext_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -307,8 +307,8 @@ function ClassifyMood_spec(tier: string, message: string) -> ai.FunctionSpec<Moo
     }
 }
 
-function ClassifyMood(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Mood {
-    ClassifyMood_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function ClassifyMood(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Mood {
+    ClassifyMood_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function ClassifyMood_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -331,8 +331,8 @@ function StarRating_spec(review: string) -> ai.FunctionSpec<1 | 2 | 3 | 4 | 5> {
     }
 }
 
-function StarRating(review: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> 1 | 2 | 3 | 4 | 5 {
-    StarRating_spec(review = review).call(client = client, on_event = on_event)
+function StarRating(review: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> 1 | 2 | 3 | 4 | 5 {
+    StarRating_spec(review = review).call(client = own client, on_event = own on_event)
 }
 
 function StarRating_build_request(review: string, client: ai.Client? = null) -> baml.http.Request {
@@ -355,8 +355,8 @@ function Mixed_spec(message: string) -> ai.FunctionSpec<true | "unsure" | 900719
     }
 }
 
-function Mixed(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> true | "unsure" | 9007199254740993 {
-    Mixed_spec(message = message).call(client = client, on_event = on_event)
+function Mixed(message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> true | "unsure" | 9007199254740993 {
+    Mixed_spec(message = message).call(client = own client, on_event = own on_event)
 }
 
 function Mixed_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -380,8 +380,8 @@ function RouteOrLeave_spec(tier: string, message: string) -> ai.FunctionSpec<Tea
     }
 }
 
-function RouteOrLeave(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team? {
-    RouteOrLeave_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function RouteOrLeave(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Team? {
+    RouteOrLeave_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteOrLeave_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -402,8 +402,8 @@ function RouteOrLeaveNoInstructions_spec(tier: string, message: string) -> ai.Fu
     }
 }
 
-function RouteOrLeaveNoInstructions(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team? {
-    RouteOrLeaveNoInstructions_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function RouteOrLeaveNoInstructions(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Team? {
+    RouteOrLeaveNoInstructions_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteOrHold_spec(tier: string, message: string) -> ai.FunctionSpec<Team | "hold"> {
@@ -423,8 +423,8 @@ function RouteOrHold_spec(tier: string, message: string) -> ai.FunctionSpec<Team
     }
 }
 
-function RouteOrHold(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team | "hold" {
-    RouteOrHold_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function RouteOrHold(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Team | "hold" {
+    RouteOrHold_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteOrHold_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -447,8 +447,8 @@ function Collide_spec(message: string) -> ai.FunctionSpec<Priority | "high"> {
     }
 }
 
-function Collide(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Priority | "high" {
-    Collide_spec(message = message).call(client = client, on_event = on_event)
+function Collide(message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Priority | "high" {
+    Collide_spec(message = message).call(client = own client, on_event = own on_event)
 }
 
 function Collide_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -471,8 +471,8 @@ function CollideReversed_spec(message: string) -> ai.FunctionSpec<"high" | Prior
     }
 }
 
-function CollideReversed(message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> "high" | Priority {
-    CollideReversed_spec(message = message).call(client = client, on_event = on_event)
+function CollideReversed(message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> "high" | Priority {
+    CollideReversed_spec(message = message).call(client = own client, on_event = own on_event)
 }
 
 function CollideReversed_build_request(message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -493,8 +493,8 @@ function AssessTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Tic
     }
 }
 
-function AssessTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> TicketAssessment {
-    AssessTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function AssessTicket(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> TicketAssessment {
+    AssessTicket_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function AssessTicket_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -515,8 +515,8 @@ function Escalate_spec(tier: string, message: string) -> ai.FunctionSpec<Escalat
     }
 }
 
-function Escalate(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Escalation {
-    Escalate_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function Escalate(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Escalation {
+    Escalate_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function Escalate_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -537,8 +537,8 @@ function RouteAliased_spec(tier: string, message: string) -> ai.FunctionSpec<Rou
     }
 }
 
-function RouteAliased(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Routed {
-    RouteAliased_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function RouteAliased(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Routed {
+    RouteAliased_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function RouteAliased_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -562,8 +562,8 @@ function AssessTicketWithContext_spec(tier: string, message: string) -> ai.Funct
     }
 }
 
-function AssessTicketWithContext(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> TicketAssessment {
-    AssessTicketWithContext_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function AssessTicketWithContext(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> TicketAssessment {
+    AssessTicketWithContext_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function AssessTicketWithContext_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -584,8 +584,8 @@ function ReportTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Tic
     }
 }
 
-function ReportTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> TicketReport {
-    ReportTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function ReportTicket(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> TicketReport {
+    ReportTicket_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function ReportTicket_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -606,8 +606,8 @@ function JudgeThread_spec(tier: string, message: string) -> ai.FunctionSpec<Thre
     }
 }
 
-function JudgeThread(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Thread {
-    JudgeThread_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function JudgeThread(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Thread {
+    JudgeThread_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function JudgeThread_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -628,8 +628,8 @@ function JudgeThreadAliased_spec(tier: string, message: string) -> ai.FunctionSp
     }
 }
 
-function JudgeThreadAliased(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> ThreadAliased {
-    JudgeThreadAliased_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function JudgeThreadAliased(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ThreadAliased {
+    JudgeThreadAliased_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function JudgeThreadAliased_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -650,8 +650,8 @@ function JudgeRoute_spec(tier: string, message: string) -> ai.FunctionSpec<Judge
     }
 }
 
-function JudgeRoute(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Judged<Team> {
-    JudgeRoute_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function JudgeRoute(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Judged<Team> {
+    JudgeRoute_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function JudgeRoute_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -672,8 +672,8 @@ function AssessWithConfidence_spec(tier: string, message: string) -> ai.Function
     }
 }
 
-function AssessWithConfidence(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> AssessmentWithConfidence {
-    AssessWithConfidence_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function AssessWithConfidence(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> AssessmentWithConfidence {
+    AssessWithConfidence_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function AssessWithConfidence_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -684,15 +684,15 @@ function DescribeScreenshot_spec(shot: image) -> ai.FunctionSpec<Team> {
     ai.FunctionSpec<Team> {
         spec_name: "DescribeScreenshot",
         target_function: DescribeScreenshot,
-        args: { "shot": shot },
+        args: { "shot": shot.clone() },
         default_client: typesafeai.Client.new(model = "jev-latest"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`Which team should handle this? ${shot}`,
     }
 }
 
-function DescribeScreenshot(shot: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Team {
-    DescribeScreenshot_spec(shot = shot).call(client = client, on_event = on_event)
+function DescribeScreenshot(shot: image, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Team {
+    DescribeScreenshot_spec(shot = shot).call(client = own client, on_event = own on_event)
 }
 
 function TagTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Tagged> {
@@ -709,8 +709,8 @@ function TagTicket_spec(tier: string, message: string) -> ai.FunctionSpec<Tagged
     }
 }
 
-function TagTicket(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Tagged {
-    TagTicket_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function TagTicket(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Tagged {
+    TagTicket_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function TrueOrFalse_spec(tier: string, message: string) -> ai.FunctionSpec<true | false> {
@@ -730,8 +730,8 @@ function TrueOrFalse_spec(tier: string, message: string) -> ai.FunctionSpec<true
     }
 }
 
-function TrueOrFalse(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> true | false {
-    TrueOrFalse_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function TrueOrFalse(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> true | false {
+    TrueOrFalse_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function TrueOrFalse_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -752,8 +752,8 @@ function PickPartial_spec(tier: string, message: string) -> ai.FunctionSpec<Part
     }
 }
 
-function PickPartial(tier: string, message: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Partial {
-    PickPartial_spec(tier = tier, message = message).call(client = client, on_event = on_event)
+function PickPartial(tier: string, message: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Partial {
+    PickPartial_spec(tier = tier, message = message).call(client = own client, on_event = own on_event)
 }
 
 function PickPartial_build_request(tier: string, message: string, client: ai.Client? = null) -> baml.http.Request {
@@ -774,8 +774,9 @@ function questions_of(req: baml.http.Request) -> map<string, baml.json.json> {
 // Question IDs may be dotted paths, so look them up as map keys rather than
 // as JSON path segments.
 function question_of(req: baml.http.Request, id: string) -> map<string, baml.json.json> {
-    match (questions_of(req).get(id)) {
-        let question: map<string, baml.json.json> => question,
+    own questions = questions_of(req);
+    match (questions.get(id)) {
+        borrow question: map<string, baml.json.json> => question.clone(),
         _ => throw baml.errors.InvalidArgument { message: `no question ${id}` },
     }
 }
@@ -789,18 +790,18 @@ function criteria_of(req: baml.http.Request, id: string) -> map<string, baml.jso
 }
 
 // The full request the design notes show, with the shared state.
-function full_request(questions: map<string, baml.json.json>) -> baml.json.json {
-    let expected: map<string, baml.json.json> = { "model": "jev-latest", "state": state(), "questions": questions };
+function full_request(own questions: map<string, baml.json.json>) -> baml.json.json {
+    own expected: map<string, baml.json.json> = { "model": "jev-latest", "state": state(), "questions": questions };
     expected
 }
 
 function noul(instructions: string) -> baml.json.json {
-    let q: map<string, baml.json.json> = { "type": "noul", "instructions": instructions };
+    own q: map<string, baml.json.json> = { "type": "noul", "instructions": instructions };
     q
 }
 
-function choice(instructions: string, criteria: map<string, baml.json.json>) -> baml.json.json {
-    let q: map<string, baml.json.json> = { "type": "choice", "instructions": instructions, "criteria": criteria };
+function choice(instructions: string, own criteria: map<string, baml.json.json>) -> baml.json.json {
+    own q: map<string, baml.json.json> = { "type": "choice", "instructions": instructions, "criteria": criteria };
     q
 }
 
@@ -813,20 +814,20 @@ function team_criteria() -> map<string, baml.json.json> {
 }
 
 function null_criteria(keys: string[]) -> map<string, baml.json.json> {
-    let out: map<string, baml.json.json> = {};
-    for (let key in keys) {
-        let _ = out.set(key, null);
+    own out: map<string, baml.json.json> = {};
+    for (borrow key in keys) {
+        own _ = out.set(key, null);
     }
     out
 }
 
 function noul_answer(n: float) -> baml.json.json {
-    let a: map<string, baml.json.json> = { "type": "noul", "noul": n };
+    own a: map<string, baml.json.json> = { "type": "noul", "noul": n };
     a
 }
 
 function choice_answer(key: string) -> baml.json.json {
-    let a: map<string, baml.json.json> = { "type": "choice", "choice": key };
+    own a: map<string, baml.json.json> = { "type": "choice", "choice": key };
     a
 }
 
@@ -850,8 +851,8 @@ function run<T>(body: string, spec: ai.FunctionSpec<T>) -> Outcome<T> {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let value = spec.call(client = cl);
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own value = spec.call(client = own cl);
         Outcome { value: value, sent: mock.last_request().json(), count: mock.request_count() }
     })
 }
@@ -861,9 +862,9 @@ function rejected_before_http<T>(spec: ai.FunctionSpec<T>) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(scalar(noul_answer(0.9)))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let _ = spec.call(client = cl) catch_all (e) {
-            let invalid: ai.errors.InvalidRequest => {
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own _ = spec.call(client = own cl) catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => {
                 return mock.request_count() == 0;
             },
             _ => {
@@ -876,8 +877,8 @@ function rejected_before_http<T>(spec: ai.FunctionSpec<T>) -> bool {
 
 // True when `build_request()` itself raises InvalidRequest.
 function build_rejected<T>(spec: ai.FunctionSpec<T>) -> bool {
-    let _ = spec.build_request() catch_all (e) {
-        let invalid: ai.errors.InvalidRequest => {
+    own _ = spec.build_request() catch_all (e) {
+        own invalid: ai.errors.InvalidRequest => {
             return true;
         },
         _ => {
@@ -890,10 +891,11 @@ function build_rejected<T>(spec: ai.FunctionSpec<T>) -> bool {
 // The IsUrgent prompt with a different declared output type, for the
 // not-convertible table. Same prompt, same instructions, only the type varies.
 function input_for(ty: reflect.Type) -> ai.ModelTurnInput {
-    let spec = IsUrgent_spec(tier(), message());
+    own spec = IsUrgent_spec(tier(), message());
+    own ai.FunctionSpec<bool> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
-        output_type: ty,
+        prompt: own prompt_template,
+        output_type: ty.clone(),
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
     }
@@ -903,9 +905,9 @@ function type_rejected(ty: reflect.Type) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(scalar(noul_answer(0.9)))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let _ = cl.invoke(input_for(ty)) catch_all (e) {
-            let invalid: ai.errors.InvalidRequest => {
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own _ = cl.invoke(input_for(ty)) catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => {
                 return mock.request_count() == 0;
             },
             _ => {
@@ -919,7 +921,7 @@ function type_rejected(ty: reflect.Type) -> bool {
 // ─── 1.1 bool becomes Noul, thresholded at 0.5 ───────────────────────────────
 
 function case_1_1_request() -> bool {
-    let req = IsUrgent_build_request(tier(), message());
+    own req = IsUrgent_build_request(tier(), message());
     assert.equal(req.method, "POST");
     assert.equal(req.url, "https://api.typesafe.ai/v1/systemone");
     assert.equal(
@@ -934,7 +936,7 @@ test "1.1 bool request shape" {
 }
 
 function case_1_1_decode(n: float) -> bool {
-    let outcome = run(scalar(noul_answer(n)), IsUrgent_spec(tier(), message()));
+    own outcome = run(scalar(noul_answer(n)), IsUrgent_spec(tier(), message()));
     // The body on the wire is the one build_request() previews.
     assert.equal(outcome.sent, shape(IsUrgent_build_request(tier(), message())));
     outcome.value
@@ -957,14 +959,14 @@ test "1.1 noul 0.0 is false" {
 }
 
 function case_1_1_full_response() -> bool {
-    let body = `{"model":"jev-latest","answers":{"result":{"type":"noul","noul":0.91}},"usage":{"input_tokens":142,"output_tokens":9}}`;
+    own body = `{"model":"jev-latest","answers":{"result":{"type":"noul","noul":0.91}},"usage":{"input_tokens":142,"output_tokens":9}}`;
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(IsUrgent_spec(tier(), message()));
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own result = ai.Agent.new(client = own cl).run(IsUrgent_spec(tier(), message()));
         assert.is_true(result.value);
-        let usage = ai.events.usage_for(result.usage, ai.events.ModelKey { provider: "typesafeai", model: "jev-latest" });
+        own usage = ai.events.usage_for(result.usage, ai.events.ModelKey { provider: "typesafeai", model: "jev-latest" });
         assert.equal(usage?.input_tokens, 142);
         assert.equal(usage?.output_tokens, 9);
         assert.equal(mock.last_request().header("authorization"), "Bearer test-key");
@@ -1031,7 +1033,7 @@ test "1.4 enum request shape" {
 }
 
 function case_1_4_decode() -> Team {
-    let body = `{"model":"jev-latest","answers":{"result":{"type":"choice","choice":"Technical","probabilities":{"Billing":0.03,"Technical":0.94,"Account":0.03},"confidence":0.9}},"usage":{"input_tokens":171,"output_tokens":14}}`;
+    own body = `{"model":"jev-latest","answers":{"result":{"type":"choice","choice":"Technical","probabilities":{"Billing":0.03,"Technical":0.94,"Account":0.03},"confidence":0.9}},"usage":{"input_tokens":171,"output_tokens":14}}`;
     run(body, RouteTicket_spec(tier(), message())).value
 }
 
@@ -1041,7 +1043,7 @@ test "1.4 enum decodes choice" {
 
 function case_1_4_ignores_probabilities() -> Team {
     // probabilities disagree with choice: only choice is consulted (D3).
-    let body = `{"answers":{"result":{"type":"choice","choice":"Billing","probabilities":{"Billing":0.01,"Technical":0.99,"Account":0.0}}}}`;
+    own body = `{"answers":{"result":{"type":"choice","choice":"Billing","probabilities":{"Billing":0.01,"Technical":0.99,"Account":0.0}}}}`;
     run(body, RouteTicket_spec(tier(), message())).value
 }
 
@@ -1052,7 +1054,7 @@ test "1.4 probabilities are not consulted" {
 // ─── 1.5 enum with @alias and a variant without @description ─────────────────
 
 function case_1_5_request() -> bool {
-    let req = Prioritize_build_request(tier(), message());
+    own req = Prioritize_build_request(tier(), message());
     assert.equal(
         questions_of(req),
         {
@@ -1086,10 +1088,10 @@ test "1.5 alias key decodes to variant" {
 // ─── 1.6 enum with both role("instructions") and @description ───────────────
 
 function case_1_6_request() -> bool {
-    let req = RouteTicketWithContext_build_request(tier(), message());
-    let text = instructions_of(req, "result");
-    let context = "You are triaging support tickets for an API company.";
-    let derived = "Which team should handle this ticket?";
+    own req = RouteTicketWithContext_build_request(tier(), message());
+    own text = instructions_of(req, "result");
+    own context = "You are triaging support tickets for an API company.";
+    own derived = "Which team should handle this ticket?";
     assert.contains(text, context);
     assert.contains(text, derived);
     assert.is_true(text.starts_with(context));
@@ -1123,7 +1125,7 @@ test "1.7 string literal union request shape" {
 }
 
 function case_1_7_decode() -> Mood {
-    let body = `{"answers":{"result":{"type":"choice","choice":"angry","probabilities":{"calm":0.02,"concerned":0.18,"angry":0.80}}}}`;
+    own body = `{"answers":{"result":{"type":"choice","choice":"angry","probabilities":{"calm":0.02,"concerned":0.18,"angry":0.80}}}}`;
     run(body, ClassifyMood_spec(tier(), message())).value
 }
 
@@ -1138,7 +1140,7 @@ function review() -> string {
 }
 
 function case_1_8_request() -> bool {
-    let req = StarRating_build_request(review());
+    own req = StarRating_build_request(review());
     assert.equal(baml.json.path<string>(shape(req), ".state"), review());
     assert.equal(
         questions_of(req),
@@ -1157,7 +1159,7 @@ test "1.8 int literal union request shape" {
 }
 
 function case_1_8_decode() -> int {
-    let body = `{"answers":{"result":{"type":"choice","choice":"3","probabilities":{"1":0.02,"2":0.10,"3":0.61,"4":0.24,"5":0.03}}}}`;
+    own body = `{"answers":{"result":{"type":"choice","choice":"3","probabilities":{"1":0.02,"2":0.10,"3":0.61,"4":0.24,"5":0.03}}}}`;
     run(body, StarRating_spec(review())).value
 }
 
@@ -1200,9 +1202,9 @@ test "1.9 large int literal decodes" {
 // ─── 1.10 optional enum becomes Choice with a "<null>" key ───────────────────
 
 function case_1_10_request() -> bool {
-    let req = RouteOrLeave_build_request(tier(), message());
-    let expected = team_criteria();
-    let _ = expected.set("<null>", null);
+    own req = RouteOrLeave_build_request(tier(), message());
+    own expected = team_criteria();
+    own _ = expected.set("<null>", null);
     assert.equal(criteria_of(req, "result"), expected);
     // The union has no metadata slot: only role("instructions") contributes (D9).
     assert.equal(instructions_of(req, "result"), "Which team should handle this ticket, if any?");
@@ -1232,8 +1234,8 @@ test "1.10 optional enum without instructions is rejected" {
 // ─── 1.11 enum plus literal union ────────────────────────────────────────────
 
 function case_1_11_request() -> bool {
-    let expected = team_criteria();
-    let _ = expected.set("hold", null);
+    own expected = team_criteria();
+    own _ = expected.set("hold", null);
     assert.equal(criteria_of(RouteOrHold_build_request(tier(), message()), "result"), expected);
     true
 }
@@ -1265,7 +1267,7 @@ function narrow() -> reflect.Type {
 }
 
 function case_1_12_request() -> bool {
-    let req = typesafeai.Client.new().render(input_for(narrow()));
+    own req = typesafeai.Client.new().render(input_for(narrow()));
     assert.equal(
         criteria_of(req, "result"),
         {
@@ -1284,7 +1286,7 @@ function case_1_12_decode() -> unknown {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(scalar(choice_answer("Technical")))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
         cl.invoke(input_for(narrow())).parsed_output?.value
     })
 }
@@ -1296,7 +1298,7 @@ test "1.12 variant subset decodes" {
 // ─── 1.13 key collision in a union is tolerated ──────────────────────────────
 
 function case_1_13_request() -> bool {
-    let criteria = criteria_of(Collide_build_request(message()), "result");
+    own criteria = criteria_of(Collide_build_request(message()), "result");
     assert.equal(criteria.length(), 3);
     assert.is_true(criteria.has("high"));
     assert.equal(criteria.get("critical"), "Production is down or data is at risk");
@@ -1309,8 +1311,8 @@ test "1.13 collided key appears once" {
 }
 
 function case_1_13_decode() -> string {
-    let forward = run(scalar(choice_answer("high")), Collide_spec(message())).value;
-    let reversed = run(scalar(choice_answer("high")), CollideReversed_spec(message())).value;
+    own forward = run(scalar(choice_answer("high")), Collide_spec(message())).value;
+    own reversed = run(scalar(choice_answer("high")), CollideReversed_spec(message())).value;
     `${forward}|${reversed}`
 }
 
@@ -1350,7 +1352,7 @@ function assessment_body() -> string {
 }
 
 function case_2_1_decode() -> bool {
-    let value = run(assessment_body(), AssessTicket_spec(tier(), message())).value;
+    own value = run(assessment_body(), AssessTicket_spec(tier(), message())).value;
     assert.equal(
         value,
         TicketAssessment {
@@ -1370,7 +1372,7 @@ test "2.1 flat class decodes" {
 // ─── 2.2 field @description overrides the enum's @description ───────────────
 
 function case_2_2_request() -> bool {
-    let req = Escalate_build_request(tier(), message());
+    own req = Escalate_build_request(tier(), message());
     assert.equal(
         instructions_of(req, "owner"),
         "Which team should own the escalation, not the first response?",
@@ -1422,13 +1424,13 @@ test "2.3 aliased field decodes by declared name" {
 // ─── 2.4 class with role("instructions") prefixes every question ─────────────
 
 function case_2_4_request() -> bool {
-    let req = AssessTicketWithContext_build_request(tier(), message());
-    let context = "You are triaging support tickets for an API company.";
-    let questions = questions_of(req);
+    own req = AssessTicketWithContext_build_request(tier(), message());
+    own context = "You are triaging support tickets for an API company.";
+    own questions = questions_of(req);
     assert.equal(questions.length(), 4);
-    for (let id in ["urgent", "route", "reply_within_hour", "mood"]) {
-        let text = instructions_of(req, id);
-        let local = baml.json.path<string>(assessment_questions().get(id), ".instructions");
+    for (borrow id in ["urgent", "route", "reply_within_hour", "mood"]) {
+        own text = instructions_of(req, id);
+        own local = baml.json.path<string>(assessment_questions().get(id), ".instructions");
         assert.is_true(text.starts_with(context));
         assert.is_true(text.ends_with(local));
     }
@@ -1504,9 +1506,9 @@ test "2.5 nested class rebuilds the tree" {
 // ─── 2.6 two levels of nesting ───────────────────────────────────────────────
 
 function case_2_6_request() -> bool {
-    let req = JudgeThread_build_request(tier(), message());
-    let questions = questions_of(req);
-    let keys = questions.keys().collect();
+    own req = JudgeThread_build_request(tier(), message());
+    own questions = questions_of(req);
+    own keys = questions.keys().collect();
     keys.sort();
     assert.equal(
         keys,
@@ -1634,7 +1636,7 @@ test "2.8 generic class decodes" {
 // ─── 3.1 evidence is discarded at the typed layer ────────────────────────────
 
 function case_3_1_request() -> bool {
-    let questions = questions_of(AssessWithConfidence_build_request(tier(), message()));
+    own questions = questions_of(AssessWithConfidence_build_request(tier(), message()));
     assert.equal(questions.length(), 5);
     assert.equal(questions.get("route_confidence"), noul("How confident are you in the route?"));
     true
@@ -1645,23 +1647,28 @@ test "3.1 a confidence field is a fifth independent question" {
 }
 
 function case_3_1_envelope() -> bool {
-    let body = assessment_body();
+    own body = assessment_body();
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let seen: string[] = [];
-        let _ = AssessTicket_spec(tier(), message()).call(client = cl, on_event = (event: ai.events.Event) -> {
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own seen = baml.sync.Mutex.new<string[]>([]);
+        own seen_hook = seen.clone();
+        own _ = AssessTicket_spec(tier(), message()).call(client = own cl, on_event = (event: ai.events.Event) -> |own seen_hook| {
             match (event) {
-                let call: ai.events.ModelCall => {
-                    seen.push(call.http_response?.body ?? "<none>");
+                borrow call: ai.events.ModelCall => {
+                    seen_hook.with((s) -> {
+                    s.push(call.http_response?.body ?? "<none>");
                     null
+                    })
                 },
                 _ => null,
             };
         });
-        assert.equal(seen, [body]);
+        seen.with((s) -> {
+        assert.equal(s, [body]);
         true
+        })
     })
 }
 

@@ -14,9 +14,12 @@ class Opt<T> {
 
 class Non {}
 
-function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
-  match (o) {
-    let s: Opt<T> => s.value,
+function unwrap_or<T>(own o: Opt<T> | Non, own default: T) -> T {
+  match (own o) {
+    own s: Opt<T> => {
+      own Opt<T> { value } = s;
+      value
+    },
     _ => default,
   }
 }

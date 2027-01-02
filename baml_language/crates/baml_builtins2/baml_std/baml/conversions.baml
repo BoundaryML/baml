@@ -146,7 +146,7 @@ implement root.ToString for reflect.TypeAlias {
 function _to_string_default<T>(value: T) -> string throws never {
     `
         bb0: {
-            _0 = do_not_use_heap_call to_string_default(copy _1) -> [bb1];
+            _0 = do_not_use_heap_call to_string_default(borrow _1) -> [bb1];
         }
         bb1: {
             return;
@@ -176,20 +176,91 @@ function _to_string_primitive(value: int | float | bool | null) -> string throws
 ///
 /// Atomically test-and-sets the receiver instance's per-instance "cleaned"
 /// latch and returns `true` only on the *first* invocation, so the body runs
-/// once. A second `drop` on the same instance — from an explicit call, a
-/// `defer`, or the GC finalizer — returns `false` and the body is skipped. The
-/// latch is set on entry, so a `drop` that panics still counts as cleaned
-/// (BEP-042). A non-instance receiver returns `true` defensively; the guard is
-/// only emitted for in-body `implements baml.Drop` methods, whose `self` is
-/// always a class instance.
+/// once. A subsequent `drop` on the same instance — e.g. from an explicit call
+/// or a `defer` — returns `false` and the body is skipped (under `verify-drops`,
+/// a double drop aborts). The latch is set on entry, so a `drop` that panics
+/// still counts as cleaned (BEP-042). A non-instance receiver returns `true`
+/// defensively; the guard is only emitted for in-body `implements baml.Drop`
+/// methods, whose `self` is always a class instance.
+//baml:internal
 //baml:trust_me_bro
 function _drop_begin(value: unknown) -> bool throws never {
     `
         bb0: {
-            _0 = heap.drop_begin(copy _1);
+            _0 = heap.drop_begin(borrow _1);
             return;
         }
     `
+}
+
+/// (internal) One iterative step of dynamic deterministic drop for opaque owned
+/// values (`T`, `unknown`, non-callable interfaces).
+//baml:internal
+//baml:trust_me_bro
+function _drop_step(
+    value: unknown,
+    mut stack: unknown[],
+) -> (once () -> null throws never)? throws never {
+    `
+        bb0: {
+            _0 = heap.drop_step(borrow _1, borrow mut _2);
+            return;
+        }
+    `
+}
+
+/// (internal) Deterministically runs `baml.Drop` finalizers and closure drop
+/// thunks contained inside an owned value whose static type is opaque (`T`,
+/// `unknown`, or a non-callable interface).
+//baml:internal
+function _drop_dynamic(value: unknown) -> void throws never {
+    own stack: unknown[] = [];
+    match (own root._drop_step(value, mut stack)) {
+        null => {},
+        own thunk => { thunk(); },
+    }
+    while (stack.length() > 0) {
+        own cur = stack.pop();
+        match (own root._drop_step(cur, mut stack)) {
+            null => {},
+            own thunk => { thunk(); },
+        }
+    }
+}
+
+//baml:internal
+//baml:trust_me_bro
+function _has_pending_drops() -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.has_pending_drops();
+            return;
+        }
+    `
+}
+
+//baml:internal
+//baml:trust_me_bro
+function _pop_pending_drop() -> unknown throws never {
+    `
+        bb0: {
+            _0 = heap.pop_pending_drop();
+            return;
+        }
+    `
+}
+
+/// (internal) Drains any owned BAML values queued by a Rust runtime op
+/// (`DropSink`), running deterministic drops in normal resumable BAML context.
+//baml:internal
+function _drain_pending_drops() -> void throws never {
+    while (true) {
+        own next = root._pop_pending_drop();
+        if (next == null) {
+            return;
+        }
+        drop next;
+    }
 }
 
 /// JSON conversion with an implicit structural default.
@@ -238,7 +309,7 @@ default implements<T> ToJson for T {
 function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
     `
         bb0: {
-            _0 = do_not_use_heap_call to_json_default(copy _1) -> [bb1];
+            _0 = do_not_use_heap_call to_json_default(borrow _1) -> [bb1];
         }
         bb1: {
             return;
@@ -289,7 +360,7 @@ function _from_json_structural_default<T>(j: root.json.json) -> T throws root.js
         let _2: type;
         bb0: {
             _2 = load_type(T);
-            _0 = do_not_use_heap_call from_json_structural_default<copy _2>(copy _1) -> [bb1];
+            _0 = do_not_use_heap_call from_json_structural_default<copy _2>(borrow _1) -> [bb1];
         }
         bb1: {
             return;
@@ -301,7 +372,7 @@ function _from_json_structural_default<T>(j: root.json.json) -> T throws root.js
 function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
     `
         bb0: {
-            _0 = do_not_use_heap_call equals_structural_default(copy _1, copy _2) -> [bb1];
+            _0 = do_not_use_heap_call equals_structural_default(borrow _1, borrow _2) -> [bb1];
         }
         bb1: {
             return;
@@ -313,7 +384,7 @@ function _equals_structural_default(a: unknown, b: unknown) -> bool throws never
 function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
     `
         bb0: {
-            _0 = do_not_use_heap_call compare_structural_default(copy _1, copy _2) -> [bb1];
+            _0 = do_not_use_heap_call compare_structural_default(borrow _1, borrow _2) -> [bb1];
         }
         bb1: {
             return;

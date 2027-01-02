@@ -1255,6 +1255,7 @@ fn exported_function<'db>(
         docstring: func_data.docstring.clone(),
         params,
         return_type: reduce(&own.return_type),
+        lends: own.lends.clone(),
         // The written clause, or what the body throws where it is open.
         callable_throws: reduce(&sig.throws),
         generic_param_bounds: plain_bounds(&own.generic_params, &all_bounds),
@@ -1279,6 +1280,7 @@ fn lower_class_export<'db>(
         .zip(&class_data.fields)
         .map(|(field, data)| {
             let attrs = ExportedFieldAttrs {
+                is_mut: data.is_mut,
                 alias: field.tags.alias,
                 description: field.tags.description,
                 docstring: data.docstring.clone(),
@@ -1420,6 +1422,7 @@ fn lower_interface_export<'db>(
         .zip(&data.fields)
         .map(|((field, ty), field_data)| {
             let exported = ExportedFieldAttrs {
+                is_mut: field_data.is_mut,
                 docstring: field_data.docstring.clone(),
                 ..Default::default()
             };
@@ -1556,14 +1559,44 @@ fn exported_impl_row<'db>(
             (param.clone(), bounds)
         })
         .unzip();
-    let methods = data
+    let interface = facts.interface.to_plain();
+    let for_ty_pattern = facts.for_ty_pattern.to_plain();
+    let mut methods: Vec<ExportedFunction> = data
         .methods
         .iter()
         .map(|&method| exported_function(db, method))
         .collect();
+    // Auto-derived `implements baml.Clone {}` on a non-rust class synthesizes
+    // `clone(self) -> Self throws never` in MIR; export its signature row so
+    // mounting the package interface via `reflect.Package.compile` satisfies
+    // `baml.Clone` conformance.
+    if crate::layout::is_auto_derive_clone_impl(db, block, &interface.name, &for_ty_pattern)
+        .is_some()
+    {
+        methods.push(ExportedFunction {
+            name: Name::new(baml_words::CLONE_METHOD),
+            docstring: None,
+            params: vec![FunctionParamTy {
+                name: Some(Name::new("self")),
+                ty: for_ty_pattern.clone(),
+                mode: baml_type::FunctionParamMode::Required,
+                ownership: baml_type::ParamOwnership::Look,
+            }],
+            return_type: for_ty_pattern.clone(),
+            lends: None,
+            callable_throws: Ty::Never,
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            builtin_kind: None,
+            is_language_internal: false,
+            is_tagged_template_tag: false,
+            origin: baml_bcu::mir::FunctionOrigin::AutoDerive,
+            inline: None,
+        });
+    }
     Some(ExportedImpl {
-        interface: facts.interface.to_plain(),
-        for_ty_pattern: facts.for_ty_pattern.to_plain(),
+        interface,
+        for_ty_pattern,
         generic_params,
         param_bounds,
         associated_types: crate::impls::associated_types(

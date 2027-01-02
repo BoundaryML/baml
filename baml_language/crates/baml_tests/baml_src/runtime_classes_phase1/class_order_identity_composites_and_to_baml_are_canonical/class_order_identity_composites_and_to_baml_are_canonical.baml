@@ -1,19 +1,19 @@
 function main() -> string {
-    let left = reflect.Class.new(
+    own left = reflect.Class.new(
         "Ordered",
         { "a": int.type(), "b": string.type() },
     );
-    let right = reflect.Class.new(
+    own right = reflect.Class.new(
         "Ordered",
         { "b": string.type(), "a": int.type() },
     );
-    let literal = reflect.Literal.new("fixed");
-    let union = reflect.Union.new([literal, int.type()]);
-    let map_t = reflect.Map.new(string.type(), union);
-    let array_t = map_t.array();
-    let optional_t = array_t.optional();
-    let empty = reflect.Class.new("Empty", {});
-    let source = left.to_baml();
+    own literal = reflect.Literal.new("fixed");
+    own union = reflect.Union.new([literal, int.type()]);
+    own map_t = reflect.Map.new(string.type(), union);
+    own array_t = map_t.array();
+    own optional_t = array_t.optional();
+    own empty = reflect.Class.new("Empty", {});
+    own source = left.to_baml();
     return source
         + "\n<RIGHT>\n"
         + right.to_baml()

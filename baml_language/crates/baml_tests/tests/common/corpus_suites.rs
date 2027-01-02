@@ -954,6 +954,132 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            // ================================================================
+            // Ownership, Borrow Checker & Deterministic Drops (BEP-110)
+            // ================================================================
+
+            e2e_baml_suite_ownership_binding_lifetime:
+                root = "baml_src",
+                suite = "ownership_binding_lifetime",
+                files = [
+                    "ownership/binding_lifetime/boundaries/boundaries.baml",
+                    "ownership/binding_lifetime/doc_snippets/doc_snippets.baml",
+                    "ownership/binding_lifetime/folding/folding.baml",
+                    "ownership/binding_lifetime/nll_chains_loops/nll_chains_loops.baml",
+                    "ownership/binding_lifetime/non_interference/non_interference.baml",
+                    "ownership/binding_lifetime/permissions/permissions.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_VERIFY_DROPS", "1")];
+
+            e2e_baml_suite_ownership_core_and_drops:
+                root = "baml_src",
+                suite = "ownership_core_and_drops",
+                files = [
+                    "ownership/core_and_borrows/bep110_alignment_gaps/bep110_alignment_gaps.baml",
+                    "ownership/core_and_borrows/exclusive_drop_wrappers_and_is_owned/exclusive_drop_wrappers_and_is_owned.baml",
+                    "ownership/core_and_borrows/generics_unknown_interfaces_unions_boundary/generics_unknown_interfaces_unions_boundary.baml",
+                    "ownership/core_and_borrows/implements_clone_auto_derive/implements_clone_auto_derive.baml",
+                    "ownership/core_and_borrows/interface_dispatch_mut_args_static_and_reflect/interface_dispatch_mut_args_static_and_reflect.baml",
+                    "ownership/core_and_borrows/lends_get_or_make_slot_ref_and_chains/lends_get_or_make_slot_ref_and_chains.baml",
+                    "ownership/core_and_borrows/nll_control_flow_short_circuit_loops_and_unwind/nll_control_flow_short_circuit_loops_and_unwind.baml",
+                    "ownership/core_and_borrows/own_borrow_mut_place_alias_and_slot_ref/own_borrow_mut_place_alias_and_slot_ref.baml",
+                    "ownership/core_and_borrows/take_all_containers/take_all_containers.baml",
+                    "ownership/drops_and_lends/closure_drop_and_once_consumption/closure_drop_and_once_consumption.baml",
+                    "ownership/drops_and_lends/conditional_move_drop_flags/conditional_move_drop_flags.baml",
+                    "ownership/drops_and_lends/defer_throw_cause_and_lend_cleanup_catch/defer_throw_cause_and_lend_cleanup_catch.baml",
+                    "ownership/drops_and_lends/deterministic_drop/deterministic_drop.baml",
+                    "ownership/drops_and_lends/implicit_move_into_aggregates_no_premature_drop/implicit_move_into_aggregates_no_premature_drop.baml",
+                    "ownership/drops_and_lends/lend_and_cleanup_after_loan/lend_and_cleanup_after_loan.baml",
+                    "ownership/drops_and_lends/match_if_let_while_let_arm_drop_flags/match_if_let_while_let_arm_drop_flags.baml",
+                    "ownership/drops_and_lends/opaque_generic_unknown_interface_deterministic_drop/opaque_generic_unknown_interface_deterministic_drop.baml",
+                    "ownership/drops_and_lends/pure_lend_disjoint_defer/pure_lend_disjoint_defer.baml",
+                    "ownership/drops_and_lends/randomized_property_drop_sanitizer/randomized_property_drop_sanitizer.baml",
+                    "ownership/drops_and_lends/recursive_class_deterministic_drop_order/recursive_class_deterministic_drop_order.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_VERIFY_DROPS", "1")];
+
+            e2e_baml_suite_ownership_concurrency_and_reflection:
+                root = "baml_src",
+                suite = "ownership_concurrency_and_reflection",
+                files = [
+                    "ownership/concurrency/channel_scope_and_global_spawn/channel_scope_and_global_spawn.baml",
+                    "ownership/concurrency/disjoint_borrows_and_tasks/disjoint_borrows_and_tasks.baml",
+                    "ownership/concurrency/global_and_global_spawn/global_and_global_spawn.baml",
+                    "ownership/concurrency/mutex_and_semaphore_with_generics_unknown_drop_and_unwind/mutex_and_semaphore_with_generics_unknown_drop_and_unwind.baml",
+                    "ownership/concurrency/mutex_reentrancy_and_deadlock/mutex_reentrancy_and_deadlock.baml",
+                    "ownership/concurrency/mutex_scope_spawn_open_cart_tracked/mutex_scope_spawn_open_cart_tracked.baml",
+                    "ownership/reflection_and_dynamic/any_function_dynamic_calls/any_function_dynamic_calls.baml",
+                    "ownership/reflection_and_dynamic/dynamic_call_errors_and_coercion/dynamic_call_errors_and_coercion.baml",
+                    "ownership/reflection_and_dynamic/mounted_package_is_mut_and_auto_clone/mounted_package_is_mut_and_auto_clone.baml",
+                    "ownership/reflection_and_dynamic/reflection_lends/reflection_lends.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_VERIFY_DROPS", "1")];
+
+            e2e_baml_suite_ownership_audits_and_adversarial:
+                root = "baml_src",
+                suite = "ownership_audits_and_adversarial",
+                files = [
+                    "ownership/audits/borrow_mut_invariance/borrow_mut_invariance.baml",
+                    "ownership/audits/branching_views_coalesce_if_match/branching_views_coalesce_if_match.baml",
+                    "ownership/audits/channel_send_drop_semantics/channel_send_drop_semantics.baml",
+                    "ownership/audits/containers_iteration_filled_clear/containers_iteration_filled_clear.baml",
+                    "ownership/audits/deadlock_bg_timer_sender_drop_generic_clone_and_is_owned/deadlock_bg_timer_sender_drop_generic_clone_and_is_owned.baml",
+                    "ownership/audits/dynamic_calls_marks_unused_args_and_throws/dynamic_calls_marks_unused_args_and_throws.baml",
+                    "ownership/audits/projected_unnamed_lends_temp/projected_unnamed_lends_temp.baml",
+                    "ownership/audits/reflection_borrowed_and_lends/reflection_borrowed_and_lends.baml",
+                    "ownership/audits/spread_overwrite_and_own_destructuring_drops/spread_overwrite_and_own_destructuring_drops.baml",
+                    "ownership/audits/structural_borrow_view_elems_and_short_circuit_nll/structural_borrow_view_elems_and_short_circuit_nll.baml",
+                    "ownership/adversarial/array_iterator_partial_consume_take_and_gc/array_iterator_partial_consume_take_and_gc.baml",
+                    "ownership/adversarial/chained_unnamed_lends_arg/chained_unnamed_lends_arg.baml",
+                    "ownership/adversarial/enum_and_tuple_clone/enum_and_tuple_clone.baml",
+                    "ownership/adversarial/for_own_array_early_break/for_own_array_early_break.baml",
+                    "ownership/adversarial/for_own_map_and_early_break/for_own_map_and_early_break.baml",
+                    "ownership/adversarial/if_borrow_view_scrutinee_borrows_t2/if_borrow_view_scrutinee_borrows_t2.baml",
+                    "ownership/adversarial/map_delete_and_set_remove_drop_keys/map_delete_and_set_remove_drop_keys.baml",
+                    "ownership/adversarial/map_iterators_clone_gate_and_no_uaf/map_iterators_clone_gate_and_no_uaf.baml",
+                    "ownership/adversarial/map_set_duplicate_drop_key/map_set_duplicate_drop_key.baml",
+                    "ownership/adversarial/map_spread_and_index_overwrite_drops/map_spread_and_index_overwrite_drops.baml",
+                    "ownership/adversarial/nll_across_try_catch/nll_across_try_catch.baml",
+                    "ownership/adversarial/reentrant_lock_and_deadlock_concrete_panics/reentrant_lock_and_deadlock_concrete_panics.baml",
+                    "ownership/adversarial/reflect_class_instantiate_error_drops_fields/reflect_class_instantiate_error_drops_fields.baml",
+                    "ownership/adversarial/reflect_tuple_instantiate_own_and_error/reflect_tuple_instantiate_own_and_error.baml",
+                    "ownership/adversarial/set_of_drop_tickets_for_own/set_of_drop_tickets_for_own.baml",
+                    "ownership/adversarial/undrained_channel_drops_buffered_tickets/undrained_channel_drops_buffered_tickets.baml",
+                    "ownership/phase_a/bound_methods_virtual_fields_and_once_closures/bound_methods_virtual_fields_and_once_closures.baml",
+                    "ownership/phase_a/lends_if_let_match_and_defer_try_catch/lends_if_let_match_and_defer_try_catch.baml",
+                    "ownership/phase_a/overwrite_drops_fields_arrays_maps_and_slot_refs/overwrite_drops_fields_arrays_maps_and_slot_refs.baml",
+                    "ownership/phase_a/runtime_drop_boundaries_and_stdlib_clones/runtime_drop_boundaries_and_stdlib_clones.baml",
+                    "ownership/phase_a/view_array_and_map_preserve_borrowed_flag/view_array_and_map_preserve_borrowed_flag.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_VERIFY_DROPS", "1")];
+
+            e2e_baml_suite_compiler_ownership:
+                root = "baml_src",
+                suite = "compiler_ownership",
+                files = [
+                    "compiler/assertions.baml",
+                    "compiler/ownership/boundaries_advanced/boundaries_advanced.baml",
+                    "compiler/ownership/boundaries_core/boundaries_core.baml",
+                    "compiler/ownership/doc_and_regressions/doc_and_regressions.baml",
+                    "compiler/ownership/e2e_compile_errors/e2e_compile_errors.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }

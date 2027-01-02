@@ -595,18 +595,27 @@ fn unify_into_at(
         .and(unify_into_at(xe, ye, vars, env, bindings, depth + 1)),
         (
             Ty::Function {
+                kind: xk,
                 params: xp,
                 ret: xr,
+                lends: xl,
                 throws: xt,
-                ..
             },
             Ty::Function {
+                kind: yk,
                 params: yp,
                 ret: yr,
+                lends: yl,
                 throws: yt,
-                ..
             },
-        ) if xp.len() == yp.len() && xp.iter().zip(yp.iter()).all(|(p, q)| p.mode == q.mode) => {
+        ) if xk == yk
+            && xl == yl
+            && xp.len() == yp.len()
+            && xp
+                .iter()
+                .zip(yp.iter())
+                .all(|(p, q)| p.mode == q.mode && p.ownership == q.ownership) =>
+        {
             let mut result = Overlap::Yes;
             for (p, q) in xp.iter().zip(yp.iter()) {
                 result = result.and(unify_into_at(&p.ty, &q.ty, vars, env, bindings, depth + 1));
@@ -1629,8 +1638,10 @@ mod tests {
     fn var_bearing_function_arg_unifies_not_disjoint() {
         fn func(param: Ty) -> Ty {
             Ty::Function {
+                kind: crate::ClosureKind::Shared,
                 params: Box::new([crate::FunctionParamTy::required(None, param)]),
                 ret: Box::new(Ty::int()),
+                lends: None,
                 throws: Box::new(never()),
             }
         }

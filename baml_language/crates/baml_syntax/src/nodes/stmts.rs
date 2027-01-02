@@ -8,6 +8,8 @@ use crate::{
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyStmt {
     Let(Id<LetStmt>),
+    Drop(Id<DropStmt>),
+    Lend(Id<LendStmt>),
     TypeBinding(Id<TypeBindingStmt>),
     Expr(Id<ExprStmt>),
     Assign(Id<AssignStmt>),
@@ -18,6 +20,26 @@ pub enum AnyStmt {
     For(Id<ForStmt>),
     Test(Id<TestDef>),
     Bogus(Id<Bogus>),
+}
+
+#[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindingIntroducer {
+    pub kw: Token![LetIntroducer],
+    pub mut_kw: Option<Token![Mut]>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DropStmt {
+    pub kw: Token![Drop],
+    pub target: Result<AnyExpr, Missing>,
+    pub semi: Option<Token![";"]>,
+}
+
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LendStmt {
+    pub kw: Token![Lend],
+    pub value: Result<AnyExpr, Missing>,
+    pub semi: Option<Token![";"]>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,7 +63,7 @@ pub struct EmptyStmt {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LetStmt {
-    pub introducer: Token![LetIntroducer],
+    pub introducer: BindingIntroducer,
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub init: Result<AnyExpr, Missing>,
@@ -83,7 +105,7 @@ pub struct WhileStmt {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WhileLetStmt {
     pub kw: Token!["while"],
-    pub introducer: Token![LetIntroducer],
+    pub introducer: BindingIntroducer,
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub scrutinee: Result<AnyExpr, Missing>,
@@ -107,7 +129,7 @@ pub enum AnyForHeader {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForInHeader {
-    pub introducer: Token![LetIntroducer],
+    pub introducer: BindingIntroducer,
     pub pattern: Result<AnyPattern, Missing>,
     pub in_kw: Result<Token!["in"], Missing>,
     pub iter: Result<AnyExpr, Missing>,
@@ -140,6 +162,7 @@ pub enum AnyForInit {
 
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyForStep {
+    Let(Id<LetStmt>),
     Assign(Id<AssignStmt>),
     Expr(AnyExpr),
     Bogus(Id<Bogus>),

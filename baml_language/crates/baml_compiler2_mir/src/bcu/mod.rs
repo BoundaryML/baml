@@ -87,7 +87,7 @@ pub(super) struct DeclImplKey {
 }
 
 pub(super) fn decl_impl_key_from_identity(
-    db: &dyn crate::Db,
+    db: &dyn baml_compiler2_hir::Db,
     package: SourceRoot,
     identity: &ImplIdentity,
 ) -> DeclImplKey {
@@ -132,7 +132,7 @@ pub(super) fn decl_impl_key_from_identity(
 }
 
 pub(super) fn decl_impl_key_for_source_block<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     block: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> Option<DeclImplKey> {
     let body_root = file_package(db, block.file(db)).root;

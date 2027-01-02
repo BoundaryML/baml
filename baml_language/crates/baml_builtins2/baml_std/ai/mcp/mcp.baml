@@ -1,22 +1,36 @@
 /// One JSON-RPC message as one line. Pure; tested with literal values.
 function rpc_line(id: int?, method: string, params: map<string, unknown>?) -> string {
-    let m: map<string, unknown> = { "jsonrpc": "2.0", "method": method };
-    if let i: int = id {
-        let _ = m.set("id", i);
+    own m: map<string, unknown> = { "jsonrpc": "2.0", "method": method };
+    if own i: int = id {
+        own _ = m.set("id", i);
     }
-    if let p: map<string, unknown> = params {
-        let _ = m.set("params", p);
+    if borrow p: map<string, unknown> = params {
+        return baml.json.stringify({ ...m, "params": p });
     }
     baml.json.stringify(m)
 }
 
+class _ConnectionState {
+    p: baml.sys.Subprocess,
+    mut out: baml.sys.ReadPipeLines,
+    mut next_id: int,
+    mut closed: bool,
+}
+
 class Connection {
     server_name: string,
-    p: baml.sys.Subprocess,
-    out: baml.sys.ReadPipeLines,
     timeout_ms: int,
-    next_id: int,
-    _closed: bool,
+    _state: baml.sync.Mutex<_ConnectionState>,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            Connection {
+                server_name: self.server_name,
+                timeout_ms: self.timeout_ms,
+                _state: self._state.clone(),
+            }
+        }
+    }
 
     /// Spawn the server and perform the initialize handshake. The connection
     /// is live until close(); the caller owns the lifetime.
@@ -26,7 +40,7 @@ class Connection {
         args: string[],
         timeout_ms: int = 30000,
     ) -> Connection {
-        let p = baml.sys.subprocess(
+        own p = baml.sys.subprocess(
             command,
             args = args,
             stdin = "pipe",
@@ -43,37 +57,42 @@ class Connection {
                 };
             },
         };
-        let conn = Connection {
-            server_name: name,
-            p: p,
-            out: (p.stdout ?? baml.sys.panic("stdout is not piped")).lines(),
-            timeout_ms: timeout_ms,
+        own out = (p.stdout ?? baml.sys.panic("stdout is not piped")).lines();
+        own state = baml.sync.Mutex.new(_ConnectionState {
+            p: own p,
+            out: own out,
             next_id: 1,
-            _closed: false,
+            closed: false,
+        });
+        own conn = Connection {
+            server_name: name,
+            timeout_ms: timeout_ms,
+            _state: own state,
         };
-        let connected = false;
+        own guard = conn.clone();
+        own connected = false;
         defer {
             if (!connected) {
-                conn.close();
+                guard.close();
             }
         }
-        let init: map<string, unknown> = {
+        own init: map<string, unknown> = {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
             "clientInfo": { "name": "baml-mcp", "version": "0.1" },
         };
-        let _ = conn._request("initialize", init);
+        own _ = conn._request("initialize", init);
         conn._send(rpc_line(null, "notifications/initialized", null));
         connected = true;
         conn
     }
 
-    function _send(self, line: string) -> void {
+    function _send_on(self, state: _ConnectionState, line: string) -> void {
         // Template literals trim trailing whitespace, so `${line}\n` would
         // lose the newline the protocol frames on; the newline is a quoted
         // string, appended before the single write.
-        let framed = [line, "\n"].join("");
-        let _ = (self.p.stdin ?? baml.sys.panic("stdin is not piped")).write(framed) catch_all (e) {
+        own framed = [line, "\n"].join("");
+        own _ = (state.p.stdin ?? baml.sys.panic("stdin is not piped")).write(framed) catch_all (e) {
             _ => {
                 throw root.errors.NetworkFailure {
                     status_code: null,
@@ -85,58 +104,69 @@ class Connection {
         };
     }
 
+    function _send(self, line: string) -> void {
+        self._state.with((mut state) -> {
+            self._send_on(state, line);
+        });
+    }
+
     function _request(self, method: string, params: map<string, unknown>) -> json {
-        let id = self.next_id;
-        self.next_id += 1;
-        self._send(rpc_line(id, method, params));
+        own id = self._state.with((mut state) -> {
+            own next_id = state.next_id;
+            state.next_id += 1;
+            self._send_on(state, rpc_line(next_id, method, params));
+            next_id
+        });
         baml.future.with_timeout(
             baml.time.Duration.from_milliseconds(self.timeout_ms),
             () -> {
-                while (true) {
-                    let next = self.out.next() catch_all (e) {
-                        _ => {
-                            throw root.errors.NetworkFailure {
-                                status_code: null,
-                                provider: `mcp/${self.server_name}`,
-                                detail: `reading from the MCP server failed: ${e.to_string()}`,
-                                raw_body: null,
-                            };
-                        },
-                    };
-                    match (next) {
-                        let line: string => {
-                            let trimmed = line.trim();
-                            if (trimmed.length() > 0) {
-                                // stdout is protocol-only per the spec; tolerate stray lines
-                                let msg = baml.json.parse(trimmed) catch_all (e) {
-                                    _ => null,
+                self._state.with((mut state) -> {
+                    while (true) {
+                        own next = state.out.next() catch_all (e) {
+                            _ => {
+                                throw root.errors.NetworkFailure {
+                                    status_code: null,
+                                    provider: `mcp/${self.server_name}`,
+                                    detail: `reading from the MCP server failed: ${e.to_string()}`,
+                                    raw_body: null,
                                 };
-                                if (baml.json.path_or<int>(msg, ".id", -1) == id) {
-                                    let err = baml.json.path_or<json>(msg, ".error", null);
-                                    if (err != null) {
-                                        throw root.errors.InvalidRequest {
-                                            provider: `mcp/${self.server_name}`,
-                                            status_code: baml.json
-                                                .path_or<int?>(err, ".code", null),
-                                            detail: baml.json
-                                                .path_or<string>(err, ".message", "MCP error"),
-                                            raw_body: baml.json.stringify(err),
-                                        };
+                            },
+                        };
+                        match (next) {
+                            borrow line: string => {
+                                own trimmed = line.trim();
+                                if (trimmed.length() > 0) {
+                                    // stdout is protocol-only per the spec; tolerate stray lines
+                                    own msg = baml.json.parse(trimmed) catch_all (e) {
+                                        _ => null,
+                                    };
+                                    if (baml.json.path_or<int>(msg, ".id", -1) == id) {
+                                        own err = baml.json.path_or<json>(msg, ".error", null);
+                                        if (err != null) {
+                                            throw root.errors.InvalidRequest {
+                                                provider: `mcp/${self.server_name}`,
+                                                status_code: baml.json
+                                                    .path_or<int?>(err, ".code", null),
+                                                detail: baml.json
+                                                    .path_or<string>(err, ".message", "MCP error"),
+                                                raw_body: baml.json.stringify(err),
+                                            };
+                                        }
+                                        return baml.json.path_or<json>(msg, ".result", null);
                                     }
-                                    return baml.json.path_or<json>(msg, ".result", null);
                                 }
-                            }
-                        },
-                        _ => {
-                            throw root.errors.NetworkFailure {
-                                status_code: null,
-                                provider: `mcp/${self.server_name}`,
-                                detail: `the MCP server stream ended before answering ${method}`,
-                                raw_body: null,
-                            };
-                        },
-                    };
-                }
+                            },
+                            _ => {
+                                throw root.errors.NetworkFailure {
+                                    status_code: null,
+                                    provider: `mcp/${self.server_name}`,
+                                    detail: `the MCP server stream ended before answering ${method}`,
+                                    raw_body: null,
+                                };
+                            },
+                        };
+                    }
+                })
             },
         ) catch (e) {
             baml.errors.Timeout => {
@@ -154,23 +184,23 @@ class Connection {
     /// already JSON Schema, so it carries into Tool.input_schema unchanged;
     /// the handler proxies tools/call over this connection.
     function tools(self) -> root.tools.Tool[] {
-        let result = self._request("tools/list", {});
-        let out: root.tools.Tool[] = [];
-        for (let t in baml.json.path_or<json[]>(result, ".tools", [])) {
-            let tool_name = baml.json.path_or<string>(t, ".name", "");
-            let schema = baml.json.to<map<string, unknown>>(
+        own result = self._request("tools/list", {});
+        own out: root.tools.Tool[] = [];
+        for (borrow t in baml.json.path_or<json[]>(result, ".tools", [])) {
+            own tool_name = baml.json.path_or<string>(t, ".name", "");
+            own schema = baml.json.to<map<string, unknown>>(
                 baml.json.path_or<json>(t, ".inputSchema", {}),
             ) catch_all (e) {
                 _ => {
-                    let empty: map<string, unknown> = {};
+                    own empty: map<string, unknown> = {};
                     empty
                 },
             };
             out.push(root.tools.raw_tool(
                 tool_name,
                 baml.json.path_or<string>(t, ".description", ""),
-                schema,
-                root.internal._proxy(self, tool_name),
+                own schema,
+                root.internal._proxy(self.clone(), tool_name),
             ));
         }
         out
@@ -179,15 +209,14 @@ class Connection {
     /// One tools/call. Text content items join as the tool's result; an
     /// isError result throws, which the runner journals as ToolFailed.
     function call_tool(self, name: string, args: map<string, unknown>) -> string {
-        let params: map<string, unknown> = { "name": name, "arguments": args };
-        let result = self._request("tools/call", params);
-        let texts: string[] = [];
-        for (let item in baml.json.path_or<json[]>(result, ".content", [])) {
+        own result = self._request("tools/call", { "name": name, "arguments": args });
+        own texts: string[] = [];
+        for (borrow item in baml.json.path_or<json[]>(result, ".content", [])) {
             if (baml.json.path_or<string>(item, ".type", "") == "text") {
                 texts.push(baml.json.path_or<string>(item, ".text", ""));
             }
         }
-        let joined = texts.join("\n");
+        own joined = texts.join("\n");
         if (baml.json.path_or<bool>(result, ".isError", false)) {
             throw baml.errors.InvalidArgument {
                 message: `mcp tool ${name} failed: ${joined}`,
@@ -198,23 +227,25 @@ class Connection {
 
     /// Terminate the server and release its independently owned pipes, even after a kill error.
     function close(self) -> void {
-        if (self._closed) {
-            return;
-        }
-        self._closed = true;
-        defer {
-            self.p.close();
-        }
-        defer {
-            if let stdout: baml.sys.ReadPipe = self.p.stdout {
-                stdout.close();
+        self._state.with((mut state) -> {
+            if (state.closed) {
+                return;
             }
-        }
-        defer {
-            if let stdin: baml.sys.WritePipe = self.p.stdin {
-                stdin.close();
+            state.closed = true;
+            defer {
+                state.p.close();
             }
-        }
-        self.p.kill();
+            defer {
+                if borrow stdout: baml.sys.ReadPipe = state.p.stdout {
+                    stdout.close();
+                }
+            }
+            defer {
+                if borrow stdin: baml.sys.WritePipe = state.p.stdin {
+                    stdin.close();
+                }
+            }
+            state.p.kill();
+        });
     }
 }

@@ -23,7 +23,7 @@ pub use clock::{MonotonicClockFn, monotonic_ns, reset_monotonic_clock, set_monot
 pub use collector::{
     CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
     PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world_with_mode,
-    object_byte_size, walk_compiled_segment,
+    object_byte_size, verify_drops_enabled, walk_compiled_segment,
 };
 pub use frames::{
     FRAME_ALIGN, FRAME_SITE_OFFSET, FrameSlot, INVALID_SITE_ID, MAX_FRAME_SIZE, RunningStack,

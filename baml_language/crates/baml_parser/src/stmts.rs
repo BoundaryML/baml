@@ -1,9 +1,10 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, GenericParamBounds, LetElse, LetStmt,
-        ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
+        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, BindingIntroducer,
+        Block, CForHeader, DeferStmt, DropStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt,
+        GenericParamBounds, LendStmt, LetElse, LetStmt, ParenForInHeader, TypeBindingStmt,
+        WhileLetStmt, WhileStmt,
     },
     ops::AssignOp,
     token::{
@@ -18,7 +19,9 @@ use crate::{
     error::ParseError,
     expr::{Restrictions, at_expression_start, at_item_keyword, expr, stmt_expr},
     items::{TestPosition, test_def},
-    lookahead::{at_binding_intro, looks_like_for_in},
+    lookahead::{
+        at_binding_intro, at_borrow_mut_pattern, at_drop_stmt, at_lend_stmt, looks_like_for_in,
+    },
     parser::{Parse, Parser},
     patterns::pattern_after_introducer,
 };
@@ -80,10 +83,16 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
         && let Some(type_kw) = p.cur.eat::<ctx::Type>()
     {
         AnyStmt::TypeBinding(TypeBindingStmt::parse(p, (let_kw, type_kw)))
-    } else if at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
-    {
+    } else if let Some(introducer) = eat_binding_introducer(p) {
         AnyStmt::Let(let_stmt(p, introducer, Semi::Own))
+    } else if at_drop_stmt(p.cur)
+        && let Some(kw) = p.cur.eat::<ctx::Drop>()
+    {
+        AnyStmt::Drop(DropStmt::parse(p, kw))
+    } else if at_lend_stmt(p.cur)
+        && let Some(kw) = p.cur.eat::<ctx::Lend>()
+    {
+        AnyStmt::Lend(LendStmt::parse(p, kw))
     } else if let Some(kw) = p.cur.eat::<kw::While>() {
         while_stmt(p, kw)
     } else if let Some(kw) = p.cur.eat::<kw::For>() {
@@ -162,9 +171,41 @@ pub(crate) enum Semi {
     Leave,
 }
 
+pub(crate) fn eat_binding_introducer(p: &mut Parser<'_, '_>) -> Option<BindingIntroducer> {
+    if !at_binding_intro(p.cur) {
+        return None;
+    }
+    let kw = p.cur.eat_in::<LetIntroducer>()?;
+    let mut_kw = if p.cur.tokens().kind(kw.idx) == TokenKind::Borrow && at_borrow_mut_pattern(p.cur)
+    {
+        p.cur.eat::<ctx::Mut>()
+    } else {
+        None
+    };
+    Some(BindingIntroducer { kw, mut_kw })
+}
+
+impl Parse for DropStmt {
+    type Head = Token![Drop];
+    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
+        let target = expr(p, Restrictions::STATEMENT);
+        let semi = p.cur.eat::<punct::Semicolon>();
+        p.alloc(Mark::of(kw), DropStmt { kw, target, semi })
+    }
+}
+
+impl Parse for LendStmt {
+    type Head = Token![Lend];
+    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
+        let value = expr(p, Restrictions::STATEMENT);
+        let semi = p.cur.eat::<punct::Semicolon>();
+        p.alloc(Mark::of(kw), LendStmt { kw, value, semi })
+    }
+}
+
 pub(crate) fn let_stmt(
     p: &mut Parser<'_, '_>,
-    introducer: Token![LetIntroducer],
+    introducer: BindingIntroducer,
     semi: Semi,
 ) -> Id<LetStmt> {
     let pattern = pattern_after_introducer(p, Restrictions::empty());
@@ -186,7 +227,7 @@ pub(crate) fn let_stmt(
         Semi::Leave => None,
     };
     p.alloc(
-        Mark::of(introducer),
+        Mark::of(introducer.kw),
         LetStmt {
             introducer,
             pattern,
@@ -244,9 +285,7 @@ impl Parse for TypeBindingStmt {
 
 fn while_stmt(p: &mut Parser<'_, '_>, kw: Token!["while"]) -> AnyStmt {
     let r = Restrictions::STATEMENT.before_body();
-    if at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
-    {
+    if let Some(introducer) = eat_binding_introducer(p) {
         // The pattern ends at `=`, so a destructure's `{` is never the body's.
         let pattern = pattern_after_introducer(p, Restrictions::empty());
         let eq = p.expect_as::<punct::Equals>("'=' after while-let pattern");
@@ -296,7 +335,7 @@ pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHe
     if let Some(l) = p.cur.eat::<punct::LParen>() {
         if at_binding_intro(p.cur)
             && looks_like_for_in(p.cur)
-            && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
+            && let Some(introducer) = eat_binding_introducer(p)
         {
             let header = for_in_header(p, introducer, Restrictions::empty());
             let r = p.expect::<punct::RParen>();
@@ -307,7 +346,7 @@ pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHe
     let mark = p.cur.mark();
     if at_binding_intro(p.cur)
         && looks_like_for_in(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
+        && let Some(introducer) = eat_binding_introducer(p)
     {
         return AnyForHeader::In(for_in_header(p, introducer, bare));
     }
@@ -325,7 +364,7 @@ pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHe
 
 fn for_in_header(
     p: &mut Parser<'_, '_>,
-    introducer: Token![LetIntroducer],
+    introducer: BindingIntroducer,
     r: Restrictions,
 ) -> Id<ForInHeader> {
     let pattern = pattern_after_introducer(p, Restrictions::empty());
@@ -336,7 +375,7 @@ fn for_in_header(
         Err(p.missing("expression"))
     };
     p.alloc(
-        Mark::of(introducer),
+        Mark::of(introducer.kw),
         ForInHeader {
             introducer,
             pattern,
@@ -352,9 +391,7 @@ fn c_for_header(
     l: Result<Token!["("], Missing>,
     r: Restrictions,
 ) -> Id<CForHeader> {
-    let init = if at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
-    {
+    let init = if let Some(introducer) = eat_binding_introducer(p) {
         Some(AnyForInit::Let(let_stmt(p, introducer, Semi::Leave)))
     } else if at_expression_start(p.cur) {
         expr(p, r).ok().map(AnyForInit::Expr)
@@ -366,19 +403,24 @@ fn c_for_header(
         .then(|| expr(p, r).ok())
         .flatten();
     let semi2 = p.expect::<punct::Semicolon>();
-    let step =
-        (!p.cur.at(TokenKind::LBrace) && at_expression_start(p.cur)).then(|| {
-            match stmt_expr(p, r) {
-                Err(bogus) => AnyForStep::Bogus(bogus),
-                Ok(target) => match p.cur.eat_op::<AssignOp>() {
-                    Some(op) => {
-                        let mark = p.mark_of_any(&target);
-                        AnyForStep::Assign(assign_stmt(p, mark, target, op, r, Semi::Leave))
-                    }
-                    None => AnyForStep::Expr(target),
-                },
-            }
-        });
+    let step = if !p.cur.at(TokenKind::LBrace)
+        && let Some(introducer) = eat_binding_introducer(p)
+    {
+        Some(AnyForStep::Let(let_stmt(p, introducer, Semi::Leave)))
+    } else if !p.cur.at(TokenKind::LBrace) && at_expression_start(p.cur) {
+        Some(match stmt_expr(p, r) {
+            Err(bogus) => AnyForStep::Bogus(bogus),
+            Ok(target) => match p.cur.eat_op::<AssignOp>() {
+                Some(op) => {
+                    let mark = p.mark_of_any(&target);
+                    AnyForStep::Assign(assign_stmt(p, mark, target, op, r, Semi::Leave))
+                }
+                None => AnyForStep::Expr(target),
+            },
+        })
+    } else {
+        None
+    };
     let close = match l {
         Ok(_) => p.expect::<punct::RParen>(),
         Err(missing) => p.cur.eat::<punct::RParen>().ok_or(missing),

@@ -17,6 +17,7 @@ default = [  ]
 c_abi = [  ]
 checks = [ "bex2_heap/checks" ]
 gc_verifier = [ "bex2_heap/gc_verifier" ]
+verify-drops = [ "bex2_heap/verify-drops" ]
 
 [lints]
 workspace = true

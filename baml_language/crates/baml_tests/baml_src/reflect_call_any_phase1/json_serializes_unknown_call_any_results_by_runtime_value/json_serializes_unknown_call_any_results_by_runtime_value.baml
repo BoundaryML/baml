@@ -39,8 +39,8 @@ function make_image() -> image throws never {
     image.from_url("https://example.com/a.png", "image/png")
 }
 
-function serialize_unknown(f: reflect.AnyFunction) -> string {
-    let value: unknown = reflect.call_any(f, {});
+function serialize_unknown(f: reflect.SharedFunction) -> string {
+    own value: unknown = f.call_dynamic({});
     baml.json.stringify(value) + "|" + baml.json.stringify(value)
 }
 

@@ -5,13 +5,14 @@ interface CmpD {
 
 interface SrtD {
     type SE;
-    function srt(self) -> Self throws Self.SE;
+    function srt(own self) -> Self throws Self.SE;
 }
 
 implements<T extends CmpD> SrtD for T[] {
             type SE = T.CE
-            function srt(self) -> Self throws T.CE {
-                self.sort_by((a: T, b: T) -> baml.ops.Ordering throws T.CE { a.comp(b) })
+            function srt(own self) -> Self throws T.CE {
+                self.sort_by((a: T, b: T) -> baml.ops.Ordering throws T.CE { a.comp(b) });
+                self
             }
         }
 
@@ -29,7 +30,7 @@ class WithErrD {
     }
 }
 
-function f(xs: WithErrD[]) -> WithErrD[] throws BoomD {
+function f(own xs: WithErrD[]) -> WithErrD[] throws BoomD {
     xs.srt()
 }
 

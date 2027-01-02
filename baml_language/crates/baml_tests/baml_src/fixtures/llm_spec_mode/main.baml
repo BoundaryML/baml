@@ -30,8 +30,8 @@ function PlainChat_spec(q: string) -> ai.FunctionSpec<string> {
   }
 }
 
-function PlainChat(q: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-  PlainChat_spec(q = q).call(client = client, on_event = on_event)
+function PlainChat(q: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+  PlainChat_spec(q = q).call(client = own client, on_event = own on_event)
 }
 
 function SpecAgent_spec(q: string) -> ai.FunctionSpec<Answer> {
@@ -48,8 +48,8 @@ function SpecAgent_spec(q: string) -> ai.FunctionSpec<Answer> {
   }
 }
 
-function SpecAgent(q: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Answer {
-  SpecAgent_spec(q = q).call(client = client, on_event = on_event)
+function SpecAgent(q: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Answer {
+  SpecAgent_spec(q = q).call(client = own client, on_event = own on_event)
 }
 
 function NamedTools_spec(q: string) -> ai.FunctionSpec<Answer> {
@@ -66,8 +66,8 @@ function NamedTools_spec(q: string) -> ai.FunctionSpec<Answer> {
   }
 }
 
-function NamedTools(q: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Answer {
-  NamedTools_spec(q = q).call(client = client, on_event = on_event)
+function NamedTools(q: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Answer {
+  NamedTools_spec(q = q).call(client = own client, on_event = own on_event)
 }
 
 function build_spec(q: string) -> ai.FunctionSpec<Answer> {

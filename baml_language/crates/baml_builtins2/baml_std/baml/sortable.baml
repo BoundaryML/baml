@@ -20,7 +20,7 @@
 /// resumes.sort()
 /// ```
 interface Sortable {
-    function sort(self) -> Self throws never;
+    function sort(mut self) -> Self lends mut { mut self } throws never;
 }
 
 implement<T extends root.ops.Compare> Sortable for T[] {
@@ -39,11 +39,12 @@ implement<T extends root.ops.Compare> Sortable for T[] {
     /// resolves the impl from the receiver's runtime type. That reaches
     /// `Compare` impls in downstream packages this one cannot see, which is why
     /// the fallback needs no native dispatch shim.
-    function sort(self) -> Self throws never {
+    function sort(mut self) -> Self lends mut { mut self } throws never {
         if (root._is_primitive_array(self)) {
-            root._rust_sort(self)
+            root._rust_sort(mut self);
+            lend self;
         } else {
-            self.sort_by((a: T, b: T) -> root.ops.Ordering throws never { a.cmp(b) })
+            lend self.sort_by((a: T, b: T) -> root.ops.Ordering throws never { a.cmp(b) });
         }
     }
 }
@@ -61,7 +62,7 @@ implement<T extends root.ops.Compare> Sortable for T[] {
 function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool throws never {
     `
         bb0: {
-            _0 = heap.array_is_primitive(copy _1);
+            _0 = heap.array_is_primitive(borrow _1);
             return;
         }
     `
@@ -83,12 +84,14 @@ function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool throw
 /// `may_yield` directive is likewise glue-shaping only (raw receiver + error
 /// channel); the comparator is pure Rust and never yields to BAML.
 //baml:trust_me_bro
-function _rust_sort<A>(arr: A) -> A throws never {
+function _rust_sort<A>(mut arr: A) -> null throws never {
     `
+        let _2: A;
         bb0: {
-            _0 = do_not_use_heap_call array_primitive_sort(copy _1) -> [bb1];
+            _2 = do_not_use_heap_call array_primitive_sort(borrow mut _1) -> [bb1];
         }
         bb1: {
+            _0 = const null;
             return;
         }
     `

@@ -834,6 +834,7 @@ impl Builder<'_> {
             params,
             ret,
             throws,
+            ..
         } = t
         else {
             return self.lower(ty);
@@ -1156,6 +1157,7 @@ impl Builder<'_> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 if !(self.plan.caps.function_values || self.plan.caps.host_functions) {
                     return Err("function values need handles, not supported natively yet".into());

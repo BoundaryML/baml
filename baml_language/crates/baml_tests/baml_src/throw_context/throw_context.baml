@@ -7,7 +7,7 @@ function returnEmpty() -> int[] {
 }
 
 test "throw_context_empty_array" {
-    let size = canThrow(0) catch (e) {
+    own size = canThrow(0) catch (e) {
         int[] => e.length(),
     };
     assert.equal(size, returnEmpty().length())
@@ -22,11 +22,11 @@ function throwEmptyMap() -> void throws map<string, int> {
 }
 
 test "throw_context_maps" {
-    let size = throwNested() catch (e) {
+    own size = throwNested() catch (e) {
         map<string, int[]> => e["empty"].length(),
     };
     assert.equal(size, 0)
-    let caught = throwEmptyMap() catch (e) {
+    own caught = throwEmptyMap() catch (e) {
         map<string, int> => true,
     };
     assert.equal(caught, true)
@@ -43,12 +43,12 @@ function throwBranch(n: int) -> void throws int[] | string {
 }
 
 test "throw_context_alias_union_and_branches" {
-    let size = throwBranch(0) catch (e) {
+    own size = throwBranch(0) catch (e) {
         int[] => e.length(),
         string => -1,
     };
     assert.equal(size, 0)
-    let alias = throwAlias() catch (e) {
+    own alias = throwAlias() catch (e) {
         int[] => e.length(),
     };
     assert.equal(alias, 0)
@@ -59,19 +59,19 @@ function throwGeneric<T>() -> void throws T[] {
 }
 
 test "throw_context_generic" {
-    let size = throwGeneric<string>() catch (e) {
+    own size = throwGeneric<string>() catch (e) {
         string[] => e.length(),
     };
     assert.equal(size, 0)
 }
 
 test "throw_context_lambdas" {
-    let annotated = () -> void throws int[] { throw []; };
-    let contextual: () -> void throws string[] = () -> { throw []; };
-    let first = annotated() catch (e) {
+    own annotated = () -> void throws int[] { throw []; };
+    own contextual: () -> void throws string[] = () -> { throw []; };
+    own first = annotated() catch (e) {
         int[] => e.length(),
     };
-    let second = contextual() catch (e) {
+    own second = contextual() catch (e) {
         string[] => e.length(),
     };
     assert.equal(first, 0)
@@ -85,17 +85,17 @@ function throwFromCatch() -> void throws int[] {
 }
 
 function throwFromNestedLambda() -> void throws int[] {
-    let local = () -> void throws string[] { throw []; };
+    own local = () -> void throws string[] { throw []; };
     local() catch (e) {
         string[] => throw [],
     };
 }
 
 test "throw_context_scope_boundaries" {
-    let first = throwFromCatch() catch (e) {
+    own first = throwFromCatch() catch (e) {
         int[] => e.length(),
     };
-    let second = throwFromNestedLambda() catch (e) {
+    own second = throwFromNestedLambda() catch (e) {
         int[] => e.length(),
     };
     assert.equal(first, 0)
@@ -115,15 +115,15 @@ function throwOpen() -> void throws int[] | _ {
 }
 
 test "throw_context_preserves_inferred_and_open_effects" {
-    let literal = throwInferred() catch (e) {
+    own literal = throwInferred() catch (e) {
         "precise" => true,
     };
     assert.equal(literal, true)
-    let declared = throwLiteral() catch (e) {
+    own declared = throwLiteral() catch (e) {
         string => e,
     };
     assert.equal(declared, "precise")
-    let open = throwOpen() catch (e) {
+    own open = throwOpen() catch (e) {
         string[] => e[0],
         int[] => "wrong",
     };
@@ -171,22 +171,22 @@ function throwNoAliasMember() -> int throws SendError {
 }
 
 test "throw_context_union_alias_members" {
-    let base = throwAliasMembers(-1) catch (e) {
+    own base = throwAliasMembers(-1) catch (e) {
         BaseError => e.code,
         LimitError => "wrong",
     };
     assert.equal(base, "negative")
-    let limit = rethrowAliasMembers(10) catch (e) {
+    own limit = rethrowAliasMembers(10) catch (e) {
         BaseError => "wrong",
         LimitError => e.code,
     };
     assert.equal(limit, "limit")
-    let far = rethrowAliasMembers(100) catch (e) {
+    own far = rethrowAliasMembers(100) catch (e) {
         BaseError => "wrong",
         LimitError => e.code,
     };
     assert.equal(far, "far")
-    let one = throwOneAliasMember() catch (e) {
+    own one = throwOneAliasMember() catch (e) {
         BaseError => "wrong",
         LimitError => e.code,
     };
@@ -208,24 +208,24 @@ type ElementCode = int;
 
 type ElementCodes = ElementCode[];
 
-function throwNestedAlias(codes: int[]) -> int throws ElementCodes {
+function throwNestedAlias(own codes: int[]) -> int throws ElementCodes {
     throw codes;
 }
 
 test "throw_context_alias_in_union_and_container" {
-    let base = throwAliasAndString(-1) catch (e) {
+    own base = throwAliasAndString(-1) catch (e) {
         BaseError => e.code,
         LimitError => "wrong",
         string => e,
     };
     assert.equal(base, "negative")
-    let limit = throwAliasAndString(10) catch (e) {
+    own limit = throwAliasAndString(10) catch (e) {
         BaseError => "wrong",
         LimitError => "wrong",
         string => e,
     };
     assert.equal(limit, "limit")
-    let size = throwNestedAlias([1, 2]) catch (e) {
+    own size = throwNestedAlias([1, 2]) catch (e) {
         int[] => e.length(),
     };
     assert.equal(size, 2)
@@ -245,31 +245,31 @@ function throwTreeLeaf() -> int throws CodeTree {
     throw 1;
 }
 
-function throwTreeBranch(branch: CodeTree[]) -> int throws CodeTree {
+function throwTreeBranch(own branch: CodeTree[]) -> int throws CodeTree {
     throw branch;
 }
 
-function throwPongs(pongs: Pong[]) -> int throws Ping {
+function throwPongs(own pongs: Pong[]) -> int throws Ping {
     throw pongs;
 }
 
 test "throw_context_recursive_aliases" {
-    let leaf = throwTreeLeaf() catch (e) {
+    own leaf = throwTreeLeaf() catch (e) {
         int => e,
         CodeTree[] => -1,
     };
     assert.equal(leaf, 1)
-    let branch = throwTreeBranch([1, [2, 3]]) catch (e) {
+    own branch = throwTreeBranch([1, [2, 3]]) catch (e) {
         int => -1,
         CodeTree[] => e.length(),
     };
     assert.equal(branch, 2)
-    let pongs = throwPongs([1, ["a"]]) catch (e) {
+    own pongs = throwPongs([1, ["a"]]) catch (e) {
         string => -1,
         Pong[] => e.length(),
     };
     assert.equal(pongs, 2)
-    let only = throwOnlyString() catch (e) {
+    own only = throwOnlyString() catch (e) {
         ElementCodes => "wrong",
         string => e,
     };

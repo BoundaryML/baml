@@ -41,13 +41,16 @@ class Opt<T> {
 
 class Non {}
 
-function mk<T>(v: T) -> Opt<T> | Non {
+function mk<T>(own v: T) -> Opt<T> | Non {
     Opt<T> { value: v }
 }
 
-function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
-    match (o) {
-        let s: Opt<T> => s.value,
+function unwrap_or<T>(own o: Opt<T> | Non, own default: T) -> T {
+    match (own o) {
+        own s: Opt<T> => {
+            own Opt<T> { value } = s;
+            value
+        },
         _ => default,
     }
 }
@@ -59,8 +62,8 @@ function unwrap_or<T>(o: Opt<T> | Non, default: T) -> T {
 // canonical algebra, which absorbs `Shape | Sq == Shape` (`Sq <: Shape`), so the
 // value's `Shape` arg matches `T` and we get the wrapped `Sq { s: 5 }` (area 25).
 function generic_match_subtype_narrow_default_fn() -> int {
-    let o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
-    unwrap_or(o, Sq { s: 0 }).area()
+    own o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
+    unwrap_or(own o, Sq { s: 0 }).area()
 }
 
 test "generic_match_subtype_narrow_default" {
@@ -71,9 +74,9 @@ test "generic_match_subtype_narrow_default" {
 // This path already worked before the fix (exact `Shape == Shape`); kept as a
 // control to guard against regressing it.
 function generic_match_widened_default_fn() -> int {
-    let o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
-    let d: Shape = Sq { s: 0 };
-    unwrap_or(o, d).area()
+    own o: Opt<Shape> | Non = mk<Shape>(Sq { s: 5 });
+    own d: Shape = Sq { s: 0 };
+    unwrap_or(own o, own d).area()
 }
 
 test "generic_match_widened_default" {
@@ -85,8 +88,8 @@ test "generic_match_widened_default" {
 // scrutinee must still fall through to the default (`_` arm). Confirms the fix
 // does not collapse the class-name discrimination in the pattern.
 function generic_match_falls_through_on_non_fn() -> int {
-    let o: Opt<Shape> | Non = Non {};
-    unwrap_or(o, Sq { s: 7 }).area()
+    own o: Opt<Shape> | Non = Non {};
+    unwrap_or(own o, Sq { s: 7 }).area()
 }
 
 test "generic_match_falls_through_on_non" {
@@ -103,8 +106,8 @@ class Foo<T> {
 
 function pick_concrete(x: Foo<int> | Foo<string>) -> string {
     match (x) {
-        let a: Foo<int> => "int",
-        let b: Foo<string> => "string",
+        borrow a: Foo<int> => "int",
+        borrow b: Foo<string> => "string",
     }
 }
 
@@ -135,11 +138,11 @@ test "generic_match_concrete_discriminates_string" {
 
 function pick_concrete_switch(x: Foo<int> | Foo<string> | int | string | bool) -> string {
     match (x) {
-        let a: Foo<int> => "int",
-        let b: Foo<string> => "string",
-        let n: int => "prim int",
-        let s: string => "prim string",
-        let f: bool => "prim bool",
+        borrow a: Foo<int> => "int",
+        borrow b: Foo<string> => "string",
+        borrow n: int => "prim int",
+        borrow s: string => "prim string",
+        borrow f: bool => "prim bool",
     }
 }
 

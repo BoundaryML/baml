@@ -5,7 +5,7 @@ expression: "tree(\"let x = 1\\n-\")"
 SourceFile@0..11
   items: LetItem@0..11
     stmt: LetStmt@0..11
-      introducer: Let "let" @0..3
+      kw: Let "let" @0..3
       pattern: BindingPattern@4..5
         name: Name@4..5
           token: Word "x" @4..5

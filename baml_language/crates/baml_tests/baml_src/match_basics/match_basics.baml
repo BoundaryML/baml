@@ -21,15 +21,15 @@ test "match_catch_all_underscore" {
 }
 
 test "match_catch_all_named_binding" {
-    assert.equal(match (42) { let x => x + 1 }, 43)
+    assert.equal(match (42) { borrow x => x + 1 }, 43)
 }
 
 // match_catch_all_with_variable: scrutinee is a local, match arms bind it —
 // move into a function to avoid the VM local-boxing bug.
 function catch_all_with_variable() -> int {
-    let x = 42;
+    own x = 42;
     match (x) {
-        let y => y + 1
+        borrow y => y + 1
     }
 }
 
@@ -43,7 +43,7 @@ test "match_catch_all_with_variable" {
 
 // Scrutinee is a local, match dispatches on it — use a helper.
 function literal_int_first_arm() -> int {
-    let x = 1;
+    own x = 1;
     match (x) {
         1 => 100,
         2 => 200,
@@ -56,7 +56,7 @@ test "match_literal_int_first_arm" {
 }
 
 function literal_int_second_arm() -> int {
-    let x = 2;
+    own x = 2;
     match (x) {
         1 => 100,
         2 => 200,
@@ -69,7 +69,7 @@ test "match_literal_int_second_arm" {
 }
 
 function literal_int_fallback() -> int {
-    let x = 999;
+    own x = 999;
     match (x) {
         1 => 100,
         2 => 200,
@@ -87,7 +87,7 @@ test "match_literal_int_single_arm" {
 
 // Scrutinee `null` stored in local — use a helper.
 function literal_null() -> string {
-    let x = null;
+    own x = null;
     match (x) {
         null => "was null",
     }
@@ -99,7 +99,7 @@ test "match_literal_null" {
 
 // bool scrutinee stored in local — use a helper.
 function literal_bool_true() -> string {
-    let b = true;
+    own b = true;
     match (b) {
         true => "yes",
         false => "no"
@@ -111,7 +111,7 @@ test "match_literal_bool_true" {
 }
 
 function literal_bool_false() -> string {
-    let b = false;
+    own b = false;
     match (b) {
         true => "yes",
         false => "no"
@@ -132,7 +132,7 @@ test "match_literal_bool_exhaustive_constant" {
 
 // Scrutinee local `code` → helper.
 function union_literal_first() -> string {
-    let code = 200;
+    own code = 200;
     match (code) {
         200 | 201 => "success",
         400 | 404 => "client error",
@@ -145,7 +145,7 @@ test "match_union_literal_first" {
 }
 
 function union_literal_second() -> string {
-    let code = 201;
+    own code = 201;
     match (code) {
         200 | 201 => "success",
         400 | 404 => "client error",
@@ -158,7 +158,7 @@ test "match_union_literal_second" {
 }
 
 function union_large() -> string {
-    let code = 204;
+    own code = 204;
     match (code) {
         200 | 201 | 202 | 204 => "success",
         400 | 401 | 403 | 404 => "client error",
@@ -172,7 +172,7 @@ test "match_union_large" {
 }
 
 function union_client_error() -> string {
-    let code = 404;
+    own code = 404;
     match (code) {
         200 | 201 | 202 | 204 => "success",
         400 | 401 | 403 | 404 => "client error",
@@ -186,7 +186,7 @@ test "match_union_client_error" {
 }
 
 function union_with_duplicates() -> string {
-    let x = 1;
+    own x = 1;
     match (x) {
         1 | 1 | 2 => "one or two",
         3 | 3 => "three",
@@ -204,7 +204,7 @@ test "match_union_with_duplicates" {
 
 // Scrutinee local `x` → helper.
 function as_expression_in_arithmetic() -> int {
-    let x = 2;
+    own x = 2;
     match (x) {
         1 => 10,
         2 => 20,
@@ -217,8 +217,8 @@ test "match_as_expression_in_arithmetic" {
 }
 
 function nested_match() -> int {
-    let outer = 1;
-    let inner = 2;
+    own outer = 1;
+    own inner = 2;
     match (outer) {
         1 => match (inner) {
             1 => 11,
@@ -289,13 +289,13 @@ test "match_string_literal_with_typed_fallback" {
 // ============================================================================
 
 function catch_all_binding_with_int_patterns() -> int {
-    let x = 99;
+    own x = 99;
     match (x) {
         0 => 0,
         1 => 1,
         2 => 2,
         3 => 3,
-        let other => other * 10
+        borrow other => other * 10
     }
 }
 
@@ -309,7 +309,7 @@ test "match_catch_all_binding_with_int_patterns" {
 
 // match_negative_int_with_variable: scrutinee stored in local → helper.
 function negative_int_with_variable() -> string {
-    let x = -1;
+    own x = -1;
     match (x) {
         -1 => "negative one",
         0 => "zero",
@@ -324,7 +324,7 @@ test "match_negative_int_with_variable" {
 // match_negative_int_first_arm: scrutinee is `let x: int = -1` (variable) → helper.
 // (Previously ignored; the variable-scrutinee form passes now.)
 function negative_int_first_arm() -> string {
-    let x: int = -1;
+    own x: int = -1;
     match (x) {
         -1 => "negative one",
         0 => "zero",
@@ -456,7 +456,7 @@ test "match_three_levels_nested_middle" {
 function process_optional(x: int?) -> string {
     match (x) {
         null => "none",
-        let n: int => "some"
+        borrow n: int => "some"
     }
 }
 
@@ -472,7 +472,7 @@ function process_optional_with_zero(x: int?) -> string {
     match (x) {
         null => "none",
         0 => "zero",
-        let n: int => "other"
+        borrow n: int => "other"
     }
 }
 
@@ -525,8 +525,8 @@ test "match_computed_discriminant" {
 
 // match_in_loop: uses locals + mutation + match, all in test block → helper.
 function match_in_loop_helper() -> int {
-    let sum = 0;
-    let i = 0;
+    own sum = 0;
+    own i = 0;
     while (i < 5) {
         sum = sum + match (i) {
             0 => 10,
@@ -565,9 +565,9 @@ class MatchResult {
 
 // match_mixed_instanceof_and_literal: match on a local instance → helper.
 function mixed_instanceof_and_literal() -> int {
-    let x = MatchResult { code: 200 };
+    own x = MatchResult { code: 200 };
     match (x) {
-        let r: MatchResult => r.code,
+        borrow r: MatchResult => r.code,
     }
 }
 

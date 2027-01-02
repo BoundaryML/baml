@@ -337,7 +337,7 @@ class Reader {
         /// consumed exactly once. There is only one cursor to hand out, and a
         /// second traversal would resume mid-file rather than restart.
         function iter(
-            self,
+            own self,
         ) -> root.iter.Iterator<Item = Record, Error = root.csv.Error | root.errors.Io>
             throws never
         {
@@ -356,19 +356,19 @@ class Reader {
         /// survives or the stream ends. Under `"throw"` the error propagates
         /// instead — but the record has already been consumed, so calling
         /// `next()` again resumes cleanly at the following record.
-        function next(self) -> Record | root.iter.Done throws Error | root.errors.Io {
+        function next(mut self) -> Record | root.iter.Done throws Error | root.errors.Io {
             while (true) {
-                match (self._poll()) {
-                    let rec: Record => {
+                match (own self._poll()) {
+                    own rec: Record => {
                         return rec;
                     },
-                    let d: root.iter.Done => {
+                    own d: root.iter.Done => {
                         return d;
                     },
-                    let s: _Skip => {
+                    borrow s: _Skip => {
                         match (self._on_skip) {
                             null => null,
-                            let cb: (Error) -> null throws never => cb(s.error),
+                            borrow cb: (Error) -> null throws never => cb(s.error),
                         };
                     },
                     _NeedData => {
@@ -399,9 +399,9 @@ class Reader {
     /// - `baml.errors.Io` if the source cannot be read.
     function headers(self) -> string[]? throws Error | root.errors.Io {
         while (true) {
-            match (self._poll_headers()) {
-                let h: _Headers => {
-                    return h.names;
+            match (own self._poll_headers()) {
+                own _Headers { names } => {
+                    return names;
                 },
                 _NeedData => {
                     self._read_chunk();
@@ -428,7 +428,7 @@ class Reader {
     /// - `Error { kind: Options }` if `T` is not a flat class of
     ///   cell-decodable fields.
     /// - Anything `headers()` throws, since it is called first.
-    function rows<T>(self) -> root.iter.Iterator<Item = T, Error = Error | root.errors.Io>
+    function rows<T>(own self) -> root.iter.Iterator<Item = T, Error = Error | root.errors.Io>
         throws Error | root.errors.Io
     {
         self.headers();
@@ -474,7 +474,7 @@ class Reader {
         self._mark_closed();
         match (self._file) {
             null => null,
-            let f: root.fs.File => {
+            borrow f: root.fs.File => {
                 if (self._owns_file) {
                     f.close();
                 }
@@ -509,7 +509,7 @@ class Reader {
     /// arrives as an IO error, because `baml.io.Read` has no separate
     /// closed-handle error channel.
     function _read_chunk(self) -> void throws root.errors.Io {
-        let chunk = self._file?.read(65536) catch (e) {
+        own chunk = self._file?.read(65536) catch (e) {
             root.errors.Io => {
                 self._mark_exhausted();
                 throw e;
@@ -519,7 +519,7 @@ class Reader {
             null => {
                 self._feed_eof();
             },
-            let bytes: uint8array => {
+            borrow bytes: uint8array => {
                 self._feed(bytes);
             },
         }
@@ -534,7 +534,7 @@ class Reader {
 /// the reader wherever it stopped. `Reader.rows<T>()` has already validated
 /// the columns by the time you hold one.
 class Rows<T> {
-    reader: Reader,
+    mut reader: Reader,
 
     implements root.iter.Iterable {
         type Item = T;
@@ -542,7 +542,7 @@ class Rows<T> {
 
         /// Returns `self`, for the same one-cursor reason `Reader` is its own
         /// iterator.
-        function iter(self) -> root.iter.Iterator<Item = T, Error = root.csv.Error | root.errors.Io>
+        function iter(own self) -> root.iter.Iterator<Item = T, Error = root.csv.Error | root.errors.Io>
             throws never
         {
             self
@@ -559,21 +559,21 @@ class Rows<T> {
         /// drops records that will not *parse*, and this drops records that
         /// parse but will not *decode*. Both honor `ReaderOptions.on_skip`, and
         /// both count toward `skipped_count()`.
-        function next(self) -> T | root.iter.Done throws Error | root.errors.Io {
+        function next(mut self) -> T | root.iter.Done throws Error | root.errors.Io {
             while (true) {
-                match (self.reader.next()) {
-                    let d: root.iter.Done => {
+                match (own self.reader.next()) {
+                    own d: root.iter.Done => {
                         return d;
                     },
-                    let rec: Record => {
-                        match (_try_decode<T>(rec, self.reader)) {
-                            let s: _Skip => {
+                    borrow rec: Record => {
+                        match (own _try_decode<T>(rec, self.reader)) {
+                            borrow s: _Skip => {
                                 match (self.reader._on_skip) {
                                     null => null,
-                                    let cb: (Error) -> null throws never => cb(s.error),
+                                    borrow cb: (Error) -> null throws never => cb(s.error),
                                 };
                             },
-                            let v: T => {
+                            own v: T => {
                                 return v;
                             },
                         }
@@ -689,7 +689,7 @@ class Writer {
         self._mark_closed();
         match (self._file) {
             null => null,
-            let f: root.fs.File => {
+            borrow f: root.fs.File => {
                 if (self._owns_file) {
                     f.close();
                 }
@@ -715,7 +715,7 @@ class Writer {
     function _emit(self, out: string) -> null throws root.errors.Io {
         match (self._file) {
             null => null,
-            let f: root.fs.File => {
+            borrow f: root.fs.File => {
                 if (out.length() > 0) {
                     f.write(out);
                 }
@@ -758,7 +758,7 @@ function reader(
 function open(path: string, options: ReaderOptions? = null) -> Reader
     throws Error | root.errors.Io
 {
-    let f = root.fs.open(path, "r") catch (_) {
+    own f = root.fs.open(path, "r") catch (_) {
         root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
     };
     _reader(f, options, true)
@@ -778,9 +778,12 @@ function open(path: string, options: ReaderOptions? = null) -> Reader
 function read<T>(path: string, options: ReaderOptions? = null) -> T[]
     throws Error | root.errors.Io
 {
-    let r = open(path, options = options);
-    let result = r.rows<T>().collect();
-    r.close();
+    own r = open(path, options = options);
+    r.headers();
+    _validate_columns<T>(r);
+    own rows = Rows<T> { reader: r };
+    own result = rows.collect();
+    rows.reader.close();
     result
 }
 
@@ -800,14 +803,14 @@ function parse(source: string | uint8array, options: ReaderOptions? = null) -> s
     throws Error
 {
     {
-        let r = reader(source, options = options);
-        let out: string[][] = [];
+        own r = reader(source, options = options);
+        own out: string[][] = [];
         while (true) {
             match (r.next()) {
                 root.iter.Done => {
                     break;
                 },
-                let rec: Record => {
+                borrow rec: Record => {
                     out.push(rec.fields());
                 },
             }
@@ -855,14 +858,14 @@ function decode<T>(source: string | uint8array, options: ReaderOptions? = null) 
 function decode_optional<T>(source: string | uint8array, options: ReaderOptions? = null) -> T?
     throws Error
 {
-    let all = decode<T>(source, options = options);
+    own all = decode<T>(source, options = options);
     if (all.length() > 1) {
         throw _error(
             ErrorKind.TooManyRows,
             `expected at most one data record, found ${all.length()}`,
         );
     }
-    all.at(0)
+    all.pop()
 }
 
 /// Typed parse of an input with exactly one data record.
@@ -879,7 +882,7 @@ function decode_optional<T>(source: string | uint8array, options: ReaderOptions?
 function decode_one<T>(source: string | uint8array, options: ReaderOptions? = null) -> T
     throws Error
 {
-    let all = decode<T>(source, options = options);
+    own all = decode<T>(source, options = options);
     if (all.length() == 0) {
         throw _error(
             ErrorKind.NotFound,
@@ -892,9 +895,9 @@ function decode_one<T>(source: string | uint8array, options: ReaderOptions? = nu
             `expected exactly one data record, found ${all.length()}`,
         );
     }
-    match (all.at(0)) {
+    match (own all.pop()) {
         null => root.sys.panic("unreachable: decode_one lost its record"),
-        let v: T => v,
+        own v: T => v,
     }
 }
 
@@ -924,7 +927,7 @@ function writer(file: root.fs.File, options: WriterOptions? = null) -> Writer th
 function create(path: string, options: WriterOptions? = null) -> Writer
     throws Error | root.errors.Io
 {
-    let f = root.fs.open(path, "w") catch (_) {
+    own f = root.fs.open(path, "w") catch (_) {
         root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
     };
     _writer(f, options, true)
@@ -959,7 +962,7 @@ function buffer(options: WriterOptions? = null) -> Writer throws Error {
 function write<T>(path: string, rows: T[], options: WriterOptions? = null) -> int
     throws Error | root.errors.Io
 {
-    let w = create(path, options = options);
+    own w = create(path, options = options);
     w.write_rows<T>(rows);
     w.close();
     w._bytes_written()
@@ -977,7 +980,7 @@ function write<T>(path: string, rows: T[], options: WriterOptions? = null) -> in
 /// - `Error` for anything `buffer` and `Writer.write_rows<T>` throw.
 function stringify<T>(rows: T[], options: WriterOptions? = null) -> string throws Error {
     {
-        let w = buffer(options = options);
+        own w = buffer(options = options);
         w.write_rows<T>(rows);
         w.text()
     } catch (_) {
@@ -1001,8 +1004,8 @@ function stringify_records(records: Value[][], options: WriterOptions? = null) -
     throws Error
 {
     {
-        let w = buffer(options = options);
-        for (let rec in records) {
+        own w = buffer(options = options);
+        for (borrow rec in records) {
             w.write_record(rec);
         }
         w.text()
@@ -1040,27 +1043,27 @@ function to_markdown_records(
     headers: string[]? = null,
     max_rows: int = 100,
 ) -> string throws never {
-    let limit = if (max_rows > 0) { max_rows } else { 0 };
-    let total_rows = records.length();
-    let count = if (total_rows < limit) {
+    own limit = if (max_rows > 0) { max_rows } else { 0 };
+    own total_rows = records.length();
+    own count = if (total_rows < limit) {
         total_rows
     } else {
         limit
     };
-    let width = 0;
-    let i = 0;
+    own width = 0;
+    own i = 0;
     while (i < count) {
-        let rlen = records[i].length();
+        own rlen = records[i].length();
         if (rlen > width) {
             width = rlen;
         }
         i += 1;
     }
-    let header_names: string[] = match (headers) {
-        let hs: string[] => hs,
+    own header_names: string[] = match (headers) {
+        borrow hs: string[] => hs.slice(0, hs.length()),
         null => {
-            let generated: string[] = [];
-            let c = 1;
+            own generated: string[] = [];
+            own c = 1;
             while (c <= width) {
                 generated.push(`col${c}`);
                 c += 1;
@@ -1071,27 +1074,27 @@ function to_markdown_records(
     if (header_names.length() == 0 && count == 0) {
         return "";
     }
-    let escape = (cell: string) -> string throws never {
+    own escape = (cell: string) -> string throws never {
         cell
             .replace_all("|", "\\|")
             .replace_all("\n", " ")
             .replace_all("\r", " ")
     };
-    let lines: string[] = [];
-    let header_parts: string[] = ["|"];
-    for (let h in header_names) {
+    own lines: string[] = [];
+    own header_parts: string[] = ["|"];
+    for (borrow h in header_names) {
         header_parts.push(" " + escape(h) + " |");
     }
     lines.push(header_parts.join(""));
-    let sep_parts: string[] = ["|"];
-    for (let _ in header_names) {
+    own sep_parts: string[] = ["|"];
+    for (borrow _ in header_names) {
         sep_parts.push(" --- |");
     }
     lines.push(sep_parts.join(""));
-    let r = 0;
+    own r = 0;
     while (r < count) {
-        let row_parts: string[] = ["|"];
-        for (let cell in records[r]) {
+        own row_parts: string[] = ["|"];
+        for (borrow cell in records[r]) {
             row_parts.push(" " + escape(cell) + " |");
         }
         lines.push(row_parts.join(""));

@@ -38,8 +38,8 @@ class Twin {
 }
 
 test "qualifier_selects_between_same_named_methods" {
-    let x = Twin { n: 1 }
-    let y = Twin { n: 2 }
+    own x = Twin { n: 1 }
+    own y = Twin { n: 2 }
     assert.equal((Twin as Alpha).tag(x, y), 1)
     assert.equal((Twin as Beta).tag(x, y), 2)
 }
@@ -49,8 +49,8 @@ test "qualifier_selects_between_same_named_methods" {
 // spellings here and the type spellings in `interfaces_associated_types`
 // accept exactly the same bases — the two cannot drift apart.
 test "parenthesized_qualifier_halves" {
-    let x = Twin { n: 1 }
-    let y = Twin { n: 2 }
+    own x = Twin { n: 1 }
+    own y = Twin { n: 2 }
     assert.equal(((Twin) as Alpha).tag(x, y), 1)
     assert.equal((Twin as (Beta)).tag(x, y), 2)
     assert.equal(((Twin) as (Alpha)).tag(x, y), 1)
@@ -79,8 +79,8 @@ class Poly {
 }
 
 test "qualifier_generics_select_the_instantiation" {
-    let a = Poly { n: 3 }
-    let b = Poly { n: 4 }
+    own a = Poly { n: 3 }
+    own b = Poly { n: 4 }
     assert.equal((Poly as Convert<int>).conv(a, b), 7)
     assert.equal((Poly as Convert<string>).conv(a, b), "poly")
 }
@@ -133,21 +133,21 @@ function build_any<T extends Buildable>(seed: int) -> T throws never {
 }
 
 test "selfless_static_with_typevar_self" {
-    let w: Widget = build_any(3)
-    let g: Gadget = build_any(3)
+    own w: Widget = build_any(3)
+    own g: Gadget = build_any(3)
     assert.equal(w.describe(), "widget 3")
     assert.equal(g.describe(), "gadget 30")
 }
 
 test "selfless_static_with_inferred_self" {
-    let w: Widget = Buildable.build(5)
+    own w: Widget = Buildable.build(5)
     assert.equal(w.describe(), "widget 5")
 }
 
 // The `I.item(recv, ..)` UFCS spelling for a receiver method: `Self` solves
 // from the first argument.
 test "ufcs_receiver_method_through_bare_interface" {
-    let w = Widget { w: 9 }
+    own w = Widget { w: 9 }
     assert.equal(Buildable.describe(w), "widget 9")
 }
 
@@ -156,20 +156,22 @@ test "ufcs_receiver_method_through_bare_interface" {
 class Sized {
     s: int
 
+    implements baml.Clone {}
+
     implements Sizer {
         function pick(self, other: Self) -> Self throws never {
             if (self.s > other.s) {
-                self
+                self.clone()
             } else {
-                other
+                other.clone()
             }
         }
     }
 }
 
 test "qualified_default_method" {
-    let a = Sized { s: 1 }
-    let b = Sized { s: 5 }
+    own a = Sized { s: 1 }
+    own b = Sized { s: 5 }
     assert.equal((Sized as Sizer).pick(a, b).s, 5)
     assert.equal(Sizer.pick(a, b).s, 5)
 }
@@ -177,9 +179,9 @@ test "qualified_default_method" {
 // The value form: a qualified reference is a first-class function whose
 // frame is curried at resolution.
 test "qualified_reference_as_value" {
-    let make = (Gadget as Buildable).build
+    own make = (Gadget as Buildable).build
     assert.equal(make(4).describe(), "gadget 40")
-    let pick = (Sized as Sizer).pick
+    own pick = (Sized as Sizer).pick
     assert.equal(pick(Sized { s: 2 }, Sized { s: 8 }).s, 8)
 }
 
@@ -193,7 +195,7 @@ test "qualified_reference_as_value" {
 test "selfless_static_is_reached_through_the_type" {
     assert.equal(Widget.build(5).describe(), "widget 5")
     assert.equal((Widget as Buildable).build(9).describe(), "widget 9")
-    let m = (Widget as Buildable).build
+    own m = (Widget as Buildable).build
     assert.equal(m(3).describe(), "widget 3")
 }
 
@@ -201,9 +203,9 @@ test "selfless_static_is_reached_through_the_type" {
 // call, and pinned by annotation — both resolve the callable from the
 // recorded frame (previously an emit panic).
 test "bare_interface_method_value_forms" {
-    let f = Sizer.pick
+    own f = Sizer.pick
     assert.equal(f(Sized { s: 2 }, Sized { s: 6 }).s, 6)
-    let g: (Sized, Sized) -> Sized throws never = Sizer.pick
+    own g: (Sized, Sized) -> Sized throws never = Sizer.pick
     assert.equal(g(Sized { s: 4 }, Sized { s: 3 }).s, 4)
 }
 
@@ -225,9 +227,9 @@ class Loud {
     }
 }
 test "bare_default_method_value_respects_overrides" {
-    let s = Sayer.say
+    own s = Sayer.say
     assert.equal(s(Quiet {}), "default")
-    let l: (Loud) -> string throws never = Sayer.say
+    own l: (Loud) -> string throws never = Sayer.say
     assert.equal(l(Loud {}), "LOUD")
 }
 
@@ -254,7 +256,7 @@ class Row {
 }
 test "qualifier_without_written_associated_types" {
     assert.equal((Row as Keyed).key(Row { id: 7 }), 7)
-    let k = (Row as Keyed).key
+    own k = (Row as Keyed).key
     assert.equal(k(Row { id: 9 }), 9)
 }
 
@@ -271,7 +273,7 @@ class Crate {
     implements Label<int> {}
 }
 test "generic_interface_default_method_reference" {
-    let label = (Crate as Label<int>).label
+    own label = (Crate as Label<int>).label
     assert.equal(label(Crate {}), "ok")
 }
 
@@ -297,7 +299,7 @@ class Bin<T> {
 test "selfless_static_on_generic_class_through_every_spelling" {
     assert.equal((Bin<int> as Buildable).build(1).describe(), "bin 1")
     assert.equal(Bin<int>.build(2).describe(), "bin 2")
-    let m = (Bin<int> as Buildable).build
+    own m = (Bin<int> as Buildable).build
     assert.equal(m(3).describe(), "bin 3")
 }
 
@@ -329,8 +331,8 @@ function marked_via<V, T extends Marked<V>>(t: T) -> V throws never {
 }
 
 test "symbolic_qualifier_dispatches_per_instantiation" {
-    let i: int = marked_via(Dual {})
-    let s: string = marked_via(Dual {})
+    own i: int = marked_via(Dual {})
+    own s: string = marked_via(Dual {})
     assert.equal(i, 1)
     assert.equal(s, "two")
 }
@@ -356,11 +358,11 @@ class Press {
 }
 
 test "runtime_type_arguments_flow_through_qualified_spellings" {
-    let p = Press {}
-    let t = int.type()
+    own p = Press {}
+    own t = int.type()
     let type U = t;
     match (5) {
-        let x: U => {
+        borrow x: U => {
             assert.equal(Stamper.stamp<U>(p, x), "stamp int")
             assert.equal((Press as Stamper).stamp<U>(p, x), "stamp int")
             assert.equal((Press as Stamper).emboss<U>(x), "emboss int")
@@ -373,7 +375,7 @@ test "runtime_type_arguments_flow_through_qualified_spellings" {
 // `as` is a contextual keyword and a legal binding name: a parenthesized
 // expression using it must not be read as a qualified projection.
 test "as_remains_usable_as_an_identifier" {
-    let as = 5
+    own as = 5
     assert.equal((as).to_string(), "5")
     assert.equal((as + 1).to_string(), "6")
 }
@@ -396,7 +398,7 @@ class Keyed2 {
     }
 }
 test "keyword_named_members_are_reachable_through_the_qualifier" {
-    let k = Keyed2 {}
+    own k = Keyed2 {}
     assert.equal(k.implements(), 1)
     assert.equal((Keyed2 as Keyworded).implements(k), 1)
     assert.equal((Keyed2 as Keyworded).extends(k), 2)
@@ -435,13 +437,13 @@ test "selfless_member_through_the_type_carries_the_whole_frame" {
     assert.equal((Plate<int> as Embosser).emboss<bool>(true), "emboss bool")
     // The class half alone: call and value forms both realize the frame.
     assert.equal((Plate<int> as Embosser).fresh(9).label(), "plate 9")
-    let make = (Plate<int> as Embosser).fresh
+    own make = (Plate<int> as Embosser).fresh
     assert.equal(make(4).label(), "plate 4")
     // A stored generic method value must realize its own generic parameter at
     // the binding; unlike a direct call, a later call cannot specialize it.
     // Qualified interface projections cannot carry standalone `<...>`, so the
     // concrete function annotation is the available spelling here.
-    let stamp: (int) -> string throws never = (Plate<int> as Embosser).emboss
+    own stamp: (int) -> string throws never = (Plate<int> as Embosser).emboss
     assert.equal(stamp(7), "emboss int")
 }
 
@@ -467,8 +469,8 @@ class Parcel {
 }
 
 test "turbofish_value_of_an_interface_item" {
-    let f = Parcel.label_as<int>
+    own f = Parcel.label_as<int>
     assert.equal(f(Parcel { name: "c" }, 1), "c:int")
-    let g = Parcel.label_as<string>
+    own g = Parcel.label_as<string>
     assert.equal(g(Parcel { name: "d" }, "x"), "d:other")
 }

@@ -62,9 +62,11 @@ pub enum TypeDesc<Head> {
     /// In base ten.
     LiteralBigInt(String),
     Function {
+        kind: u8,
         params: Vec<FunctionParamDesc>,
         ret: ImageTypeId,
         throws: ImageTypeId,
+        has_lends: bool,
     },
     Future {
         ok: ImageTypeId,
@@ -90,6 +92,7 @@ pub struct FunctionParamDesc {
     pub name: Option<String>,
     pub ty: ImageTypeId,
     pub mode: FunctionParamMode,
+    pub ownership: u8,
 }
 
 impl<Head> TypeDesc<Head> {
@@ -135,13 +138,17 @@ impl<Head> TypeDesc<Head> {
             Self::LiteralFloat(bits) => TypeDesc::LiteralFloat(bits),
             Self::LiteralBigInt(value) => TypeDesc::LiteralBigInt(value),
             Self::Function {
+                kind,
                 params,
                 ret,
                 throws,
+                has_lends,
             } => TypeDesc::Function {
+                kind,
                 params,
                 ret,
                 throws,
+                has_lends,
             },
             Self::Future { ok, throws } => TypeDesc::Future { ok, throws },
             Self::Resource => TypeDesc::Resource,

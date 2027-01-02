@@ -3,10 +3,10 @@ use baml_syntax::{
     nodes::{
         AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
-        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
-        DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
-        ObjectLiteral, ParamList, PathExpr, QuoteExpr, ScopeExpr, StringLit, TestDef, UnaryExpr,
-        WithClause,
+        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingIntroducer,
+        BindingPattern, Block, CaptureList, DestructurePattern, FileTree, GenericArgs,
+        GlobalSpawnExpr, IfExpr, IfLetExpr, LambdaExpr, LetStmt, ObjectLiteral, ParamList,
+        PathExpr, QuoteExpr, ScopeExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -18,16 +18,69 @@ use super::{View, templates, types};
 use crate::{
     EnvVarRef, LoweringDiagnostic,
     ast::{
-        ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm,
-        CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
-        FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprMember, MatchArm,
-        ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId, TypeExpr,
-        TypeExprKind, UnaryOp,
+        ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, BindingOwnership,
+        CallArg, CaptureItem, CaptureMode, CatchArm, CatchClause, CatchClauseKind, DefaultExprId,
+        Expr, ExprBody, ExprId, FieldPat, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin,
+        LoopOrigin, MapExprMember, MatchArm, ObjectExprField, ObjectExprMember, Param,
+        ParamOwnership, PassMode, PatId, Pattern, Stmt, StmtId, TypeExpr, TypeExprKind, UnaryOp,
     },
     lower_cst::check_missing_type,
     lower_expr_body::{LoweringContext, strip_raw_string_delimiters, strip_string_delimiters},
     lower_type_expr::check_wildcard_type,
 };
+
+pub(super) fn binding_ownership(v: View<'_>, introducer: BindingIntroducer) -> BindingOwnership {
+    match v.tree.tokens().kind(introducer.kw.idx) {
+        TokenKind::Let => BindingOwnership::Let,
+        TokenKind::Const => BindingOwnership::Const,
+        TokenKind::Own => BindingOwnership::Own,
+        TokenKind::Borrow if introducer.mut_kw.is_some() => BindingOwnership::BorrowMut,
+        TokenKind::Borrow => BindingOwnership::Borrow,
+        _ => BindingOwnership::Let,
+    }
+}
+
+fn pass_mode_of_token(v: View<'_>, token: baml_syntax::Token![PassModifier]) -> PassMode {
+    match v.tree.tokens().kind(token.idx) {
+        TokenKind::Own => PassMode::Own,
+        TokenKind::Mut => PassMode::Mut,
+        _ => PassMode::None,
+    }
+}
+
+fn pass_mode(v: View<'_>, token: Option<baml_syntax::Token![PassModifier]>) -> PassMode {
+    token.map_or(PassMode::None, |tok| pass_mode_of_token(v, tok))
+}
+
+fn lower_captures(
+    v: View<'_>,
+    captures: Option<Id<CaptureList>>,
+) -> (Vec<CaptureItem>, Vec<TextRange>) {
+    let Some(captures) = captures else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut items = Vec::new();
+    let mut spans = Vec::new();
+    for sep in v.tree.list(v.node(captures).items) {
+        let item_id = sep.item;
+        let item = *v.node(item_id);
+        let mode = match item.modifier.map(|tok| v.tree.tokens().kind(tok.idx)) {
+            Some(TokenKind::Own) => CaptureMode::Own,
+            Some(TokenKind::Mut) => CaptureMode::Mut,
+            _ => CaptureMode::Look,
+        };
+        let dotted = *v.node(item.path);
+        let mut path = vec![v.name(dotted.head)];
+        for seg in v.tree.list(dotted.segments) {
+            if let Ok(name) = seg.name {
+                path.push(v.name(name));
+            }
+        }
+        items.push(CaptureItem { mode, path });
+        spans.push(v.range_of(item_id));
+    }
+    (items, spans)
+}
 
 pub fn lower_body(
     tree: &FileTree,
@@ -95,6 +148,18 @@ pub(super) fn block_body(
 fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<StmtId> {
     Some(match stmt {
         AnyStmt::Let(id) => let_stmt(ctx, v, id),
+        AnyStmt::Drop(id) => {
+            let node = *v.node(id);
+            let span = v.range_of(id);
+            let target = expr_or_missing(ctx, v, node.target, span);
+            ctx.alloc_stmt(Stmt::Drop { target }, span)
+        }
+        AnyStmt::Lend(id) => {
+            let node = *v.node(id);
+            let span = v.range_of(id);
+            let value = expr_or_missing(ctx, v, node.value, span);
+            ctx.alloc_stmt(Stmt::Lend { value }, span)
+        }
         AnyStmt::Assign(id) => assignment(ctx, v, id),
         AnyStmt::Expr(id) => {
             let node = *v.node(id);
@@ -183,18 +248,20 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
         AnyStmt::WhileLet(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
+            let ownership = binding_ownership(v, node.introducer);
             warn_const_introducer(ctx, v, node.introducer);
             if let Ok(pattern) = node.pattern {
                 check_const_pattern(ctx, v, pattern, node.introducer);
             }
             let pattern = match node.pattern {
-                Ok(pattern) => self::pattern(ctx, v, pattern),
-                Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
+                Ok(pattern) => self::pattern_with_ownership(ctx, v, pattern, Some(ownership)),
+                Err(_) => ctx.alloc_pattern(Pattern::wildcard(), span),
             };
             let scrutinee = expr_or_missing(ctx, v, node.scrutinee, span);
             let body = block_or_missing(ctx, v, node.body, span);
             ctx.alloc_stmt(
                 Stmt::WhileLet {
+                    ownership,
                     pattern,
                     scrutinee,
                     body,
@@ -265,6 +332,7 @@ fn nested_test_register_call(
     };
     let (params, register) = if is_set {
         let collector_param = Param {
+            ownership: ParamOwnership::Look,
             name: Name::new("testset"),
             type_expr: Some(
                 TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector)).at(span),
@@ -283,6 +351,7 @@ fn nested_test_register_call(
         defaults: FunctionDefaults::empty(),
         return_type: None,
         throws: None,
+        captures: Vec::new(),
         body: Some(body),
         span,
     };
@@ -335,10 +404,11 @@ pub(crate) fn test_runner(
 pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) -> StmtId {
     let node = *v.node(id);
     let span = v.range_of(id);
+    let ownership = binding_ownership(v, node.introducer);
     let pattern = node
         .pattern
         .ok()
-        .map(|pattern| self::pattern(ctx, v, pattern));
+        .map(|pattern| self::pattern_with_ownership(ctx, v, pattern, Some(ownership)));
     let initializer = node.init.ok().map(|init| expression(ctx, v, init));
     let else_branch = node
         .else_branch
@@ -348,9 +418,10 @@ pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) 
     if let Ok(pattern) = node.pattern {
         check_const_pattern(ctx, v, pattern, node.introducer);
     }
-    let pattern = pattern.unwrap_or_else(|| ctx.alloc_pattern(Pattern::Wildcard, span));
+    let pattern = pattern.unwrap_or_else(|| ctx.alloc_pattern(Pattern::wildcard(), span));
     ctx.alloc_stmt(
         Stmt::Let {
+            ownership,
             pattern,
             initializer,
             origin: LetOrigin::Source,
@@ -363,12 +434,12 @@ pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) 
 pub(super) fn warn_const_introducer(
     ctx: &mut LoweringContext,
     v: View<'_>,
-    introducer: baml_syntax::token::Token<baml_syntax::token::sets::LetIntroducer>,
+    introducer: BindingIntroducer,
 ) {
-    if v.tree.tokens().kind(introducer.idx) != TokenKind::Const {
+    if v.tree.tokens().kind(introducer.kw.idx) != TokenKind::Const {
         return;
     }
-    let span = v.token_range(introducer.idx);
+    let span = v.token_range(introducer.kw.idx);
     if ctx.file_scope_introducer != Some(span) {
         ctx.warn_const_introducer(span);
     }
@@ -428,6 +499,9 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
         Ok(AnyForHeader::CStyle(header)) => return c_style_for(ctx, v, header, node.body, span),
         Ok(AnyForHeader::Bogus(_)) | Err(_) => None,
     };
+    let ownership = header.map_or(BindingOwnership::Let, |header| {
+        binding_ownership(v, header.introducer)
+    });
     let binding = header.and_then(|header| {
         warn_const_introducer(ctx, v, header.introducer);
         if let Ok(pattern) = header.pattern {
@@ -436,7 +510,7 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
         header
             .pattern
             .ok()
-            .map(|pattern| self::pattern(ctx, v, pattern))
+            .map(|pattern| self::pattern_with_ownership(ctx, v, pattern, Some(ownership)))
     });
     let collection = header
         .and_then(|header| header.iter.ok())
@@ -444,9 +518,10 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
     let body = node.body.ok().map(|block| block_expr(ctx, v, block));
     let collection = collection.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, span));
     let body = body.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, span));
-    let binding = binding.unwrap_or_else(|| ctx.alloc_pattern(Pattern::Wildcard, span));
+    let binding = binding.unwrap_or_else(|| ctx.alloc_pattern(Pattern::wildcard(), span));
     ctx.alloc_stmt(
         Stmt::For {
+            ownership,
             binding,
             collection,
             body,
@@ -496,6 +571,7 @@ fn c_style_for(
 
 pub(super) fn step_stmt(ctx: &mut LoweringContext, v: View<'_>, step: AnyForStep) -> StmtId {
     match step {
+        AnyForStep::Let(id) => let_stmt(ctx, v, id),
         AnyForStep::Assign(id) => assignment(ctx, v, id),
         AnyForStep::Expr(step) => {
             let span = v.range_any(&step);
@@ -715,7 +791,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let scrutinee = expression(ctx, v, node.expr);
             let pattern = match node.pattern {
                 Ok(pattern) => self::pattern(ctx, v, pattern),
-                Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
+                Err(_) => ctx.alloc_pattern(Pattern::wildcard(), span),
             };
             ctx.alloc_expr(Expr::Is { scrutinee, pattern }, span)
         }
@@ -785,6 +861,12 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),
         AnyExpr::Spawn(id) => spawn_expr(ctx, v, id),
+        AnyExpr::GlobalSpawn(id) => global_spawn_expr(ctx, v, id),
+        AnyExpr::BindingLifetime(id) => {
+            let node = *v.node(id);
+            let target = expr_or_missing(ctx, v, node.operand, span);
+            ctx.alloc_expr(Expr::BindingLifetime { target }, span)
+        }
         AnyExpr::Scope(id) => scope_expr(ctx, v, id),
         AnyExpr::Array(id) => {
             let node = *v.node(id);
@@ -805,7 +887,8 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                         let entry = *v.node(entry);
                         let key = expression(ctx, v, entry.key);
                         let value = expression(ctx, v, entry.value.ok()?);
-                        Some(MapExprMember::entry(key, value))
+                        let mode = pass_mode(v, entry.pass);
+                        Some(MapExprMember::entry_with_mode(key, value, mode))
                     }
                     AnyMapMember::Spread(spread) => {
                         let operand = v.node(spread).value.ok()?;
@@ -838,7 +921,7 @@ fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> Expr
     let mut text = |ctx: &mut LoweringContext, start: TextSize, end: TextSize| {
         let range = TextRange::new(start, end);
         let text = Literal::String(v.tree.text()[range].to_string());
-        texts.push(ArrayExprElement::Item(
+        texts.push(ArrayExprElement::item(
             ctx.alloc_expr(Expr::Literal(text), range),
         ));
     };
@@ -847,7 +930,7 @@ fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> Expr
         text(ctx, start, range.start());
         start = range.end();
         let variable = TextRange::new(range.start() + TextSize::from(1), range.end());
-        splices.push(ArrayExprElement::Item(ctx.alloc_expr(
+        splices.push(ArrayExprElement::item(ctx.alloc_expr(
             Expr::Path(baml_base::Path::bare(Name::new(&v.text(token)[1..]))),
             variable,
         )));
@@ -885,7 +968,16 @@ fn array_element(
     value: impl FnOnce(&mut LoweringContext, View<'_>, AnyExpr) -> ExprId,
 ) -> Option<ArrayExprElement> {
     match element {
-        AnyArrayElement::Expr(expr) => Some(ArrayExprElement::Item(value(ctx, v, expr))),
+        AnyArrayElement::Expr(expr) => Some(ArrayExprElement::item(value(ctx, v, expr))),
+        AnyArrayElement::Pass(pass_id) => {
+            let pass = *v.node(pass_id);
+            let mode = pass_mode_of_token(v, pass.pass);
+            let expr = match pass.value {
+                Ok(expr) => value(ctx, v, expr),
+                Err(_) => ctx.alloc_expr(Expr::Missing, v.range_of(pass_id)),
+            };
+            Some(ArrayExprElement::item_with_mode(expr, mode))
+        }
         AnyArrayElement::Spread(spread) => {
             let operand = v.node(spread).value.ok()?;
             Some(ArrayExprElement::Spread(expression(ctx, v, operand)))
@@ -1143,10 +1235,12 @@ fn catch_expr(
                 Pattern::Bind {
                     name: v.name(name),
                     subpat: None,
+                    ownership: None,
+                    is_mut: false,
                 },
                 v.name_range(name),
             ),
-            Err(_) => ctx.alloc_pattern(Pattern::Wildcard, clause_span),
+            Err(_) => ctx.alloc_pattern(Pattern::wildcard(), clause_span),
         };
         let stack_trace_binding = clause_node
             .trace
@@ -1156,6 +1250,8 @@ fn catch_expr(
                     Pattern::Bind {
                         name: v.name(name),
                         subpat: None,
+                        ownership: None,
+                        is_mut: false,
                     },
                     v.name_range(name),
                 )
@@ -1168,7 +1264,7 @@ fn catch_expr(
                 let arm_span = v.range_of(arm_id);
                 let pattern = match arm.pattern {
                     Ok(pattern) => self::pattern(ctx, v, pattern),
-                    Err(_) => ctx.alloc_pattern(Pattern::Wildcard, arm_span),
+                    Err(_) => ctx.alloc_pattern(Pattern::wildcard(), arm_span),
                 };
                 let body = expr_or_missing(ctx, v, arm.body, arm_span);
                 ctx.alloc_catch_arm(CatchArm { pattern, body }, arm_span)
@@ -1209,6 +1305,7 @@ fn spawn_expr(
     let Ok(block) = node.body else {
         return ctx.alloc_expr(Expr::Missing, span);
     };
+    let (captures, capture_spans) = lower_captures(v, node.captures);
     let block_span = v.range_of(block);
     let body = lambda_body(ctx, v, block);
     let lambda = LambdaDef {
@@ -1217,10 +1314,16 @@ fn spawn_expr(
         defaults: FunctionDefaults::empty(),
         return_type: None,
         throws: None,
+        captures,
         body: Some(body),
         span: block_span,
     };
     let body = ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), block_span);
+    if !capture_spans.is_empty() {
+        ctx.source_map
+            .lambda_capture_spans
+            .insert(body, capture_spans);
+    }
     let plan_new = ctx.alloc_expr(
         Expr::Path(baml_base::compiler_path!(baml.spawn.Plan.new)),
         span,
@@ -1270,6 +1373,51 @@ fn spawn_expr(
     launched
 }
 
+fn global_spawn_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<GlobalSpawnExpr>) -> ExprId {
+    let node = *v.node(id);
+    let span = v.range_of(id);
+    let name = node.name.map(|name| expression(ctx, v, name));
+    let mut with_exprs = Vec::new();
+    if let Some(with) = node.with {
+        let items: Vec<_> = v.tree.list(v.node(with).items).to_vec();
+        for item in items {
+            with_exprs.push(expression(ctx, v, item.item));
+        }
+    }
+    let Ok(block) = node.body else {
+        return ctx.alloc_expr(Expr::Missing, span);
+    };
+    let (captures, capture_spans) = lower_captures(v, node.captures);
+    let block_span = v.range_of(block);
+    // Lower the detached task body outside any enclosing `scope`, and never
+    // attach this global spawn to `ctx.scope_spawns`.
+    let body = ctx.outside_scope(|ctx| lambda_body(ctx, v, block));
+    let lambda = LambdaDef {
+        kind: LambdaKind::GlobalSpawn,
+        params: Vec::new(),
+        defaults: FunctionDefaults::empty(),
+        return_type: None,
+        throws: None,
+        captures,
+        body: Some(body),
+        span: block_span,
+    };
+    let lambda_expr = ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), block_span);
+    if !capture_spans.is_empty() {
+        ctx.source_map
+            .lambda_capture_spans
+            .insert(lambda_expr, capture_spans);
+    }
+    ctx.alloc_expr(
+        Expr::GlobalSpawn {
+            lambda: lambda_expr,
+            name,
+            with: with_exprs,
+        },
+        span,
+    )
+}
+
 fn scope_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<ScopeExpr>) -> ExprId {
     let outer = ctx.scope_spawns.replace(Vec::new());
     let body = block_expr(ctx, v, v.node(id).body);
@@ -1294,6 +1442,7 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
         .throws
         .and_then(|clause| v.node(clause).ty.ok())
         .map(|ty| types::lower_type(v, &mut ctx.diags, ty));
+    let (captures, capture_spans) = lower_captures(v, node.captures);
     // The body lowers into this arena; a `test` inside it registers nowhere.
     let body = node.body.ok().map(|block| lambda_body(ctx, v, block));
     let lambda = LambdaDef {
@@ -1302,10 +1451,17 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
         defaults,
         return_type,
         throws,
+        captures,
         body,
         span,
     };
-    ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span)
+    let expr = ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span);
+    if !capture_spans.is_empty() {
+        ctx.source_map
+            .lambda_capture_spans
+            .insert(expr, capture_spans);
+    }
+    expr
 }
 
 pub(crate) fn lower_params(
@@ -1355,7 +1511,9 @@ pub(crate) fn lower_params(
                 check_wildcard_type(&mut expr, "a parameter type", te_span, diags);
                 expr.with_span(te_span)
             });
+        let ownership = types::param_ownership(v, param.modifier);
         lowered.push(Param {
+            ownership,
             name: param_name,
             type_expr,
             default: None,
@@ -1422,7 +1580,11 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
                 let key_text = types::dotted_text(v, key_node.head, key_node.segments);
                 let value = match field.value {
                     Some(value) => match value.value {
-                        Ok(expr) => Some((expression(ctx, v, expr), true)),
+                        Ok(expr) => Some((
+                            expression(ctx, v, expr),
+                            true,
+                            pass_mode(v, value.pass.or(field.pass)),
+                        )),
                         Err(_) => None,
                     },
                     None if key_node.segments.is_empty() => Some((
@@ -1431,19 +1593,23 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
                             key_span,
                         ),
                         false,
+                        pass_mode(v, field.pass),
                     )),
                     None => None,
                 };
-                let Some((value, explicit)) = value else {
+                let Some((value, explicit, mode)) = value else {
                     continue;
                 };
                 let key = Name::new(key_text);
                 field_name_spans.push((value, key_span));
-                members.push(ObjectExprMember::Field(if explicit {
-                    ObjectExprField::explicit(key, value)
-                } else {
-                    ObjectExprField::shorthand(key, value)
-                }));
+                members.push(ObjectExprMember::Field(
+                    if explicit {
+                        ObjectExprField::explicit(key, value)
+                    } else {
+                        ObjectExprField::shorthand(key, value)
+                    }
+                    .with_mode(mode),
+                ));
             }
             AnyObjectMember::Spread(spread) => {
                 if let Ok(expr) = v.node(spread).value {
@@ -1483,9 +1649,11 @@ pub(super) fn call_args(
             .label
             .map(|label| (v.name(label.name), v.name_range(label.name)));
         let expr = expression(ctx, v, value);
+        let mode = pass_mode(v, arg.pass);
         lowered.push((
             CallArg {
                 label: label.as_ref().map(|(name, _)| name.clone()),
+                mode,
                 expr,
             },
             label.map(|(_, span)| span),
@@ -1621,13 +1789,14 @@ fn else_body(ctx: &mut LoweringContext, v: View<'_>, body: AnyElse) -> ExprId {
 fn if_let_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfLetExpr>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
+    let ownership = binding_ownership(v, node.introducer);
     warn_const_introducer(ctx, v, node.introducer);
     if let Ok(pattern) = node.pattern {
         check_const_pattern(ctx, v, pattern, node.introducer);
     }
     let pattern = match node.pattern {
-        Ok(pattern) => self::pattern(ctx, v, pattern),
-        Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
+        Ok(pattern) => self::pattern_with_ownership(ctx, v, pattern, Some(ownership)),
+        Err(_) => ctx.alloc_pattern(Pattern::wildcard(), span),
     };
     let scrutinee = expr_or_missing(ctx, v, node.scrutinee, span);
     let then_branch = block_or_missing(ctx, v, node.then_branch, span);
@@ -1637,6 +1806,7 @@ fn if_let_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfLetExpr>) -> Exp
         .map(|body| else_body(ctx, v, body));
     ctx.alloc_expr(
         Expr::IfLet {
+            ownership,
             pattern,
             scrutinee,
             then_branch,
@@ -1653,10 +1823,17 @@ fn match_expr(
 ) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    let (scrutinee, scrutinee_type) = match node.scrutinee {
-        Ok(AnyMatchScrutinee::Bare(expr)) => (Some(expression(ctx, v, expr)), None),
+    let (scrutinee_ownership, scrutinee, scrutinee_type) = match node.scrutinee {
+        Ok(AnyMatchScrutinee::Bare(expr)) => (
+            BindingOwnership::Borrow,
+            Some(expression(ctx, v, expr)),
+            None,
+        ),
         Ok(AnyMatchScrutinee::Paren(paren)) => {
             let paren = *v.node(paren);
+            let scrutinee_ownership = paren.introducer.map_or(BindingOwnership::Borrow, |intro| {
+                binding_ownership(v, intro)
+            });
             let scrutinee = paren.expr.ok().map(|expr| expression(ctx, v, expr));
             let scrutinee_type = paren
                 .ascription
@@ -1666,9 +1843,9 @@ fn match_expr(
                     let ty = types::lower_type(v, &mut ctx.diags, ty);
                     ctx.alloc_type_annot(ty, ty_span)
                 });
-            (scrutinee, scrutinee_type)
+            (scrutinee_ownership, scrutinee, scrutinee_type)
         }
-        Ok(AnyMatchScrutinee::Bogus(_)) | Err(_) => (None, None),
+        Ok(AnyMatchScrutinee::Bogus(_)) | Err(_) => (BindingOwnership::Borrow, None, None),
     };
     let arms: Vec<_> = v.tree.list(node.arms).to_vec();
     let arms = arms
@@ -1686,7 +1863,8 @@ fn match_expr(
                 .map(|cond| expression(ctx, v, cond));
             let body = arm.body.ok().map(|body| expression(ctx, v, body));
             let arm = MatchArm {
-                pattern: pattern.unwrap_or_else(|| ctx.alloc_pattern(Pattern::Wildcard, arm_span)),
+                pattern: pattern
+                    .unwrap_or_else(|| ctx.alloc_pattern(Pattern::wildcard(), arm_span)),
                 guard,
                 body: body.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, arm_span)),
             };
@@ -1697,6 +1875,7 @@ fn match_expr(
         scrutinee.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, TextRange::default()));
     ctx.alloc_expr(
         Expr::Match {
+            scrutinee_ownership,
             scrutinee,
             scrutinee_type,
             arms,
@@ -1706,11 +1885,69 @@ fn match_expr(
 }
 
 pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPattern) -> PatId {
+    pattern_with_ownership(ctx, v, pattern, None)
+}
+
+fn is_ownership_binding_introducer(ownership: Option<BindingOwnership>) -> bool {
+    matches!(
+        ownership,
+        Some(BindingOwnership::Own | BindingOwnership::Borrow | BindingOwnership::BorrowMut)
+    )
+}
+
+/// Lower a bare single-segment identifier pattern inside an ownership-introduced
+/// array or tuple pattern (`own [first, ..rest]`, `borrow [first, ..rest]`,
+/// `for (borrow (a, b) in z)`) as a `Pattern::Bind` instead of a `Pattern::Type`.
+fn ownership_element_pattern(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    pat: AnyPattern,
+    inherited: Option<BindingOwnership>,
+) -> PatId {
+    if is_ownership_binding_introducer(inherited)
+        && let AnyPattern::Type(type_pat_id) = pat
+    {
+        let span = v.range_of(type_pat_id);
+        let ty = types::lower_type(v, &mut ctx.diags, v.node(type_pat_id).ty);
+        if let TypeExprKind::Path {
+            path,
+            generic_args,
+            associated_type_bindings,
+        } = &ty.kind
+            && path.segments().len() == 1
+            && generic_args.is_empty()
+            && associated_type_bindings.is_empty()
+        {
+            let name = path.segments()[0].clone();
+            let id = ctx.alloc_pattern(
+                Pattern::Bind {
+                    name,
+                    subpat: None,
+                    ownership: inherited,
+                    is_mut: false,
+                },
+                span,
+            );
+            ctx.source_map.bind_name_spans.insert(id, span);
+            return id;
+        }
+        return ctx.alloc_pattern(Pattern::Type(ty), span);
+    }
+    pattern_with_ownership(ctx, v, pat, inherited)
+}
+
+pub(super) fn pattern_with_ownership(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    pattern: AnyPattern,
+    inherited: Option<BindingOwnership>,
+) -> PatId {
     let span = v.range_any(&pattern);
     match pattern {
         AnyPattern::Binding(id) => binding_pattern(ctx, v, id),
         AnyPattern::Wildcard(id) => {
             let node = *v.node(id);
+            let ownership = node.introducer.map(|intro| binding_ownership(v, intro));
             if let Some(introducer) = node.introducer {
                 warn_const_introducer(ctx, v, introducer);
             }
@@ -1725,46 +1962,79 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
                 .ascription
                 .and_then(|ascription| ascription.pattern.ok())
             {
-                Some(sub) => self::pattern(ctx, v, sub),
-                None => ctx.alloc_pattern(Pattern::Wildcard, span),
+                Some(sub) if ownership.is_none() => self::pattern(ctx, v, sub),
+                Some(sub) => {
+                    let subpat = self::pattern(ctx, v, sub);
+                    ctx.alloc_pattern(
+                        Pattern::Wildcard {
+                            ownership,
+                            subpat: Some(subpat),
+                        },
+                        span,
+                    )
+                }
+                None => ctx.alloc_pattern(
+                    Pattern::Wildcard {
+                        ownership,
+                        subpat: None,
+                    },
+                    span,
+                ),
             }
         }
-        AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id),
+        AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id, inherited),
         AnyPattern::Tuple(id) => {
+            let node = *v.node(id);
+            let ownership = node.introducer.map(|intro| binding_ownership(v, intro));
+            let eff_ownership = ownership.or(inherited);
+            if let Some(introducer) = node.introducer {
+                warn_const_introducer(ctx, v, introducer);
+                check_const_pattern(ctx, v, AnyPattern::Tuple(id), introducer);
+            }
             let elements: Vec<_> = v
                 .tree
-                .list(v.node(id).elements)
+                .list(node.elements)
                 .iter()
-                .map(|element| self::pattern(ctx, v, element.item))
+                .map(|element| ownership_element_pattern(ctx, v, element.item, eff_ownership))
                 .collect();
-            let types: Option<Vec<_>> = elements
-                .iter()
-                .map(|id| pattern_type_expr(ctx, *id))
-                .collect();
+            let types: Option<Vec<_>> = if eff_ownership.is_none() {
+                elements
+                    .iter()
+                    .map(|id| pattern_type_expr(ctx, *id))
+                    .collect()
+            } else {
+                None
+            };
             match types {
                 Some(elements) => ctx.alloc_pattern(
                     Pattern::Type(TypeExprKind::Tuple { elements }.at(span)),
                     span,
                 ),
-                None => ctx.alloc_pattern(Pattern::Tuple(elements), span),
+                None => ctx.alloc_pattern(
+                    Pattern::Tuple {
+                        elements,
+                        ownership,
+                    },
+                    span,
+                ),
             }
         }
-        AnyPattern::Array(id) => array_pattern(ctx, v, id),
+        AnyPattern::Array(id) => array_pattern(ctx, v, id, inherited),
         AnyPattern::Type(id) => {
             let ty = types::lower_type(v, &mut ctx.diags, v.node(id).ty);
             ctx.alloc_pattern(Pattern::Type(ty), span)
         }
         AnyPattern::Paren(id) => match v.node(id).inner {
-            Ok(inner) => self::pattern(ctx, v, inner),
-            Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
+            Ok(inner) => pattern_with_ownership(ctx, v, inner, inherited),
+            Err(_) => ctx.alloc_pattern(Pattern::wildcard(), span),
         },
         AnyPattern::Union(id) => {
             let node = *v.node(id);
-            let mut parts = vec![self::pattern(ctx, v, node.first)];
+            let mut parts = vec![pattern_with_ownership(ctx, v, node.first, inherited)];
             let arms: Vec<_> = v.tree.list(node.arms.as_list()).to_vec();
             for arm in arms {
                 if let Ok(pattern) = arm.pattern {
-                    parts.push(self::pattern(ctx, v, pattern));
+                    parts.push(pattern_with_ownership(ctx, v, pattern, inherited));
                 }
             }
             match parts.len() {
@@ -1772,13 +2042,15 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
                 _ => ctx.alloc_pattern(Pattern::Or(parts), span),
             }
         }
-        AnyPattern::Bogus(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
+        AnyPattern::Bogus(_) => ctx.alloc_pattern(Pattern::wildcard(), span),
     }
 }
 
 fn binding_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<BindingPattern>) -> PatId {
     let node = *v.node(id);
     let span = v.range_of(id);
+    let ownership = node.introducer.map(|intro| binding_ownership(v, intro));
+    let is_mut = node.mut_kw.is_some();
     if let Some(introducer) = node.introducer {
         warn_const_introducer(ctx, v, introducer);
     }
@@ -1799,7 +2071,15 @@ fn binding_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<BindingPattern
         .ascription
         .and_then(|ascription| ascription.pattern.ok())
         .map(|sub| pattern(ctx, v, sub));
-    let id = ctx.alloc_pattern(Pattern::Bind { name, subpat }, span);
+    let id = ctx.alloc_pattern(
+        Pattern::Bind {
+            name,
+            subpat,
+            ownership,
+            is_mut,
+        },
+        span,
+    );
     ctx.source_map.bind_name_spans.insert(id, name_span);
     id
 }
@@ -1808,9 +2088,12 @@ fn destructure_pattern(
     ctx: &mut LoweringContext,
     v: View<'_>,
     id: Id<DestructurePattern>,
+    inherited: Option<BindingOwnership>,
 ) -> PatId {
     let node = *v.node(id);
     let span = v.range_of(id);
+    let ownership = node.introducer.map(|intro| binding_ownership(v, intro));
+    let eff_ownership = ownership.or(inherited);
     if let Some(introducer) = node.introducer {
         warn_const_introducer(ctx, v, introducer);
     }
@@ -1854,19 +2137,23 @@ fn destructure_pattern(
         .into_iter()
         .map(|field| {
             let field = *v.node(field);
+            let is_mut = field.mut_kw.is_some();
             let field_name = v.name(field.name);
             let field_span = v.name_range(field.name);
             let pat = match field.sub.and_then(|sub| sub.pattern.ok()) {
-                Some(sub) => pattern(ctx, v, sub),
+                Some(sub) => pattern_with_ownership(ctx, v, sub, eff_ownership),
                 None => ctx.alloc_pattern(
                     Pattern::Bind {
                         name: field_name.clone(),
                         subpat: None,
+                        ownership: None,
+                        is_mut,
                     },
                     v.range_of(field.name),
                 ),
             };
             FieldPat {
+                is_mut,
                 field: field_name,
                 field_span,
                 pat,
@@ -1879,14 +2166,26 @@ fn destructure_pattern(
             generic_args,
             associated_type_bindings,
             fields,
+            ownership,
         },
         span,
     )
 }
 
-fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -> PatId {
+fn array_pattern(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    id: Id<ArrayPattern>,
+    inherited: Option<BindingOwnership>,
+) -> PatId {
     let node = *v.node(id);
     let span = v.range_of(id);
+    let ownership = node.introducer.map(|intro| binding_ownership(v, intro));
+    let eff_ownership = ownership.or(inherited);
+    if let Some(introducer) = node.introducer {
+        warn_const_introducer(ctx, v, introducer);
+        check_const_pattern(ctx, v, AnyPattern::Array(id), introducer);
+    }
     let mut prefix = Vec::new();
     let mut rest = None;
     let mut suffix = Vec::new();
@@ -1899,7 +2198,7 @@ fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -
     for element in elements {
         match element {
             AnyArrayPatternElement::Pattern(pat) => {
-                let pat = pattern(ctx, v, pat);
+                let pat = ownership_element_pattern(ctx, v, pat, eff_ownership);
                 if rest.is_some() {
                     suffix.push(pat);
                 } else {
@@ -1907,7 +2206,10 @@ fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -
                 }
             }
             AnyArrayPatternElement::Rest(id) => {
-                let pat = v.node(id).pattern.map(|pat| pattern(ctx, v, pat));
+                let pat = v
+                    .node(id)
+                    .pattern
+                    .map(|pat| ownership_element_pattern(ctx, v, pat, eff_ownership));
                 if rest.is_none() {
                     rest = Some(ArrayRestPat { pat });
                 }
@@ -1925,6 +2227,7 @@ fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -
             rest,
             suffix,
             ascription,
+            ownership,
         },
         span,
     )
@@ -1947,9 +2250,9 @@ fn check_const_pattern(
     ctx: &mut LoweringContext,
     v: View<'_>,
     pattern: AnyPattern,
-    introducer: baml_syntax::Token![LetIntroducer],
+    introducer: BindingIntroducer,
 ) {
-    if v.tree.tokens().kind(introducer.idx) != TokenKind::Const {
+    if v.tree.tokens().kind(introducer.kw.idx) != TokenKind::Const {
         return;
     }
     let range = v.range_any(&pattern);
@@ -1958,7 +2261,7 @@ fn check_const_pattern(
         if range.contains_range(span) && v.tree.tokens().kind(token) == TokenKind::Let {
             ctx.diags.push(LoweringDiagnostic::LetInConstDestructure {
                 span,
-                const_span: v.token_range(introducer.idx),
+                const_span: v.token_range(introducer.kw.idx),
             });
         }
     }

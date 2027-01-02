@@ -3,8 +3,8 @@ use text_size::TextSize;
 use crate::{
     lexer::lex,
     nodes::{
-        AnyDoc, AnyExpr, AnyItem, AnyPattern, Arenas, Arg, ArgList, BindingPattern, CallExpr,
-        FileTree, LetItem, LetStmt, Name, NodeKind, PathExpr, SourceFile,
+        AnyDoc, AnyExpr, AnyItem, AnyPattern, Arenas, Arg, ArgList, BindingIntroducer,
+        BindingPattern, CallExpr, FileTree, LetItem, LetStmt, Name, NodeKind, PathExpr, SourceFile,
     },
     ops::{AssignOp, BinaryOp, PREFIX_BINDING_POWER},
     token::{Token, TokenAtOffset, TokenIdx, TokenKind, TokenSet, Tokens},
@@ -56,6 +56,7 @@ fn build() -> FileTree {
     let pattern = a.alloc(
         BindingPattern {
             introducer: None,
+            mut_kw: None,
             name: x,
             ascription: None,
         },
@@ -66,6 +67,7 @@ fn build() -> FileTree {
     let arg_a = a.alloc(
         Arg {
             label: None,
+            pass: None,
             value: Ok(arg_a),
         },
         span(8, 9),
@@ -74,6 +76,7 @@ fn build() -> FileTree {
     let arg_b = a.alloc(
         Arg {
             label: None,
+            pass: None,
             value: Ok(arg_b),
         },
         span(11, 12),
@@ -105,7 +108,10 @@ fn build() -> FileTree {
     );
     let stmt = a.alloc(
         LetStmt {
-            introducer: tok(&tokens, 0),
+            introducer: BindingIntroducer {
+                kw: tok(&tokens, 0),
+                mut_kw: None,
+            },
             pattern: Ok(AnyPattern::Binding(pattern)),
             eq: Ok(tok(&tokens, 4)),
             init: Ok(AnyExpr::Call(call)),
@@ -126,7 +132,7 @@ fn debug_tree_shows_fields_tokens_and_missing_children() {
     let expected = r#"SourceFile@0..14
   items: LetItem@0..14
     stmt: LetStmt@0..14
-      introducer: Let "let" @0..3
+      kw: Let "let" @0..3
       pattern: BindingPattern@4..5
         name: Name@4..5
           token: Word "x" @4..5
@@ -194,7 +200,7 @@ fn nodes_and_handles_stay_small() {
     assert_eq!(size_of::<Id<CallExpr>>(), 4);
     assert_eq!(size_of::<AnyExpr>(), 8);
     assert!(
-        size_of::<LetStmt>() <= 48,
+        size_of::<LetStmt>() <= 56,
         "LetStmt is {} bytes",
         size_of::<LetStmt>()
     );

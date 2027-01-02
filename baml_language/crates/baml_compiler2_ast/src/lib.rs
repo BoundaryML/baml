@@ -1935,9 +1935,9 @@ function build(xs: int[], m: map<string, int>) -> unknown {
             elements.as_slice(),
             [
                 ArrayExprElement::Spread(_),
-                ArrayExprElement::Item(_),
+                ArrayExprElement::Item { .. },
                 ArrayExprElement::Spread(_),
-                ArrayExprElement::Item(_),
+                ArrayExprElement::Item { .. },
             ]
         ));
         let members = body
@@ -1961,6 +1961,372 @@ function build(xs: int[], m: map<string, int>) -> unknown {
                 assert!(matches!(&body.exprs[*operand], Expr::Path(_)));
             }
         }
+    }
+
+    #[test]
+    fn ownership_ast_lowering_covers_items_types_stmts_exprs_and_patterns() {
+        use crate::ast::{
+            ArrayExprElement, BindingOwnership, CaptureMode, ClosureKind, LambdaKind, LetOrigin,
+            MapExprMember, ObjectExprMember, ParamOwnership, PassMode, Pattern,
+        };
+
+        let source = r#"
+global CONFIG: int = 42;
+
+class Box {
+  mut count: int
+  label: string
+}
+
+interface Lens {
+  mut value: int
+  function get(self) -> int lends { self.value }
+}
+
+type Fn1 = mut (own x: int, mut y: string) -> int lends mut { mut y } throws never;
+type Fn2 = once (last self) -> int;
+
+function demo(own a: Box, mut b: Box, last c: Box) -> int lends { a.count } {
+  own x = a;
+  borrow y = x;
+  borrow mut z = b;
+  if borrow mut w = z {
+    drop w;
+  }
+  while borrow n = y {
+    break;
+  }
+  for (borrow item in [own x, mut b]) {
+    let m = { "k": own item };
+    let o = Box { count: mut y, own label };
+    let _ = f(own o, mut m);
+  }
+  for (borrow node = x; node != null; borrow node = node.label) {
+    let _ = binding_lifetime node;
+  }
+  let cb = (own p: int) -> |mut b, own c| { p };
+  let _ = scope {
+    let _ = spawn |mut b| { 1 };
+    let _ = global_spawn |own c| { 2 };
+    3
+  };
+  borrow [mut first, ..] = y;
+  borrow Box { mut count, label: borrow lbl } = x;
+  lend y;
+}
+"#;
+        let items = parse_and_lower(source);
+
+        // GlobalDef -> LetDef with LetOrigin::Global and no TopLevelLetIntroducer error.
+        let global = item!(items, Let, "CONFIG");
+        assert_eq!(global.origin, LetOrigin::Global);
+
+        // Mutable vs immutable class/interface fields.
+        let cls = item!(items, Class, "Box");
+        assert!(cls.fields[0].is_mut);
+        assert!(!cls.fields[1].is_mut);
+
+        let iface = item!(items, Interface, "Lens");
+        assert!(iface.fields[0].is_mut);
+        let sig_lends = iface.methods[0].lends.as_ref().expect("method sig lends");
+        assert!(!sig_lends.ret_mut);
+        assert_eq!(sig_lends.places.len(), 1);
+        assert_eq!(sig_lends.places[0].root.as_str(), "self");
+        assert_eq!(sig_lends.places[0].fields.len(), 1);
+        assert_eq!(sig_lends.places[0].fields[0].as_str(), "value");
+
+        // Function types with ClosureKind, ParamOwnership, and LendsClause.
+        let fn1 = item!(items, TypeAlias, "Fn1");
+        let TypeExprKind::Function {
+            kind,
+            params,
+            lends,
+            ..
+        } = &fn1.type_expr.as_ref().unwrap().kind
+        else {
+            panic!("expected function type");
+        };
+        assert_eq!(*kind, ClosureKind::Mut);
+        assert_eq!(params[0].ownership, ParamOwnership::Own);
+        assert_eq!(params[1].ownership, ParamOwnership::Mut);
+        let lends = lends.as_ref().expect("fn type lends");
+        assert!(lends.ret_mut);
+        assert!(lends.places[0].is_mut);
+        assert_eq!(lends.places[0].root.as_str(), "y");
+
+        let fn2 = item!(items, TypeAlias, "Fn2");
+        let TypeExprKind::Function { kind, params, .. } = &fn2.type_expr.as_ref().unwrap().kind
+        else {
+            panic!("expected function type");
+        };
+        assert_eq!(*kind, ClosureKind::Once);
+        assert_eq!(params[0].ownership, ParamOwnership::Last);
+
+        // Function params & lends.
+        let demo = item!(items, Function, "demo");
+        assert_eq!(demo.params[0].ownership, ParamOwnership::Own);
+        assert_eq!(demo.params[1].ownership, ParamOwnership::Mut);
+        assert_eq!(demo.params[2].ownership, ParamOwnership::Last);
+        assert!(demo.lends.is_some());
+
+        let (body, source_map, root) = expr_body(demo);
+        // Check Stmt::Drop, Stmt::Lend, Stmt::WhileLet, Stmt::For, C-style for step Let.
+        assert!(
+            body.stmts
+                .iter()
+                .any(|(_, s)| matches!(s, Stmt::Drop { .. }))
+        );
+        assert!(
+            body.stmts
+                .iter()
+                .any(|(_, s)| matches!(s, Stmt::Lend { .. }))
+        );
+        assert!(body.stmts.iter().any(|(_, s)| matches!(
+            s,
+            Stmt::WhileLet {
+                ownership: BindingOwnership::Borrow,
+                ..
+            }
+        )));
+        assert!(body.stmts.iter().any(|(_, s)| matches!(
+            s,
+            Stmt::For {
+                ownership: BindingOwnership::Borrow,
+                ..
+            }
+        )));
+        assert!(body.stmts.iter().any(|(_, s)| matches!(
+            s,
+            Stmt::While {
+                after: Some(after),
+                ..
+            } if matches!(
+                body.stmts[*after],
+                Stmt::Let {
+                    ownership: BindingOwnership::Borrow,
+                    ..
+                }
+            )
+        )));
+
+        // Check IfLet, BindingLifetime, PassMode on Call/Array/Map/Object.
+        assert!(body.exprs.iter().any(|(_, e)| matches!(
+            e,
+            Expr::IfLet {
+                ownership: BindingOwnership::BorrowMut,
+                ..
+            }
+        )));
+        assert!(
+            body.exprs
+                .iter()
+                .any(|(_, e)| matches!(e, Expr::BindingLifetime { .. }))
+        );
+        assert!(body.exprs.iter().any(|(_, e)| match e {
+            Expr::Array { elements } => matches!(
+                elements.as_slice(),
+                [
+                    ArrayExprElement::Item {
+                        mode: PassMode::Own,
+                        ..
+                    },
+                    ArrayExprElement::Item {
+                        mode: PassMode::Mut,
+                        ..
+                    },
+                ]
+            ),
+            _ => false,
+        }));
+        assert!(body.exprs.iter().any(|(_, e)| match e {
+            Expr::Map { members } => matches!(
+                members.as_slice(),
+                [MapExprMember::Entry(entry)] if entry.mode == PassMode::Own
+            ),
+            _ => false,
+        }));
+        assert!(body.exprs.iter().any(|(_, e)| match e {
+            Expr::Object { members, .. } => matches!(
+                members.as_slice(),
+                [
+                    ObjectExprMember::Field(f0),
+                    ObjectExprMember::Field(f1),
+                ] if f0.mode == PassMode::Mut && f1.mode == PassMode::Own
+            ),
+            _ => false,
+        }));
+        assert!(body.exprs.iter().any(|(_, e)| match e {
+            Expr::Call { args, .. } =>
+                args.len() == 2 && args[0].mode == PassMode::Own && args[1].mode == PassMode::Mut,
+            _ => false,
+        }));
+
+        // Check Scope only owns the `spawn` (1 spawn), NOT the `global_spawn`!
+        let scope = body
+            .exprs
+            .iter()
+            .find_map(|(_, e)| match e {
+                Expr::Scope { spawns, .. } => Some(spawns),
+                _ => None,
+            })
+            .expect("scope expr");
+        assert_eq!(
+            scope.len(),
+            1,
+            "global_spawn must not attach to enclosing Expr::Scope.spawns"
+        );
+
+        // Check GlobalSpawn has LambdaKind::GlobalSpawn with captures & capture spans.
+        let gs_lambda = body
+            .exprs
+            .iter()
+            .find_map(|(_, e)| match e {
+                Expr::GlobalSpawn { lambda, .. } => Some(*lambda),
+                _ => None,
+            })
+            .expect("global_spawn expr");
+        let Expr::Lambda(gs_def) = &body.exprs[gs_lambda] else {
+            panic!("global_spawn lambda must be Expr::Lambda");
+        };
+        assert_eq!(gs_def.kind, LambdaKind::GlobalSpawn);
+        assert_eq!(gs_def.captures.len(), 1);
+        assert_eq!(gs_def.captures[0].mode, CaptureMode::Own);
+        assert_eq!(gs_def.captures[0].path[0].as_str(), "c");
+        assert_eq!(source_map.lambda_capture_spans[&gs_lambda].len(), 1);
+
+        // Check lambda captures & spawn captures.
+        assert!(body.exprs.iter().any(|(id, e)| match e {
+            Expr::Lambda(l) if l.kind == LambdaKind::Anonymous && l.captures.len() == 2 => {
+                l.captures[0].mode == CaptureMode::Mut
+                    && l.captures[1].mode == CaptureMode::Own
+                    && source_map.lambda_capture_spans[&id].len() == 2
+            }
+            _ => false,
+        }));
+        assert!(body.exprs.iter().any(|(_, e)| match e {
+            Expr::Lambda(l) if l.kind == LambdaKind::Spawn && l.captures.len() == 1 => {
+                l.captures[0].mode == CaptureMode::Mut
+            }
+            _ => false,
+        }));
+
+        // Check Class destructure pattern FieldPat.is_mut and nested Pattern::Bind ownership.
+        assert!(body.patterns.iter().any(|(_, p)| match p {
+            Pattern::Class { fields, .. } if fields.len() == 2 => {
+                fields[0].is_mut
+                    && matches!(
+                        body.patterns[fields[0].pat],
+                        Pattern::Bind { is_mut: true, .. }
+                    )
+                    && matches!(
+                        body.patterns[fields[1].pat],
+                        Pattern::Bind {
+                            ownership: Some(BindingOwnership::Borrow),
+                            ..
+                        }
+                    )
+            }
+            _ => false,
+        }));
+
+        // Verify traverse stops at lambda/global_spawn bodies.
+        let reached = body.reachable_excluding_lambdas(root);
+        assert!(reached.contains(&crate::traverse::BodyNode::Expr(gs_lambda)));
+        assert!(!reached.contains(&crate::traverse::BodyNode::Expr(gs_def.body.unwrap())));
+    }
+
+    #[test]
+    fn template_void_interpolation_synthesizes_own_bindings_not_legacy_let() {
+        use crate::{BindingOwnership, Pattern};
+
+        let src = r#"
+function f(mut seen: string[]) -> string {
+    `a${ if (true) { seen.push("ran"); } }b`
+}
+"#;
+        let items = super::tests::parse_and_lower(src);
+        let Item::Function(f) = &items[0] else {
+            panic!("expected function");
+        };
+        let Some(FunctionBodyDef::Expr(body, _)) = &f.body else {
+            panic!("expected expr body");
+        };
+        let mut saw_unit = false;
+        let mut saw_concat = false;
+        for (_, stmt) in body.stmts.iter() {
+            if let Stmt::Let {
+                ownership, pattern, ..
+            } = stmt
+            {
+                assert_eq!(
+                    *ownership,
+                    BindingOwnership::Own,
+                    "synthesized template binding must use BindingOwnership::Own, not legacy Let"
+                );
+                if let Pattern::Bind { name, .. } = &body.patterns[*pattern] {
+                    if name.as_str() == " __unit" {
+                        saw_unit = true;
+                    } else if name.as_str() == " __m3_concat" {
+                        saw_concat = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_unit, "expected synthesized ` __unit` binding");
+        assert!(saw_concat, "expected synthesized ` __m3_concat` binding");
+    }
+
+    #[test]
+    fn inherited_ownership_propagates_into_destructure_and_template_for_patterns() {
+        use crate::{BindingOwnership, Pattern, TemplateSegment};
+
+        let src = r#"
+class Box { items: int[] }
+function f(x: Box, pairs: (int, int)[]) -> string {
+    borrow Box { items: [a, b] } = x;
+    `${for (borrow (p, q) in pairs)}${p}${q}${endfor}`
+}
+"#;
+        let items = super::tests::parse_and_lower(src);
+        let Item::Function(f) = &items[1] else {
+            panic!("expected function");
+        };
+        let Some(FunctionBodyDef::Expr(body, _)) = &f.body else {
+            panic!("expected expr body");
+        };
+        let mut bound_names: Vec<&str> = body
+            .patterns
+            .iter()
+            .filter_map(|(_, p)| match p {
+                Pattern::Bind {
+                    name,
+                    ownership: Some(BindingOwnership::Borrow),
+                    ..
+                } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        bound_names.sort_unstable();
+        for expected in ["a", "b", "p", "q"] {
+            assert!(
+                bound_names.contains(&expected),
+                "expected `{expected}` to lower as Pattern::Bind with Borrow, got {bound_names:?}"
+            );
+        }
+        // Also verify the template segment's binding pattern directly.
+        let has_template_bind = body.exprs.iter().any(|(_, e)| match e {
+            Expr::Template { segments, .. } => segments.iter().any(|seg| match seg {
+                TemplateSegment::For { binding, .. } => {
+                    body.patterns[*binding].bound_names(&body.patterns).len() == 2
+                }
+                _ => false,
+            }),
+            _ => false,
+        });
+        assert!(
+            has_template_bind,
+            "expected template for-loop to bind (p, q)"
+        );
     }
 }
 

@@ -1,5 +1,5 @@
 use baml_base::{Name, Span};
-use baml_compiler2_hir::{loc::DeclRef, package::lang_roots};
+use baml_compiler2_hir::loc::DeclRef;
 use baml_type::{
     DeclName, ParamTy, Ty,
     interned::InferInterface,
@@ -114,7 +114,13 @@ pub fn impl_data<'db>(
                 &mut bound_diags,
             );
             match lowered {
-                Ty::Interface(interface, ..) if is_any_function(db, &interface) => {
+                Ty::Interface(interface, ..)
+                    if baml_type::normalize::function_interface_kind_decl(
+                        baml_compiler2_hir::package::lang_roots(db),
+                        &interface,
+                    )
+                    .is_some() =>
+                {
                     bound_diags.push(TirTypeError::BuiltinInterfaceNotABound { interface });
                 }
                 Ty::Interface(name, generics, associated_types) => {
@@ -132,7 +138,7 @@ pub fn impl_data<'db>(
         generic_params.push((param.clone(), interfaces));
     }
     let bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let ctx = ctx.with_bounds(bounds);
+    let ctx = ctx.with_bounds(bounds.clone());
 
     // Both spellings arrive in one shape: an in-body block carries its class's
     // generics and the class as its for-target.
@@ -189,6 +195,8 @@ pub fn impl_data<'db>(
         impl_loc,
         interface,
         &interface_name,
+        &for_ty_pattern,
+        &bounds,
         &decls,
     ))
     .chain(tagged(for_target_diags, ImplDiagnosticLocation::ForTarget))
@@ -221,14 +229,6 @@ fn in_body_class<'db>(
         .flatten()
 }
 
-fn is_any_function(db: &dyn baml_compiler2_hir::Db, interface: &DeclName) -> bool {
-    interface.is_lang_root_type(
-        lang_roots(db),
-        baml_base::LangPackage::Reflect,
-        "AnyFunction",
-    )
-}
-
 /// What an `implements` block gets wrong by name alone: members it leaves out,
 /// names the interface does not declare, and names written twice. Types are
 /// [`validate_impl_signatures`]'s part.
@@ -237,6 +237,8 @@ fn membership_diagnostics<'db>(
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
     interface: InterfaceRef<'db>,
     name: &DeclName,
+    for_ty_pattern: &Ty,
+    impl_bounds: &TypeVarBoundsMap,
     decls: &layout::InterfaceAssocDecls,
 ) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
     use baml_compiler2_hir::item_data::function_data;
@@ -246,7 +248,12 @@ fn membership_diagnostics<'db>(
     let fields = layout::interface_field_names(db, interface);
     let mut diags = Vec::new();
 
-    if is_any_function(db, name) {
+    if baml_type::normalize::function_interface_kind_decl(
+        baml_compiler2_hir::package::lang_roots(db),
+        name,
+    )
+    .is_some()
+    {
         diags.push((
             TirTypeError::BuiltinInterfaceNotImplementable {
                 interface: name.clone(),
@@ -278,21 +285,80 @@ fn membership_diagnostics<'db>(
         }
     }
 
+    // Auto-derived `implements Clone {}` on a non-rust class:
+    // empty method list means the compiler synthesizes field-by-field `clone()`,
+    // provided the class does not implement `baml.Drop` and every field satisfies
+    // `baml.Clone` under the class's and impl block's generic bounds.
+    let auto_clone_class = layout::is_auto_derive_clone_impl(db, impl_loc, name, for_ty_pattern);
+    let is_auto_clone = auto_clone_class.is_some();
+    if let Some(class) = auto_clone_class {
+        let class_data = baml_compiler2_hir::item_data::class_data(db, class);
+        if layout::class_has_drop_impl(db, class) {
+            diags.push((
+                TirTypeError::InvalidAutoClone {
+                    class: class_data.name.clone(),
+                    reason: format!("class implements `{}`", baml_base::DROP_INTERFACE),
+                },
+                ImplDiagnosticLocation::InterfaceTarget,
+            ));
+        }
+        let clone_ty = Ty::Interface(name.clone(), Box::new([]), Box::new([]));
+        let subst: TypeBindings = match for_ty_pattern {
+            Ty::Class(_, args) => layout::class_generic_params(db, DeclRef::Source(class))
+                .into_iter()
+                .zip(args.iter().cloned())
+                .collect(),
+            _ => TypeBindings::default(),
+        };
+        let mut combined_bounds = impl_bounds.clone();
+        for (param, class_bounds) in crate::lower::class_generic_bounds(db, class) {
+            if let Some(Ty::TypeVar(mapped)) = subst.get(&param) {
+                combined_bounds.entry(mapped.clone()).or_default().extend(
+                    class_bounds
+                        .into_iter()
+                        .map(|b| b.map_tys(|t| substitute_ty(t, &subst))),
+                );
+            }
+        }
+        let facts = crate::facts::Facts::judging(db, combined_bounds);
+        for (field_name, field_ty) in crate::lower::resolve_class_fields(db, class) {
+            let field_ty = if subst.is_empty() {
+                field_ty.clone()
+            } else {
+                substitute_ty(field_ty, &subst)
+            };
+            if !baml_type::contains_error(&field_ty) && !facts.is_subtype(&field_ty, &clone_ty) {
+                diags.push((
+                    TirTypeError::InvalidAutoClone {
+                        class: class_data.name.clone(),
+                        reason: format!(
+                            "field `{field_name}` does not implement `{}`",
+                            baml_words::CLONE_INTERFACE
+                        ),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            }
+        }
+    }
+
     let overrides = distinct_names(
         block
             .methods
             .iter()
             .map(|&method| &function_data(db, method).name),
     );
-    for required in layout::interface_required_method_names(db, interface) {
-        if !overrides.iter().any(|(name, _)| **name == required) {
-            diags.push((
-                TirTypeError::MissingInterfaceMethod {
-                    interface: name.clone(),
-                    method: required,
-                },
-                ImplDiagnosticLocation::InterfaceTarget,
-            ));
+    if !is_auto_clone {
+        for required in layout::interface_required_method_names(db, interface) {
+            if !overrides.iter().any(|(name, _)| **name == required) {
+                diags.push((
+                    TirTypeError::MissingInterfaceMethod {
+                        interface: name.clone(),
+                        method: required,
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            }
         }
     }
     // E0115: an override matching no required or default method.
@@ -774,7 +840,8 @@ fn override_violations<'db>(
     let mut errors = Vec::new();
     let expected = substitute_ty(&callable_ty(db, declared), &realization);
     let got = with_callback_effects_of(&callable_ty(db, provided), &expected);
-    if !same_arity || !baml_type::normalize::is_subtype(&got, &expected, ctx) {
+    let conforms = baml_type::normalize::is_subtype(&got, &expected, ctx);
+    if !same_arity || !conforms {
         errors.push(TirTypeError::InterfaceMethodSignatureMismatch {
             interface: interface.clone(),
             method: name.clone(),

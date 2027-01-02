@@ -5,14 +5,15 @@ interface Cmp2 {
 
 interface Srt2 {
     type SE;
-    function srt(self) -> Self throws Self.SE;
+    function srt(own self) -> Self throws Self.SE;
 }
 
 implements<T extends Cmp2> Srt2 for T[] {
         type SE = T.CE
 
-        function srt(self) -> Self throws T.CE {
-            self.sort_by((a: T, b: T) -> baml.ops.Ordering throws T.CE { a.comp(b) })
+        function srt(own self) -> Self throws T.CE {
+            self.sort_by((a: T, b: T) -> baml.ops.Ordering throws T.CE { a.comp(b) });
+            self
         }
     }
 
@@ -40,7 +41,7 @@ class WithErr {
     }
 }
 
-function f(xs: WithNever[]) -> WithNever[] throws never {
+function f(own xs: WithNever[]) -> WithNever[] throws never {
     xs.srt()
 }
 

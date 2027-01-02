@@ -7,24 +7,24 @@ type UnitAlias = void
 
 class ViaVoid {
     implements baml.Drop {
-        function drop(self) -> void throws never {}
+        function drop(last self) -> void throws never {}
     }
 }
 
 class ViaOmittedThrows {
     implements baml.Drop {
-        function drop(self) -> void {}
+        function drop(last self) -> void {}
     }
 }
 
 class ViaNull {
     implements baml.Drop {
-        function drop(self) -> null {}
+        function drop(last self) -> null {}
     }
 }
 
 class ViaAlias {
     implements baml.Drop {
-        function drop(self) -> UnitAlias {}
+        function drop(last self) -> UnitAlias {}
     }
 }

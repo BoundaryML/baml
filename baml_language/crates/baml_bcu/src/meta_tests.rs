@@ -2,7 +2,8 @@
 
 use baml_base::{ClaimedIdentity, LangPackage, Name};
 use baml_type::{
-    BuiltinKind, FunctionParamMode, FunctionParamTy, Interface, ParamTy, Ty, WireName,
+    BuiltinKind, FunctionParamMode, FunctionParamTy, Interface, ParamOwnership, ParamTy, Ty,
+    WireName,
     wire::{DepSlot, Locator},
 };
 use indexmap::IndexMap;
@@ -61,8 +62,10 @@ fn sample_meta() -> BcuMeta {
                     name: Some(Name::new("self")),
                     ty: Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
                     mode: FunctionParamMode::Required,
+                    ownership: ParamOwnership::Look,
                 }],
                 return_type: Ty::String,
+                lends: None,
                 callable_throws: Ty::Never,
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
@@ -83,7 +86,14 @@ fn sample_meta() -> BcuMeta {
             qtn: own_user.clone(),
             docstring: None,
             body: ExportedClassBody::Fields(vec![
-                (Name::new("name"), Ty::String, ExportedFieldAttrs::default()),
+                (
+                    Name::new("name"),
+                    Ty::String,
+                    ExportedFieldAttrs {
+                        is_mut: true,
+                        ..ExportedFieldAttrs::default()
+                    },
+                ),
                 (
                     Name::new("avatar"),
                     Ty::Class(baml_image, Box::new([])),
@@ -107,8 +117,10 @@ fn sample_meta() -> BcuMeta {
                     name: Some(Name::new("self")),
                     ty: Ty::Class(own_user, Box::new([Ty::TypeVar(t_param.clone())])),
                     mode: FunctionParamMode::Required,
+                    ownership: ParamOwnership::Look,
                 }],
                 return_type: Ty::TypeVar(t_param.clone()),
+                lends: None,
                 callable_throws: Ty::Never,
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
@@ -168,14 +180,17 @@ fn sample_meta() -> BcuMeta {
                     name: Some(Name::new("raw")),
                     ty: Ty::String,
                     mode: FunctionParamMode::Required,
+                    ownership: ParamOwnership::Look,
                 },
                 FunctionParamTy {
                     name: Some(Name::new("strict")),
                     ty: Ty::Bool,
                     mode: FunctionParamMode::Optional,
+                    ownership: ParamOwnership::Look,
                 },
             ],
             return_type: Ty::Int,
+            lends: None,
             callable_throws: Ty::String,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
@@ -207,8 +222,10 @@ fn sample_meta() -> BcuMeta {
                 name: Some(Name::new("self")),
                 ty: Ty::Int,
                 mode: FunctionParamMode::Required,
+                ownership: ParamOwnership::Look,
             }],
             return_type: Ty::String,
+            lends: None,
             callable_throws: Ty::Never,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),

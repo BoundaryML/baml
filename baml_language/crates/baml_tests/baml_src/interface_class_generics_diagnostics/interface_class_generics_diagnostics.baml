@@ -8,9 +8,9 @@ function ErrorDiagnostics(files: map<string, string>) -> reflect.Diagnostic[] th
 }
 
 function AssertHasAnyMessage(files: map<string, string>, needles: string[]) -> void throws never {
-    let diagnostics = ErrorDiagnostics(files);
-    for (let needle in needles) {
-        for (let diagnostic in diagnostics) {
+    own diagnostics = ErrorDiagnostics(files);
+    for (borrow needle in needles) {
+        for (borrow diagnostic in diagnostics) {
             if (diagnostic.message.includes(needle)) {
                 return;
             }

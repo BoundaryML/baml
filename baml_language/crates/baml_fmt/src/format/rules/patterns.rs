@@ -7,6 +7,7 @@ use baml_syntax::{
     tree::{AnyNodeId, Id, NodeUnion as _},
 };
 
+use super::stmts::binding_introducer;
 use crate::{
     format::{FormatNode, Formatter, layout::ListItem},
     ir::Doc,
@@ -25,8 +26,12 @@ impl FormatNode for BindingPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         f.docs.concat([
-            node.introducer
-                .map_or(Doc::NIL, |kw| f.docs.concat([f.token(kw), Doc::SPACE])),
+            node.introducer.map_or(Doc::NIL, |intro| {
+                f.docs.concat([binding_introducer(f, intro), Doc::SPACE])
+            }),
+            node.mut_kw.map_or(Doc::NIL, |mut_kw| {
+                f.docs.concat([f.token(mut_kw), Doc::SPACE])
+            }),
             f.node(node.name),
             ascription(f, node.ascription),
         ])
@@ -37,8 +42,9 @@ impl FormatNode for WildcardPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         f.docs.concat([
-            node.introducer
-                .map_or(Doc::NIL, |kw| f.docs.concat([f.token(kw), Doc::SPACE])),
+            node.introducer.map_or(Doc::NIL, |intro| {
+                f.docs.concat([binding_introducer(f, intro), Doc::SPACE])
+            }),
             f.token(node.underscore),
             ascription(f, node.ascription),
         ])
@@ -63,8 +69,9 @@ impl FormatNode for DestructurePattern {
             })
             .collect();
         d.concat([
-            node.introducer
-                .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
+            node.introducer.map_or(Doc::NIL, |intro| {
+                d.concat([binding_introducer(f, intro), Doc::SPACE])
+            }),
             f.node(node.path),
             Doc::SPACE,
             d.group(f.list_parts(
@@ -82,7 +89,13 @@ impl FormatNode for DestructurePattern {
 impl FormatNode for FieldPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        f.docs.concat([f.node(node.name), ascription(f, node.sub)])
+        f.docs.concat([
+            node.mut_kw.map_or(Doc::NIL, |mut_kw| {
+                f.docs.concat([f.token(mut_kw), Doc::SPACE])
+            }),
+            f.node(node.name),
+            ascription(f, node.sub),
+        ])
     }
 }
 
@@ -105,6 +118,9 @@ impl FormatNode for ArrayPattern {
             })
             .collect();
         d.concat([
+            node.introducer.map_or(Doc::NIL, |intro| {
+                d.concat([binding_introducer(f, intro), Doc::SPACE])
+            }),
             d.group(f.list_parts(
                 AnyNodeId::of(id),
                 node.l.idx,
@@ -156,13 +172,18 @@ impl FormatNode for ParenPattern {
 impl FormatNode for TuplePattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        f.tuple(
-            node.l,
-            f.tree.list(node.elements),
-            f.tree.present(node.r),
-            |element| element.node_id(),
-            |element| f.alt(element),
-        )
+        f.docs.concat([
+            node.introducer.map_or(Doc::NIL, |intro| {
+                f.docs.concat([binding_introducer(f, intro), Doc::SPACE])
+            }),
+            f.tuple(
+                node.l,
+                f.tree.list(node.elements),
+                f.tree.present(node.r),
+                |element| element.node_id(),
+                |element| f.alt(element),
+            ),
+        ])
     }
 }
 

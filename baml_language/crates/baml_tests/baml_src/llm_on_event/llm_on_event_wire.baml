@@ -12,12 +12,12 @@ class WireClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/w", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn {
                 child_turns: [],
                 calls: [
@@ -42,7 +42,7 @@ class WireClient {
 }
 
 class FlakyClient {
-    fails_left: int,
+    fails_left: baml.sync.Mutex<int>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -53,14 +53,21 @@ class FlakyClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/f", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
-            if (self.fails_left > 0) {
-                self.fails_left -= 1;
+            borrow _ = input;
+            own should_fail = self.fails_left.with((n) -> {
+                if (n > 0) {
+                    n -= 1;
+                    true
+                } else {
+                    false
+                }
+            });
+            if (should_fail) {
                 throw ai.errors.classify_http("flaky", 503, "unavailable")
             }
             ai.ModelTurn {
@@ -74,40 +81,42 @@ class FlakyClient {
 }
 
 test "successful wire record is delivered after AssistantMessage" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
+    own probe = Probe.new();
+    own probe_hook = probe.clone();
+    own cb = (e: ai.events.Event) -> void |own probe_hook| {
         match (e) {
-            let c: ai.events.ModelCall => {
-                probe.labels.push(`ModelCall:${c.resolved_model.provider}`);
+            borrow c: ai.events.ModelCall => {
+                probe_hook.push(`ModelCall:${c.resolved_model.provider}`);
             },
             _ => {
-                probe.labels.push(label_of(e));
+                probe_hook.push(label_of(e));
             },
         };
     };
-    let g = Greet("world", client = WireClient {  }, on_event = cb);
+    own g = Greet("world", client = WireClient {  }, on_event = own cb);
     assert.equal(g.message, "hi");
-    assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall:scripted", "FinalProduced"])
+    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall:scripted", "FinalProduced"])
 }
 
 test "a retry's failed attempts record their calls oldest first" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
+    own probe = Probe.new();
+    own probe_hook = probe.clone();
+    own cb = (e: ai.events.Event) -> void |own probe_hook| {
         match (e) {
-            let c: ai.events.ModelCall => {
-                let status = c.http_response?.status ?? -1;
-                probe.labels.push(`ModelCall:${status}`);
+            borrow c: ai.events.ModelCall => {
+                own status = c.http_response?.status ?? -1;
+                probe_hook.push(`ModelCall:${status}`);
             },
             _ => {
-                probe.labels.push(label_of(e));
+                probe_hook.push(label_of(e));
             },
         };
     };
-    let retry = ai.clients.Retry.new(inner = FlakyClient { fails_left: 2 }, max_attempts = 3);
-    let g = Greet("world", client = retry, on_event = cb);
+    own retry = ai.clients.Retry.new(inner = FlakyClient { fails_left: baml.sync.Mutex.new(2) }, max_attempts = 3);
+    own g = Greet("world", client = own retry, on_event = own cb);
     assert.equal(g.message, "ok");
     assert.equal(
-        probe.labels,
+        probe.values(),
         ["RunStarted", "AssistantMessage", "ModelCall:503", "ModelCall:503", "FinalProduced"],
     )
 }

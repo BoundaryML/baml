@@ -31,25 +31,25 @@ implement baml.ops.Equals for PdcTag {
 }
 
 class PdcBoolBox {
-    flag: bool
+    mut flag: bool
 }
 
 function pdc_tag(id: int) -> PdcTag { PdcTag { id: id } }
 
 function pdc_eq_into_field_true() -> bool {
-    let b = PdcBoolBox { flag: false };
+    own b = PdcBoolBox { flag: false };
     b.flag = (pdc_tag(1) == pdc_tag(1));
     b.flag
 }
 
 function pdc_eq_into_field_false() -> bool {
-    let b = PdcBoolBox { flag: true };
+    own b = PdcBoolBox { flag: true };
     b.flag = (pdc_tag(1) == pdc_tag(2));
     b.flag
 }
 
 function pdc_ne_into_field_true() -> bool {
-    let b = PdcBoolBox { flag: false };
+    own b = PdcBoolBox { flag: false };
     b.flag = (pdc_tag(1) != pdc_tag(2));
     b.flag
 }
@@ -83,15 +83,15 @@ class PdcNo {
 }
 
 function pdc_flag_into_field_true() -> bool {
-    let f: PdcFlag = PdcYes {};
-    let b = PdcBoolBox { flag: false };
+    own f: PdcFlag = PdcYes {};
+    own b = PdcBoolBox { flag: false };
     b.flag = f.flag();
     b.flag
 }
 
 function pdc_flag_into_field_false() -> bool {
-    let f: PdcFlag = PdcNo {};
-    let b = PdcBoolBox { flag: true };
+    own f: PdcFlag = PdcNo {};
+    own b = PdcBoolBox { flag: true };
     b.flag = f.flag();
     b.flag
 }
@@ -106,25 +106,25 @@ test "virtual_call_result_assigned_to_field" {
 // evaluate that call into a local before appending field projections.
 
 class PdcInfo {
-    title: string?
+    mut title: string?
 }
 
 class PdcRecord {
-    info: PdcInfo
+    mut info: PdcInfo
 }
 
 class PdcStore {
-    record: PdcRecord
-    calls: int
+    mut record: PdcRecord
+    mut calls: int
 
-    function require(self) -> PdcRecord {
+    function require(mut self) -> PdcRecord lends mut { mut self.record } {
         self.calls += 1;
-        self.record
+        lend self.record
     }
 }
 
 function pdc_call_base_nested_assignment() -> bool {
-    let store = PdcStore {
+    own store = PdcStore {
         record: PdcRecord { info: PdcInfo { title: null } },
         calls: 0,
     };

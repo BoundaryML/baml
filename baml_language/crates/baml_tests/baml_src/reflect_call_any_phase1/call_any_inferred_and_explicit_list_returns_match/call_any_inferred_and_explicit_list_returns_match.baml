@@ -3,10 +3,11 @@ function make_list() -> string[] throws never {
 }
 
 function main() -> string throws never {
-    let inferred = reflect.call_any(make_list, {}) catch (e) {
+    own f: reflect.SharedFunction<Returns = string[], Throws = never> = make_list;
+    own inferred = f.call_dynamic({}) catch (e) {
         _ => ["inferred error"]
     };
-    let explicit = reflect.call_any<string[], never>(make_list, {}) catch (e) {
+    own explicit = f.call_dynamic({}) catch (e) {
         _ => ["explicit error"]
     };
     inferred[0] + ":" + inferred[1] + "|" + explicit[0] + ":" + explicit[1]

@@ -81,7 +81,7 @@ SourceFile@0..169
     r: RBrace "}" @144..145
   items: LetItem@146..158
     stmt: LetStmt@146..155
-      introducer: Let "let" @146..149
+      kw: Let "let" @146..149
       pattern: BindingPattern@150..151
         name: Name@150..151
           token: Word "g" @150..151

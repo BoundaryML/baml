@@ -107,9 +107,9 @@ function integration_consumer(dependency: reflect.Package) -> reflect.Package {
 }
 
 test "real mounted packages select hooks for direct generic receiver virtual and spawned calls" {
-    let dependency = integration_dependency();
-    let consumer = integration_consumer(dependency);
-    let run = consumer.get_function<() -> int>("root.run");
+    own dependency = integration_dependency();
+    own consumer = integration_consumer(dependency);
+    own run = consumer.get_function<() -> int>("root.run");
     assert.equal(run(), 42);
     assert.equal(run(), 42);
 }
@@ -117,7 +117,7 @@ test "real mounted packages select hooks for direct generic receiver virtual and
 type IntegrationCallable = () -> bool throws never;
 
 function integration_mount_in_hook() -> trace.Options throws never {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "late.baml": `
                 function choose() -> trace.Options throws never { trace.hidden() }
@@ -130,10 +130,10 @@ function integration_mount_in_hook() -> trace.Options throws never {
     ) catch (error) {
         _ => baml.sys.panic("runtime compile failed inside hook")
     };
-    let custom = package.get_function<IntegrationCallable>("root.custom") catch (error) {
+    own custom = package.get_function<IntegrationCallable>("root.custom") catch (error) {
         _ => baml.sys.panic("custom lookup failed inside hook")
     };
-    let builtin = package.get_function<IntegrationCallable>("root.builtin") catch (error) {
+    own builtin = package.get_function<IntegrationCallable>("root.builtin") catch (error) {
         _ => baml.sys.panic("builtin lookup failed inside hook")
     };
     assert.equal(custom($trace = trace.span(inputs = true)), true);

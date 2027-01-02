@@ -15,61 +15,62 @@
 // COMMENTED OUT below — they hit a compiler2 bug (`TypeError: expected Instance/Array, got Any`).
 
 class Counter {
-  value: int
+  mut value: int
+  implements baml.Clone {}
 }
 
 class Data {
-  value: int
+  mut value: int
   active: bool
 }
 
 class Stats {
-  score: int
+  mut score: int
 }
 
 class Inner {
-  value: int
+  mut value: int
 }
 
 class Outer {
-  inner: Inner
+  mut inner: Inner
 }
 
 class Item {
-  count: int
+  mut count: int
 }
 
 class Factory {
   counter: Counter
 
   function get_counter(self) -> Counter {
-    self.counter
+    self.counter.clone()
   }
 }
 
 // ─── locals ─────────────────────────────────────────────────────────────────
 
 test "block_expr" {
-    let a = {
-        let b = 1;
+    own a = {
+        own b = 1;
         b
     };
     // `expected` is a local: a test-block local compares unequal to a literal (VM bug)
-    let expected = 1;
+    own expected = 1;
     assert.equal(a, expected)
 }
 
 test "mutable_var_in_function" {
-    let y = 3;
+    own y = 3;
     y = 5;
     // `expected` is a local: a test-block local compares unequal to a literal (VM bug)
-    let expected = 5;
+    own expected = 5;
     assert.equal(y, expected)
 }
 
 // ─── mutable parameters ───────────────────────────────────────────────────────
 
-function mutable_in_arg(x: int) -> int {
+function mutable_in_arg(own x: int) -> int {
     x = 3;
     x
 }
@@ -80,8 +81,8 @@ test "mutable_param" {
 
 // A copy taken before a later mutation of `a` keeps the original value.
 function cross_block_soundness(c: bool) -> int {
-    let a = 1;
-    let b = a;
+    own a = 1;
+    own b = a;
     if (c) {
         a = 2;
     }
@@ -93,8 +94,8 @@ test "virtual_cross_block_soundness" {
 }
 
 // A copy of a parameter is unaffected by a later mutation of that parameter.
-function cross_block_param_mutation(c: bool, p: int) -> int {
-    let x = p;
+function cross_block_param_mutation(c: bool, own p: int) -> int {
+    own x = p;
     if (c) {
         p = 2;
     }
@@ -105,8 +106,8 @@ test "virtual_cross_block_param_mutation_soundness" {
     assert.equal(cross_block_param_mutation(true, 42), 42)
 }
 
-function copy_of_mutable_param(x: int) -> int {
-    let y = x;
+function copy_of_mutable_param(own x: int) -> int {
+    own y = x;
     x = 2;
     y
 }
@@ -116,9 +117,9 @@ test "copy_of_mutable_param_soundness" {
 }
 
 // Transitive copy (t = p; x = t) is still unaffected by a later mutation of p.
-function cross_block_transitive_param_mutation(c: bool, p: int) -> int {
-    let t = p;
-    let x = t;
+function cross_block_transitive_param_mutation(c: bool, own p: int) -> int {
+    own t = p;
+    own x = t;
     if (c) {
         p = 2;
     }
@@ -132,44 +133,44 @@ test "virtual_cross_block_transitive_param_mutation_soundness" {
 // ─── compound field assignment ────────────────────────────────────────────────
 
 test "field_assignment_add_assign" {
-    let c = Counter { value: 10 };
+    own c = Counter { value: 10 };
     c.value += 5;
     assert.equal(c.value, 15)
 }
 
 test "field_assignment_sub_assign" {
-    let c = Counter { value: 20 };
+    own c = Counter { value: 20 };
     c.value -= 8;
     assert.equal(c.value, 12)
 }
 
 test "field_assignment_mul_assign" {
-    let c = Counter { value: 7 };
+    own c = Counter { value: 7 };
     c.value *= 3;
     assert.equal(c.value, 21)
 }
 
 test "field_assignment_div_assign" {
-    let c = Counter { value: 24 };
+    own c = Counter { value: 24 };
     c.value /= 4;
     assert.equal(c.value, 6)
 }
 
 test "field_assignment_mod_assign" {
-    let c = Counter { value: 17 };
+    own c = Counter { value: 17 };
     c.value %= 5;
     assert.equal(c.value, 2)
 }
 
 test "field_assignment_simple" {
-    let d = Data { value: 100, active: true };
+    own d = Data { value: 100, active: true };
     d.value = 42;
     assert.equal(d.value, 42)
 }
 
 // 10 +5 ->15, *2 ->30, -10 ->20, /4 ->5
 test "field_assignment_multiple_ops" {
-    let s = Stats { score: 10 };
+    own s = Stats { score: 10 };
     s.score += 5;
     s.score *= 2;
     s.score -= 10;
@@ -183,8 +184,8 @@ test "field_assignment_multiple_ops" {
 // through a local hits the local-boxing VM bug (`expected Instance, got Any`);
 // inside a function locals aren't boxed.
 function nested_field_simple() -> int {
-    let i = Inner { value: 10 };
-    let o = Outer { inner: i };
+    own i = Inner { value: 10 };
+    own o = Outer { inner: i };
     o.inner.value = 42;
     o.inner.value
 }
@@ -194,8 +195,8 @@ test "nested_field_assignment_simple" {
 }
 
 function nested_field_compound() -> int {
-    let i = Inner { value: 10 };
-    let o = Outer { inner: i };
+    own i = Inner { value: 10 };
+    own o = Outer { inner: i };
     o.inner.value += 32;
     o.inner.value
 }
@@ -206,7 +207,7 @@ test "nested_field_assignment_compound" {
 
 // Assigning a whole object to a field, then reading it back.
 test "field_assignment_object_field" {
-    let o = Outer { inner: Inner { value: 10 } };
+    own o = Outer { inner: Inner { value: 10 } };
     o.inner = Inner { value: 20 };
     assert.equal(o.inner.value, 20)
 }
@@ -215,7 +216,7 @@ test "field_assignment_object_field" {
 
 // Array-element field write also goes through a helper (same local-boxing bug).
 function array_element_field() -> int {
-    let items = [
+    own items = [
         Item { count: 10 },
         Item { count: 20 },
         Item { count: 30 }
@@ -231,8 +232,8 @@ test "array_element_field_assignment" {
 // ─── method-call result field assignment (with copy) ───────────────────────────
 
 test "method_call_field_assignment_with_copy" {
-    let f = Factory { counter: Counter { value: 10 } };
-    let c = f.get_counter();
+    own f = Factory { counter: Counter { value: 10 } };
+    own c = f.get_counter();
     c.value += 5;
     assert.equal(c.value, 15)
 }
@@ -350,7 +351,7 @@ function throws_fail() -> int {
 
 test "virtual_multiple_defs_preserve_side_effects" {
     {
-        let x = throws_fail();
+        own x = throws_fail();
         x = 2;
         baml.sys.panic("expected throws_fail() to throw")
     } catch (e) {

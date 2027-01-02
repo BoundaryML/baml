@@ -17,8 +17,8 @@ class Fixture {
 }
 
 function total(live: Live) -> int throws never {
-    let sum = 0;
-    for (let event in live.events()) {
+    own sum = 0;
+    for (borrow event in live.events()) {
         sum += event.value;
     }
     sum

@@ -308,22 +308,41 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
 }
 
 pub fn release_body_cells(body: &mut MirFunctionBody) -> bool {
-    // A cell is shared exactly where a `MakeClosure` names its local bare.
+    // A cell is shared wherever a `MakeClosure` or `SlotRefNewCell` names its local bare.
     let mut plain: Vec<bool> = body.locals.iter().map(|l| l.is_captured).collect();
     for block in &body.blocks {
         for stmt in &block.statements {
-            if let StatementKind::Assign {
-                value: Rvalue::MakeClosure { captures, .. },
-                ..
-            } = &stmt.kind
-            {
-                for cap in captures {
-                    if let Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) =
-                        cap
-                    {
-                        plain[local.0] = false;
+            match &stmt.kind {
+                StatementKind::Assign {
+                    value: Rvalue::MakeClosure { captures, .. },
+                    ..
+                } => {
+                    for cap in captures {
+                        if let Operand::Copy(Place::Local(local))
+                        | Operand::Move(Place::Local(local)) = cap
+                        {
+                            plain[local.0] = false;
+                        }
                     }
                 }
+                StatementKind::Assign {
+                    value:
+                        Rvalue::Heap {
+                            op:
+                                crate::mir::InlineHeapOp::Alloc(crate::mir::AllocHeapOp::SlotRefNewCell),
+                            args,
+                        },
+                    ..
+                } => {
+                    for arg in args {
+                        if let Operand::Copy(Place::Local(local))
+                        | Operand::Move(Place::Local(local)) = arg
+                        {
+                            plain[local.0] = false;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -564,6 +583,7 @@ mod tests {
                         is_captured: false,
                         maybe_omitted: false,
                         checked_unknown: false,
+                        meta: (),
                     })
                     .collect(),
             };

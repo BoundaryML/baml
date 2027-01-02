@@ -1,6 +1,10 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use baml_base::Name;
+use baml_bcu::mir::{AccessMode, LocalKind, MirBody, RuntimeMir};
+use baml_compiler2_borrowck::{
+    BorrowLocation, ConstructKind, LendKind, PreCapture, PreLocalMeta, PreMir, PreOperand, PreStmt,
+};
 use baml_compiler2_hir::loc::DeclRef;
 use baml_compiler2_hir_ty::{
     callable::{
@@ -21,16 +25,34 @@ use baml_type::{
 
 use crate::{
     BcuLookup, CellId, FuncId, InlineCallee, ModuleInterner,
+    borrow_ctx::{
+        PreLambdaMeta, PreMirMeta, call_sig_from_func_ref, call_sig_from_tir_fn, is_copy_tir_type,
+        lends_clause_info_from_tir, runtime_ty_is_always_copy, tir_type_may_drop,
+        unfold_alias_head_tir,
+    },
     builder::MirBuilder,
     inference_provider::{MethodCallee, PathBase, Receiver},
     ir::{
-        AggregateKind, BasicBlock, BinOp, BlockId, Constant, InPlaceMutAllocHeapOp, IndexKind,
-        InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
-        MirFunctionKind, MirInternalError, Operand, OperandKind, Place, Rvalue, SiteToken,
-        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TypeTest,
+        AggregateKind, AllocHeapOp, BasicBlock, BinOp, BlockId, CallHeapOp, Constant,
+        DynamicCallKind, FallibleHeapOp, InPlaceMutAllocHeapOp, IndexKind, InlineHeapOp,
+        IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind,
+        MirInternalError, Operand, OperandKind, Place, PureHeapOp, Rvalue, SiteToken, Statement,
+        StatementKind, SwitchKey, SyntheticKind, Terminator, TypeTest,
     },
     optimize::{self, contract},
 };
+
+type ParentCapMeta = (
+    Name,
+    BindingId,
+    baml_compiler2_ast::CaptureMode,
+    Option<Vec<Vec<baml_compiler2_borrowck::PrePathSeg>>>,
+    bool,
+    Option<Tir2Ty>,
+    RuntimeTy,
+);
+
+type PreRvalue = baml_bcu::mir::Rvalue<PreMir>;
 
 type RuntimeTy = baml_type::RuntimeTy<DeclName>;
 type TyTemplate = baml_type::TyTemplate<DeclName>;
@@ -75,54 +97,27 @@ struct CatchBindings {
 struct LoopContext {
     break_target: BlockId,
     continue_target: BlockId,
-    /// Depth of `defer_stack` at loop entry (BEP-042). `break`/`continue`
-    /// replay the defers declared inside the loop body so far (down to this
-    /// depth) before jumping.
-    defer_depth: usize,
-    /// Depth of `keep_alive_stack` at loop entry. `break`/`continue` keep
-    /// loop-body `baml.Drop` locals alive up to the loop-exit jump.
-    keep_alive_depth: usize,
-    temp_keep_alive_depth: usize,
+    /// Depth of `active_cleanups` at loop entry (BEP-042). `break`/`continue`
+    /// emit `DeferExit` / `ScopeExit` / `StorageDead` down to this depth before jumping.
+    cleanup_depth: usize,
 }
 
-/// A `defer` body armed in the scope being lowered (BEP-042), with the
-/// handler in force where it was armed. Every copy of the body — the inline
-/// replays at the non-throwing exits and the landing pad — unwinds to that
-/// handler: the pad of the defer armed before it, or the enclosing `catch`.
-/// Never to its own pad, and never to the pad of a defer armed after it.
 #[derive(Clone, Copy)]
-struct ArmedDefer {
-    body: AstExprId,
-    unwind: Option<BlockId>,
-}
-
-/// A `scope` whose block is being lowered.
-#[derive(Clone, Copy)]
-struct OpenScope {
-    /// The `Expr::Scope`.
-    expr: AstExprId,
-    /// The list of the futures of the tasks started in it so far.
-    tasks: Local,
-    /// Where the block unwinds to: it cancels the tasks, waits for them and
-    /// throws the error on.
-    pad: BlockId,
-}
-
-/// What a non-throwing exit runs on its way out of a block.
-#[derive(Clone, Copy)]
-enum Cleanup {
-    /// The body of a `defer`.
-    Defer(ArmedDefer),
-    /// The wait for the tasks of a `scope`. It comes after the `defer`s of
-    /// the scope's block, which are armed later.
-    Scope(OpenScope),
+enum ActivePreCleanup {
+    Defer(u32),
+    Scope {
+        scope_id: u32,
+        expr: AstExprId,
+        tasks: Local,
+    },
+    Local(Local),
 }
 
 use baml_type::{Ty as Tir2Ty, normalize::TypeContext};
 
 #[salsa::tracked(returns(ref))]
 pub fn resolved_aliases_for_package(
-    db: &dyn crate::Db,
+    db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> PackageAliases {
     PackageAliases(ResolvedAliases::from_aliases(
@@ -159,7 +154,7 @@ pub(crate) fn type_test_of(
     interner: &mut ModuleInterner<'_>,
     template: TyTemplate,
 ) -> Option<TypeTest> {
-    let db = interner.db();
+    let db = interner.hir_db();
     Some(match template {
         TyTemplate::Class(head, args) => {
             let class = layout::class_ref_of(db, &head)?;
@@ -276,6 +271,69 @@ pub(crate) fn bound_method<'db>(
     }
 }
 
+pub(crate) fn resolved_function_value_pre<'db>(
+    interner: &mut ModuleInterner<'db>,
+    func: FunctionRef<'db>,
+    templates: Vec<crate::TyTemplate>,
+) -> PreRvalue {
+    let func_id = interner.intern_func(func);
+    if templates.is_empty() {
+        return Rvalue::Use(PreOperand::Constant(Constant::Function(func_id)));
+    }
+    if templates.iter().all(crate::TyTemplate::is_fully_concrete) {
+        let type_args = templates
+            .iter()
+            .map(|template| {
+                crate::RealizedTy::try_from(template)
+                    .unwrap_or_else(|error| unreachable!("checked fully concrete: {error}"))
+            })
+            .collect();
+        Rvalue::Use(PreOperand::Constant(Constant::GenericFunction {
+            func: func_id,
+            type_args,
+        }))
+    } else {
+        Rvalue::MakeGenericFunction {
+            func: func_id,
+            type_arg_templates: templates,
+        }
+    }
+}
+
+pub(crate) fn bound_method_pre<'db>(
+    interner: &mut ModuleInterner<'db>,
+    func: FunctionRef<'db>,
+    receiver: PreOperand,
+    receiver_ty: Option<&RuntimeTy>,
+    mut to_template: impl FnMut(&mut ModuleInterner<'db>, &Tir2Ty) -> crate::TyTemplate,
+    templates: Vec<crate::TyTemplate>,
+) -> PreRvalue {
+    let carried = receiver_ty.map(|ty| match ty {
+        RuntimeTy::Class(_, args) => args.to_vec(),
+        RuntimeTy::List(element) => vec![(**element).clone()],
+        RuntimeTy::Map { key, value } => vec![(**key).clone(), (**value).clone()],
+        RuntimeTy::Future(value, error) => vec![(**value).clone(), (**error).clone()],
+        _ => Vec::new(),
+    });
+    let carried = carried.map(|carried: Vec<RuntimeTy>| {
+        carried
+            .into_iter()
+            .map(|ty| to_template(interner, &Tir2Ty::from(ty)))
+            .collect::<Vec<_>>()
+    });
+    let frame = if carried.as_ref() == Some(&templates) {
+        crate::BoundFrame::Receiver
+    } else {
+        crate::BoundFrame::Explicit(templates)
+    };
+    let func_id = interner.intern_func(func);
+    Rvalue::MakeBoundMethod {
+        func: func_id,
+        receiver,
+        frame,
+    }
+}
+
 fn has_closed_implementations(ty: &Tir2Ty) -> bool {
     match ty {
         Tir2Ty::List(inner) => has_closed_implementations(inner),
@@ -326,7 +384,7 @@ fn primitive_rendering(ty: &Tir2Ty) -> Option<PrimitiveRendering> {
 }
 
 fn qualify_def(
-    db: &dyn crate::Db,
+    db: &dyn baml_compiler2_hir::Db,
     def: baml_compiler2_hir::contributions::Definition<'_>,
     name: &Name,
 ) -> DeclName {
@@ -388,10 +446,13 @@ fn lower_tir_template<'t>(
             lower_bindings(associated_bindings)?,
         ),
         Tir2Ty::Function {
+            kind,
             params,
             ret,
             throws,
+            lends,
         } => TyTemplate::Function {
+            kind: *kind,
             params: params
                 .iter()
                 .map(|param| {
@@ -399,11 +460,13 @@ fn lower_tir_template<'t>(
                         name: param.name.clone(),
                         ty: lower(&param.ty)?,
                         mode: param.mode,
+                        ownership: param.ownership,
                     })
                 })
                 .collect::<Result<_, _>>()?,
             ret: Box::new(lower(ret)?),
             throws: Box::new(lower(throws)?),
+            lends: lends.clone(),
         },
         Tir2Ty::Future(value, error) => {
             TyTemplate::Future(Box::new(lower(value)?), Box::new(lower(error)?))
@@ -424,18 +487,23 @@ fn lower_tir_template<'t>(
 #[derive(Clone, Copy)]
 pub struct RuntimeLowering<'a> {
     pub aliases: &'a ResolvedAliases,
-    pub db: &'a dyn crate::Db,
+    pub db: &'a dyn baml_compiler2_hir::Db,
+    pub lenient: bool,
 }
 
 impl<'a> RuntimeLowering<'a> {
-    pub fn of(db: &'a dyn crate::Db, root: baml_base::SourceRoot) -> Self {
+    pub fn of(db: &'a dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Self {
         Self {
             aliases: &resolved_aliases_for_package(db, root).0,
             db,
+            lenient: false,
         }
     }
 
     pub fn convert(&self, ty: &Tir2Ty) -> RuntimeTy {
+        if self.lenient && baml_type::contains_error(ty) {
+            return RuntimeTy::Unknown;
+        }
         self.aliases.convert(ty)
     }
 
@@ -564,14 +632,27 @@ struct MatchScrutinee {
     /// narrowing arm (`let x: T`) copies it into and tests in its place.
     locals: Vec<Local>,
     ty: RuntimeTy,
+    /// Original owning scrutinee local (before any guard snapshot copy).
+    orig_scrutinee: Local,
+    /// True when the match header is `match (own ...)`.
+    scrutinee_is_own: bool,
+    /// True when the match header is `match (borrow mut ...)` or any arm binds `borrow mut`.
+    scrutinee_is_mut: bool,
 }
 
 impl MatchScrutinee {
-    fn new(local: Local, ty: RuntimeTy) -> Self {
+    fn new(local: Local, ty: RuntimeTy, scrutinee_is_own: bool, scrutinee_is_mut: bool) -> Self {
         Self {
             locals: vec![local],
             ty,
+            orig_scrutinee: local,
+            scrutinee_is_own,
+            scrutinee_is_mut,
         }
+    }
+
+    fn orig_for(&self, local: Local) -> Option<Local> {
+        self.locals.contains(&local).then_some(self.orig_scrutinee)
     }
 
     fn ty_held_by(&self, local: Local) -> Option<&RuntimeTy> {
@@ -752,7 +833,10 @@ use baml_compiler2_hir::{contributions::Definition, file_package::file_package};
 /// refs, and emit renders this exactly where a declaration is SHOWN —
 /// operand metadata, dumps, messages. The package segment is the package's
 /// display label ([`Viewpoint::display_package`]).
-pub fn definition_display_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>) -> String {
+pub fn definition_display_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    def: Definition<'db>,
+) -> String {
     use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
     let pkg_info = file_package(db, def.file(db));
     // An impl-provided body is no item of a namespace: it is identified by
@@ -774,7 +858,7 @@ pub fn definition_display_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>
 }
 
 pub fn global_display_name<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     global: baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>,
 ) -> String {
     match global {
@@ -790,7 +874,10 @@ pub fn global_display_name<'db>(
 /// for every other item. This is the ONE spelling of a declaration's tail:
 /// [`definition_display_name`] prefixes it, and a nested synthetic function
 /// (`<lambda(owner, i)>`) names its owner by it, so the two cannot drift.
-pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>) -> String {
+pub(crate) fn definition_short_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    def: Definition<'db>,
+) -> String {
     use baml_compiler2_hir::item_data::{
         MethodOwner, class_data, enum_data, function_data, interface_data, let_data, method_owner,
         type_alias_data,
@@ -856,7 +943,7 @@ fn dotted_name(package: &Name, namespace: &[Name], tail: &[&str]) -> String {
 }
 
 fn impl_display_segment<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> String {
     let head = baml_compiler2_hir_ty::impls::lower_impl_head(db, impl_loc);
@@ -875,7 +962,7 @@ fn impl_display_segment<'db>(
 }
 
 fn impl_segment(
-    db: &dyn crate::Db,
+    db: &dyn baml_compiler2_hir::Db,
     body_root: baml_base::SourceRoot,
     target: &baml_type::Ty,
     iface: &baml_type::Ty,
@@ -896,7 +983,7 @@ fn impl_segment(
 /// (`PathName`), so MIR's display of the body and the loaded function's name
 /// are one spelling.
 struct BodyPackageSpelling<'db> {
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     body_root: baml_base::SourceRoot,
 }
 
@@ -950,7 +1037,7 @@ fn render_with_frame_indices(
 /// is a KEY, not a name — `Function.name` renders the canonical
 /// `<(target as iface)>` display form ([`definition_display_name`]).
 pub fn native_key_for<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> String {
     use baml_compiler2_hir::item_data::{
@@ -1001,7 +1088,7 @@ pub fn native_key_for<'db>(
     )
 }
 
-pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bool {
+pub fn is_io_function<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionRef<'db>) -> bool {
     let DeclRef::Source(func_loc) = func else {
         return false;
     };
@@ -1011,7 +1098,7 @@ pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bo
     )
 }
 
-pub fn package_name_token(db: &dyn crate::Db, root: baml_base::SourceRoot) -> String {
+pub fn package_name_token(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> String {
     root.claim(db)
         .identity
         .name
@@ -1022,7 +1109,10 @@ pub fn package_name_token(db: &dyn crate::Db, root: baml_base::SourceRoot) -> St
 /// declaration by [`definition_display_name`]; a served package's row by its
 /// ADDRESS, which is its dispatch slot (a blob cannot point a consumer's
 /// call at another package's symbol).
-pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> String {
+pub fn function_display_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func: FunctionRef<'db>,
+) -> String {
     use baml_compiler2_hir_ty::{callable::ExternalCallTarget, extern_loc::ExternRowAddr};
     match func {
         DeclRef::Source(func_loc) => definition_display_name(db, Definition::Function(func_loc)),
@@ -1083,7 +1173,7 @@ pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>
     }
 }
 
-fn head_display_name(db: &dyn crate::Db, head: &DeclName) -> String {
+fn head_display_name(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> String {
     dotted_name(
         &Viewpoint::canonical(db).display_label(head.root()),
         head.namespace(),
@@ -1091,14 +1181,20 @@ fn head_display_name(db: &dyn crate::Db, head: &DeclName) -> String {
     )
 }
 
-pub fn class_display_name<'db>(db: &'db dyn crate::Db, class: ClassRef<'db>) -> String {
+pub fn class_display_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+) -> String {
     match class {
         DeclRef::Source(class_loc) => definition_display_name(db, Definition::Class(class_loc)),
         DeclRef::External(class_loc) => head_display_name(db, class_loc.head(db)),
     }
 }
 
-pub fn enum_display_name<'db>(db: &'db dyn crate::Db, enum_ref: EnumRef<'db>) -> String {
+pub fn enum_display_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enum_ref: EnumRef<'db>,
+) -> String {
     match enum_ref {
         DeclRef::Source(enum_loc) => definition_display_name(db, Definition::Enum(enum_loc)),
         DeclRef::External(enum_loc) => head_display_name(db, enum_loc.head(db)),
@@ -1129,7 +1225,7 @@ fn resolution_func_loc<'db>(
 }
 
 fn resolution_external_function<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     res: &crate::inference_provider::MemberResolution<'db>,
 ) -> Option<ExternFunctionLoc<'db>> {
     match res.callable(db)? {
@@ -1207,7 +1303,13 @@ struct InterfaceMethodShape {
 }
 
 struct VirtualFieldTarget {
+    /// Original place for borrow checking (enforces `AccessMode::BorrowMut` writability and loans).
+    receiver_place: Place,
+    /// Local holding the unwrapped receiver value (for `emit_virtual_field_access`).
     receiver: Local,
+    /// When the receiver is a `SlotRef`-backed binding, `(loaded_local, raw_place)` for two-phase
+    /// `BeginBorrow(BorrowMut)` emitted right before `VirtualFieldStore` (after RHS evaluation).
+    slot_ref_mut_borrow: Option<(Local, Place, AstExprId)>,
     field: Name,
     /// The interface that *declares* `field`, realized at the receiver — never the
     /// child interface a `requires` closure was entered through.
@@ -1241,7 +1343,10 @@ struct PackageLoweringData {
 }
 
 #[salsa::tracked(returns(ref))]
-fn package_lowering_data(db: &dyn crate::Db, pkg_id: baml_base::SourceRoot) -> PackageLoweringData {
+fn package_lowering_data(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> PackageLoweringData {
     PackageLoweringData {
         resolved_aliases: resolved_aliases_for_package(db, pkg_id).0.clone(),
     }
@@ -1276,6 +1381,7 @@ impl SyntheticOrdinals {
 /// and blocks are numbered per body, so none of this means anything in another
 /// one: a closure body starts from [`BodyState::new`], and its parent's state
 /// is put back whole when it ends.
+#[allow(clippy::struct_excessive_bools)]
 struct BodyState {
     /// The local holding each HIR binding the body being lowered declares.
     /// Written only by `record_binding`; `verify_bindings_recorded` checks
@@ -1312,45 +1418,52 @@ struct BodyState {
     current_scope: FileScopeId,
     /// Metadata namespace for the expression arena currently being lowered.
     current_metadata_scope: MetadataScope,
-    /// Stack of armed `defer` bodies (BEP-042) and open `scope`s, parallel to
-    /// lexical scopes. Pushed by `lower_scoped_block` as each `defer`
-    /// statement is reached, and by `lower_scope_expr`;
-    /// replayed (LIFO, re-lowered inline) at every non-throwing scope exit by
-    /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
-    /// never replays the parent's defers.
-    defer_stack: Vec<Cleanup>,
-    /// Stack of definitely-initialized locals in the current lexical scopes
-    /// whose type may hold a `baml.Drop` finalizer. Emitted via
-    /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
-    /// local rooted until its lexical scope ends rather than dropping it at
-    /// its last SSA field read.
-    keep_alive_stack: Vec<Local>,
-    /// Stack of anonymous expression temporaries whose type may hold a
-    /// `baml.Drop` finalizer (e.g. `TempFile.open()` in
-    /// `fs.read(TempFile.open().path)`). Kept alive until the enclosing
-    /// statement or conditional sub-expression branch ends.
-    temp_keep_alives: Vec<Local>,
-    /// Lambda functions lowered during body traversal.
-    /// Collected here and moved into `MirFunction.lambdas` at the end of lowering.
-    /// Each entry is a fully-lowered `MirFunction` for one lambda expression.
-    pending_lambdas: Vec<MirFunction>,
+    /// Stack of active `defer` / `scope` / local `StorageDead` cleanups parallel to lexical scopes.
+    active_cleanups: Vec<ActivePreCleanup>,
+    /// True when lowering an expression in a view context (`borrow x = ...`,
+    /// `lend ...`, `if borrow ...`, borrowed call arg, or nested inside a view literal).
+    expecting_view: bool,
+    /// True when lowering a path/place whose `SlotRef` root needs mutable access (`BorrowMut`).
+    slot_ref_load_mut: bool,
+    /// True during two-phase `mut self` multi-segment receiver lowering where `deferred_recv_mut_borrow`
+    /// will emit the single exact `BeginBorrow(BorrowMut)` on `recv_local` after args are evaluated.
+    skip_slot_ref_begin_borrow: bool,
+    /// True when lowering a direct lambda argument to a non-escaping `Look` `once` parameter.
+    in_non_escaping_once_arg: bool,
+    /// Locals initialized from a bound method whose `self` is `own`/`last` (`Once`) or `mut` (`Mut`).
+    bound_method_kinds: FxHashMap<Local, baml_type::ClosureKind>,
     /// Capture map for the current lambda body.
-    /// `Some(map)` when lowering inside a lambda body; `None` for top-level functions.
-    /// Maps captured binding identity -> index into the closure's captures array.
-    /// Used by `lower_path_expr` to resolve references to captured variables as
-    /// `Place::Capture(idx)` instead of `Place::Local(_)`.
     capture_indices: Option<HashMap<BindingId, usize>>,
-    /// Bindings that were added to the current lambda's capture list transitively
-    /// because an inner lambda needed them but they were not in the HIR capture
-    /// list for this lambda. Collected by the parent `lower_lambda` call after
-    /// the body is lowered so it can extend the outer `MakeClosure` with extra captures.
-    transitive_captures_needed: Vec<BindingId>,
-    /// Stack of `(null_exit, first_branch_temp_depth)` for active
-    /// `OptionalChain` scopes. Temps pushed before the first `?.` branch
-    /// (e.g. the chain's root receiver) are initialized on both paths and stay
-    /// on `temp_keep_alives` until the enclosing statement ends; temps pushed
-    /// after the first `?.` branch are drained before joining with `bb_null`.
-    chain_null_exits: Vec<(BlockId, Option<usize>)>,
+    /// Exact ordered list of captures declared on the current lambda's `MirBuilder`.
+    capture_order: Vec<BindingId>,
+    /// Stack of null-exit blocks for active `OptionalChain` scopes.
+    chain_null_exits: Vec<BlockId>,
+    /// Bindings backed by a `SlotRefObject` (`MutSlotIndirect`), mapped to the
+    /// underlying value's `RuntimeTy`. Their local in `binding_locals` holds the `SlotRef` (`Unknown`).
+    slot_ref_bindings: HashMap<BindingId, RuntimeTy>,
+    /// `Some(ret_mut)` when lowering a function/lambda with a `lends` clause.
+    lends_ret_mut: Option<bool>,
+    /// Bindings in this body that require a `Cell` (`is_captured = true`) for `SlotRefNewCell`.
+    extra_cell_bindings: FxHashSet<BindingId>,
+    /// Captured bindings in the current lambda whose cell holds a `SlotRefObject`.
+    capture_slot_refs: FxHashMap<usize, RuntimeTy>,
+    /// When `Some(call_expr)`, a `lends mut` call at `call_expr` records its raw `SlotRef` local
+    /// in `pending_raw_slot_ref` instead of immediately dereferencing via `SlotRefLoad`.
+    expecting_raw_slot_ref: Option<AstExprId>,
+    pending_raw_slot_ref: Option<Local>,
+    /// True while lowering `baml._drop_dynamic` itself.
+    suppress_owned_drops: bool,
+    /// Parameters of this function/lambda (or captured from enclosing scopes) that are borrowed
+    /// (`ParamOwnership::Look` or `ParamOwnership::Mut`), used by `reflect.is_owned`.
+    borrowed_params: FxHashSet<BindingId>,
+    /// Per-local monotonically increasing declaration sequence counter.
+    next_decl_seq: u32,
+    /// Current lexical block nesting depth (0 = function top level, incremented on block/scope entry).
+    scope_depth: u32,
+    /// Monotonic ID generator for `PreStmt::DeferRegister`.
+    next_defer_id: u32,
+    /// Monotonic ID generator for `PreStmt::ScopeEnter`.
+    next_scope_id: u32,
 }
 
 impl BodyState {
@@ -1359,7 +1472,7 @@ impl BodyState {
             binding_locals: HashMap::new(),
             loop_context: None,
             catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten by `open_body`
+            exit_block: BlockId(0),
             match_scrutinee: None,
             tested_pattern_values: HashMap::new(),
             evaluated: HashMap::new(),
@@ -1367,13 +1480,27 @@ impl BodyState {
             testing_caught_error: false,
             current_scope,
             current_metadata_scope,
-            defer_stack: Vec::new(),
-            keep_alive_stack: Vec::new(),
-            temp_keep_alives: Vec::new(),
-            pending_lambdas: Vec::new(),
+            active_cleanups: Vec::new(),
+            expecting_view: false,
+            slot_ref_load_mut: false,
+            skip_slot_ref_begin_borrow: false,
+            in_non_escaping_once_arg: false,
+            bound_method_kinds: FxHashMap::default(),
             capture_indices: None,
-            transitive_captures_needed: Vec::new(),
+            capture_order: Vec::new(),
             chain_null_exits: Vec::new(),
+            slot_ref_bindings: HashMap::new(),
+            lends_ret_mut: None,
+            extra_cell_bindings: FxHashSet::default(),
+            capture_slot_refs: FxHashMap::default(),
+            expecting_raw_slot_ref: None,
+            pending_raw_slot_ref: None,
+            suppress_owned_drops: false,
+            borrowed_params: FxHashSet::default(),
+            next_decl_seq: 0,
+            scope_depth: 0,
+            next_defer_id: 1,
+            next_scope_id: 1,
         }
     }
 }
@@ -1403,15 +1530,10 @@ impl<'db> std::ops::Deref for BodyFacts<'db> {
 }
 
 struct ClosureBody {
-    callee: InlineCallee,
     scope: FileScopeId,
-    captures: Vec<(Name, BindingId)>,
-    arity: usize,
-    parent_builder: MirBuilder,
+    parent_builder: MirBuilder<PreMir>,
     parent: BodyState,
-    /// Whether the body has a cleanup region of its own, rather than
-    /// continuing its parent's.
-    own_defers: bool,
+    parent_meta: PreMirMeta,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1429,35 +1551,24 @@ pub(crate) fn frame_type_param_names(frame: &[ParamTy]) -> Vec<String> {
 }
 
 struct LoweringContext<'a, 'db> {
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     interner: &'a mut ModuleInterner<'db>,
-    builder: MirBuilder,
+    builder: MirBuilder<PreMir>,
+    /// Pure MIR-level metadata for Stage 2 (`BorrowCheckCtx`) and Stage 3 (`elaborate_drops`).
+    meta: PreMirMeta,
     /// The rest of what belongs to the body `builder` builds.
     state: BodyState,
     /// The declared type of each binding given a local so far, kept across
-    /// lambda bodies (unlike `binding_locals`): the type of the value behind
-    /// a capture of the binding.
+    /// lambda bodies (unlike `binding_locals`).
     binding_types: HashMap<BindingId, RuntimeTy>,
-    /// The `self` parameter of the method being lowered, for `default.<member>`
-    /// roots, which HIR does not resolve.
+    /// Semantic TIR type of each binding given a local so far (for `PreMirMeta.local_tir_tys`).
+    binding_tir_types: HashMap<BindingId, Tir2Ty>,
+    /// The `self` parameter of the method being lowered, for `default.<member>` roots.
     self_binding: Option<BindingId>,
     tables: crate::inference_provider::InferenceTables<'db>,
-    // The `hir_ty` facts oracle for this body: the one authority for alias,
-    // projection and subtype questions, built once so its memo of alias and
-    // enum definitions serves the whole body. It owns the generic bounds in
-    // scope, lowered in TIR space. MIR uses these to keep
-    // bounded type variables ABI-erased while still lowering bound-member
-    // access through the interface dispatch machinery. A bound *is* an interface
-    // constraint, never a type (`TYPE_SYSTEM.md` "Interfaces"), so it is held as
-    // `baml_type::Interface` — a non-interface bound is rejected at its
-    // declaration and never reaches here. One entry per parameter holding its
-    // full `extends A & B` conjunction: a member may be provided by any
-    // conjunct, so dispatch searches them in declaration order.
+    /// When true, `self.inference()` selects `self.tables.parameter_defaults()` instead of `body()`.
+    use_defaults_inference: bool,
     facts: BodyFacts<'db>,
-
-    // The inference result of the arena `body` holds: it types the expressions being
-    // lowered, lambdas within it included.
-    inference: &'db crate::inference_provider::InferenceResult<'db>,
 
     body: Cow<'a, AstExprBody>,
     source_map: Option<&'db AstSourceMap>,
@@ -1465,10 +1576,9 @@ struct LoweringContext<'a, 'db> {
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
     scope_func_name: Option<Name>,
-    /// True when lowering an `inline function` (including its default parameter
-    /// expressions and nested lambdas): site tokens (`__FILE__`, ...) emit
-    /// deferred `Rvalue::Site(_)` instead of locking in immediately.
     is_inline_lowering: bool,
+    /// True when building `MirBody<PreMir>` solely for `check_body_borrows` (tolerates TIR errors).
+    lenient_for_borrowck: bool,
 
     resolved_aliases: &'db ResolvedAliases,
 
@@ -1476,17 +1586,6 @@ struct LoweringContext<'a, 'db> {
 
     scoped_type_binding_params: Vec<ParamTy>,
 
-    /// The tagged-template body-lambda parameters currently in scope (BEP-049
-    /// §10 / M4e.1), mapped to the synthetic `BindingId::parameter` that
-    /// `build_tagged_body_closure` assigns each. These are MIR-only locals — they
-    /// have no HIR binding (the tag can't be resolved during the HIR walk), so
-    /// `resolve_name_at_in_scope` returns `Unknown` for them. `lower_path_expr`
-    /// consults this map to resolve them: directly from `binding_locals` when
-    /// the reference sits in the body closure itself, or — when a *nested* lambda
-    /// inside the interpolations references one — via a transitive capture keyed
-    /// on the stored `BindingId` (HIR can't list it, so the standard capture path
-    /// misses it). Saved/restored around each closure body so it stays scoped to
-    /// the right template.
     tagged_body_param_bindings: HashMap<Name, BindingId>,
 
     opt: crate::OptLevel,
@@ -1494,6 +1593,32 @@ struct LoweringContext<'a, 'db> {
 
 #[allow(clippy::elidable_lifetime_names)]
 impl<'a, 'db> LoweringContext<'a, 'db> {
+    fn inference(&self) -> &crate::inference_provider::InferenceResult<'db> {
+        if self.use_defaults_inference {
+            self.tables
+                .parameter_defaults()
+                .unwrap_or_else(|| self.tables.body())
+        } else {
+            self.tables.body()
+        }
+    }
+
+    fn place_ty_pre(&self, place: &Place) -> Option<RuntimeTy> {
+        crate::dispatch::place_ty_hir(
+            self.db,
+            self.file.source_root(self.db),
+            &|ty| self.interner.resolve_runtime_ty_hir(ty),
+            self.builder.declared(),
+            place,
+        )
+    }
+
+    fn alloc_decl_seq(&mut self) -> u32 {
+        let seq = self.state.next_decl_seq;
+        self.state.next_decl_seq += 1;
+        seq
+    }
+
     fn intern_ty(&mut self, ty: &RuntimeTy) -> crate::RuntimeTy {
         self.interner.intern_runtime_ty(ty)
     }
@@ -1508,43 +1633,147 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn local_decl_ty(&self, local: Local) -> RuntimeTy {
         self.interner
-            .resolve_runtime_ty(&self.builder.local_ty(local))
+            .resolve_runtime_ty_hir(&self.builder.local_ty(local))
+    }
+
+    fn make_temp_meta(&mut self, ty: &RuntimeTy, kind: LocalKind) -> PreLocalMeta {
+        let tir = Tir2Ty::from(ty);
+        let is_copy = is_copy_tir_type(self.db, &tir);
+        let may_drop = !self.state.suppress_owned_drops && tir_type_may_drop(self.db, &tir);
+        let seq = self.alloc_decl_seq();
+        let mut meta = PreLocalMeta::temp(kind, seq, is_copy, may_drop);
+        meta.scope_depth = self.state.scope_depth;
+        meta
     }
 
     #[expect(clippy::needless_pass_by_value)]
     fn temp(&mut self, ty: RuntimeTy) -> Local {
+        let meta = self.make_temp_meta(&ty, LocalKind::Own);
+        let tir = Tir2Ty::from(&ty);
         let bcu_ty = self.intern_ty(&ty);
-        self.builder.temp(bcu_ty)
+        let local = self.builder.declare_pre_local(None, bcu_ty, meta);
+        self.meta.set_local_tir_ty(local, Some(tir));
+        local
     }
 
-    #[expect(clippy::needless_pass_by_value)]
     fn checked_temp(&mut self, ty: RuntimeTy) -> Local {
+        let local = self.temp(ty);
+        self.builder.record_checked_unknown(local);
+        local
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn declare_pre_binding(
+        &mut self,
+        name: Option<Name>,
+        ty: RuntimeTy,
+        tir_ty: Option<Tir2Ty>,
+        kind: LocalKind,
+        captured: bool,
+        decl_loc: Option<BorrowLocation>,
+    ) -> Local {
+        let eff_tir = tir_ty.unwrap_or_else(|| Tir2Ty::from(&ty));
+        let is_copy = is_copy_tir_type(self.db, &eff_tir);
+        let may_drop = !self.state.suppress_owned_drops && tir_type_may_drop(self.db, &eff_tir);
+        let seq = self.alloc_decl_seq();
+        let meta = PreLocalMeta::binding(kind, seq, is_copy, may_drop, self.state.scope_depth);
         let bcu_ty = self.intern_ty(&ty);
-        self.builder.checked_temp(bcu_ty)
+        let local = if captured {
+            self.builder.declare_pre_captured_local(name, bcu_ty, meta)
+        } else {
+            self.builder.declare_pre_local(name, bcu_ty, meta)
+        };
+        self.builder.record_checked_unknown(local);
+        self.meta.set_local_tir_ty(local, Some(eff_tir));
+        self.state
+            .active_cleanups
+            .push(ActivePreCleanup::Local(local));
+        self.builder
+            .push_pre_stmt(PreStmt::InitLocal { local }, decl_loc);
+        local
     }
 
     #[expect(clippy::needless_pass_by_value)]
     fn declare_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
+        let tir = Tir2Ty::from(&ty);
+        let is_copy = is_copy_tir_type(self.db, &tir);
+        let may_drop = !self.state.suppress_owned_drops && tir_type_may_drop(self.db, &tir);
+        let seq = self.alloc_decl_seq();
+        let meta = if name.is_some() {
+            PreLocalMeta::binding(
+                LocalKind::Own,
+                seq,
+                is_copy,
+                may_drop,
+                self.state.scope_depth,
+            )
+        } else {
+            PreLocalMeta::temp(LocalKind::Own, seq, is_copy, may_drop)
+        };
         let bcu_ty = self.intern_ty(&ty);
-        self.builder.declare_local(name, bcu_ty)
+        let local = self.builder.declare_pre_local(name, bcu_ty, meta);
+        self.meta.set_local_tir_ty(local, Some(tir));
+        local
     }
 
     #[expect(clippy::needless_pass_by_value)]
     fn declare_captured_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
+        let tir = Tir2Ty::from(&ty);
+        let is_copy = is_copy_tir_type(self.db, &tir);
+        let may_drop = !self.state.suppress_owned_drops && tir_type_may_drop(self.db, &tir);
+        let seq = self.alloc_decl_seq();
+        let meta = PreLocalMeta::binding(
+            LocalKind::Own,
+            seq,
+            is_copy,
+            may_drop,
+            self.state.scope_depth,
+        );
         let bcu_ty = self.intern_ty(&ty);
-        self.builder.declare_captured_local(name, bcu_ty)
+        let local = self.builder.declare_pre_captured_local(name, bcu_ty, meta);
+        self.meta.set_local_tir_ty(local, Some(tir));
+        local
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    fn declare_maybe_omitted(&mut self, ty: RuntimeTy) -> Local {
+    fn declare_maybe_omitted(
+        &mut self,
+        ty: RuntimeTy,
+        tir_ty: &Tir2Ty,
+        ownership: baml_type::ParamOwnership,
+    ) -> Local {
+        let is_copy = is_copy_tir_type(self.db, tir_ty);
+        let may_drop = !self.state.suppress_owned_drops && tir_type_may_drop(self.db, tir_ty);
+        let kind = match ownership {
+            baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => LocalKind::Own,
+            baml_type::ParamOwnership::Mut => LocalKind::BorrowMut,
+            baml_type::ParamOwnership::Look => LocalKind::Borrow,
+        };
+        let seq = self.alloc_decl_seq();
+        let mut meta = PreLocalMeta::param(kind, seq, is_copy, may_drop);
+        meta.is_last_self = ownership == baml_type::ParamOwnership::Last;
+        if ownership == baml_type::ParamOwnership::Look
+            && matches!(
+                unfold_alias_head_tir(self.db, tir_ty),
+                Tir2Ty::Function {
+                    kind: baml_type::ClosureKind::Once,
+                    ..
+                }
+            )
+        {
+            meta.is_non_escaping_once = true;
+        }
         let bcu_ty = self.intern_ty(&ty);
-        self.builder.declare_maybe_omitted(bcu_ty)
+        let local = self.builder.declare_pre_maybe_omitted(bcu_ty, meta);
+        self.meta.set_local_tir_ty(local, Some(tir_ty.clone()));
+        local
     }
 
     fn runtime(&self) -> RuntimeLowering<'db> {
         RuntimeLowering {
             aliases: self.resolved_aliases,
             db: self.db,
+            lenient: self.lenient_for_borrowck,
         }
     }
 
@@ -1764,21 +1993,88 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_iterable_for_loop(
         &mut self,
         stmt_id: AstStmtId,
+        ownership: baml_compiler2_ast::BindingOwnership,
         binding: AstPatId,
         collection: AstExprId,
         body: AstExprId,
     ) -> Lowered<()> {
         let coll_ty = self.expr_ty(collection)?;
+        let coll_unfolded = self
+            .unfold_index_receiver(&coll_ty, &mut Vec::new())
+            .strip_null();
+        let is_builtin_container_iter =
+            matches!(coll_unfolded, RuntimeTy::List(_) | RuntimeTy::Map { .. });
+        let iter_owns_binding = ownership == baml_compiler2_ast::BindingOwnership::Own;
+        let loop_cleanup_depth = self.state.active_cleanups.len();
+        self.state.scope_depth += 1;
+
+        let coll_is_place = self.expr_resolves_to_place(collection);
+        let borrow_builtin_coll = !iter_owns_binding && coll_is_place;
+        let iter_borrows_mut = ownership == baml_compiler2_ast::BindingOwnership::BorrowMut
+            || (!iter_owns_binding && self.pattern_contains_borrow_mut(binding));
         let coll_local = self.checked_temp(coll_ty);
-        self.lower_expr(collection, Place::local(coll_local))?;
+        let coll_place = if borrow_builtin_coll && !self.expr_root_is_slot_ref(collection) {
+            self.try_place_for_lend(collection)?
+        } else {
+            None
+        };
+        if borrow_builtin_coll {
+            self.builder.local_decl_mut(coll_local).meta.kind = if iter_borrows_mut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(coll_local).meta.is_mut_binding = iter_borrows_mut;
+            self.builder.local_decl_mut(coll_local).meta.is_loop_iter = true;
+        }
+        let coll_mode = if !borrow_builtin_coll {
+            AccessMode::Own
+        } else if iter_borrows_mut {
+            AccessMode::BorrowMut
+        } else {
+            AccessMode::Borrow
+        };
+        self.with_view_context(borrow_builtin_coll && !iter_borrows_mut, |this| {
+            this.lower_expr_with_mode(collection, Place::local(coll_local), coll_mode)
+        })?;
+        if borrow_builtin_coll {
+            if let Some(src_p) = coll_place {
+                self.builder.push_pre_stmt(
+                    PreStmt::BeginBorrow {
+                        dest: coll_local,
+                        sources: vec![PreOperand::place_with_mode(coll_mode, src_p)],
+                        is_mut: iter_borrows_mut,
+                        is_lends_result: false,
+                    },
+                    Some(BorrowLocation::Stmt(stmt_id)),
+                );
+            }
+        } else if !coll_is_place {
+            self.builder.local_decl_mut(coll_local).meta.kind = LocalKind::Own;
+            self.builder.local_decl_mut(coll_local).meta.owns_fresh = true;
+            self.state
+                .active_cleanups
+                .push(ActivePreCleanup::Local(coll_local));
+        }
+
+        if !iter_owns_binding && matches!(coll_unfolded, RuntimeTy::List(_) | RuntimeTy::Map { .. })
+        {
+            return self.lower_borrowed_container_for_loop(
+                stmt_id,
+                ownership,
+                binding,
+                coll_local,
+                coll_unfolded,
+                iter_borrows_mut,
+                body,
+                loop_cleanup_depth,
+            );
+        }
 
         // Dispatch is by base type: a literal's element is its base's.
         let base = widen_literal_bases(self.tir_expr_type(collection)?);
         let iterable_tn = self.baml_decl("iter", "Iterable");
         let iterator_tn = self.baml_decl("iter", "Iterator");
-        // A projection no evidence reduces (`T extends Iterable`, a union of
-        // collections) stays the element's type, which the runtime resolves
-        // from the receiver; the views dispatched through pin only the others.
         let [(error, error_pin), (item, item_pin)] = ["Error", "Item"].map(|member| {
             let projection = Tir2Ty::AssociatedTypeProjection {
                 base: Box::new(base.clone()),
@@ -1796,23 +2092,47 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let pins: Box<[(Name, Tir2Ty)]> = error_pin.into_iter().chain(item_pin).collect();
         let elem_ty = self.convert_tir_ty_for_runtime(&item.1);
         let iter_method = Name::new("iter");
-        // The iterator `iter()` returns: `Iterator<Item = .., Error = ..>`.
         let iter_ty = self.convert_tir_ty_for_runtime(&Tir2Ty::Interface(
             iterator_tn.clone(),
             Box::default(),
             Box::new([error, item]),
         ));
         let iter_local = self.temp(iter_ty);
-        let for_keep_alive_depth = self.state.keep_alive_stack.len();
-        self.emit_virtual_call(
-            coll_local,
-            &(iterable_tn, Box::default(), pins.clone()),
-            &iter_method,
-            body,
-            &[],
-            &Place::local(iter_local),
-        )?;
-        self.push_keep_alive(iter_local);
+        if borrow_builtin_coll {
+            self.emit_virtual_call_with_recv_mode(
+                coll_local,
+                Some(AccessMode::Borrow),
+                &(iterable_tn, Box::default(), pins.clone()),
+                &iter_method,
+                body,
+                &[],
+                &Place::local(iter_local),
+            )?;
+            self.builder.local_decl_mut(iter_local).meta.kind = LocalKind::Exclusive;
+            self.builder.local_decl_mut(iter_local).meta.is_mut_binding = true;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: iter_local,
+                    sources: vec![PreOperand::borrow(Place::Local(coll_local))],
+                    is_mut: false,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Stmt(stmt_id)),
+            );
+        } else {
+            self.emit_virtual_call(
+                coll_local,
+                &(iterable_tn, Box::default(), pins.clone()),
+                &iter_method,
+                body,
+                &[],
+                &Place::local(iter_local),
+            )?;
+        }
+        self.builder.local_decl_mut(iter_local).meta.owns_fresh = true;
+        self.state
+            .active_cleanups
+            .push(ActivePreCleanup::Local(iter_local));
 
         let bb_header = self.builder.create_block();
         let bb_body = self.builder.create_block();
@@ -1822,9 +2142,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.state.loop_context = Some(LoopContext {
             break_target: bb_exit,
             continue_target: bb_header,
-            defer_depth: self.state.defer_stack.len(),
-            keep_alive_depth: self.state.keep_alive_stack.len(),
-            temp_keep_alive_depth: self.state.temp_keep_alives.len(),
+            cleanup_depth: self.state.active_cleanups.len(),
         });
 
         if !self.builder.is_current_terminated() {
@@ -1845,31 +2163,349 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &[],
             &Place::local(next_local),
         )?;
+        if borrow_builtin_coll {
+            let elem_kind = if iter_borrows_mut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(next_local).meta.kind = elem_kind;
+            self.builder.local_decl_mut(next_local).meta.is_mut_binding = iter_borrows_mut;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: next_local,
+                    sources: vec![PreOperand::place_with_mode(
+                        if iter_borrows_mut {
+                            AccessMode::BorrowMut
+                        } else {
+                            AccessMode::Borrow
+                        },
+                        Place::Local(iter_local),
+                    )],
+                    is_mut: iter_borrows_mut,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Stmt(stmt_id)),
+            );
+        }
         self.emit_is_type_branch(next_local, self.baml_iter_done_ty(), bb_exit, bb_body)?;
 
         self.builder.set_current_block(bb_body);
-        let body_keep_alive_depth = self.state.keep_alive_stack.len();
-        let body_temp_depth = self.state.temp_keep_alives.len();
+        let body_cleanup_depth = self.state.active_cleanups.len();
+        self.state.scope_depth += 1;
         let Place::Local(elem_local) = self.value_at(Place::local(next_local), elem_ty) else {
             unreachable!("a local's value at a type is a local");
         };
-        self.bind_pattern(elem_local, binding, DefinitionSite::Statement(stmt_id))?;
-        self.push_keep_alive(elem_local);
-        self.push_keep_alive_for_pattern(binding, DefinitionSite::Statement(stmt_id));
+        if borrow_builtin_coll && elem_local != next_local {
+            let elem_kind = if iter_borrows_mut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(elem_local).meta.kind = elem_kind;
+            self.builder.local_decl_mut(elem_local).meta.is_mut_binding = iter_borrows_mut;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: elem_local,
+                    sources: vec![PreOperand::place_with_mode(
+                        if iter_borrows_mut {
+                            AccessMode::BorrowMut
+                        } else {
+                            AccessMode::Borrow
+                        },
+                        Place::Local(next_local),
+                    )],
+                    is_mut: iter_borrows_mut,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Stmt(stmt_id)),
+            );
+        }
+        if !iter_owns_binding && !is_builtin_container_iter {
+            self.builder.local_decl_mut(elem_local).meta.owns_fresh = true;
+            self.state
+                .active_cleanups
+                .push(ActivePreCleanup::Local(elem_local));
+        }
+        let site = DefinitionSite::Statement(stmt_id);
+        if !iter_owns_binding && self.pattern_contains_structural(binding) {
+            self.bind_structural_borrow_pattern(elem_local, binding, site, ownership)?;
+        } else {
+            self.bind_pattern_with_ownership(elem_local, binding, site, ownership)?;
+        }
 
         let body_temp = self.checked_temp(self.expr_ty(body)?);
         self.lower_expr(body, Place::local(body_temp))?;
 
-        self.pop_temp_keep_alives_to_depth(body_temp_depth);
+        self.pop_pre_cleanups_to_depth(body_cleanup_depth);
+        self.state.scope_depth -= 1;
         if !self.builder.is_current_terminated() {
-            self.emit_keep_alives_to_depth(body_keep_alive_depth);
             self.builder.goto(bb_header);
         }
-        self.state.keep_alive_stack.truncate(body_keep_alive_depth);
 
         self.state.loop_context = prev_loop;
         self.builder.set_current_block(bb_exit);
-        self.pop_keep_alives_to_depth(for_keep_alive_depth);
+        self.pop_pre_cleanups_to_depth(loop_cleanup_depth);
+        self.state.scope_depth -= 1;
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn lower_borrowed_container_for_loop(
+        &mut self,
+        stmt_id: AstStmtId,
+        ownership: baml_compiler2_ast::BindingOwnership,
+        binding: AstPatId,
+        coll_local: Local,
+        coll_unfolded: RuntimeTy,
+        iter_borrows_mut: bool,
+        body: AstExprId,
+        loop_cleanup_depth: usize,
+    ) -> Lowered<()> {
+        let elem_kind = if iter_borrows_mut {
+            LocalKind::BorrowMut
+        } else {
+            LocalKind::Borrow
+        };
+        let elem_mode = if iter_borrows_mut {
+            AccessMode::BorrowMut
+        } else {
+            AccessMode::Borrow
+        };
+
+        let (keys_local, vals_local, len_local, list_elem_ty, map_kv_tys) = match coll_unfolded {
+            RuntimeTy::List(elem_ty) => {
+                let len_local = self.temp(RuntimeTy::Int);
+                self.builder.assign(
+                    Place::local(len_local),
+                    Rvalue::Len(Place::Local(coll_local)),
+                );
+                (None, None, len_local, Some(*elem_ty), None)
+            }
+            RuntimeTy::Map { key, value } => {
+                let keys_ty = RuntimeTy::List(key.clone());
+                let vals_ty = RuntimeTy::List(value.clone());
+                let entries_ty = RuntimeTy::Tuple(vec![keys_ty.clone(), vals_ty.clone()].into());
+                let entries_local = self.temp(entries_ty);
+                self.builder.assign(
+                    Place::local(entries_local),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::MapEntries),
+                        args: vec![PreOperand::borrow(Place::Local(coll_local))],
+                    },
+                );
+                let keys_local = self.temp(keys_ty);
+                self.builder.assign(
+                    Place::local(keys_local),
+                    Rvalue::Use(PreOperand::borrow(Place::Field {
+                        base: Box::new(Place::Local(entries_local)),
+                        field: 0,
+                    })),
+                );
+                let vals_local = self.temp(vals_ty);
+                self.builder.assign(
+                    Place::local(vals_local),
+                    Rvalue::Use(PreOperand::borrow(Place::Field {
+                        base: Box::new(Place::Local(entries_local)),
+                        field: 1,
+                    })),
+                );
+                let len_local = self.temp(RuntimeTy::Int);
+                self.builder.assign(
+                    Place::local(len_local),
+                    Rvalue::Len(Place::Local(keys_local)),
+                );
+                (
+                    Some(keys_local),
+                    Some(vals_local),
+                    len_local,
+                    None,
+                    Some((*key, *value)),
+                )
+            }
+            _ => unreachable!("guarded by RuntimeTy::List | RuntimeTy::Map"),
+        };
+
+        let idx_local = self.temp(RuntimeTy::Int);
+        self.assign_constant(Place::local(idx_local), Constant::Int(0));
+
+        let bb_header = self.builder.create_block();
+        let bb_body = self.builder.create_block();
+        let bb_step = self.builder.create_block();
+        let bb_exit = self.builder.create_block();
+
+        let prev_loop = self.state.loop_context.take();
+        self.state.loop_context = Some(LoopContext {
+            break_target: bb_exit,
+            continue_target: bb_step,
+            cleanup_depth: self.state.active_cleanups.len(),
+        });
+
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(bb_header);
+        }
+
+        self.builder.set_current_block(bb_header);
+        let cmp_local = self.temp(RuntimeTy::Bool);
+        self.builder.assign(
+            Place::local(cmp_local),
+            Rvalue::BinaryOp {
+                op: BinOp::Lt,
+                kind: OperandKind::Int,
+                left: PreOperand::copy(Place::Local(idx_local)),
+                right: PreOperand::copy(Place::Local(len_local)),
+            },
+        );
+        self.builder
+            .branch(PreOperand::copy(Place::Local(cmp_local)), bb_body, bb_exit);
+
+        self.builder.set_current_block(bb_body);
+        let body_cleanup_depth = self.state.active_cleanups.len();
+        self.state.scope_depth += 1;
+        let site = DefinitionSite::Statement(stmt_id);
+
+        if let Some(elem_ty) = list_elem_ty {
+            let elem_place = Place::Index {
+                base: Box::new(Place::Local(coll_local)),
+                index: idx_local,
+                kind: IndexKind::Array,
+            };
+            let aliased = if iter_borrows_mut {
+                self.try_alias_mut_bind_pat(binding, binding, site, |_| Some(elem_place.clone()))?
+            } else {
+                false
+            };
+            if !aliased {
+                let elem_local = self.checked_temp(elem_ty.clone());
+                let eff_mode = self.effective_access_mode(elem_mode, &Tir2Ty::from(&elem_ty));
+                self.builder.local_decl_mut(elem_local).meta.kind = elem_kind;
+                self.builder.local_decl_mut(elem_local).meta.is_mut_binding = iter_borrows_mut;
+                self.builder.assign(
+                    Place::local(elem_local),
+                    Rvalue::Use(PreOperand::place_with_mode(eff_mode, elem_place)),
+                );
+                self.builder.push_pre_stmt(
+                    PreStmt::BeginBorrow {
+                        dest: elem_local,
+                        sources: vec![PreOperand::place_with_mode(
+                            elem_mode,
+                            Place::Local(coll_local),
+                        )],
+                        is_mut: iter_borrows_mut,
+                        is_lends_result: false,
+                    },
+                    Some(BorrowLocation::Stmt(stmt_id)),
+                );
+                if self.pattern_contains_structural(binding) {
+                    self.bind_structural_borrow_pattern(elem_local, binding, site, ownership)?;
+                } else {
+                    self.bind_pattern_with_ownership(elem_local, binding, site, ownership)?;
+                }
+            }
+        } else if let (Some(keys_l), Some(vals_l), Some((k_ty, v_ty))) =
+            (keys_local, vals_local, map_kv_tys)
+        {
+            let k_local = self.checked_temp(k_ty.clone());
+            self.builder.local_decl_mut(k_local).meta.kind = LocalKind::Borrow;
+            let k_idx_place = Place::Index {
+                base: Box::new(Place::Local(keys_l)),
+                index: idx_local,
+                kind: IndexKind::Array,
+            };
+            self.builder.assign(
+                Place::local(k_local),
+                Rvalue::Use(self.read_place_operand(k_idx_place)),
+            );
+            let v_local = self.checked_temp(v_ty.clone());
+            self.builder.local_decl_mut(v_local).meta.kind = elem_kind;
+            self.builder.local_decl_mut(v_local).meta.is_mut_binding = iter_borrows_mut;
+            let v_idx_place = Place::Index {
+                base: Box::new(Place::Local(vals_l)),
+                index: idx_local,
+                kind: IndexKind::Array,
+            };
+            self.builder.assign(
+                Place::local(v_local),
+                Rvalue::Use(self.read_place_operand(v_idx_place)),
+            );
+            let frame = self.enclosing_generic_params();
+            let k_tmpl = self.intern_template(&tir2_to_template(
+                &Tir2Ty::from(&k_ty),
+                &self.runtime(),
+                &frame,
+            ));
+            let v_tmpl = self.intern_template(&tir2_to_template(
+                &Tir2Ty::from(&v_ty),
+                &self.runtime(),
+                &frame,
+            ));
+            let pair_ty = RuntimeTy::Tuple(vec![k_ty.clone(), v_ty.clone()].into());
+            let pair_local = self.checked_temp(pair_ty);
+            self.builder.local_decl_mut(pair_local).meta.kind = LocalKind::Exclusive;
+            self.builder.local_decl_mut(pair_local).meta.is_mut_binding = iter_borrows_mut;
+            let k_mode = self.effective_access_mode(AccessMode::Borrow, &Tir2Ty::from(&k_ty));
+            let v_mode = self.effective_access_mode(elem_mode, &Tir2Ty::from(&v_ty));
+            self.builder.push_pre_stmt(
+                PreStmt::Construct {
+                    dest: Place::local(pair_local),
+                    kind: ConstructKind::Exclusive,
+                    rvalue: Rvalue::Aggregate {
+                        kind: AggregateKind::Tuple {
+                            element_templates: vec![k_tmpl, v_tmpl],
+                        },
+                        fields: vec![
+                            PreOperand::place_with_mode(k_mode, Place::Local(k_local)),
+                            PreOperand::place_with_mode(v_mode, Place::Local(v_local)),
+                        ],
+                    },
+                    has_mut_struct_field: false,
+                },
+                Some(BorrowLocation::Stmt(stmt_id)),
+            );
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: pair_local,
+                    sources: vec![PreOperand::place_with_mode(
+                        elem_mode,
+                        Place::Local(coll_local),
+                    )],
+                    is_mut: iter_borrows_mut,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Stmt(stmt_id)),
+            );
+            if self.pattern_contains_structural(binding) {
+                self.bind_structural_borrow_pattern(pair_local, binding, site, ownership)?;
+            } else {
+                self.bind_pattern_with_ownership(pair_local, binding, site, ownership)?;
+            }
+        }
+
+        let body_temp = self.checked_temp(self.expr_ty(body)?);
+        self.lower_expr(body, Place::local(body_temp))?;
+
+        self.pop_pre_cleanups_to_depth(body_cleanup_depth);
+        self.state.scope_depth -= 1;
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(bb_step);
+        }
+
+        self.builder.set_current_block(bb_step);
+        self.builder.assign(
+            Place::local(idx_local),
+            Rvalue::BinaryOp {
+                op: BinOp::Add,
+                kind: OperandKind::Int,
+                left: PreOperand::copy(Place::Local(idx_local)),
+                right: PreOperand::Constant(Constant::Int(1)),
+            },
+        );
+        self.builder.goto(bb_header);
+
+        self.state.loop_context = prev_loop;
+        self.builder.set_current_block(bb_exit);
+        self.pop_pre_cleanups_to_depth(loop_cleanup_depth);
+        self.state.scope_depth -= 1;
         Ok(())
     }
 
@@ -1901,9 +2537,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.state.loop_context = Some(LoopContext {
             break_target: bb_exit,
             continue_target: bb_body,
-            defer_depth: self.state.defer_stack.len(),
-            keep_alive_depth: self.state.keep_alive_stack.len(),
-            temp_keep_alive_depth: self.state.temp_keep_alives.len(),
+            cleanup_depth: self.state.active_cleanups.len(),
         });
 
         self.builder.set_current_block(bb_body);
@@ -1933,7 +2567,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         site: DefinitionSite,
     ) -> Lowered<()> {
         match self.body.patterns[pat_id].clone() {
-            AstPattern::Bind { name, subpat } => {
+            AstPattern::Bind { name, subpat, .. } => {
                 let ty = self.pat_ty(pat_id)?;
                 self.declare_binding(root, site, &name, ty)?;
                 if let Some(subpat) = subpat {
@@ -1956,12 +2590,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     self.declare_dead_pattern_bindings(element, root, site)?;
                 }
             }
-            AstPattern::Tuple(elements) | AstPattern::Or(elements) => {
+            AstPattern::Tuple { elements, .. } | AstPattern::Or(elements) => {
                 for element in elements {
                     self.declare_dead_pattern_bindings(element, root, site)?;
                 }
             }
-            AstPattern::Wildcard | AstPattern::Type(_) => {}
+            AstPattern::Wildcard { subpat, .. } => {
+                if let Some(subpat) = subpat {
+                    self.declare_dead_pattern_bindings(subpat, root, site)?;
+                }
+            }
+            AstPattern::Type(_) => {}
         }
         Ok(())
     }
@@ -1969,20 +2608,20 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// The context that lowers `owner`'s body, `body`: a function's, a
     /// top-level `let`'s initializer, or the arguments of a declaration's
     /// tags.
+    #[allow(clippy::too_many_arguments)]
     fn new(
-        db: &'db dyn crate::Db,
+        db: &'db dyn baml_compiler2_hir::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
         owner: BodyOwnerId<'db>,
         tables: crate::inference_provider::InferenceTables<'db>,
         body: &'a AstExprBody,
         opt: crate::OptLevel,
+        lenient_for_borrowck: bool,
     ) -> Self {
         use baml_compiler2_hir::item_data;
 
         let file = owner.file(db);
-        // The scope the owner opened, from the recorded item↔scope index.
-        // Exact — no span match, so synthesized `0..0` functions resolve correctly.
         let scope = baml_compiler2_hir::body::body_scope(db, owner)
             .expect("every body owner has a recorded scope")
             .file_scope_id(db);
@@ -1990,8 +2629,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let mut arity = 0;
         let mut generic_param_bounds = FxHashMap::default();
         let mut is_inline_lowering = false;
-        // The function whose parameters and frame the body reads. The tags on
-        // a function are written outside it, and read neither.
         let mut func_loc = None;
         let mut let_loc = None;
         let name = match owner {
@@ -2026,21 +2663,24 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             BodyOwnerId::ClassTags(class) => &item_data::class_data(db, class).name,
             BodyOwnerId::EnumTags(enm) => &item_data::enum_data(db, enm).name,
             BodyOwnerId::FunctionTags(function) => &item_data::function_data(db, function).name,
-            BodyOwnerId::ParameterDefaults(_) => {
-                unreachable!("parameter defaults are lowered in their function's prologue")
+            BodyOwnerId::ParameterDefaults(function) => {
+                func_loc = Some(function);
+                arity = item_data::function_data(db, function).params.len();
+                &item_data::function_data(db, function).name
             }
         };
 
-        let inference = tables.body();
-        // The package's alias environment and interface pre-filter, memoized
-        // per package.
+        let bare_body = with_bare_value_bases(Cow::Borrowed(body), tables.body());
         let pkg_id = file_package(db, file).root;
         let pkg_data = package_lowering_data(db, pkg_id);
 
+        let mut meta = PreMirMeta::new(name.to_string());
+        meta.arity = arity;
         LoweringContext {
             db,
             interner,
-            builder: MirBuilder::new(InlineCallee::Func(func_id), arity),
+            builder: MirBuilder::<PreMir>::new(InlineCallee::Func(func_id), arity),
+            meta,
             state: BodyState::new(
                 scope,
                 if owner.is_tags() {
@@ -2050,8 +2690,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 },
             ),
             binding_types: HashMap::new(),
+            binding_tir_types: HashMap::new(),
             self_binding: None,
             tables,
+            use_defaults_inference: false,
             facts: BodyFacts {
                 facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
                     db,
@@ -2060,14 +2702,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 ),
                 runtime_types: std::cell::RefCell::default(),
             },
-            inference,
-            body: with_bare_value_bases(Cow::Borrowed(body), inference),
+            body: bare_body,
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
             func_loc,
             let_loc,
             scope_func_name: Some(name.clone()),
             is_inline_lowering,
+            lenient_for_borrowck,
             resolved_aliases: &pkg_data.resolved_aliases,
             synthetic_ordinals: SyntheticOrdinals::default(),
             scoped_type_binding_params: Vec::new(),
@@ -2152,14 +2794,34 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.binding_place(self.self_binding?)
     }
 
-    /// The place holding the value of `binding`: a local, or the value behind
-    /// a cell for a captured binding or a capture.
+    /// The place holding the value of `binding`: a local, or the value behind a
+    /// cell for a captured binding or a capture.
     fn binding_place(&self, binding: BindingId) -> Option<Place> {
         if let Some(&local) = self.state.binding_locals.get(&binding) {
             return Some(self.value_place(local));
         }
         let capture = *self.state.capture_indices.as_ref()?.get(&binding)?;
         Some(Place::Deref(CellId::Capture(capture)))
+    }
+
+    fn binding_needs_cell(&self, binding: BindingId) -> bool {
+        self.binding_is_captured(binding) || self.state.extra_cell_bindings.contains(&binding)
+    }
+
+    fn binding_slot_ref_ty(&self, binding: BindingId) -> Option<RuntimeTy> {
+        if let Some(ty) = self.state.slot_ref_bindings.get(&binding) {
+            return Some(ty.clone());
+        }
+        if let Some(cap_idx) = self
+            .state
+            .capture_indices
+            .as_ref()
+            .and_then(|m| m.get(&binding))
+            .copied()
+        {
+            return self.state.capture_slot_refs.get(&cap_idx).cloned();
+        }
+        None
     }
 
     fn pattern_binding_is_captured(
@@ -2222,6 +2884,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         name: &Name,
         ty: RuntimeTy,
     ) -> Lowered<Local> {
+        self.declare_binding_with_kind(pattern, site, name, ty, None, LocalKind::Own)
+    }
+
+    fn declare_binding_with_kind(
+        &mut self,
+        pattern: AstPatId,
+        site: DefinitionSite,
+        name: &Name,
+        ty: RuntimeTy,
+        tir_ty: Option<Tir2Ty>,
+        kind: LocalKind,
+    ) -> Lowered<Local> {
         let binding_id = self
             .binding_id_for_pattern_site_name(pattern, site, name)
             .ok_or_else(|| {
@@ -2230,11 +2904,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     self.state.current_scope
                 ))
             })?;
-        let local = if self.binding_is_captured(binding_id) {
-            self.declare_captured_local(Some(name.clone()), ty)
-        } else {
-            self.declare_local(Some(name.clone()), ty)
-        };
+        let captured = self.binding_needs_cell(binding_id);
+        let eff_tir = tir_ty.or_else(|| self.tir_pat_type(pattern).ok().cloned());
+        if let Some(t) = &eff_tir {
+            self.binding_tir_types.insert(binding_id, t.clone());
+        }
+        let decl_loc = Some(BorrowLocation::Pat(pattern));
+        let local =
+            self.declare_pre_binding(Some(name.clone()), ty, eff_tir, kind, captured, decl_loc);
         self.record_binding(binding_id, local);
         Ok(local)
     }
@@ -2243,181 +2920,50 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// being lowered. A captured parameter is celled by the frame preamble
     /// rather than here: the caller has already written its value into the
     /// slot.
-    fn declare_parameter(&mut self, param_idx: usize, name: &Name, ty: RuntimeTy) -> Local {
+    #[allow(clippy::needless_pass_by_value)]
+    fn declare_parameter(
+        &mut self,
+        param_idx: usize,
+        name: &Name,
+        ty: RuntimeTy,
+        tir_ty: Tir2Ty,
+        ownership: baml_type::ParamOwnership,
+    ) -> Local {
         let binding_id = BindingId::parameter(self.state.current_scope, param_idx);
-        let local = if self.binding_is_captured(binding_id) {
-            self.declare_captured_local(Some(name.clone()), ty)
-        } else {
-            self.declare_local(Some(name.clone()), ty)
+        let captured = self.binding_needs_cell(binding_id);
+        let is_copy = is_copy_tir_type(self.db, &tir_ty);
+        let may_drop = !self.state.suppress_owned_drops && tir_type_may_drop(self.db, &tir_ty);
+        let kind = match ownership {
+            baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => LocalKind::Own,
+            baml_type::ParamOwnership::Mut => LocalKind::BorrowMut,
+            baml_type::ParamOwnership::Look => LocalKind::Borrow,
         };
+        let seq = self.alloc_decl_seq();
+        let mut meta = PreLocalMeta::param(kind, seq, is_copy, may_drop);
+        meta.is_last_self = ownership == baml_type::ParamOwnership::Last;
+        if ownership == baml_type::ParamOwnership::Look
+            && matches!(
+                unfold_alias_head_tir(self.db, &tir_ty),
+                Tir2Ty::Function {
+                    kind: baml_type::ClosureKind::Once,
+                    ..
+                }
+            )
+        {
+            meta.is_non_escaping_once = true;
+        }
+        let bcu_ty = self.intern_ty(&ty);
+        let local = if captured {
+            self.builder
+                .declare_pre_captured_local(Some(name.clone()), bcu_ty, meta)
+        } else {
+            self.builder
+                .declare_pre_local(Some(name.clone()), bcu_ty, meta)
+        };
+        self.meta.set_local_tir_ty(local, Some(tir_ty.clone()));
+        self.binding_tir_types.insert(binding_id, tir_ty);
         self.record_binding(binding_id, local);
-        self.push_keep_alive(local);
         local
-    }
-
-    /// Whether a value of `ty` may hold a `baml.Drop` finalizer.
-    fn may_contain_drop_hook(&self, ty: &RuntimeTy) -> bool {
-        self.ty_may_contain_drop_hook(ty.as_ty(), &[], &mut FxHashSet::default())
-    }
-
-    /// [`Self::may_contain_drop_hook`] of a type written in the scope of
-    /// `clean_params`, type parameters whose arguments hold no finalizer. Any
-    /// other type variable may be anything.
-    ///
-    /// `visited` holds the classes this walk has entered. A `false` that met
-    /// one of them says nothing on its own: only the whole walk's answer does.
-    fn ty_may_contain_drop_hook(
-        &self,
-        ty: &Tir2Ty,
-        clean_params: &[ParamTy],
-        visited: &mut FxHashSet<(DeclName, usize)>,
-    ) -> bool {
-        match ty {
-            Tir2Ty::Int
-            | Tir2Ty::Bigint
-            | Tir2Ty::Float
-            | Tir2Ty::String
-            | Tir2Ty::Bool
-            | Tir2Ty::Null
-            | Tir2Ty::Uint8Array
-            | Tir2Ty::Literal(..)
-            | Tir2Ty::Enum(_)
-            | Tir2Ty::EnumVariant(..)
-            | Tir2Ty::Type
-            | Tir2Ty::Resource
-            | Tir2Ty::PromptAst
-            | Tir2Ty::Never
-            | Tir2Ty::Error => false,
-            Tir2Ty::TypeVar(param) => clean_params.iter().all(|p| p.name() != param.name()),
-            Tir2Ty::Class(head, args) => {
-                if args
-                    .iter()
-                    .any(|arg| self.ty_may_contain_drop_hook(arg, clean_params, visited))
-                {
-                    return true;
-                }
-                if !visited.insert((head.clone(), args.len())) {
-                    return false;
-                }
-                let Some(class_ref) = layout::class_ref_of(self.db, head) else {
-                    return true;
-                };
-                if crate::escape::may_finalize(self.db, self.file.source_root(self.db), &class_ref)
-                {
-                    return true;
-                }
-                // Every argument answered `false` above. A parameter past the
-                // last argument has none.
-                let params = layout::class_generic_params(self.db, class_ref);
-                let clean_params = &params[..args.len().min(params.len())];
-                layout::class_fields(self.db, class_ref)
-                    .iter()
-                    .any(|(_, field)| self.ty_may_contain_drop_hook(field, clean_params, visited))
-            }
-            Tir2Ty::List(_)
-            | Tir2Ty::Map { .. }
-            | Tir2Ty::Tuple(_)
-            | Tir2Ty::Union(_)
-            | Tir2Ty::Future(..) => {
-                let mut found = false;
-                ty.visit_children(&mut |child| {
-                    found = found || self.ty_may_contain_drop_hook(child, clean_params, visited);
-                });
-                found
-            }
-            Tir2Ty::Function { .. }
-            | Tir2Ty::Interface(..)
-            | Tir2Ty::TypeAlias(_)
-            | Tir2Ty::AssociatedTypeProjection { .. }
-            | Tir2Ty::Unknown => true,
-        }
-    }
-
-    fn push_keep_alive(&mut self, local: Local) {
-        let ty = self.local_decl_ty(local);
-        if self.may_contain_drop_hook(&ty) && !self.state.keep_alive_stack.contains(&local) {
-            self.state.keep_alive_stack.push(local);
-        }
-    }
-
-    fn push_keep_alive_for_pattern(&mut self, pattern: AstPatId, site: DefinitionSite) {
-        let names: Vec<Name> = self.body.patterns[pattern]
-            .bound_names(&self.body.patterns)
-            .into_iter()
-            .cloned()
-            .collect();
-        for name in &names {
-            if let Some(binding_id) = self.binding_id_for_pattern_site_name(pattern, site, name)
-                && let Some(&local) = self.state.binding_locals.get(&binding_id)
-            {
-                self.push_keep_alive(local);
-            }
-        }
-    }
-
-    fn emit_keep_alive(&mut self, local: Local) {
-        if self.builder.is_current_terminated() {
-            return;
-        }
-        let place = self.value_place(local);
-        self.builder.push_statement(
-            StatementKind::Intrinsic {
-                op: IntrinsicOp::KeepAlive,
-                args: vec![Operand::Copy(place)],
-            },
-            None,
-        );
-    }
-
-    fn emit_keep_alives_to_depth(&mut self, depth: usize) {
-        if self.builder.is_current_terminated() || depth >= self.state.keep_alive_stack.len() {
-            return;
-        }
-        let locals: Vec<Local> = self.state.keep_alive_stack[depth..].to_vec();
-        for local in locals.into_iter().rev() {
-            self.emit_keep_alive(local);
-        }
-    }
-
-    fn pop_keep_alives_to_depth(&mut self, depth: usize) {
-        self.emit_keep_alives_to_depth(depth);
-        self.state.keep_alive_stack.truncate(depth);
-    }
-
-    fn push_temp_keep_alive(&mut self, local: Local) {
-        if self.builder.is_current_terminated() {
-            return;
-        }
-        let ty = self.local_decl_ty(local);
-        if self.may_contain_drop_hook(&ty) && !self.state.temp_keep_alives.contains(&local) {
-            self.state.temp_keep_alives.push(local);
-        }
-    }
-
-    fn emit_temp_keep_alives_to_depth(&mut self, depth: usize) {
-        if self.builder.is_current_terminated() || depth >= self.state.temp_keep_alives.len() {
-            return;
-        }
-        let locals: Vec<Local> = self.state.temp_keep_alives[depth..].to_vec();
-        for local in locals.into_iter().rev() {
-            self.emit_keep_alive(local);
-        }
-    }
-
-    fn pop_temp_keep_alives_to_depth(&mut self, depth: usize) {
-        self.emit_temp_keep_alives_to_depth(depth);
-        self.state.temp_keep_alives.truncate(depth);
-    }
-
-    /// Lower `f` inside a scoped temporary keep-alive frame, draining any
-    /// anonymous `baml.Drop` temporaries materialized inside `f` before
-    /// returning (mirroring `self.shielded(...)` so conditional branches cannot
-    /// leak branch-local temporaries across join points).
-    fn with_temp_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> Lowered<T>) -> Lowered<T> {
-        let depth = self.state.temp_keep_alives.len();
-        let res = f(self);
-        self.pop_temp_keep_alives_to_depth(depth);
-        res
     }
 
     /// Record that the binding `name` introduces in `pattern` at `site` is
@@ -2557,113 +3103,426 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         {
             return idx;
         }
-        let idx = {
-            let ci = self.state.capture_indices.get_or_insert_with(HashMap::new);
-            let idx = ci.len();
-            ci.insert(binding_id, idx);
-            idx
-        };
+        let idx = self.state.capture_order.len();
+        self.state.capture_order.push(binding_id);
+        self.state
+            .capture_indices
+            .get_or_insert_with(HashMap::new)
+            .insert(binding_id, idx);
         self.declare_capture(idx, binding_id);
-        self.state.transitive_captures_needed.push(binding_id);
         idx
     }
 
-    /// Re-lower the `defer` bodies armed at `[defer_depth..]` of
-    /// `defer_stack`, in reverse declaration order (LIFO) — BEP-042 — and
-    /// wait for the tasks of each `scope` opened there.
+    /// Emit `DeferExit` / `ScopeExit` / `StorageDead` in LIFO order down to `depth`.
     ///
-    /// Each body is re-lowered INLINE (block-duplication) into a throwaway
-    /// temp so it reads the live enclosing locals at THIS exit point, per the
-    /// BEP's "final value" rule. Called at every non-throwing scope exit
-    /// (fall-through, `return`, `break`, `continue`). It does not truncate the
-    /// stack; the owning `lower_scoped_block` truncates, while divergent
-    /// callers leave it (a dead block follows). If a replayed body diverges
-    /// (e.g. `throw`), the remaining defers are emitted on the resulting dead
-    /// block and eliminated.
-    ///
-    /// A body is lowered unwinding to the handler in force where its defer was
-    /// armed (`ArmedDefer`): the pad of the defer armed before it, or the
-    /// enclosing `catch` — never its own pad, nor those of the defers armed
-    /// after it, which have already run here. So a throw out of a replayed
-    /// body runs the remaining (earlier-armed) defers once each, through
-    /// their pads, and never re-runs the body itself. The wait of a `scope`
-    /// unwinds to the scope's own pad instead: an error in it, a task's or the
-    /// waiting task's own cancellation, has still to cancel the tasks left.
-    fn replay_defers_to_depth(&mut self, defer_depth: usize) -> Lowered<()> {
-        let cleanups: Vec<Cleanup> = self.state.defer_stack[defer_depth..].to_vec();
-        if cleanups.is_empty() {
-            return Ok(());
+    /// Within a structured-concurrency `scope { ... }` frame, cleanups run in the
+    /// canonical order:
+    /// 1. `defer`s declared inside the scope (so they can unblock tasks, e.g. close channels),
+    /// 2. `ScopeExit` (`_scope_join` waits for all spawned tasks to settle),
+    /// 3. `StorageDead` for locals declared inside the scope (so `Future` locals are
+    ///    settled before dropping and no task still borrows a scope-local binding).
+    fn emit_pre_cleanups_to_depth(&mut self, depth: usize) {
+        self.emit_pre_cleanups_to_depth_with_loc(depth, None);
+    }
+
+    /// Emits active `DeferExit` and `ScopeExit` statements (in LIFO order) without
+    /// emitting `StorageDead`, used before `PreTerm::Lend` so defers and scopes run
+    /// BEFORE exit lexical drops without invalidating local borrows that the lent
+    /// value is derived from.
+    fn emit_pre_defer_and_scope_exits_to_depth(&mut self, depth: usize) {
+        if self.builder.is_current_terminated() {
+            return;
         }
-        let exit_unwind = self.builder.unwind();
-        for cleanup in cleanups.into_iter().rev() {
+        let entries: Vec<ActivePreCleanup> = self.state.active_cleanups[depth..].to_vec();
+        for cleanup in entries.iter().rev() {
             if self.builder.is_current_terminated() {
                 break;
             }
-            match cleanup {
-                Cleanup::Defer(armed) => {
-                    self.builder.transition_unwind(armed.unwind);
-                    self.lower_shielded_defer_body(armed.body)?;
+            match *cleanup {
+                ActivePreCleanup::Defer(defer_id) => {
+                    self.builder
+                        .push_pre_stmt(PreStmt::DeferExit { defer_id }, None);
                 }
-                Cleanup::Scope(scope) => {
-                    self.builder.transition_unwind(Some(scope.pad));
-                    self.call_scope_function("_scope_join", scope.tasks);
+                ActivePreCleanup::Scope { scope_id, .. } => {
+                    self.builder
+                        .push_pre_stmt(PreStmt::ScopeExit { scope_id }, None);
                 }
+                ActivePreCleanup::Local(_) => {}
             }
         }
-        self.builder.transition_unwind(exit_unwind);
+    }
+
+    fn emit_pre_cleanups_to_depth_with_loc(&mut self, depth: usize, loc: Option<BorrowLocation>) {
+        if self.builder.is_current_terminated() {
+            return;
+        }
+        let entries: Vec<ActivePreCleanup> = self.state.active_cleanups[depth..].to_vec();
+        let mut end = entries.len();
+        while end > 0 {
+            if self.builder.is_current_terminated() {
+                break;
+            }
+            if let Some(scope_pos) = entries[..end]
+                .iter()
+                .rposition(|e| matches!(e, ActivePreCleanup::Scope { .. }))
+            {
+                for cleanup in entries[scope_pos + 1..end].iter().rev() {
+                    if self.builder.is_current_terminated() {
+                        break;
+                    }
+                    if let ActivePreCleanup::Defer(defer_id) = *cleanup {
+                        self.builder
+                            .push_pre_stmt(PreStmt::DeferExit { defer_id }, loc);
+                    }
+                }
+                if !self.builder.is_current_terminated()
+                    && let ActivePreCleanup::Scope { scope_id, .. } = entries[scope_pos]
+                {
+                    self.builder
+                        .push_pre_stmt(PreStmt::ScopeExit { scope_id }, loc);
+                }
+                for cleanup in entries[scope_pos + 1..end].iter().rev() {
+                    if self.builder.is_current_terminated() {
+                        break;
+                    }
+                    if let ActivePreCleanup::Local(local) = *cleanup {
+                        self.builder
+                            .push_pre_stmt(PreStmt::StorageDead { local }, loc);
+                    }
+                }
+                end = scope_pos;
+            } else {
+                for cleanup in entries[..end].iter().rev() {
+                    if self.builder.is_current_terminated() {
+                        break;
+                    }
+                    match *cleanup {
+                        ActivePreCleanup::Defer(defer_id) => {
+                            self.builder
+                                .push_pre_stmt(PreStmt::DeferExit { defer_id }, loc);
+                        }
+                        ActivePreCleanup::Scope { scope_id, .. } => {
+                            self.builder
+                                .push_pre_stmt(PreStmt::ScopeExit { scope_id }, loc);
+                        }
+                        ActivePreCleanup::Local(local) => {
+                            self.builder
+                                .push_pre_stmt(PreStmt::StorageDead { local }, loc);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    /// Emit cleanups down to `depth` and truncate `active_cleanups` to `depth`.
+    fn pop_pre_cleanups_to_depth(&mut self, depth: usize) {
+        self.emit_pre_cleanups_to_depth(depth);
+        self.state.active_cleanups.truncate(depth);
+    }
+
+    fn pop_pre_cleanups_to_depth_with_loc(&mut self, depth: usize, loc: Option<BorrowLocation>) {
+        self.emit_pre_cleanups_to_depth_with_loc(depth, loc);
+        self.state.active_cleanups.truncate(depth);
+    }
+
+    fn with_view_context<T>(
+        &mut self,
+        expecting_view: bool,
+        f: impl FnOnce(&mut Self) -> Lowered<T>,
+    ) -> Lowered<T> {
+        let prev = self.state.expecting_view;
+        self.state.expecting_view = expecting_view;
+        let res = f(self);
+        self.state.expecting_view = prev;
+        res
+    }
+
+    fn with_slot_ref_mut<T>(
+        &mut self,
+        need_mut: bool,
+        f: impl FnOnce(&mut Self) -> Lowered<T>,
+    ) -> Lowered<T> {
+        let prev = self.state.slot_ref_load_mut;
+        self.state.slot_ref_load_mut = need_mut;
+        let res = f(self);
+        self.state.slot_ref_load_mut = prev;
+        res
+    }
+
+    fn place_root_local(&self, place: &Place) -> Option<Local> {
+        match place {
+            Place::Local(l) | Place::Deref(CellId::Local(l)) => Some(*l),
+            Place::Deref(CellId::Capture(idx)) | Place::Capture(idx) => {
+                self.meta.capture_locals.get(*idx).copied().flatten()
+            }
+            Place::Field { base, .. } | Place::Index { base, .. } => self.place_root_local(base),
+        }
+    }
+
+    fn expr_root_is_slot_ref(&self, expr_id: AstExprId) -> bool {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Path(segments) if !segments.is_empty() => self
+                .binding_id_for_path(expr_id, &segments[0])
+                .is_some_and(|bid| self.binding_slot_ref_ty(bid).is_some()),
+            AstExpr::MemberAccess { base, .. }
+            | AstExpr::OptionalMemberAccess { base, .. }
+            | AstExpr::Index { base, .. }
+            | AstExpr::OptionalIndex { base, .. }
+            | AstExpr::Upcast { base, .. }
+            | AstExpr::OptionalChain { expr: base } => self.expr_root_is_slot_ref(*base),
+            AstExpr::Block {
+                stmts,
+                tail_expr: Some(tail),
+            } if stmts.is_empty() => self.expr_root_is_slot_ref(*tail),
+            _ => false,
+        }
+    }
+
+    /// Lower a `defer { body }` statement into a standalone `MirBody<PreMir>` sharing
+    /// the parent's local numbering, collect its `pinned_locals`, and emit `PreStmt::DeferRegister`.
+    fn register_defer_stmt(
+        &mut self,
+        defer_stmt_id: AstStmtId,
+        body_expr: AstExprId,
+    ) -> Lowered<()> {
+        let defer_id = self.state.next_defer_id;
+        self.state.next_defer_id += 1;
+
+        let parent_locals = self.builder.locals().to_vec();
+        let parent_local_count = parent_locals.len();
+
+        // Save builder & construct a fresh sub-builder seeded with parent's locals so
+        // defer_body shares exact Local IDs with the parent!
+        let mut sub_builder =
+            MirBuilder::<PreMir>::new(self.builder.callee().clone(), self.builder.arity());
+        for decl in parent_locals {
+            let l = sub_builder.declare_pre_local(decl.name, decl.ty, decl.meta);
+            if decl.is_captured {
+                sub_builder.local_decl_mut(l).is_captured = true;
+            }
+            if decl.maybe_omitted {
+                sub_builder.local_decl_mut(l).maybe_omitted = true;
+            }
+            if decl.checked_unknown {
+                sub_builder.local_decl_mut(l).checked_unknown = true;
+            }
+        }
+
+        let saved_builder = std::mem::replace(&mut self.builder, sub_builder);
+        let saved_cleanups = std::mem::take(&mut self.state.active_cleanups);
+        let saved_exit = self.state.exit_block;
+
+        self.open_body();
+        let ty = self.expr_ty(body_expr).unwrap_or(RuntimeTy::Unknown);
+        let tmp = self.checked_temp(ty);
+        self.lower_expr(body_expr, Place::local(tmp))?;
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(self.state.exit_block);
+        }
+        self.builder.set_current_block(self.state.exit_block);
+        self.builder.return_();
+        let defer_body = self.take_builder().build_body();
+
+        self.builder = saved_builder;
+        self.state.active_cleanups = saved_cleanups;
+        self.state.exit_block = saved_exit;
+
+        // Reserve `defer_body`'s newly allocated locals in the parent builder at
+        // identical `Local` indices so subsequent parent locals and Stage 3 drop
+        // flags never collide with defer-local temps/bindings.
+        for decl in defer_body.locals.iter().skip(parent_local_count) {
+            let l = self.builder.declare_pre_local(
+                decl.name.clone(),
+                decl.ty.clone(),
+                decl.meta.clone(),
+            );
+            if decl.is_captured {
+                self.builder.local_decl_mut(l).is_captured = true;
+            }
+            if decl.maybe_omitted {
+                self.builder.local_decl_mut(l).maybe_omitted = true;
+            }
+            if decl.checked_unknown {
+                self.builder.local_decl_mut(l).checked_unknown = true;
+            }
+        }
+
+        // Collect outer user locals referenced in `defer_body` as `pinned_locals`.
+        let mut pinned = Vec::new();
+        for bb in &defer_body.blocks {
+            for s in &bb.statements {
+                Self::collect_stmt_referenced_locals(s, parent_local_count, &mut pinned);
+            }
+            if let Some(t) = &bb.terminator {
+                Self::collect_term_referenced_locals(t, parent_local_count, &mut pinned);
+            }
+        }
+        pinned.retain(|l| {
+            l.0 != 0
+                && self
+                    .builder
+                    .locals()
+                    .get(l.0)
+                    .is_some_and(|d| !d.meta.is_synthetic_temp && !d.meta.is_global)
+        });
+        pinned.sort_by_key(|l| l.0);
+        pinned.dedup();
+
+        self.builder.push_pre_stmt(
+            PreStmt::DeferRegister {
+                defer_id,
+                pinned_locals: pinned,
+                body: Box::new(defer_body),
+            },
+            Some(BorrowLocation::Stmt(defer_stmt_id)),
+        );
+        self.state
+            .active_cleanups
+            .push(ActivePreCleanup::Defer(defer_id));
         Ok(())
     }
 
-    /// Lower one copy of a `defer` body shielded from cancellation: its
-    /// blocks are stamped `shielded`, and the engine does not deliver
-    /// `Cancelled` to a thread executing inside them (or in a callee called
-    /// from them), so cleanup may suspend (BEP-034's shield, implicit for
-    /// `defer`). A throw out of the body simply leaves the shielded blocks.
-    fn lower_shielded_defer_body(&mut self, body: AstExprId) -> Lowered<()> {
-        self.shielded(|this| {
-            let ty = this.expr_ty(body)?;
-            let tmp = this.checked_temp(ty);
-            this.lower_expr(body, Place::local(tmp))
-        })
+    fn collect_place_base_local(place: &Place, limit: usize, out: &mut Vec<Local>) {
+        if let Some(l) = place.base_local()
+            && l.0 < limit
+        {
+            out.push(l);
+        }
+        if let Place::Index { base, index, .. } = place {
+            Self::collect_place_base_local(base, limit, out);
+            if index.0 < limit {
+                out.push(*index);
+            }
+        } else if let Place::Field { base, .. } = place {
+            Self::collect_place_base_local(base, limit, out);
+        }
     }
 
-    fn shielded<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let shield = self.builder.enter_shield();
-        let result = f(self);
-        self.builder.leave_shield(shield);
-        result
+    fn collect_op_locals(op: &PreOperand, limit: usize, out: &mut Vec<Local>) {
+        if let PreOperand::Place { place, .. } = op {
+            Self::collect_place_base_local(place, limit, out);
+        }
     }
 
-    /// Call `baml.spawn.<name>` with the list of a scope's tasks.
-    fn call_scope_function(&mut self, name: &str, tasks: Local) {
-        let ignored = Place::local(self.temp(RuntimeTy::Null));
-        let function = self.lang_function(baml_base::LangPackage::Baml, &["spawn"], name);
-        let callee = Operand::Constant(Constant::Function(self.interner.intern_func(function)));
-        let resume = self.builder.create_block();
-        self.builder.call(
-            callee,
-            vec![Operand::Copy(Place::Local(tasks))],
-            ignored,
-            resume,
-        );
-        self.builder.set_current_block(resume);
+    fn collect_rvalue_locals(rv: &PreRvalue, limit: usize, out: &mut Vec<Local>) {
+        match rv {
+            Rvalue::Use(op)
+            | Rvalue::Narrow(op)
+            | Rvalue::Widen(op)
+            | Rvalue::UnaryOp { operand: op, .. }
+            | Rvalue::Convert { operand: op, .. }
+            | Rvalue::IsType { operand: op, .. }
+            | Rvalue::IsTypeTag { operand: op, .. }
+            | Rvalue::SatisfiesBound { ty: op, .. }
+            | Rvalue::MakeBoundMethod { receiver: op, .. }
+            | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
+            | Rvalue::VirtualFieldAccess { receiver: op, .. }
+            | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
+                Self::collect_op_locals(op, limit, out);
+            }
+            Rvalue::BinaryOp { left, right, .. } => {
+                Self::collect_op_locals(left, limit, out);
+                Self::collect_op_locals(right, limit, out);
+            }
+            Rvalue::ConcatStrings(ops)
+            | Rvalue::Array(_, ops)
+            | Rvalue::Aggregate { fields: ops, .. }
+            | Rvalue::MakeClosure { captures: ops, .. }
+            | Rvalue::MakeVirtualFunction { type_args: ops, .. }
+            | Rvalue::Heap { args: ops, .. } => {
+                for op in ops {
+                    Self::collect_op_locals(op, limit, out);
+                }
+            }
+            Rvalue::Map(_, _, entries) => {
+                for (k, v) in entries {
+                    Self::collect_op_locals(k, limit, out);
+                    Self::collect_op_locals(v, limit, out);
+                }
+            }
+            Rvalue::IsOmitted(p)
+            | Rvalue::Take(p)
+            | Rvalue::Discriminant(p)
+            | Rvalue::TypeTag(p)
+            | Rvalue::Len(p) => Self::collect_place_base_local(p, limit, out),
+            _ => {}
+        }
     }
 
-    /// `scope { … }`: `body`, then the wait for the tasks it started.
-    ///
-    /// ```text
-    /// tasks = []
-    /// body                      // each spawn: `f = spawn plan; tasks.push(f)`
-    /// baml.spawn._scope_join(tasks)      // also before a jump out of the body
-    ///
-    /// pad (an error in either of the two above):
-    ///   shielded { baml.spawn._scope_abandon(tasks) }
-    ///   rethrow
-    /// ```
-    ///
-    /// The push is one infallible operation in the block the launch resumes
-    /// in, so nothing can leave the scope between the two with a task the
-    /// list does not have.
+    fn collect_stmt_referenced_locals(
+        stmt: &Statement<PreMir>,
+        limit: usize,
+        out: &mut Vec<Local>,
+    ) {
+        match &stmt.kind {
+            StatementKind::Assign { destination, value } => {
+                Self::collect_place_base_local(destination, limit, out);
+                Self::collect_rvalue_locals(value, limit, out);
+            }
+            StatementKind::Intrinsic { args, .. } => {
+                for a in args {
+                    Self::collect_op_locals(a, limit, out);
+                }
+            }
+            StatementKind::VirtualFieldStore {
+                receiver, value, ..
+            } => {
+                Self::collect_op_locals(receiver, limit, out);
+                Self::collect_op_locals(value, limit, out);
+            }
+            StatementKind::StoreGlobal { value, .. } => Self::collect_op_locals(value, limit, out),
+            StatementKind::Phase(pre) => match pre {
+                PreStmt::Construct { dest, rvalue, .. } => {
+                    Self::collect_place_base_local(dest, limit, out);
+                    Self::collect_rvalue_locals(rvalue, limit, out);
+                }
+                PreStmt::BeginBorrow { sources, .. } => {
+                    for s in sources {
+                        Self::collect_op_locals(s, limit, out);
+                    }
+                }
+                PreStmt::DropLocal { local } if local.0 < limit => out.push(*local),
+                PreStmt::ClosureBody { captures, .. } => {
+                    for cap in captures {
+                        Self::collect_op_locals(&cap.operand, limit, out);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn collect_term_referenced_locals(
+        term: &Terminator<PreMir>,
+        limit: usize,
+        out: &mut Vec<Local>,
+    ) {
+        match term {
+            Terminator::Branch { condition, .. } => Self::collect_op_locals(condition, limit, out),
+            Terminator::NarrowBind { source, .. } => Self::collect_op_locals(source, limit, out),
+            Terminator::Switch { discriminant, .. } => {
+                Self::collect_op_locals(discriminant, limit, out);
+            }
+            Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
+                Self::collect_op_locals(callee, limit, out);
+                for a in args {
+                    Self::collect_op_locals(a, limit, out);
+                }
+            }
+            Terminator::VirtualCall { args, .. } | Terminator::HeapCall { args, .. } => {
+                for a in args {
+                    Self::collect_op_locals(a, limit, out);
+                }
+            }
+            Terminator::Throw { value } => Self::collect_op_locals(value, limit, out),
+            Terminator::Await { future, .. } => Self::collect_place_base_local(future, limit, out),
+            _ => {}
+        }
+    }
+
     fn lower_scope_expr(
         &mut self,
         expr_id: AstExprId,
@@ -2671,54 +3530,69 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         spawns: &[AstExprId],
         dest: Place,
     ) -> Lowered<()> {
-        if spawns.is_empty() {
-            return self.lower_expr(body, dest);
-        }
+        let scope_id = self.state.next_scope_id;
+        self.state.next_scope_id += 1;
+
+        self.state.scope_depth += 1;
         let future_ty =
             RuntimeTy::Future(Box::new(RuntimeTy::Unknown), Box::new(RuntimeTy::Unknown));
-        let template = self.ty_to_template(&Tir2Ty::from(&future_ty), &[]);
-        let template = self.intern_template(&template);
-        let tasks = self.temp(RuntimeTy::List(Box::new(future_ty)));
-        self.builder
-            .assign(Place::local(tasks), Rvalue::Array(template, Vec::new()));
+        let tasks_ty = RuntimeTy::List(Box::new(future_ty));
+        let tasks = self.declare_pre_binding(
+            None,
+            tasks_ty,
+            None,
+            LocalKind::Own,
+            false,
+            Some(BorrowLocation::Expr(expr_id)),
+        );
+        self.builder.local_decl_mut(tasks).meta.is_synthetic_temp = true;
+        self.builder.local_decl_mut(tasks).meta.may_drop = false;
 
-        let outer_unwind = self.builder.unwind();
-        let error = self.declare_local(None, RuntimeTy::Unknown);
-        let context_ty = self.error_context_ty();
-        let context = self.declare_local(None, context_ty);
-        let pad = self.builder.create_handler_block(Landing {
-            error_local: error,
-            context_local: context,
-        });
-        self.builder.transition_unwind(Some(pad));
-        let depth = self.state.defer_stack.len();
-        self.state.defer_stack.push(Cleanup::Scope(OpenScope {
+        self.builder.push_pre_stmt(
+            PreStmt::ScopeEnter {
+                scope_id,
+                tasks_local: tasks,
+            },
+            Some(BorrowLocation::Expr(expr_id)),
+        );
+
+        let depth = self.state.active_cleanups.len();
+        self.state.active_cleanups.push(ActivePreCleanup::Scope {
+            scope_id,
             expr: expr_id,
             tasks,
-            pad,
-        }));
+        });
 
-        // The value goes to `dest` only once the wait is over: a task's error
-        // must leave what `dest` held.
         let body_ty = self.expr_ty(body)?;
         let value = self.checked_temp(body_ty.clone());
-        self.lower_expr(body, Place::local(value))?;
-        if !self.builder.is_current_terminated() {
-            self.replay_defers_to_depth(depth)?;
+        let block_parts = match &self.body.exprs[body] {
+            AstExpr::Block { stmts, tail_expr } => Some((stmts.clone(), *tail_expr)),
+            _ => None,
+        };
+        if let Some((stmts, tail_expr)) = block_parts {
+            self.lower_scoped_block_at_depth(body, &stmts, tail_expr, Place::local(value), depth)?;
+        } else {
+            self.lower_expr(body, Place::local(value))?;
+            if !self.builder.is_current_terminated() {
+                self.emit_pre_cleanups_to_depth(depth);
+            }
+            self.state.active_cleanups.truncate(depth);
         }
-        self.state.defer_stack.truncate(depth);
-        self.builder.transition_unwind(outer_unwind);
-        if !self.builder.is_current_terminated() && !matches!(body_ty, RuntimeTy::Never) {
-            self.assign_value(dest, Operand::Copy(Place::local(value)), &body_ty);
-        }
+        self.state.scope_depth = self.state.scope_depth.saturating_sub(1);
 
-        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
-        let out_of_line = self.builder.begin_out_of_line(pad, outer_unwind, Some(pad));
-        self.shielded(|this| this.call_scope_function("_scope_abandon", tasks));
-        self.builder
-            .rethrow(Operand::Copy(Place::Local(error)), context);
-        self.builder.end_out_of_line(out_of_line);
-        self.state.temp_keep_alives = saved_temps;
+        let _ = spawns;
+        if !self.builder.is_current_terminated() && !matches!(body_ty, RuntimeTy::Never) {
+            let body_tir = self
+                .tir_expr_type(body)
+                .cloned()
+                .unwrap_or_else(|_| Tir2Ty::from(&body_ty));
+            let mode = self.effective_access_mode(AccessMode::Own, &body_tir);
+            self.assign_value(
+                dest,
+                PreOperand::place_with_mode(mode, Place::local(value)),
+                &body_ty,
+            );
+        }
         Ok(())
     }
 
@@ -2727,15 +3601,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn register_scope_task(&mut self, spawn: AstExprId, future: &Place) {
         let tasks = self
             .state
-            .defer_stack
+            .active_cleanups
             .iter()
             .rev()
-            .find_map(|cleanup| match cleanup {
-                Cleanup::Scope(scope) => match &self.body.exprs[scope.expr] {
-                    AstExpr::Scope { spawns, .. } if spawns.contains(&spawn) => Some(scope.tasks),
+            .find_map(|cleanup| match *cleanup {
+                ActivePreCleanup::Scope { expr, tasks, .. } => match &self.body.exprs[expr] {
+                    AstExpr::Scope { spawns, .. } if spawns.contains(&spawn) => Some(tasks),
                     _ => None,
                 },
-                Cleanup::Defer(_) => None,
+                ActivePreCleanup::Defer(_) | ActivePreCleanup::Local(_) => None,
             });
         let Some(tasks) = tasks else {
             return;
@@ -2746,8 +3620,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             Rvalue::Heap {
                 op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
                 args: vec![
-                    Operand::Copy(Place::Local(tasks)),
-                    Operand::Copy(future.clone()),
+                    PreOperand::borrow_mut(Place::Local(tasks)),
+                    PreOperand::borrow(future.clone()),
                 ],
             },
         );
@@ -2791,10 +3665,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 {
                     continue;
                 }
+                let bid = BindingId::local(scope_id, binding_idx);
                 assert!(
-                    self.state
-                        .binding_locals
-                        .contains_key(&BindingId::local(scope_id, binding_idx)),
+                    self.state.binding_locals.contains_key(&bid),
                     "lowering {} gave no local to `{}` (registered by {:?} in scope {scope_id:?})",
                     self.interner
                         .inline_callee_short_name(self.builder.callee()),
@@ -2825,16 +3698,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         (self.state.current_metadata_scope, pat_id)
     }
 
-    fn tir_expr_type(&self, expr: AstExprId) -> Lowered<&'db Tir2Ty> {
-        self.inference
+    fn tir_expr_type(&self, expr: AstExprId) -> Lowered<&Tir2Ty> {
+        self.inference()
             .type_of_expr
             .get(&expr)
             .map(RuntimeTy::as_ty)
             .ok_or_else(|| self.internal_error("no type recorded for expression", expr))
     }
 
-    fn tir_pat_type(&self, pat: AstPatId) -> Lowered<&'db Tir2Ty> {
-        self.inference
+    fn tir_pat_type(&self, pat: AstPatId) -> Lowered<&Tir2Ty> {
+        self.inference()
             .type_of_pat
             .get(&pat)
             .map(RuntimeTy::as_ty)
@@ -2843,7 +3716,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 span: self.span_for_pat(pat).or_else(|| {
                     self.builder
                         .current_source_span
-                        .and_then(|s| self.interner.resolve_span(s))
+                        .and_then(|s| self.span_for_borrow_loc(s))
                 }),
             })
     }
@@ -2851,8 +3724,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn tir_resolution(
         &self,
         expr: AstExprId,
-    ) -> Option<&'db crate::inference_provider::MemberResolution<'db>> {
-        self.inference.member_resolutions.get(&expr)
+    ) -> Option<&crate::inference_provider::MemberResolution<'db>> {
+        self.inference().member_resolutions.get(&expr)
     }
 
     /// The interface view and field index a recorded member resolution carries
@@ -2897,28 +3770,25 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn tir_is_exhaustive_match(&self, expr: AstExprId) -> bool {
-        self.inference.is_exhaustive_match(expr)
+        self.inference().is_exhaustive_match(expr)
     }
 
-    fn tir_path(
-        &self,
-        expr: AstExprId,
-    ) -> Option<&'db crate::inference_provider::ResolvedPath<'db>> {
-        self.inference.path_resolutions.get(&expr)
+    fn tir_path(&self, expr: AstExprId) -> Option<&crate::inference_provider::ResolvedPath<'db>> {
+        self.inference().path_resolutions.get(&expr)
     }
 
-    fn tir_path_base_type(&self, expr: AstExprId) -> Option<&'db Tir2Ty> {
+    fn tir_path_base_type(&self, expr: AstExprId) -> Option<&Tir2Ty> {
         Some(self.tir_path(expr)?.base_ty.as_ty())
     }
 
-    fn tir_declared_base(&self, expr: AstExprId) -> Option<&'db PathBase<'db>> {
+    fn tir_declared_base(&self, expr: AstExprId) -> Option<&PathBase<'db>> {
         match &self.tir_path(expr)?.base {
             PathBase::Local => None,
             base @ (PathBase::Global { .. } | PathBase::Variant { .. }) => Some(base),
         }
     }
 
-    fn tir_path_segment_type(&self, expr: AstExprId, seg_idx: usize) -> Option<&'db Tir2Ty> {
+    fn tir_path_segment_type(&self, expr: AstExprId, seg_idx: usize) -> Option<&Tir2Ty> {
         self.tir_path(expr)?
             .tys()
             .nth(seg_idx)
@@ -2929,23 +3799,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         &self,
         expr: AstExprId,
         member_index: usize,
-    ) -> Option<&'db crate::inference_provider::MemberResolution<'db>> {
+    ) -> Option<&crate::inference_provider::MemberResolution<'db>> {
         self.tir_path(expr)?.member_resolution(member_index)
     }
 
-    fn tir_call_plan(&self, expr: AstExprId) -> Option<&'db crate::inference_provider::CallPlan> {
-        self.inference.call_plans.get(&expr)
+    fn tir_call_plan(&self, expr: AstExprId) -> Option<&crate::inference_provider::CallPlan> {
+        self.inference().call_plans.get(&expr)
     }
 
     fn tir_type_binding(
         &self,
         stmt: AstStmtId,
-    ) -> Option<&'db crate::inference_provider::ScopedTypeBinding> {
-        self.inference.type_bindings.get(&stmt)
+    ) -> Option<&crate::inference_provider::ScopedTypeBinding> {
+        self.inference().type_bindings.get(&stmt)
     }
 
     fn tir_truthy_condition(&self, expr: AstExprId) -> bool {
-        self.inference.is_truthy_condition(expr)
+        self.inference().is_truthy_condition(expr)
     }
 
     fn convert_tir_ty_for_runtime(&self, ty: &Tir2Ty) -> RuntimeTy {
@@ -3127,7 +3997,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         expr_id,
                     ));
                 };
-                self.emit_item_call_type_keyed(expr_id, callee, args, dest, rvalue)?;
+                let iface_method = self.interface_method_ref(interface, &method);
+                self.emit_item_call_type_keyed(expr_id, callee, args, dest, rvalue, iface_method)?;
                 Ok(true)
             }
             MethodCallee::Concrete {
@@ -3155,15 +4026,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         method: &Name,
         self_arg: usize,
     ) -> Lowered<()> {
-        let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
+        let iface_method = self
+            .interface_ref_of_type_name(iface_tn)
+            .and_then(|iface| self.interface_method_ref(iface, method));
+        let arg_operands =
+            self.lower_call_arg_operands_with_callee(expr_id, None, args, iface_method, false)?;
         if self_arg >= arg_operands.len() {
-            // Every other bail-out on this road returns before any lowering;
-            // this one cannot. The arguments are already emitted into the
-            // block, so falling through would re-lower them on the ordinary
-            // call road and evaluate a side-effecting argument twice. The
-            // dispatch parameter is a required one the call plan always
-            // binds, so a list too short to hold it is an internal
-            // inconsistency — fail at the origin.
             return Err(self.internal_error(
                 &format!(
                     "interface item call dispatches on argument {self_arg} but lowered only {} \
@@ -3172,6 +4040,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 ),
                 expr_id,
             ));
+        }
+        if let Some(m) = iface_method {
+            let sig_info = call_sig_from_func_ref(self.db, m);
+            self.meta
+                .virtual_call_sigs
+                .insert((method.to_string(), self_arg), sig_info);
         }
         self.emit_virtual_call_with_value_operands(
             self_arg,
@@ -3182,7 +4056,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             method,
             expr_id,
             dest,
-        )
+        )?;
+        Ok(())
     }
 
     fn emit_item_call_type_keyed(
@@ -3191,13 +4066,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         callee: AstExprId,
         args: &[AstExprId],
         dest: &Place,
-        rvalue: Rvalue,
+        rvalue: PreRvalue,
+        iface_method: Option<FunctionRef<'db>>,
     ) -> Lowered<()> {
         let direct = match &rvalue {
-            Rvalue::Use(Operand::Constant(Constant::GenericFunction { func, type_args })) => {
+            Rvalue::Use(PreOperand::Constant(Constant::GenericFunction { func, type_args })) => {
                 Some((*func, type_args.clone()))
             }
-            Rvalue::Use(Operand::Constant(Constant::Function(func))) => Some((*func, Vec::new())),
+            Rvalue::Use(PreOperand::Constant(Constant::Function(func))) => {
+                Some((*func, Vec::new()))
+            }
             _ => None,
         };
         if let Some((func_id, type_args)) = direct
@@ -3214,16 +4092,26 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                             scoped_ty: None,
                         },
                     );
-                    Operand::Copy(Place::local(local))
+                    PreOperand::copy(Place::local(local))
                 })
                 .collect();
             return self.emit_resolved_call(expr_id, func, type_args, args, dest);
         }
-        let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
+        let arg_operands = self.lower_call_arg_operands_with_callee(
+            expr_id,
+            Some(callee),
+            args,
+            iface_method,
+            false,
+        )?;
         let callable = self.checked_temp(self.expr_ty(callee)?);
+        if let Some(m) = iface_method {
+            let sig_info = call_sig_from_func_ref(self.db, m);
+            self.meta.local_call_sigs.insert(callable, sig_info);
+        }
         self.builder.assign(Place::local(callable), rvalue);
         self.emit_resolved_indirect_call(
-            Operand::Copy(Place::local(callable)),
+            self.read_place_operand(Place::local(callable)),
             arg_operands,
             expr_id,
             dest,
@@ -3254,7 +4142,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .iter()
                     .map(|t| self.intern_template(t))
                     .collect();
-                Some(resolved_function_value(self.interner, *func, templates))
+                Some(resolved_function_value_pre(self.interner, *func, templates))
             }
             MethodCallee::Inherent(_) => {
                 unreachable!("an inherent method is not an interface item")
@@ -3323,7 +4211,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         expr_id: AstExprId,
         interface: InterfaceRef<'db>,
         method: &Name,
-    ) -> Option<Rvalue> {
+    ) -> Option<PreRvalue> {
         let shape = self.interface_method_shape(interface, method)?;
         let iface_tn = self.interface_type_name(interface);
         let (prefix, own) = self.interface_item_slots(expr_id, &shape)?;
@@ -3346,7 +4234,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .iter()
                 .map(|t| self.intern_template(t))
                 .collect();
-            return Some(resolved_function_value(
+            return Some(resolved_function_value_pre(
                 self.interner,
                 resolved.func,
                 templates,
@@ -3364,7 +4252,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         scoped_ty: None,
                     },
                 );
-                Operand::Copy(Place::local(temp))
+                PreOperand::copy(Place::local(temp))
             })
             .collect();
         let to_template = |this: &Self, ty: &Tir2Ty| this.ty_to_template(ty, &generic_params);
@@ -3419,8 +4307,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn emit_resolved_indirect_call(
         &mut self,
-        callee_op: Operand,
-        arg_operands: Vec<Operand>,
+        callee_op: PreOperand,
+        arg_operands: Vec<PreOperand>,
         expr_id: AstExprId,
         dest: &Place,
     ) -> Lowered<()> {
@@ -3601,17 +4489,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn value_base_constant(&mut self, expr_id: AstExprId) -> Lowered<Option<Constant>> {
-        let Some(path) = self.tir_path(expr_id) else {
+        let Some(base) = self.tir_path(expr_id).map(|p| p.base.clone()) else {
             return Ok(None);
         };
-        Ok(match &path.base {
+        Ok(match base {
             PathBase::Local => None,
             PathBase::Global { binding, .. } => {
-                Some(Constant::GlobalItem(self.interner.intern_global(*binding)))
+                Some(Constant::GlobalItem(self.interner.intern_global(binding)))
             }
             PathBase::Variant {
                 enum_loc, variant, ..
-            } => Some(self.variant_constant(*enum_loc, variant)?),
+            } => Some(self.variant_constant(enum_loc, &variant)?),
         })
     }
 
@@ -3619,30 +4507,52 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let Some(base) = self.value_base_constant(expr_id)? else {
             return Ok(None);
         };
+        let is_global = matches!(base, Constant::GlobalItem(_));
+        let global_name = if let Some(PathBase::Global { segments: n, .. }) =
+            self.tir_path(expr_id).map(|p| &p.base)
+            && let AstExpr::Path(segs) = &self.body.exprs[expr_id]
+            && *n > 0
+            && segs.len() >= *n
+        {
+            Some(segs[*n - 1].clone())
+        } else {
+            None
+        };
         let base_ty = self.path_base_ty(expr_id).ok_or_else(|| {
             self.internal_error("the checker recorded no type for a path's base", expr_id)
         })?;
         let base_local = self.checked_temp(base_ty.clone());
+        if is_global {
+            let decl = self.builder.local_decl_mut(base_local);
+            decl.name.clone_from(&global_name);
+            decl.meta.is_global = true;
+            decl.meta.kind = LocalKind::Borrow;
+            decl.meta.may_drop = false;
+        }
         self.assign_constant(Place::local(base_local), base);
         // Hand out a *materialized* copy rather than the first temp.
         // The first temp is defined as the `Use` of a constant,
         // which emit's analysis classifies as a pure constant and virtualizes —
         // it is re-emitted at each use instead of being stored. Every consumer
-        // that takes an `Operand` is fine with that, which is why `v.join(…)`,
+        // that takes an `PreOperand` is fine with that, which is why `v.join(…)`,
         // `m.keys()` and every other container method work off the first temp.
         // `Rvalue::Len` is the one consumer that takes a `Place`, and a
         // virtualized place does not survive that road — `v.length()` read a
         // slot nothing had written and the VM reported the null as `any`. The
         // copy is an ordinary defined local, so the place is real.
         let materialized = self.checked_temp(base_ty);
-        self.assign_operand(
-            Place::local(materialized),
-            Operand::Copy(Place::local(base_local)),
-        );
+        if is_global {
+            let decl = self.builder.local_decl_mut(materialized);
+            decl.name = global_name;
+            decl.meta.is_global = true;
+            decl.meta.kind = LocalKind::Borrow;
+            decl.meta.may_drop = false;
+        }
+        let base_op = self.read_place_operand(Place::local(base_local));
+        self.assign_operand(Place::local(materialized), base_op);
         Ok(Some(materialized))
     }
 
-    #[allow(dead_code)]
     fn path_segment_ty(&self, expr_id: AstExprId, seg_idx: usize) -> Option<RuntimeTy> {
         self.tir_path_segment_type(expr_id, seg_idx)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
@@ -3669,14 +4579,32 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
 #[allow(clippy::elidable_lifetime_names)]
 impl<'a, 'db> LoweringContext<'a, 'db> {
-    fn lower_function_body(&mut self) -> Lowered<MirFunction> {
+    fn build_pre_mir_function(&mut self) -> Lowered<(MirBody<PreMir>, PreMirMeta)> {
         let func_loc = self
             .func_loc
-            .expect("lower_function_body called on non-function LoweringContext");
+            .expect("build_pre_mir_function called on non-function LoweringContext");
         let signature = baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc);
+        let lends_ret_mut = signature.lends.as_ref().map(|l| l.ret_mut);
+        self.state.lends_ret_mut = lends_ret_mut;
+        let sig_ty = baml_compiler2_hir_ty::callable::function_signature_ty(self.db, func_loc);
+        self.meta.fn_lends = signature
+            .lends
+            .as_ref()
+            .map(|l| lends_clause_info_from_tir(self.db, l, &sig_ty.params));
+        self.meta.fn_ret_is_copy = is_copy_tir_type(self.db, &signature.ret);
+        self.collect_extra_cell_bindings(lends_ret_mut == Some(true));
 
         let ret_ty = self.convert_tir_ty_for_runtime(&signature.ret);
-        let ret = self.declare_local(Some(Name::new("_0")), ret_ty);
+        let decl_ret_ty = if lends_ret_mut == Some(true) {
+            RuntimeTy::Unknown
+        } else {
+            ret_ty.clone()
+        };
+        let ret = self.declare_local(Some(Name::new("_0")), decl_ret_ty);
+        self.meta.set_local_tir_ty(ret, Some(signature.ret.clone()));
+        if lends_ret_mut == Some(true) {
+            self.builder.record_checked_unknown(ret);
+        }
 
         let func_data = baml_compiler2_hir::item_data::function_data(self.db, func_loc);
         let func_span = baml_compiler2_hir::item_data::function_source_map(self.db, func_loc).span;
@@ -3685,30 +4613,75 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .intern_span(baml_base::Span::new(self.file.file_id(self.db), func_span))
         {
             self.builder.set_span(bcu_span);
+            self.meta.body_span = Some(bcu_span);
         }
 
         let parameter_defaults =
             baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
 
+        self.state.suppress_owned_drops =
+            lang_function(self.db, baml_base::LangPackage::Baml, &[], "_drop_dynamic")
+                == Some(DeclRef::Source(func_loc));
+        self.meta.suppress_owned_drops = self.state.suppress_owned_drops;
+
+        let is_clone_copy =
+            lang_function(self.db, baml_base::LangPackage::Baml, &[], "_clone_copy")
+                == Some(DeclRef::Source(func_loc));
+        if is_clone_copy {
+            self.meta.fn_ret_is_copy = true;
+        }
+
         let mut takes_never = false;
         for (param_idx, param) in signature.params.iter().enumerate() {
             let param_ty = self.convert_tir_ty_for_runtime(&param.ty);
             takes_never |= matches!(param_ty, RuntimeTy::Never);
-            if parameter_defaults.param_default(param_idx).is_some() {
-                let local = self.declare_maybe_omitted(param_ty);
-                self.state.binding_locals.insert(
-                    BindingId::parameter(self.state.current_scope, param_idx),
-                    local,
+            let param_bid = BindingId::parameter(self.state.current_scope, param_idx);
+            let has_default = parameter_defaults.param_default(param_idx).is_some();
+            let param_local = if has_default {
+                let local = self.declare_maybe_omitted(param_ty, &param.ty, param.ownership);
+                self.binding_tir_types.insert(param_bid, param.ty.clone());
+                self.state.binding_locals.insert(param_bid, local);
+                local
+            } else if self.callee_param_needs_slot_ref(func_loc, param_idx) {
+                let local = self.declare_parameter(
+                    param_idx,
+                    &param.name,
+                    RuntimeTy::Unknown,
+                    param.ty.clone(),
+                    param.ownership,
                 );
+                self.builder.record_checked_unknown(local);
+                self.state
+                    .slot_ref_bindings
+                    .insert(param_bid, param_ty.clone());
+                self.meta.slot_ref_locals.insert(local, param_ty);
+                local
             } else {
-                self.declare_parameter(param_idx, &param.name, param_ty);
+                self.declare_parameter(
+                    param_idx,
+                    &param.name,
+                    param_ty,
+                    param.ty.clone(),
+                    param.ownership,
+                )
+            };
+            if is_clone_copy {
+                self.builder.local_decl_mut(param_local).meta.is_copy = true;
+                self.builder.local_decl_mut(param_local).meta.may_drop = false;
+            }
+            if matches!(
+                param.ownership,
+                baml_type::ParamOwnership::Look | baml_type::ParamOwnership::Mut
+            ) {
+                self.state.borrowed_params.insert(param_bid);
             }
             if param.name.as_str() == "self" {
-                self.self_binding = Some(BindingId::parameter(self.state.current_scope, param_idx));
+                self.self_binding = Some(param_bid);
             }
         }
 
         if let Some(tmb_kind) = func_data.trust_me_bro {
+            self.meta.is_inline_mir = true;
             let mir_text = extract_trust_me_bro_text(&self.body).ok_or_else(|| {
                 MirInternalError {
                     message: format!(
@@ -3720,19 +4693,70 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             })?;
             let type_param_names = frame_type_param_names(&self.enclosing_generic_params());
             let preseeded_locals = self.builder.take_locals();
-            let mut parsed_body =
-                crate::parse::parse_mir_body_text(&mir_text, preseeded_locals, &type_param_names)
-                    .and_then(|body| {
-                        crate::parse::validate_trust_me_bro_kind(&body, tmb_kind)?;
-                        Ok(body)
-                    })
-                    .map_err(|err| MirInternalError {
-                        message: format!(
-                            "invalid `//baml:trust_me_bro` MIR in `{}`: {err}",
-                            func_data.name
-                        ),
+            let parsed_res = crate::parse::parse_pre_mir_body_text(
+                &mir_text,
+                preseeded_locals.clone(),
+                &type_param_names,
+            )
+            .and_then(|body| {
+                crate::parse::validate_trust_me_bro_kind(&body, tmb_kind)?;
+                Ok(body)
+            });
+            let mut parsed_body = match parsed_res {
+                Ok(body) => body,
+                Err(err) => {
+                    let message = format!(
+                        "invalid `//baml:trust_me_bro` MIR in `{}`: {err}",
+                        func_data.name
+                    );
+                    if self.lenient_for_borrowck {
+                        let mut bb0 = BasicBlock::new(BlockId(0));
+                        bb0.statements.push(Statement {
+                            kind: StatementKind::Phase(PreStmt::SurfaceError {
+                                id: baml_compiler2_borrowck::DiagnosticId::LoweringError,
+                                message,
+                            }),
+                            span: Some(BorrowLocation::FunctionHeader),
+                        });
+                        bb0.terminator = Some(Terminator::Unreachable);
+                        let err_body = MirBody {
+                            blocks: vec![bb0],
+                            entry: BlockId(0),
+                            locals: preseeded_locals,
+                            captures: Vec::new(),
+                        };
+                        let meta =
+                            std::mem::replace(&mut self.meta, PreMirMeta::new(String::new()));
+                        return Ok((err_body, meta));
+                    }
+                    return Err(MirInternalError {
+                        message,
                         span: Some(baml_base::Span::new(self.file.file_id(self.db), func_span)),
-                    })?;
+                    });
+                }
+            };
+            // Sync local TIR types for any additional locals parsed from inline MIR.
+            for idx in 0..parsed_body.locals.len() {
+                let l = Local(idx);
+                if self
+                    .meta
+                    .local_tir_tys
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .is_none()
+                {
+                    let rt = self
+                        .interner
+                        .resolve_runtime_ty_hir(&parsed_body.locals[idx].ty);
+                    let tir = Tir2Ty::from(&rt);
+                    let is_copy = is_clone_copy || is_copy_tir_type(self.db, &tir);
+                    let may_drop =
+                        !self.state.suppress_owned_drops && tir_type_may_drop(self.db, &tir);
+                    parsed_body.locals[idx].meta.is_copy = is_copy;
+                    parsed_body.locals[idx].meta.may_drop = may_drop;
+                    self.meta.set_local_tir_ty(l, Some(tir));
+                }
+            }
             if !self.is_inline_lowering {
                 for block in &mut parsed_body.blocks {
                     for stmt in &mut block.statements {
@@ -3744,13 +4768,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     }
                 }
             }
-            let callee = self.builder.callee().clone();
-            let mut mir = self.take_builder().build_from_body(
-                crate::function_layout(self.db, DeclRef::Source(func_loc)),
-                parsed_body,
-            );
-            optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
-            return Ok(mir);
+            let meta = std::mem::replace(&mut self.meta, PreMirMeta::new(String::new()));
+            return Ok((parsed_body, meta));
         }
 
         self.open_body();
@@ -3758,27 +4777,20 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.never_entered();
         }
 
-        self.lower_default_parameter_prologue(func_data, parameter_defaults)?;
+        self.lower_default_parameter_prologue(func_data, signature, parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc)?;
         self.lower_drop_guard_prologue(func_loc, ret);
 
-        let root_expr = self.body.root_expr;
-        if let Some(root) = root_expr {
-            self.lower_expr(root, Place::local(ret))?;
+        if let Some(root) = self.body.root_expr {
+            self.lower_body_root(root, ret, ret_ty, lends_ret_mut)?;
         } else {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
 
         self.close_body(self.state.current_scope, None);
-        let callee = self.builder.callee().clone();
-        let mut mir = self
-            .take_builder()
-            .build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
-        optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
-
-        mir.lambdas = std::mem::take(&mut self.state.pending_lambdas);
-
-        Ok(mir)
+        let pre_body = self.take_builder().build_body();
+        let meta = std::mem::replace(&mut self.meta, PreMirMeta::new(String::new()));
+        Ok((pre_body, meta))
     }
 
     fn open_body(&mut self) {
@@ -3789,23 +4801,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     fn close_body(&mut self, scope: FileScopeId, skipped: Option<AstExprId>) {
         if !self.builder.is_current_terminated() {
+            self.emit_pre_cleanups_to_depth(0);
             self.builder.goto(self.state.exit_block);
         }
+        self.state.active_cleanups.clear();
         self.builder.set_current_block(self.state.exit_block);
-        self.emit_temp_keep_alives_to_depth(0);
-        self.state.temp_keep_alives.clear();
-        self.emit_keep_alives_to_depth(0);
-        self.state.keep_alive_stack.clear();
         self.builder.return_();
         if cfg!(debug_assertions)
+            && !self.lenient_for_borrowck
             && !matches!(self.state.current_metadata_scope, MetadataScope::TagArg(_))
         {
             self.verify_bindings_recorded(scope, skipped);
         }
     }
 
-    fn take_builder(&mut self) -> MirBuilder {
-        let empty = MirBuilder::new(self.builder.callee().clone(), 0);
+    fn take_builder(&mut self) -> MirBuilder<PreMir> {
+        let empty = MirBuilder::<PreMir>::new(self.builder.callee().clone(), 0);
         std::mem::replace(&mut self.builder, empty)
     }
 
@@ -3836,15 +4847,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let check_block = self.builder.create_block();
         let body_block = self.builder.create_block();
         let bail_block = self.builder.create_block();
+        let self_arg = self.read_place_operand(self.value_place(self_local));
         self.builder.call(
-            Operand::Constant(Constant::Function(begin_id)),
-            vec![Operand::Copy(self.value_place(self_local))],
+            PreOperand::Constant(Constant::Function(begin_id)),
+            vec![self_arg],
             Place::local(first_call),
             check_block,
         );
         self.builder.set_current_block(check_block);
-        self.builder
-            .branch(Operand::copy_local(first_call), body_block, bail_block);
+        self.builder.branch(
+            PreOperand::copy(Place::Local(first_call)),
+            body_block,
+            bail_block,
+        );
         self.builder.set_current_block(bail_block);
         self.assign_constant(Place::local(ret), Constant::Null);
         self.builder.goto(self.state.exit_block);
@@ -3898,12 +4913,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             Rvalue::TraceHookSettings { with_settings },
         );
         let disabled = self.temp(RuntimeTy::Bool);
-        self.assign_null_test(Place::local(disabled), Operand::copy_local(settings), false);
+        let settings_op = self.read_place_operand(Place::Local(settings));
+        self.assign_null_test(Place::local(disabled), settings_op, false);
         let invoke = self.builder.create_block();
         let finish = self.builder.create_block();
         let body = self.builder.create_block();
         self.builder
-            .branch(Operand::copy_local(disabled), body, invoke);
+            .branch(PreOperand::copy(Place::Local(disabled)), body, invoke);
         self.builder.set_current_block(invoke);
         let mut args = Vec::new();
         for ty in &plan.type_args {
@@ -3917,16 +4933,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     scoped_ty: None,
                 },
             );
-            args.push(Operand::copy_local(local));
+            args.push(PreOperand::copy(Place::Local(local)));
         }
         for arg in &plan.arguments {
             args.push(match arg {
-                HookArgument::Default => Operand::Constant(Constant::OmittedArg),
-                HookArgument::Settings => Operand::copy_local(settings),
+                HookArgument::Default => PreOperand::Constant(Constant::OmittedArg),
+                HookArgument::Settings => self.read_place_operand(Place::Local(settings)),
                 HookArgument::Target(index) => {
                     let local = self.state.binding_locals
                         [&BindingId::parameter(self.state.current_scope, *index)];
-                    Operand::Copy(self.value_place(local))
+                    self.read_place_operand(self.value_place(local))
                 }
             });
         }
@@ -3934,7 +4950,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let result = self.temp(result_ty);
         let plan_func_id = self.interner.intern_func(plan.function);
         self.builder.call_with_type_args(
-            Operand::Constant(Constant::Function(plan_func_id)),
+            PreOperand::Constant(Constant::Function(plan_func_id)),
             args,
             plan.type_args.len(),
             false,
@@ -3942,10 +4958,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             finish,
         );
         self.builder.set_current_block(finish);
+        let result_arg = self.read_place_operand(Place::Local(result));
         self.builder.push_statement(
             StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook,
-                args: vec![Operand::copy_local(result)],
+                args: vec![result_arg],
             },
             None,
         );
@@ -4004,26 +5021,27 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_default_parameter_prologue(
         &mut self,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
+        signature: &'db baml_compiler2_hir_ty::lower::FunctionSignature,
         parameter_defaults: &'db baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
         if (0..func_data.params.len()).all(|i| parameter_defaults.param_default(i).is_none()) {
             return Ok(());
         }
         // The defaults share an arena of their own.
-        let inference = self.tables.parameter_defaults().ok_or_else(|| {
-            self.internal_error_here("a parameter default in an owner with no parameters")
-        })?;
+        let Some(defaults_inf) = self.tables.parameter_defaults() else {
+            return Err(
+                self.internal_error_here("a parameter default in an owner with no parameters")
+            );
+        };
         let defaults = &parameter_defaults.defaults;
-        let saved_body = std::mem::replace(
-            &mut self.body,
-            with_bare_value_bases(Cow::Owned(defaults.exprs.clone()), inference),
-        );
+        let bare_defaults = with_bare_value_bases(Cow::Owned(defaults.exprs.clone()), defaults_inf);
+        let saved_body = std::mem::replace(&mut self.body, bare_defaults);
         let saved_source_map = self.source_map.replace(&defaults.source_map);
         let saved_metadata_scope = std::mem::replace(
             &mut self.state.current_metadata_scope,
             MetadataScope::ParameterDefault(self.state.current_scope),
         );
-        let saved_inference = std::mem::replace(&mut self.inference, inference);
+        let saved_use_defaults = std::mem::replace(&mut self.use_defaults_inference, true);
 
         for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
@@ -4035,11 +5053,72 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 unreachable!("every parameter is declared before the prologue")
             };
             let ty = self.local_decl_ty(param_local);
-            let value = if self.binding_is_captured(binding) {
-                self.declare_captured_local(Some(param.name.clone()), ty)
-            } else {
-                self.declare_local(Some(param.name.clone()), ty)
+            let param_tir = signature
+                .params
+                .get(index)
+                .map(|p| p.ty.clone())
+                .unwrap_or_else(|| Tir2Ty::from(&ty));
+            let ownership = signature
+                .params
+                .get(index)
+                .map_or(baml_type::ParamOwnership::Look, |p| p.ownership);
+            let is_borrowed_param = matches!(
+                ownership,
+                baml_type::ParamOwnership::Look | baml_type::ParamOwnership::Mut
+            );
+            let local_kind = match ownership {
+                baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => LocalKind::Own,
+                baml_type::ParamOwnership::Look => LocalKind::Borrow,
+                baml_type::ParamOwnership::Mut => LocalKind::BorrowMut,
             };
+            let captured = self.binding_needs_cell(binding);
+            let param_is_copy = is_copy_tir_type(self.db, &param_tir);
+            let param_allows_null = matches!(ty, RuntimeTy::Unknown | RuntimeTy::Null)
+                || matches!(&ty, RuntimeTy::Union(ms) if ms.iter().any(|m| matches!(m, RuntimeTy::Null)));
+            let default_holder = if is_borrowed_param && !param_is_copy {
+                let holder_tir = if param_allows_null {
+                    param_tir.clone()
+                } else {
+                    Tir2Ty::optional(param_tir.clone())
+                };
+                let holder_ty = self.convert_tir_ty_for_runtime(&holder_tir);
+                let holder = self.declare_pre_binding(
+                    None,
+                    holder_ty.clone(),
+                    Some(holder_tir),
+                    LocalKind::Own,
+                    false,
+                    Some(BorrowLocation::FunctionHeader),
+                );
+                self.builder.local_decl_mut(holder).meta.is_synthetic_temp = true;
+                self.builder.local_decl_mut(holder).meta.owns_fresh = true;
+                self.state
+                    .active_cleanups
+                    .push(ActivePreCleanup::Local(holder));
+                Some((holder, holder_ty, param_allows_null))
+            } else {
+                None
+            };
+            let value = self.declare_pre_binding(
+                Some(param.name.clone()),
+                ty.clone(),
+                Some(param_tir.clone()),
+                local_kind,
+                captured,
+                Some(BorrowLocation::FunctionHeader),
+            );
+            // Make sure default params are treated as parameters for lend/escape checks if borrowed.
+            if is_borrowed_param {
+                self.builder.local_decl_mut(value).meta.is_param = true;
+                if default_holder.is_some() {
+                    // Emit `StorageDead(value)` BEFORE `StorageDead(holder)` in LIFO order
+                    // so `value`'s borrow of `holder` ends before `holder` drops at exit.
+                    self.state
+                        .active_cleanups
+                        .push(ActivePreCleanup::Local(value));
+                }
+            }
+            self.binding_tir_types.insert(binding, param_tir);
             self.record_binding(binding, value);
 
             let test_local = self.temp(RuntimeTy::Bool);
@@ -4052,154 +5131,185 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let passed_block = self.builder.create_block();
             let next_block = self.builder.create_block();
             self.builder.branch(
-                Operand::Copy(Place::local(test_local)),
+                PreOperand::copy(Place::local(test_local)),
                 default_block,
                 passed_block,
             );
 
             self.builder.set_current_block(default_block);
             let value_place = self.value_place(value);
-            self.with_temp_scope(|this| this.lower_expr(default_ref.expr(), value_place.clone()))?;
-            if !self.builder.is_current_terminated() {
-                self.builder.goto(next_block);
+            if let Some((holder, holder_ty, allows_null)) = default_holder.clone() {
+                let borrow_mode = if ownership == baml_type::ParamOwnership::Mut {
+                    AccessMode::BorrowMut
+                } else {
+                    AccessMode::Borrow
+                };
+                if allows_null {
+                    self.lower_expr_with_mode(
+                        default_ref.expr(),
+                        Place::local(holder),
+                        AccessMode::Own,
+                    )?;
+                    if !self.builder.is_current_terminated() {
+                        self.builder.assign(
+                            value_place.clone(),
+                            Rvalue::Use(PreOperand::place_with_mode(
+                                borrow_mode,
+                                Place::local(holder),
+                            )),
+                        );
+                        self.builder.goto(next_block);
+                    }
+                } else {
+                    let default_tmp = self.checked_temp(ty.clone());
+                    self.lower_expr_with_mode(
+                        default_ref.expr(),
+                        Place::local(default_tmp),
+                        AccessMode::Own,
+                    )?;
+                    if !self.builder.is_current_terminated() {
+                        self.assign_value(
+                            Place::local(holder),
+                            PreOperand::own(Place::local(default_tmp)),
+                            &ty,
+                        );
+                        let dead_bb = self.builder.create_block();
+                        let ok_bb = self.builder.create_block();
+                        self.emit_null_test(holder, dead_bb, ok_bb);
+                        self.builder.set_current_block(dead_bb);
+                        self.builder.unreachable();
+                        self.builder.set_current_block(ok_bb);
+                        self.assign_value(
+                            value_place.clone(),
+                            PreOperand::place_with_mode(borrow_mode, Place::local(holder)),
+                            &holder_ty,
+                        );
+                        self.builder.goto(next_block);
+                    }
+                }
+            } else {
+                self.lower_expr_with_mode(
+                    default_ref.expr(),
+                    value_place.clone(),
+                    AccessMode::Own,
+                )?;
+                if !self.builder.is_current_terminated() {
+                    self.builder.goto(next_block);
+                }
             }
 
             self.builder.set_current_block(passed_block);
+            if let Some((holder, _, _)) = default_holder {
+                self.assign_constant(Place::local(holder), Constant::Null);
+                self.builder
+                    .push_pre_stmt(PreStmt::InitLocal { local: holder }, None);
+            }
             self.builder
                 .assign(value_place, Rvalue::Take(Place::local(param_local)));
             self.builder.goto(next_block);
 
             self.builder.set_current_block(next_block);
-            self.push_keep_alive(value);
         }
 
-        self.inference = saved_inference;
+        self.use_defaults_inference = saved_use_defaults;
         self.state.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
         self.body = saved_body;
         Ok(())
     }
 
-    fn lower_let_body_inner(&mut self) -> Lowered<MirFunctionBody> {
+    fn lower_let_body_inner(&mut self) -> Lowered<(MirBody<PreMir>, PreMirMeta)> {
         let value_ty = self
             .let_loc
             .and_then(|binding| global_runtime_type(self.db, binding));
         let ret_ty = match (value_ty, self.body.root_expr) {
             (Some(value), _) => value,
             (None, Some(root)) => {
-                return Err(
-                    self.internal_error("the checker recorded no type for this global", root)
-                );
+                if self.lenient_for_borrowck {
+                    RuntimeTy::Unknown
+                } else {
+                    return Err(
+                        self.internal_error("the checker recorded no type for this global", root)
+                    );
+                }
             }
             (None, None) => RuntimeTy::Null,
         };
+        self.meta.fn_ret_is_copy = is_copy_tir_type(self.db, &Tir2Ty::from(&ret_ty));
         let ret = self.declare_local(Some(Name::new("_0")), ret_ty);
 
         self.open_body();
+        let is_test_list = self.let_loc.is_some_and(|loc| {
+            baml_compiler2_hir::item_data::let_data(self.db, loc).origin
+                == baml_compiler2_ast::LetOrigin::TestList
+        });
         if let Some(root) = self.body.root_expr {
-            self.lower_expr(root, Place::local(ret))?;
+            if is_test_list {
+                self.with_view_context(true, |this| this.lower_expr(root, Place::local(ret)))?;
+            } else {
+                self.lower_expr(root, Place::local(ret))?;
+            }
         } else {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
         self.close_body(self.state.current_scope, None);
-        let mut body = self.take_builder().build_body();
-        optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
-        Ok(body)
+        let body = self.take_builder().build_body();
+        let meta = std::mem::replace(&mut self.meta, PreMirMeta::new(String::new()));
+        Ok((body, meta))
     }
 
     fn lower_tag_thunk_inner(
         &mut self,
         tag: &baml_compiler2_hir_ty::tags::ResolvedTag<'db>,
-    ) -> Lowered<MirFunctionBody> {
+    ) -> Lowered<(MirBody<PreMir>, PreMirMeta)> {
         let ret_ty = RuntimeTy::Class(tag.tag_class.clone(), Box::new([]));
-        let bcu_ret_template = self.interner.intern_template(&baml_type::TyTemplate::Class(
-            tag.tag_class.clone(),
-            Box::new([]),
-        ));
-        let ret = self.declare_local(Some(Name::new("_0")), ret_ty.clone());
+        let ret = self.declare_local(Some(Name::new("_0")), ret_ty);
 
         self.open_body();
 
         let mut args = Vec::with_capacity(tag.param_args.len());
         for param_arg in &tag.param_args {
             let operand = match param_arg {
-                None => Operand::Constant(Constant::OmittedArg),
+                None => PreOperand::Constant(Constant::OmittedArg),
                 Some(expr_id) => self.lower_to_operand(*expr_id)?,
             };
             args.push(operand);
         }
 
         let build_fn_id = self.interner.intern_func(tag.build_tag);
-        if let Some(deep_copy_ref) = baml_compiler2_hir_ty::callable::lang_function(
-            self.db,
-            baml_base::LangPackage::Baml,
-            &[],
-            "deep_copy",
-        ) {
-            let raw_local = self.temp(ret_ty);
-            let copy_block = self.builder.create_block();
-            self.builder.call(
-                Operand::Constant(Constant::Function(build_fn_id)),
-                args,
-                Place::local(raw_local),
-                copy_block,
-            );
-            self.builder.set_current_block(copy_block);
-            let deep_copy_fn_id = self.interner.intern_func(deep_copy_ref);
-            let ty_local = self.temp(RuntimeTy::Type);
-            self.builder.assign(
-                Place::local(ty_local),
-                Rvalue::LoadType {
-                    template: bcu_ret_template,
-                    scoped_ty: None,
-                },
-            );
-            let done_block = self.builder.create_block();
-            self.builder.call_with_type_args(
-                Operand::Constant(Constant::Function(deep_copy_fn_id)),
-                vec![
-                    Operand::Copy(Place::local(ty_local)),
-                    Operand::Copy(Place::local(raw_local)),
-                ],
-                1,
-                false,
-                Place::local(ret),
-                done_block,
-            );
-            self.builder.set_current_block(done_block);
-        } else {
-            let done_block = self.builder.create_block();
-            self.builder.call(
-                Operand::Constant(Constant::Function(build_fn_id)),
-                args,
-                Place::local(ret),
-                done_block,
-            );
-            self.builder.set_current_block(done_block);
-        }
+        let done_block = self.builder.create_block();
+        self.builder.call(
+            PreOperand::Constant(Constant::Function(build_fn_id)),
+            args,
+            Place::local(ret),
+            done_block,
+        );
+        self.builder.set_current_block(done_block);
 
         self.close_body(self.state.current_scope, None);
-        let mut body = self.take_builder().build_body();
-        optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
-        Ok(body)
+        let body = self.take_builder().build_body();
+        let meta = std::mem::replace(&mut self.meta, PreMirMeta::new(String::new()));
+        Ok((body, meta))
     }
 
-    /// Lower a lambda expression into a nested `MirFunction` and emit a
-    /// `Rvalue::MakeClosure` assignment into `dest`. The completed
-    /// `MirFunction` is pushed into `self.state.pending_lambdas`; its index becomes
-    /// the `lambda_idx` in the emitted `MakeClosure` rvalue.
+    /// Lower a lambda expression into a nested `MirBody<PreMir>` + `PreLambdaMeta`
+    /// and emit a `PreStmt::ClosureBody` assigning into `dest`.
     fn lower_lambda(
         &mut self,
         func_def: &baml_compiler2_ast::LambdaDef,
         expr_id: AstExprId,
         dest: Place,
     ) -> Lowered<()> {
+        use baml_compiler2_ast::{CaptureMode, LambdaKind};
+        use baml_compiler2_borrowck::PrePathSeg;
+
         let lambda_callee = InlineCallee::Synthetic {
             parent: Box::new(self.builder.callee().clone()),
             kind: SyntheticKind::Lambda,
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Lambda),
         };
         let lambda_definition_span = self.span_for_expr(expr_id);
+        let lambda_bcu_span = lambda_definition_span.and_then(|s| self.interner.intern_span(s));
         let lambda_scope_id = self
             .closure_scope(expr_id)
             .unwrap_or(self.state.current_scope);
@@ -4208,40 +5318,139 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Err(self.internal_error("lambda without body", expr_id));
         };
 
-        let closure =
-            self.enter_closure(lambda_callee, lambda_scope_id, func_def.params.len(), true);
-        if let Some(span) = lambda_definition_span
-            && let Some(bcu_span) = self.interner.intern_span(span)
+        // Inference owns every signature slot, whether written or omitted.
+        let (fn_kind, param_types, return_type, lends_clause, throws_type) = match self
+            .tir_expr_type(expr_id)?
+            .clone()
         {
-            self.builder.set_span(bcu_span);
+            Tir2Ty::Function {
+                kind,
+                params,
+                ret,
+                lends,
+                throws,
+            } => (kind, params, *ret, lends, *throws),
+            _ => {
+                if self.lenient_for_borrowck {
+                    (
+                        baml_type::ClosureKind::Shared,
+                        Vec::new().into(),
+                        Tir2Ty::Unknown,
+                        None,
+                        Tir2Ty::Never,
+                    )
+                } else {
+                    return Err(self
+                        .internal_error("TIR recorded no function type for this lambda", expr_id));
+                }
+            }
+        };
+        let is_spawn = func_def.kind == LambdaKind::Spawn;
+        let is_global_spawn = func_def.kind == LambdaKind::GlobalSpawn;
+        let is_once_or_spawn =
+            fn_kind == baml_type::ClosureKind::Once || is_spawn || is_global_spawn;
+
+        // Gather HIR captures in scope order + explicit capture annotations from `|mode path|`.
+        let hir_captures: Vec<(Name, BindingId)> = file_semantic_index(self.db, self.file)
+            .scope_bindings
+            .get(lambda_scope_id.index() as usize)
+            .map(|sb| sb.captures.clone())
+            .unwrap_or_default();
+
+        // Build per-binding capture mode & allowed_mut_paths map from `func_def.captures`.
+        let mut explicit_by_name: FxHashMap<Name, Vec<(usize, CaptureMode, Vec<PrePathSeg>)>> =
+            FxHashMap::default();
+        for (cap_idx, item) in func_def.captures.iter().enumerate() {
+            if let Some(root) = item.path.first() {
+                let segs: Vec<PrePathSeg> = item
+                    .path
+                    .iter()
+                    .skip(1)
+                    .map(|s| PrePathSeg::Field(s.clone()))
+                    .collect();
+                explicit_by_name
+                    .entry(root.clone())
+                    .or_default()
+                    .push((cap_idx, item.mode, segs));
+            }
         }
 
-        // BEP-062: the runtime signature (`reflect.signature`,
-        // `reflect.call_any`) is templated over the *enclosing* frame's slots:
-        // `MakeClosure` captures that frame's type args onto the closure, and
-        // the body's own `TypeArgRef`s index the same list, so substituting a
-        // closure value's captured args reconstructs its signature exactly.
+        let is_non_escaping_once_arg = std::mem::take(&mut self.state.in_non_escaping_once_arg)
+            && is_once_or_spawn
+            && !is_global_spawn;
+
+        // Snapshot parent binding info for each HIR capture BEFORE entering child closure.
+        let mut parent_cap_meta: Vec<ParentCapMeta> = Vec::with_capacity(hir_captures.len());
+        for (name, bid) in &hir_captures {
+            let explicit = explicit_by_name.get(name);
+            let mode = explicit.map_or(CaptureMode::Look, |v| {
+                if v.iter().any(|(_, m, _)| *m == CaptureMode::Own) {
+                    CaptureMode::Own
+                } else if v.iter().any(|(_, m, _)| *m == CaptureMode::Mut) {
+                    CaptureMode::Mut
+                } else {
+                    CaptureMode::Look
+                }
+            });
+            let allowed_mut_paths = if mode == CaptureMode::Mut {
+                let mut paths: Vec<Vec<PrePathSeg>> = explicit
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, m, _)| *m == CaptureMode::Mut)
+                    .map(|(_, _, segs)| segs.clone())
+                    .collect();
+                if paths.is_empty() || paths.iter().any(Vec::is_empty) {
+                    None
+                } else {
+                    paths.sort_by_key(Vec::len);
+                    Some(paths)
+                }
+            } else {
+                None
+            };
+            let is_frozen_own = mode == CaptureMode::Own && !is_once_or_spawn;
+            let rt_ty = self
+                .binding_types
+                .get(bid)
+                .cloned()
+                .unwrap_or(RuntimeTy::Unknown);
+            let tir_ty = self.binding_tir_types.get(bid).cloned();
+            parent_cap_meta.push((
+                name.clone(),
+                *bid,
+                mode,
+                allowed_mut_paths,
+                is_frozen_own,
+                tir_ty,
+                rt_ty,
+            ));
+        }
+
+        let closure = self.enter_closure(
+            lambda_callee.clone(),
+            lambda_scope_id,
+            func_def.params.len(),
+        );
+        if let Some(bcu_span) = lambda_bcu_span {
+            self.builder.set_span(bcu_span);
+            self.meta.body_span = Some(bcu_span);
+        }
+
         let sig_frame_params = self.enclosing_generic_params();
         let sig_template = |this: &Self, tir_ty: &Tir2Ty| {
             tir2_to_template(tir_ty, &this.runtime(), &sig_frame_params)
         };
-        // Inference owns every signature slot, whether written or omitted.
-        // Re-lowering annotations here loses solved `_` holes. Use the same
-        // checked types for locals, interface dispatch, and runtime reflection.
-        let (param_types, return_type, throws_type) = match self.tir_expr_type(expr_id)?.clone() {
-            Tir2Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => (params, *ret, *throws),
-            _ => {
-                return Err(
-                    self.internal_error("TIR recorded no function type for this lambda", expr_id)
-                );
-            }
-        };
-        if param_types.len() != func_def.params.len() {
+        let lambda_has_lends = lends_clause.is_some();
+        let lambda_lends_ret_mut = lends_clause.as_ref().map(|l| l.ret_mut);
+        self.state.lends_ret_mut = lambda_lends_ret_mut;
+        self.meta.fn_ret_is_copy = is_copy_tir_type(self.db, &return_type);
+        self.meta.fn_lends = lends_clause
+            .as_ref()
+            .map(|lends| lends_clause_info_from_tir(self.db, lends, &param_types));
+        self.collect_extra_cell_bindings(lambda_lends_ret_mut == Some(true));
+        let lambda_param_ownership: Vec<baml_type::ParamOwnership> =
+            param_types.iter().map(|p| p.ownership).collect();
+        if !self.lenient_for_borrowck && param_types.len() != func_def.params.len() {
             return Err(self.internal_error(
                 &format!(
                     "TIR typed this lambda with {} parameter(s), but it declares {}",
@@ -4254,10 +5463,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let sig_return_type = sig_template(self, &return_type);
         let sig_display_return_type = return_type.render_with(&self.display_viewpoint());
         let ret_local_ty = self.convert_tir_ty_for_runtime(&return_type);
+        let decl_ret_local_ty = if lambda_lends_ret_mut == Some(true) {
+            RuntimeTy::Unknown
+        } else {
+            ret_local_ty.clone()
+        };
 
-        let ret = self.declare_local(Some(Name::new("_0")), ret_local_ty);
+        let ret = self.declare_local(Some(Name::new("_0")), decl_ret_local_ty);
+        self.meta.set_local_tir_ty(ret, Some(return_type));
+        if lambda_lends_ret_mut == Some(true) {
+            self.builder.record_checked_unknown(ret);
+        }
 
-        // Labels, as in the type: a variable that a macro declares has another name.
         let sig_param_names: Vec<String> = (param_types.iter())
             .map(|param| param.name.as_ref().map(ToString::to_string))
             .map(Option::unwrap_or_default)
@@ -4266,48 +5483,370 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let mut sig_display_param_types = Vec::with_capacity(func_def.params.len());
         let mut takes_never = false;
         for (param_idx, param) in func_def.params.iter().enumerate() {
-            let tir_ty = &param_types[param_idx].ty;
-            let param_ty = self.convert_tir_ty_for_runtime(tir_ty);
-            sig_param_types.push(sig_template(self, tir_ty));
+            let tir_ty = param_types
+                .get(param_idx)
+                .map_or(Tir2Ty::Unknown, |p| p.ty.clone());
+            let ownership = param_types
+                .get(param_idx)
+                .map_or(baml_type::ParamOwnership::Look, |p| p.ownership);
+            let param_ty = self.convert_tir_ty_for_runtime(&tir_ty);
+            sig_param_types.push(sig_template(self, &tir_ty));
             sig_display_param_types.push(tir_ty.render_with(&self.display_viewpoint()));
             takes_never |= matches!(param_ty, RuntimeTy::Never);
-            self.declare_parameter(param_idx, &param.name, param_ty);
+            let param_bid = BindingId::parameter(self.state.current_scope, param_idx);
+            if ownership == baml_type::ParamOwnership::Mut {
+                let local = self.declare_parameter(
+                    param_idx,
+                    &param.name,
+                    RuntimeTy::Unknown,
+                    tir_ty,
+                    ownership,
+                );
+                self.builder.record_checked_unknown(local);
+                self.state
+                    .slot_ref_bindings
+                    .insert(param_bid, param_ty.clone());
+                self.meta.slot_ref_locals.insert(local, param_ty);
+            } else {
+                self.declare_parameter(param_idx, &param.name, param_ty, tir_ty, ownership);
+            }
+            if matches!(
+                ownership,
+                baml_type::ParamOwnership::Look | baml_type::ParamOwnership::Mut
+            ) {
+                self.state.borrowed_params.insert(param_bid);
+            }
         }
         let sig_throws_type = sig_template(self, &throws_type);
+
+        // Declare shadow locals for every capture so Stage 2 (`check.rs`) checks
+        // captured accesses (`allowed_mut_paths`, `is_frozen_own`, `UseAfterMove`,
+        // `CaptureNeedsMutMark`, `binding_lifetime`) directly in the child body!
+        for (name, _bid, mode, allowed_mut_paths, is_frozen_own, tir_ty, rt_ty) in &parent_cap_meta
+        {
+            let eff_tir = tir_ty.clone().unwrap_or_else(|| Tir2Ty::from(rt_ty));
+            let is_copy = is_copy_tir_type(self.db, &eff_tir);
+            let may_drop = *mode == CaptureMode::Own
+                && is_once_or_spawn
+                && !self.state.suppress_owned_drops
+                && tir_type_may_drop(self.db, &eff_tir);
+            let kind = match mode {
+                CaptureMode::Own => LocalKind::Own,
+                CaptureMode::Mut => LocalKind::BorrowMut,
+                CaptureMode::Look => LocalKind::Borrow,
+            };
+            let seq = self.alloc_decl_seq();
+            let mut shadow_meta = PreLocalMeta::param(kind, seq, is_copy, may_drop);
+            shadow_meta.is_frozen_own = *is_frozen_own;
+            shadow_meta.allowed_mut_paths.clone_from(allowed_mut_paths);
+            if is_non_escaping_once_arg
+                && *mode == CaptureMode::Look
+                && matches!(
+                    unfold_alias_head_tir(self.db, &eff_tir),
+                    Tir2Ty::Function {
+                        kind: baml_type::ClosureKind::Once,
+                        ..
+                    }
+                )
+            {
+                shadow_meta.is_non_escaping_once = true;
+            }
+            let bcu_ty = self.intern_ty(rt_ty);
+            let shadow_local =
+                self.builder
+                    .declare_pre_local(Some(name.clone()), bcu_ty, shadow_meta);
+            self.meta.set_local_tir_ty(shadow_local, Some(eff_tir));
+            self.meta.capture_locals.push(Some(shadow_local));
+        }
 
         self.open_body();
         if takes_never {
             self.never_entered();
         }
-        self.lower_expr(lambda_root, Place::local(ret))?;
+        self.lower_body_root(lambda_root, ret, ret_local_ty, lambda_lends_ret_mut)?;
 
-        let closure = self.exit_closure(closure, expr_id, None, |this, lambda_mir| {
-            let param_types = sig_param_types
+        let param_types_bcu = sig_param_types
+            .iter()
+            .map(|t| self.interner.intern_template(t))
+            .collect();
+        let return_type_bcu = self.interner.intern_template(&sig_return_type);
+        let throws_type_bcu = self.interner.intern_template(&sig_throws_type);
+        let signature = crate::ir::RuntimeSignature {
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: frame_type_param_names(&sig_frame_params),
+            generic_param_bounds: Vec::new(),
+            display_param_types: sig_display_param_types,
+            display_return_type: sig_display_return_type,
+            param_names: sig_param_names,
+            param_has_default: func_def
+                .params
                 .iter()
-                .map(|t| this.interner.intern_template(t))
+                .map(|p| p.default.is_some())
+                .collect(),
+            param_ownership: lambda_param_ownership,
+            closure_kind: fn_kind,
+            has_lends: lambda_has_lends,
+            param_types: param_types_bcu,
+            return_type: return_type_bcu,
+            throws_type: throws_type_bcu,
+        };
+
+        let (child_body, child_meta, capture_order) = self.exit_closure(closure, None);
+
+        // Now back in parent context: resolve every capture into a `Place` and build `PreCapture` list.
+        let mut capture_places: Vec<Place> = Vec::with_capacity(capture_order.len());
+        let mut owned_droppable_captures: Vec<(Place, usize, RuntimeTy)> = Vec::new();
+        let mut pre_captures: Vec<PreCapture> = Vec::new();
+
+        for (cap_idx, &binding_id) in capture_order.iter().enumerate() {
+            let parent_place = if let Some(&local) = self.state.binding_locals.get(&binding_id) {
+                if !self.builder.local_decl(local).is_captured && !self.lenient_for_borrowck {
+                    return Err(self.internal_error(
+                        &format!("closure captures {local}, which was not declared captured"),
+                        expr_id,
+                    ));
+                }
+                Place::Local(local)
+            } else if let Some(p_cap) = self
+                .state
+                .capture_indices
+                .as_ref()
+                .and_then(|m| m.get(&binding_id))
+                .copied()
+            {
+                Place::Capture(p_cap)
+            } else {
+                let new_idx = self.ensure_transitive_capture(binding_id);
+                Place::Capture(new_idx)
+            };
+            capture_places.push(parent_place.clone());
+
+            if let Some((_, _, mode, _, _, tir_ty, rt_ty)) = parent_cap_meta.get(cap_idx) {
+                if *mode == CaptureMode::Own
+                    && !self.state.suppress_owned_drops
+                    && tir_type_may_drop(self.db, tir_ty.as_ref().unwrap_or(&Tir2Ty::from(rt_ty)))
+                {
+                    owned_droppable_captures.push((parent_place, cap_idx, rt_ty.clone()));
+                }
+            } else {
+                // Transitive capture not listed in direct HIR captures — borrow it.
+                let op_place = match &parent_place {
+                    Place::Local(l) if self.builder.local_decl(*l).is_captured => {
+                        Place::Deref(CellId::Local(*l))
+                    }
+                    Place::Capture(c) => Place::Deref(CellId::Capture(*c)),
+                    other => other.clone(),
+                };
+                let is_copy = self
+                    .binding_tir_types
+                    .get(&binding_id)
+                    .is_some_and(|t| is_copy_tir_type(self.db, t));
+                pre_captures.push(PreCapture {
+                    mode: CaptureMode::Look,
+                    operand: if is_copy {
+                        PreOperand::copy(op_place)
+                    } else {
+                        PreOperand::borrow(op_place)
+                    },
+                    path_segments: Vec::new(),
+                    loc: Some(BorrowLocation::Expr(expr_id)),
+                });
+            }
+        }
+
+        // Emit `PreCapture` entries for every explicit capture item (preserving per-path
+        // diagnostics) plus every implicit HIR capture.
+        let mut explicit_roots_covered: FxHashSet<Name> = FxHashSet::default();
+        for (item_idx, item) in func_def.captures.iter().enumerate() {
+            let Some(root_name) = item.path.first() else {
+                continue;
+            };
+            explicit_roots_covered.insert(root_name.clone());
+            let path_segments: Vec<PrePathSeg> = item
+                .path
+                .iter()
+                .skip(1)
+                .map(|s| PrePathSeg::Field(s.clone()))
                 .collect();
-            let return_type = this.interner.intern_template(&sig_return_type);
-            let throws_type = this.interner.intern_template(&sig_throws_type);
-            lambda_mir.signature = Some(crate::ir::RuntimeSignature {
-                docstring: None,
-                display_type_params: Vec::new(),
-                type_param_names: frame_type_param_names(&sig_frame_params),
-                generic_param_bounds: Vec::new(),
-                display_param_types: sig_display_param_types,
-                display_return_type: sig_display_return_type,
-                param_names: sig_param_names,
-                param_has_default: func_def
-                    .params
-                    .iter()
-                    .map(|p| p.default.is_some())
-                    .collect(),
-                param_types,
-                return_type,
-                throws_type,
+            // Locate the captured place in parent (by HIR capture list or parent scope binding).
+            let cap_place_opt = parent_cap_meta
+                .iter()
+                .enumerate()
+                .find(|(_, (n, _, _, _, _, _, _))| n == root_name)
+                .and_then(|(idx, (_, bid, _, _, _, _, _))| {
+                    capture_places.get(idx).map(|p| (p.clone(), *bid))
+                });
+            let Some((raw_place, bid)) = cap_place_opt else {
+                continue;
+            };
+            let base_place = match raw_place {
+                Place::Local(l) if self.builder.local_decl(l).is_captured => {
+                    Place::Deref(CellId::Local(l))
+                }
+                Place::Capture(c) => Place::Deref(CellId::Capture(c)),
+                other => other,
+            };
+            let (full_place, leaf_tir) =
+                self.project_capture_path(base_place, bid, &item.path[1..]);
+            let is_copy = leaf_tir
+                .as_ref()
+                .is_some_and(|t| is_copy_tir_type(self.db, t));
+            let access_mode = match item.mode {
+                CaptureMode::Own => {
+                    if is_copy {
+                        AccessMode::Copy
+                    } else {
+                        AccessMode::Own
+                    }
+                }
+                CaptureMode::Mut => AccessMode::BorrowMut,
+                CaptureMode::Look => {
+                    let is_once_fn_cap = leaf_tir.as_ref().is_some_and(|t| {
+                        matches!(
+                            unfold_alias_head_tir(self.db, t),
+                            Tir2Ty::Function {
+                                kind: baml_type::ClosureKind::Once,
+                                ..
+                            }
+                        )
+                    });
+                    if is_copy {
+                        AccessMode::Copy
+                    } else if is_non_escaping_once_arg && is_once_fn_cap {
+                        AccessMode::Own
+                    } else {
+                        AccessMode::Borrow
+                    }
+                }
+            };
+            pre_captures.push(PreCapture {
+                mode: item.mode,
+                operand: PreOperand::place_with_mode(access_mode, full_place),
+                path_segments,
+                loc: Some(BorrowLocation::LambdaCapture(expr_id, item_idx)),
             });
+        }
+        for (idx, (name, _bid, mode, _, _, tir_ty, rt_ty)) in parent_cap_meta.iter().enumerate() {
+            if explicit_roots_covered.contains(name) {
+                continue;
+            }
+            let Some(raw_place) = capture_places.get(idx) else {
+                continue;
+            };
+            let op_place = match raw_place {
+                Place::Local(l) if self.builder.local_decl(*l).is_captured => {
+                    Place::Deref(CellId::Local(*l))
+                }
+                Place::Capture(c) => Place::Deref(CellId::Capture(*c)),
+                other => other.clone(),
+            };
+            let eff_tir = tir_ty.clone().unwrap_or_else(|| Tir2Ty::from(rt_ty));
+            let is_copy = is_copy_tir_type(self.db, &eff_tir);
+            let access_mode = match mode {
+                CaptureMode::Own => {
+                    if is_copy {
+                        AccessMode::Copy
+                    } else {
+                        AccessMode::Own
+                    }
+                }
+                CaptureMode::Mut => AccessMode::BorrowMut,
+                CaptureMode::Look => {
+                    let is_once_fn_cap = matches!(
+                        unfold_alias_head_tir(self.db, &eff_tir),
+                        Tir2Ty::Function {
+                            kind: baml_type::ClosureKind::Once,
+                            ..
+                        }
+                    );
+                    if is_copy {
+                        AccessMode::Copy
+                    } else if is_non_escaping_once_arg && is_once_fn_cap {
+                        AccessMode::Own
+                    } else {
+                        AccessMode::Borrow
+                    }
+                }
+            };
+            pre_captures.push(PreCapture {
+                mode: *mode,
+                operand: PreOperand::place_with_mode(access_mode, op_place),
+                path_segments: Vec::new(),
+                loc: Some(BorrowLocation::Expr(expr_id)),
+            });
+        }
+
+        let type_arg_templates = self
+            .enclosing_runtime_type_arg_templates()
+            .iter()
+            .map(|t| self.intern_template(t))
+            .collect();
+        let lambda_idx = self.meta.lambdas.len();
+        self.meta.lambdas.push(PreLambdaMeta {
+            callee: lambda_callee,
+            arity: func_def.params.len(),
+            span: lambda_bcu_span,
+            signature: Some(signature),
+            scoped_type_params: self.scoped_type_params(),
+            type_arg_templates,
+            capture_places,
+            owned_droppable_captures,
+            is_once_or_spawn,
+            meta: child_meta,
         });
-        self.builder.assign(dest, closure?);
+
+        self.builder.push_pre_stmt(
+            PreStmt::ClosureBody {
+                lambda_idx,
+                dest,
+                captures: pre_captures,
+                declared_kind: Some(fn_kind),
+                is_non_escaping: is_non_escaping_once_arg,
+                is_spawn,
+                is_global_spawn,
+                body: Box::new(child_body),
+            },
+            Some(BorrowLocation::Expr(expr_id)),
+        );
         Ok(())
+    }
+
+    fn project_capture_path(
+        &self,
+        mut place: Place,
+        bid: BindingId,
+        fields: &[Name],
+    ) -> (Place, Option<Tir2Ty>) {
+        let mut cur_ty = self.binding_tir_types.get(&bid).cloned();
+        for fname in fields {
+            if let Some(ty) = &cur_ty {
+                let unfolded = unfold_alias_head_tir(self.db, ty);
+                if let Tir2Ty::Class(decl, args) = unfolded
+                    && let Some(cls) = layout::class_ref_of(self.db, &decl)
+                    && let Some(slot) = layout::class_field_index(self.db, cls, fname)
+                {
+                    let slot_usize = usize::try_from(slot).unwrap_or(0);
+                    place = Place::Field {
+                        base: Box::new(place),
+                        field: slot_usize,
+                    };
+                    let cls_fields = layout::class_fields(self.db, cls);
+                    cur_ty = cls_fields.get(slot_usize).map(|(_, raw_fty)| {
+                        let params = layout::class_generic_params(self.db, cls);
+                        let bindings = baml_type_runtime::bind_type_vars(&params, &args);
+                        if bindings.is_empty() {
+                            raw_fty.clone()
+                        } else {
+                            baml_type_runtime::substitute_ty(raw_fty, &bindings)
+                        }
+                    });
+                    continue;
+                }
+            }
+            cur_ty = None;
+        }
+        (place, cur_ty)
     }
 
     /// The HIR lambda scope that the lambda or tagged template `expr_id` opened.
@@ -4320,7 +5859,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         callee: InlineCallee,
         scope: FileScopeId,
         arity: usize,
-        own_defers: bool,
     ) -> ClosureBody {
         let captures: Vec<(Name, BindingId)> = file_semantic_index(self.db, self.file)
             .scope_bindings
@@ -4334,111 +5872,72 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .enumerate()
             .map(|(i, (_, binding_id))| (*binding_id, i))
             .collect();
-        let parent_builder =
-            std::mem::replace(&mut self.builder, MirBuilder::new(callee.clone(), arity));
-        let mut parent = std::mem::replace(
+        let parent_builder = std::mem::replace(
+            &mut self.builder,
+            MirBuilder::<PreMir>::new(callee.clone(), arity),
+        );
+        let parent = std::mem::replace(
             &mut self.state,
             BodyState::new(scope, MetadataScope::Body(scope)),
         );
-        self.state.capture_indices = Some(capture_indices);
-        if !own_defers {
-            self.state.defer_stack = std::mem::take(&mut parent.defer_stack);
+        let child_fn_name = format!("{}::lambda", self.meta.fn_name);
+        let mut child_meta = PreMirMeta::new(child_fn_name);
+        child_meta.arity = arity;
+        let parent_meta = std::mem::replace(&mut self.meta, child_meta);
+        self.meta.suppress_owned_drops = parent.suppress_owned_drops;
+        self.state.suppress_owned_drops = parent.suppress_owned_drops;
+
+        let mut cap_slot_refs = FxHashMap::default();
+        let mut cap_borrowed_params = FxHashSet::default();
+        for (&bid, &cap_idx) in &capture_indices {
+            if let Some(ty) = parent.slot_ref_bindings.get(&bid).cloned() {
+                cap_slot_refs.insert(cap_idx, ty);
+            } else if let Some(&parent_cap) =
+                parent.capture_indices.as_ref().and_then(|m| m.get(&bid))
+                && let Some(ty) = parent.capture_slot_refs.get(&parent_cap).cloned()
+            {
+                cap_slot_refs.insert(cap_idx, ty);
+            }
+            if parent.borrowed_params.contains(&bid) {
+                cap_borrowed_params.insert(bid);
+            }
         }
+        self.state.capture_indices = Some(capture_indices);
+        self.state.capture_slot_refs = cap_slot_refs;
+        self.state.borrowed_params = cap_borrowed_params;
+        self.state.capture_order = captures.iter().map(|&(_, bid)| bid).collect();
         for (index, (_, binding)) in captures.iter().enumerate() {
             self.declare_capture(index, *binding);
         }
+        let _ = (callee, arity);
         ClosureBody {
-            callee,
             scope,
-            captures,
-            arity,
             parent_builder,
             parent,
-            own_defers,
+            parent_meta,
         }
     }
 
     fn exit_closure(
         &mut self,
         closure: ClosureBody,
-        expr_id: AstExprId,
         skipped: Option<AstExprId>,
-        finish: impl FnOnce(&mut Self, &mut MirFunction),
-    ) -> Lowered<Rvalue> {
+    ) -> (MirBody<PreMir>, PreMirMeta, Vec<BindingId>) {
         let ClosureBody {
-            callee,
             scope,
-            captures,
-            arity,
             parent_builder,
-            mut parent,
-            own_defers,
+            parent,
+            parent_meta,
         } = closure;
         self.close_body(scope, skipped);
-        let nested_lambdas = std::mem::take(&mut self.state.pending_lambdas);
-        let mut lambda_mir = self
-            .take_builder()
-            .build(baml_type::CallLayout::positional(arity));
-        lambda_mir.scoped_type_params = self.scoped_type_params();
-        optimize::optimize_function(self.interner, &callee, &mut lambda_mir, self.opt);
-        lambda_mir.lambdas = nested_lambdas;
-        finish(self, &mut lambda_mir);
+        let child_body = self.take_builder().build_body();
+        let child_meta = std::mem::replace(&mut self.meta, parent_meta);
+        let capture_order = std::mem::take(&mut self.state.capture_order);
 
-        let newly_needed_transitive = std::mem::take(&mut self.state.transitive_captures_needed);
-
-        if !own_defers {
-            parent.defer_stack = std::mem::take(&mut self.state.defer_stack);
-        }
         self.builder = parent_builder;
         self.state = parent;
 
-        let mut extended_captures = captures;
-        for binding_id in newly_needed_transitive {
-            if !extended_captures
-                .iter()
-                .any(|(_, existing)| *existing == binding_id)
-            {
-                extended_captures.push((Name::new("_capture"), binding_id));
-            }
-        }
-
-        let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_captures.len());
-        for (_, binding_id) in &extended_captures {
-            if let Some(&local) = self.state.binding_locals.get(binding_id) {
-                if !self.builder.local_decl(local).is_captured {
-                    return Err(self.internal_error(
-                        &format!("closure captures {local}, which was not declared captured"),
-                        expr_id,
-                    ));
-                }
-                capture_operands.push(Operand::Copy(Place::Local(local)));
-            } else if let Some(cap_idx) = self
-                .state
-                .capture_indices
-                .as_ref()
-                .and_then(|m| m.get(binding_id))
-                .copied()
-            {
-                capture_operands.push(Operand::Copy(Place::Capture(cap_idx)));
-            } else {
-                let new_idx = self.ensure_transitive_capture(*binding_id);
-                capture_operands.push(Operand::Copy(Place::Capture(new_idx)));
-            }
-        }
-
-        let lambda_idx = self.state.pending_lambdas.len();
-        self.state.pending_lambdas.push(lambda_mir);
-
-        let type_arg_templates = self
-            .enclosing_runtime_type_arg_templates()
-            .iter()
-            .map(|t| self.intern_template(t))
-            .collect();
-        Ok(Rvalue::MakeClosure {
-            lambda_idx,
-            captures: capture_operands,
-            type_arg_templates,
-        })
+        (child_body, child_meta, capture_order)
     }
 }
 
@@ -4515,20 +6014,28 @@ impl<'db> LoweringContext<'_, 'db> {
 
         let static_layout = Self::collect_static_tagged_segments(segments);
 
-        let closure_op =
-            self.build_tagged_body_closure(expr_id, body, &body_params, closure_ty, static_layout)?;
+        let closure_op = self.build_tagged_body_closure(
+            expr_id,
+            body,
+            &body_params,
+            closure_ty.clone(),
+            static_layout,
+        )?;
 
         let body_throws = match tag_sig.params.first().map(|param| &param.ty) {
             Some(Tir2Ty::Function { throws, .. }) => Some((**throws).clone()),
             _ => None,
         };
-        let closure_throws =
-            match crate::dispatch::operand_ty(self.interner, self.builder.declared(), &closure_op)
-                .map(Tir2Ty::from)
-            {
-                Some(Tir2Ty::Function { throws, .. }) => *throws,
-                _ => Tir2Ty::Never,
-            };
+        let closure_throws = match crate::dispatch::operand_ty_pre(
+            self.interner,
+            self.builder.declared(),
+            &closure_op,
+        )
+        .map(Tir2Ty::from)
+        {
+            Some(Tir2Ty::Function { throws, .. }) => *throws,
+            _ => Tir2Ty::Never,
+        };
         let mut frame_tys = Vec::with_capacity(frame.len());
         for param in frame.iter() {
             if body_throws.as_ref() != Some(&Tir2Ty::TypeVar(param.clone())) {
@@ -4541,9 +6048,20 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         let mut args = self.emit_frame_type_arg_ops(&frame_tys);
         let ntypeargs = args.len();
-        args.push(closure_op);
+        let closure_arg = if self.func_ref_param_needs_slot_ref(tag_callee, 0) {
+            let cell_local = self.declare_captured_local(None, closure_ty);
+            self.assign_operand(Place::Deref(CellId::Local(cell_local)), closure_op);
+            self.emit_slot_ref_for_existing_place(
+                Place::Deref(CellId::Local(cell_local)),
+                expr_id,
+                false,
+            )?
+        } else {
+            closure_op
+        };
+        args.push(closure_arg);
         let tag_callee_id = self.interner.intern_func(tag_callee);
-        let callee = Operand::Constant(Constant::Function(tag_callee_id));
+        let callee = PreOperand::Constant(Constant::Function(tag_callee_id));
         let target = self.builder.create_block();
         let (call_dest, projection) = self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
         self.builder
@@ -4585,7 +6103,7 @@ impl<'db> LoweringContext<'_, 'db> {
         body_params: &[(Name, RuntimeTy)],
         closure_ty: RuntimeTy,
         static_layout: Option<(Vec<String>, Vec<AstExprId>)>,
-    ) -> Lowered<Operand> {
+    ) -> Lowered<PreOperand> {
         let lambda_callee = InlineCallee::Synthetic {
             parent: Box::new(self.builder.callee().clone()),
             kind: SyntheticKind::Tagged,
@@ -4604,7 +6122,7 @@ impl<'db> LoweringContext<'_, 'db> {
             )
         })?;
 
-        let closure = self.enter_closure(lambda_callee, lambda_scope_id, body_params.len(), false);
+        let closure = self.enter_closure(lambda_callee.clone(), lambda_scope_id, body_params.len());
         let saved_metadata_scope = closure.parent.current_metadata_scope;
         let saved_tagged_body_params = std::mem::take(&mut self.tagged_body_param_bindings);
         // Body params have no HIR binding — record each
@@ -4649,9 +6167,9 @@ impl<'db> LoweringContext<'_, 'db> {
         let skipped_desugar = static_layout.is_some().then_some(body);
         match static_layout {
             Some((parts, value_exprs)) => {
-                let parts_ops: Vec<Operand> = parts
+                let parts_ops: Vec<PreOperand> = parts
                     .into_iter()
-                    .map(|s| Operand::Constant(Constant::String(s)))
+                    .map(|s| PreOperand::Constant(Constant::String(s)))
                     .collect();
                 let parts_local = self.declare_local(
                     Some(Name::new("__tt_parts")),
@@ -4676,7 +6194,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 // Mirrors the `None` (dynamic-layout) arm below.
                 let prev_metadata_scope = self.state.current_metadata_scope;
                 self.state.current_metadata_scope = saved_metadata_scope;
-                let value_ops: Vec<Operand> = value_exprs
+                let value_ops: Vec<PreOperand> = value_exprs
                     .iter()
                     .map(|&e| self.lower_to_operand(e))
                     .collect::<Lowered<Vec<_>>>()?;
@@ -4702,8 +6220,8 @@ impl<'db> LoweringContext<'_, 'db> {
                     Rvalue::Aggregate {
                         kind: agg_kind,
                         fields: vec![
-                            Operand::Copy(Place::local(parts_local)),
-                            Operand::Copy(Place::local(values_local)),
+                            PreOperand::own(Place::local(parts_local)),
+                            PreOperand::own(Place::local(values_local)),
                         ],
                     },
                 );
@@ -4716,13 +6234,74 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        let make_closure = self.exit_closure(closure, expr_id, skipped_desugar, |_, _| {});
+        let (child_body, child_meta, capture_order) = self.exit_closure(closure, skipped_desugar);
         self.tagged_body_param_bindings = saved_tagged_body_params;
-        let make_closure = make_closure?;
+
+        let mut capture_places: Vec<Place> = Vec::with_capacity(capture_order.len());
+        let mut pre_captures: Vec<PreCapture> = Vec::with_capacity(capture_order.len());
+        for &binding_id in &capture_order {
+            let parent_place = if let Some(&local) = self.state.binding_locals.get(&binding_id) {
+                Place::Local(local)
+            } else if let Some(p_cap) = self
+                .state
+                .capture_indices
+                .as_ref()
+                .and_then(|m| m.get(&binding_id))
+                .copied()
+            {
+                Place::Capture(p_cap)
+            } else {
+                let new_idx = self.ensure_transitive_capture(binding_id);
+                Place::Capture(new_idx)
+            };
+            capture_places.push(parent_place.clone());
+            let op_place = match &parent_place {
+                Place::Local(l) if self.builder.local_decl(*l).is_captured => {
+                    Place::Deref(CellId::Local(*l))
+                }
+                Place::Capture(c) => Place::Deref(CellId::Capture(*c)),
+                other => other.clone(),
+            };
+            pre_captures.push(PreCapture {
+                mode: baml_compiler2_ast::CaptureMode::Look,
+                operand: PreOperand::borrow(op_place),
+                path_segments: Vec::new(),
+                loc: Some(BorrowLocation::Expr(expr_id)),
+            });
+        }
+        let type_arg_templates = self
+            .enclosing_runtime_type_arg_templates()
+            .iter()
+            .map(|t| self.intern_template(t))
+            .collect();
+        let lambda_idx = self.meta.lambdas.len();
+        self.meta.lambdas.push(PreLambdaMeta {
+            callee: lambda_callee,
+            arity: body_params.len(),
+            span: None,
+            signature: None,
+            scoped_type_params: self.scoped_type_params(),
+            type_arg_templates,
+            capture_places,
+            owned_droppable_captures: Vec::new(),
+            is_once_or_spawn: false,
+            meta: child_meta,
+        });
         let closure_local = self.checked_temp(closure_ty);
-        self.builder
-            .assign(Place::local(closure_local), make_closure);
-        Ok(Operand::Copy(Place::Local(closure_local)))
+        self.builder.push_pre_stmt(
+            PreStmt::ClosureBody {
+                lambda_idx,
+                dest: Place::local(closure_local),
+                captures: pre_captures,
+                declared_kind: Some(baml_type::ClosureKind::Shared),
+                is_non_escaping: true,
+                is_spawn: false,
+                is_global_spawn: false,
+                body: Box::new(child_body),
+            },
+            Some(BorrowLocation::Expr(expr_id)),
+        );
+        Ok(PreOperand::borrow(Place::Local(closure_local)))
     }
 }
 
@@ -4734,29 +6313,20 @@ impl LoweringContext<'_, '_> {
         tail_expr: Option<AstExprId>,
         dest: Place,
     ) -> Lowered<()> {
-        let type_binding_scope_start = self.scoped_type_binding_params.len();
-        let defer_depth = self.state.defer_stack.len();
-        let keep_alive_depth = self.state.keep_alive_stack.len();
-        let incoming_unwind = self.builder.unwind();
+        let cleanup_depth = self.state.active_cleanups.len();
+        self.lower_scoped_block_at_depth(expr_id, stmts, tail_expr, dest, cleanup_depth)
+    }
 
-        // BEP-042 Stage 2: a defer must also run when an exception propagates
-        // out of a *call* inside the block. Each defer makes the rest of the
-        // block unwind to a landing pad that replays that defer, then
-        // cascades to the next-outer pad / enclosing handler; a throw thus
-        // runs exactly the defers armed before it. The non-throwing exits —
-        // fall-through, return, break/continue — run the defers inline via
-        // `replay_defers_to_depth`, each unwinding to the handler in force
-        // where it was armed, so those copies never reach their own pad.
-        // (landing-pad block, the defer, keep_alive_stack depth when armed)
-        let mut defer_pads: Vec<(BlockId, ArmedDefer, usize)> = Vec::new();
-        let mut shared_error: Option<Local> = None;
-        // BEP-042 cause chain: a throw inside a defer pad — a sibling defer that
-        // throws while the scope is already unwinding — is "during handling of"
-        // the in-flight error. All pads in this block share one baml.errors.Context
-        // slot; the throw funnel materializes the in-flight error into it when
-        // an error reaches a pad, and the next sibling defer's throw chains onto
-        // it. Lazily declared alongside `shared_error`.
-        let mut shared_ctx: Option<Local> = None;
+    fn lower_scoped_block_at_depth(
+        &mut self,
+        expr_id: AstExprId,
+        stmts: &[AstStmtId],
+        tail_expr: Option<AstExprId>,
+        dest: Place,
+        cleanup_depth: usize,
+    ) -> Lowered<()> {
+        let type_binding_scope_start = self.scoped_type_binding_params.len();
+        self.state.scope_depth += 1;
 
         for &stmt_id in stmts {
             let defer_body = match &self.body.stmts[stmt_id] {
@@ -4765,32 +6335,7 @@ impl LoweringContext<'_, '_> {
             };
             match defer_body {
                 Some(body) => {
-                    // The error local stays `unknown`: it receives whatever
-                    // reaches the pad, and the checker records no throws
-                    // type for the region a defer protects. Only `rethrow`
-                    // reads it, which the verifier's rule for compiler
-                    // temporaries declared `unknown` allows.
-                    let error_local = *shared_error
-                        .get_or_insert_with(|| self.declare_local(None, RuntimeTy::Unknown));
-                    let context_ty = self.error_context_ty();
-                    let ctx_local =
-                        *shared_ctx.get_or_insert_with(|| self.declare_local(None, context_ty));
-                    // The pad unwinds to the handler in force here — the
-                    // previous pad or the enclosing catch — never to itself.
-                    // `ctx_local` receives the in-flight error's
-                    // baml.errors.Context so a sibling defer that throws while
-                    // unwinding chains onto it (BEP-042 cause chain).
-                    let pad = self.builder.create_handler_block(Landing {
-                        error_local,
-                        context_local: ctx_local,
-                    });
-                    let armed = ArmedDefer {
-                        body,
-                        unwind: self.builder.unwind(),
-                    };
-                    self.builder.transition_unwind(Some(pad));
-                    self.state.defer_stack.push(Cleanup::Defer(armed));
-                    defer_pads.push((pad, armed, self.state.keep_alive_stack.len()));
+                    self.register_defer_stmt(stmt_id, body)?;
                 }
                 None => {
                     self.lower_stmt(stmt_id)?;
@@ -4801,99 +6346,397 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        let mut defers_replayed = false;
+        let mut was_never_tail = false;
+        let mut deferred_view_tail: Option<(Local, Place)> = None;
         if !self.builder.is_current_terminated() {
             match tail_expr {
                 Some(tail) => {
-                    let tail_temp_depth = self.state.temp_keep_alives.len();
-                    self.lower_expr(tail, dest)?;
-                    self.pop_temp_keep_alives_to_depth(tail_temp_depth);
+                    let mode = if self.state.expecting_view {
+                        AccessMode::Borrow
+                    } else {
+                        AccessMode::Own
+                    };
+                    if self.state.expecting_view
+                        && self.state.active_cleanups.len() > cleanup_depth
+                        && let Ok(tail_rt) = self.expr_ty(tail)
+                    {
+                        let tail_tmp = self.checked_temp(tail_rt);
+                        self.builder.local_decl_mut(tail_tmp).meta.kind = LocalKind::Exclusive;
+                        self.lower_expr_with_mode(tail, Place::local(tail_tmp), mode)?;
+                        deferred_view_tail = Some((tail_tmp, dest));
+                    } else {
+                        self.lower_expr_with_mode(tail, dest, mode)?;
+                    }
                 }
-                // A block the checker typed `never` (it ends in a loop that
-                // does not exit) has no value to fall through with.
-                // One of its defers may be why: a defer that always throws
-                // makes the block `never`, and it runs when the block's
-                // statements end, so the defers come first.
                 None if matches!(self.expr_ty(expr_id)?, RuntimeTy::Never) => {
-                    self.replay_defers_to_depth(defer_depth)?;
-                    self.emit_keep_alives_to_depth(keep_alive_depth);
+                    self.emit_pre_cleanups_to_depth(cleanup_depth);
                     if !self.builder.is_current_terminated() {
                         self.builder.unreachable();
                     }
-                    self.enter_dead_block();
-                    defers_replayed = true;
+                    was_never_tail = true;
                 }
                 None => self.assign_constant(dest, Constant::Null),
             }
         }
 
-        if !defers_replayed && !self.builder.is_current_terminated() {
-            self.replay_defers_to_depth(defer_depth)?;
-            self.emit_keep_alives_to_depth(keep_alive_depth);
-        }
-
-        self.builder.transition_unwind(incoming_unwind);
-
-        // Emit the landing pads out of line (reached via the exception table).
-        // Reverse order so the innermost (last-armed) pad is laid out first.
-        // Each pad only has the locals that were already initialized when that
-        // `defer` was armed; truncating `keep_alive_stack` to each pad's depth
-        // ensures neither its body nor its rethrow touches locals declared
-        // after the `defer`. Expression temporaries from before the block do
-        // not belong to the pad's unwind context, so swap `temp_keep_alives`
-        // out while lowering pads.
-        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
-        for (pad_idx, &(pad, armed, pad_keep_alive_depth)) in defer_pads.iter().enumerate().rev() {
-            self.state.keep_alive_stack.truncate(pad_keep_alive_depth);
-            let next_depth = if pad_idx == 0 {
-                keep_alive_depth
+        self.pop_pre_cleanups_to_depth_with_loc(cleanup_depth, tail_expr.map(BorrowLocation::Expr));
+        if let Some((tail_tmp, outer_dest)) = deferred_view_tail
+            && !self.builder.is_current_terminated()
+        {
+            let tail_mode = if self.builder.local_decl(tail_tmp).meta.is_copy {
+                AccessMode::Copy
             } else {
-                defer_pads[pad_idx - 1].2
+                AccessMode::Exclusive
             };
-            // The pad body unwinds to the handler in force where its defer
-            // was armed (see `replay_defers_to_depth`) and is its own handler
-            // body: a throw inside it is "during handling of" the in-flight
-            // error.
-            let out_of_line = self.builder.begin_out_of_line(pad, armed.unwind, Some(pad));
-            self.lower_shielded_defer_body(armed.body)?;
-            self.pop_temp_keep_alives_to_depth(0);
-            // A body that completes normally re-raises the in-flight error.
-            // This block unwinds to the handler in force where the defer was
-            // armed — an enclosing pad or `catch` in this function, or the
-            // caller — and landing there fills that handler's error AND
-            // context slots, as any throw does. Jumping to an enclosing
-            // handler directly would have to write both by hand; leaving the
-            // context unwritten made a same-function `catch (e, ctx)` read an
-            // uninitialized `ctx`, and an enclosing pad lose the error's cause
-            // chain. A rethrow, not a fresh throw, so the cause pre-walk does
-            // not chain the error onto its own context (a self-link).
-            if !self.builder.is_current_terminated() {
-                self.emit_keep_alives_to_depth(next_depth);
-                let error = shared_error.expect("a defer pad implies a shared error local exists");
-                let context =
-                    shared_ctx.expect("a defer pad implies a shared context local exists");
-                debug_assert_eq!(
-                    self.builder.unwind(),
-                    armed.unwind,
-                    "a pad's cascade unwinds to the handler its defer was armed under"
-                );
-                self.builder
-                    .rethrow(Operand::Copy(Place::Local(error)), context);
-            }
-            self.builder.end_out_of_line(out_of_line);
+            self.assign_operand(
+                outer_dest,
+                PreOperand::place_with_mode(tail_mode, Place::Local(tail_tmp)),
+            );
         }
-        self.state.temp_keep_alives = saved_temps;
-
-        self.state.defer_stack.truncate(defer_depth);
-        self.state.keep_alive_stack.truncate(keep_alive_depth);
+        self.state.scope_depth -= 1;
+        if was_never_tail {
+            self.enter_dead_block();
+        }
         self.scoped_type_binding_params
             .truncate(type_binding_scope_start);
         Ok(())
     }
 
+    fn effective_access_mode(&self, desired: AccessMode, tir_ty: &Tir2Ty) -> AccessMode {
+        match desired {
+            AccessMode::BorrowMut => AccessMode::BorrowMut,
+            AccessMode::Copy => AccessMode::Copy,
+            AccessMode::Own => {
+                if is_copy_tir_type(self.db, tir_ty) {
+                    AccessMode::Copy
+                } else {
+                    AccessMode::Own
+                }
+            }
+            AccessMode::Exclusive => {
+                if is_copy_tir_type(self.db, tir_ty) {
+                    AccessMode::Copy
+                } else {
+                    AccessMode::Exclusive
+                }
+            }
+            AccessMode::Borrow => {
+                if is_copy_tir_type(self.db, tir_ty) {
+                    AccessMode::Copy
+                } else {
+                    AccessMode::Borrow
+                }
+            }
+        }
+    }
+
+    fn place_is_copy(&self, place: &Place) -> bool {
+        fn walk_tir(this: &LoweringContext<'_, '_>, place: &Place) -> Option<Tir2Ty> {
+            match place {
+                Place::Local(l) | Place::Deref(CellId::Local(l)) => {
+                    this.meta.local_tir_tys.get(l.0).and_then(Clone::clone)
+                }
+                Place::Capture(idx) | Place::Deref(CellId::Capture(idx)) => {
+                    let l = this.meta.capture_locals.get(*idx).copied().flatten()?;
+                    this.meta.local_tir_tys.get(l.0).and_then(Clone::clone)
+                }
+                Place::Field { base, field } => {
+                    let base_ty = walk_tir(this, base)?;
+                    let (_, _, next_ty) =
+                        crate::borrow_ctx::resolve_field_step(this.db, &base_ty, *field)?;
+                    Some(next_ty)
+                }
+                Place::Index { base, .. } => {
+                    let base_ty = walk_tir(this, base)?;
+                    crate::borrow_ctx::resolve_index_elem_ty(this.db, &base_ty)
+                }
+            }
+        }
+        match place {
+            Place::Local(l) | Place::Deref(CellId::Local(l)) => {
+                self.builder.local_decl(*l).meta.is_copy
+            }
+            Place::Capture(idx) | Place::Deref(CellId::Capture(idx)) => self
+                .meta
+                .capture_locals
+                .get(*idx)
+                .copied()
+                .flatten()
+                .is_some_and(|l| self.builder.local_decl(l).meta.is_copy),
+            Place::Field { .. } | Place::Index { .. } => {
+                walk_tir(self, place).is_some_and(|ty| is_copy_tir_type(self.db, &ty))
+            }
+        }
+    }
+
+    fn read_place_operand(&self, place: Place) -> PreOperand {
+        let mode = if self.place_is_copy(&place) {
+            AccessMode::Copy
+        } else {
+            AccessMode::Borrow
+        };
+        PreOperand::place_with_mode(mode, place)
+    }
+
+    fn own_or_copy_place(&self, place: Place) -> PreOperand {
+        if self.place_is_copy(&place) {
+            return PreOperand::copy(place);
+        }
+        let mode = match &place {
+            Place::Local(l) | Place::Deref(CellId::Local(l)) => {
+                match self.builder.local_decl(*l).meta.kind {
+                    LocalKind::Own => AccessMode::Own,
+                    LocalKind::Exclusive => AccessMode::Exclusive,
+                    LocalKind::BorrowMut => AccessMode::BorrowMut,
+                    LocalKind::Borrow => AccessMode::Borrow,
+                }
+            }
+            _ => AccessMode::Borrow,
+        };
+        PreOperand::place_with_mode(mode, place)
+    }
+
+    /// Resolve a pure local/capture/field path expression directly to its `Place`
+    /// without materializing a temporary copy (preserving exact place identity for
+    /// Stage 2 borrow checking on moves, borrows, `mut` borrows, and `lends`).
+    fn try_direct_place(&self, expr_id: AstExprId) -> Option<Place> {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Path(segments) if segments.len() == 1 => {
+                let name = &segments[0];
+                let bid = self.binding_id_for_path(expr_id, name)?;
+                if self.binding_slot_ref_ty(bid).is_some() {
+                    return None;
+                }
+                let place = self.binding_place(bid)?;
+                // If TIR narrowed the read type differently from the local's declared type,
+                // let full `lower_path_expr` handle the narrowing.
+                if let Place::Local(l) | Place::Deref(CellId::Local(l)) = &place
+                    && let Some(read_ty) = self.path_base_ty(expr_id)
+                    && !matches!(read_ty, RuntimeTy::Unknown)
+                    && read_ty != self.local_decl_ty(*l)
+                {
+                    return None;
+                }
+                Some(place)
+            }
+            AstExpr::Path(segments) if segments.len() > 1 => {
+                if let Some(res) = self.tir_resolution(expr_id) {
+                    use crate::inference_provider::MemberResolution;
+                    if !matches!(res, MemberResolution::Field { .. }) {
+                        return None;
+                    }
+                }
+                let bid = self.binding_id_for_path(expr_id, &segments[0])?;
+                if self.binding_slot_ref_ty(bid).is_some() {
+                    return None;
+                }
+                let mut cur_place = self.binding_place(bid)?;
+                let mut cur_ty = self.binding_tir_types.get(&bid).cloned()?;
+                for (i, seg) in segments.iter().skip(1).enumerate() {
+                    let unfolded = unfold_alias_head_tir(self.db, &cur_ty);
+                    match unfolded {
+                        Tir2Ty::Class(decl, args) => {
+                            let cls = layout::class_ref_of(self.db, &decl)?;
+                            let slot = layout::class_field_index(self.db, cls, seg)?;
+                            let slot_usize = usize::try_from(slot).ok()?;
+                            cur_place = Place::Field {
+                                base: Box::new(cur_place),
+                                field: slot_usize,
+                            };
+                            let fields = layout::class_fields(self.db, cls);
+                            let (_, raw_fty) = fields.get(slot_usize)?;
+                            let params = layout::class_generic_params(self.db, cls);
+                            if baml_type::contains_ty_where(
+                                raw_fty,
+                                &|ty| matches!(ty, baml_type::Ty::TypeVar(p) if params.contains(p)),
+                            ) {
+                                return None;
+                            }
+                            let bindings = baml_type_runtime::bind_type_vars(&params, &args);
+                            cur_ty = if bindings.is_empty() {
+                                raw_fty.clone()
+                            } else {
+                                baml_type_runtime::substitute_ty(raw_fty, &bindings)
+                            };
+                        }
+                        Tir2Ty::Tuple(elems) => {
+                            let idx = seg.as_str().parse::<usize>().ok()?;
+                            cur_place = Place::Field {
+                                base: Box::new(cur_place),
+                                field: idx,
+                            };
+                            cur_ty = elems.get(idx)?.clone();
+                        }
+                        _ => return None,
+                    }
+                    let _ = i;
+                }
+                Some(cur_place)
+            }
+            AstExpr::MemberAccess { base, member } => {
+                if let Some(res) = self.tir_resolution(expr_id) {
+                    use crate::inference_provider::MemberResolution;
+                    if !matches!(res, MemberResolution::Field { .. }) {
+                        return None;
+                    }
+                }
+                let base_place = self.try_direct_place(*base)?;
+                let base_tir = self.tir_expr_type(*base).ok()?;
+                let unfolded = unfold_alias_head_tir(self.db, base_tir);
+                match unfolded {
+                    Tir2Ty::Class(decl, _) => {
+                        let cls = layout::class_ref_of(self.db, &decl)?;
+                        let slot = layout::class_field_index(self.db, cls, member)?;
+                        let slot_usize = usize::try_from(slot).ok()?;
+                        let fields = layout::class_fields(self.db, cls);
+                        let (_, raw_fty) = fields.get(slot_usize)?;
+                        let params = layout::class_generic_params(self.db, cls);
+                        if baml_type::contains_ty_where(
+                            raw_fty,
+                            &|ty| matches!(ty, baml_type::Ty::TypeVar(p) if params.contains(p)),
+                        ) {
+                            return None;
+                        }
+                        Some(Place::Field {
+                            base: Box::new(base_place),
+                            field: slot_usize,
+                        })
+                    }
+                    Tir2Ty::Tuple(_) => {
+                        let idx = member.as_str().parse::<usize>().ok()?;
+                        Some(Place::Field {
+                            base: Box::new(base_place),
+                            field: idx,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_expr_with_mode(
+        &mut self,
+        expr_id: AstExprId,
+        dest: Place,
+        desired_mode: AccessMode,
+    ) -> Lowered<()> {
+        if desired_mode == AccessMode::Own && self.state.expecting_view {
+            return self.with_view_context(false, |this| {
+                this.lower_expr_with_mode(expr_id, dest, desired_mode)
+            });
+        }
+        if let Some(&value) = self.state.evaluated.get(&self.expr_metadata_key(expr_id)) {
+            let op = self.read_place_operand(Place::local(value));
+            self.assign_operand(dest, op);
+            return Ok(());
+        }
+        if !matches!(
+            dest,
+            Place::Index {
+                kind: IndexKind::Map,
+                ..
+            }
+        ) && desired_mode == AccessMode::Own
+            && let AstExpr::Index { base, index } = self.body.exprs[expr_id].clone()
+            && self.expr_resolves_to_place(base)
+            && let Ok(expr_tir) = self.tir_expr_type(expr_id).cloned()
+            && !is_copy_tir_type(self.db, &expr_tir)
+        {
+            let prev_span = self.builder.current_source_span;
+            self.builder.current_source_span = Some(BorrowLocation::Expr(expr_id));
+            let base_ty = self.expr_ty(base)?;
+            let base_op = self.lower_to_operand_with_mode(base, AccessMode::Borrow)?;
+            let index_ty = self.expr_ty(index)?;
+            let index_op = self.lower_index_operand(index)?;
+            self.emit_index_access_with_mode(
+                base_op,
+                &base_ty,
+                index_op,
+                index_ty,
+                dest,
+                AccessMode::Own,
+            )?;
+            self.builder.current_source_span = prev_span;
+            return Ok(());
+        }
+        // Direct `own` move from a `SlotRef` binding (`mut` param / `borrow mut`) or global:
+        // lower to a non-Copy `AccessMode::Own` read so Stage 2 catches `MoveOfBorrowedValue` /
+        // `MutateOrMoveGlobal`!
+        if desired_mode == AccessMode::Own
+            && !matches!(
+                dest,
+                Place::Index {
+                    kind: IndexKind::Map,
+                    ..
+                }
+            )
+            && let AstExpr::Path(segments) = self.body.exprs[expr_id].clone()
+            && let Ok(expr_tir) = self.tir_expr_type(expr_id).cloned()
+            && !is_copy_tir_type(self.db, &expr_tir)
+        {
+            if segments.len() == 1
+                && let Some(bid) = self.binding_id_for_path(expr_id, &segments[0])
+                && self.binding_slot_ref_ty(bid).is_some()
+                && let Some((loaded, from_ty)) =
+                    self.try_load_slot_ref_binding(expr_id, &segments[0], true, false, None)
+            {
+                let prev_span = self.builder.current_source_span;
+                self.builder.current_source_span = Some(BorrowLocation::Expr(expr_id));
+                self.assign_value(dest, PreOperand::own(Place::Local(loaded)), &from_ty);
+                self.builder.current_source_span = prev_span;
+                return Ok(());
+            }
+            if matches!(
+                self.tir_path(expr_id).map(|p| &p.base),
+                Some(PathBase::Global { .. })
+            ) && let Some(g_local) = self.load_value_base(expr_id)?
+                && self.builder.local_decl(g_local).meta.is_global
+            {
+                let prev_span = self.builder.current_source_span;
+                self.builder.current_source_span = Some(BorrowLocation::Expr(expr_id));
+                let from_ty = self.local_decl_ty(g_local);
+                self.assign_value(dest, PreOperand::own(Place::Local(g_local)), &from_ty);
+                self.builder.current_source_span = prev_span;
+                return Ok(());
+            }
+        }
+        // If `expr_id` resolves directly to a place and we are moving/borrowing it,
+        // emit the direct `AccessMode` operand so Stage 2 sees the exact place!
+        if !matches!(
+            dest,
+            Place::Index {
+                kind: IndexKind::Map,
+                ..
+            }
+        ) && let Some(direct_place) = self.try_direct_place(expr_id)
+            && let Ok(expr_tir) = self.tir_expr_type(expr_id).cloned()
+        {
+            let mode = self.effective_access_mode(desired_mode, &expr_tir);
+            if mode != AccessMode::Copy {
+                let prev_span = self.builder.current_source_span;
+                self.builder.current_source_span = Some(BorrowLocation::Expr(expr_id));
+                self.assign_place_with_mode(dest, direct_place, mode);
+                self.builder.current_source_span = prev_span;
+                return Ok(());
+            }
+        }
+        match desired_mode {
+            AccessMode::BorrowMut => {
+                self.with_slot_ref_mut(true, |this| this.lower_expr(expr_id, dest))
+            }
+            AccessMode::Borrow => {
+                self.with_slot_ref_mut(false, |this| this.lower_expr(expr_id, dest))
+            }
+            _ => self.lower_expr(expr_id, dest),
+        }
+    }
+
     fn lower_expr(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
         if let Some(&value) = self.state.evaluated.get(&self.expr_metadata_key(expr_id)) {
-            self.assign_operand(dest, Operand::Copy(Place::local(value)));
+            let op = self.read_place_operand(Place::local(value));
+            self.assign_operand(dest, op);
             return Ok(());
         }
         let to = match (&dest, &self.body.exprs[expr_id]) {
@@ -4905,7 +6748,7 @@ impl LoweringContext<'_, '_> {
                 _,
             )
             | (_, AstExpr::Literal(_) | AstExpr::Null) => None,
-            _ => crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest),
+            _ => self.place_ty_pre(&dest),
         };
         let from = to.as_ref().map(|_| self.expr_ty(expr_id)).transpose()?;
         if let (Some(to), Some(from)) = (to, from) {
@@ -4917,10 +6760,34 @@ impl LoweringContext<'_, '_> {
                 && !same_kind
                 && !self.hir_facts().equivalent(from.as_ty(), to.as_ty())
             {
+                let dest_accepts_exclusive = match &dest {
+                    Place::Local(d) | Place::Deref(CellId::Local(d)) => matches!(
+                        self.builder.local_decl(*d).meta.kind,
+                        LocalKind::Exclusive | LocalKind::Borrow | LocalKind::BorrowMut
+                    ),
+                    _ => false,
+                };
+                let use_excl = self.state.expecting_view && dest_accepts_exclusive;
                 let temp = self.checked_temp(from.clone());
+                if use_excl {
+                    self.builder.local_decl_mut(temp).meta.kind = LocalKind::Exclusive;
+                }
                 self.lower_expr_exact(expr_id, Place::local(temp))?;
                 if !self.builder.is_current_terminated() {
-                    self.assign_value(dest, Operand::Copy(Place::local(temp)), &from);
+                    let tir_from = Tir2Ty::from(&from);
+                    let mode = self.effective_access_mode(
+                        if use_excl {
+                            AccessMode::Exclusive
+                        } else {
+                            AccessMode::Own
+                        },
+                        &tir_from,
+                    );
+                    self.assign_value(
+                        dest,
+                        PreOperand::place_with_mode(mode, Place::local(temp)),
+                        &from,
+                    );
                 }
                 return Ok(());
             }
@@ -4928,16 +6795,22 @@ impl LoweringContext<'_, '_> {
         self.lower_expr_exact(expr_id, dest)
     }
 
-    fn retype(&self, operand: Operand, from: &RuntimeTy, to: &RuntimeTy) -> Rvalue {
-        contract::type_change(self.interner, self.hir_facts(), operand, from, to)
+    fn retype(&self, operand: PreOperand, from: &RuntimeTy, to: &RuntimeTy) -> PreRvalue {
+        contract::type_change_pre(self.interner, self.hir_facts(), operand, from, to)
     }
 
-    fn assign_value(&mut self, dest: Place, operand: Operand, from: &RuntimeTy) {
+    fn assign_value(&mut self, dest: Place, operand: PreOperand, from: &RuntimeTy) {
+        if let Some(src_l) = operand.base_local()
+            && let Some(&kind) = self.state.bound_method_kinds.get(&src_l)
+            && let Place::Local(dl) | Place::Deref(CellId::Local(dl)) = &dest
+        {
+            self.state.bound_method_kinds.insert(*dl, kind);
+        }
         let operand = match operand {
-            Operand::Constant(constant) => return self.assign_constant(dest, constant),
-            operand => operand,
+            PreOperand::Constant(constant) => return self.assign_constant(dest, constant),
+            operand @ PreOperand::Place { .. } => operand,
         };
-        let value = match crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest) {
+        let value = match self.place_ty_pre(&dest) {
             Some(to) => self.retype(operand, from, &to),
             None => Rvalue::Use(operand),
         };
@@ -4945,8 +6818,8 @@ impl LoweringContext<'_, '_> {
     }
 
     fn assign_constant(&mut self, dest: Place, constant: Constant) {
-        let operand = Operand::Constant(constant);
-        let value = match crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest) {
+        let operand = PreOperand::Constant(constant);
+        let value = match self.place_ty_pre(&dest) {
             Some(to) => self.retype(operand, &RuntimeTy::Unknown, &to),
             None => Rvalue::Use(operand),
         };
@@ -4955,20 +6828,33 @@ impl LoweringContext<'_, '_> {
 
     fn value_at(&mut self, source: Place, ty: RuntimeTy) -> Place {
         if matches!(ty, RuntimeTy::Never)
-            && crate::dispatch::place_ty(self.interner, self.builder.declared(), &source)
+            && self
+                .place_ty_pre(&source)
                 .is_some_and(|declared| !matches!(declared, RuntimeTy::Never))
         {
             self.never_entered();
             return source;
         }
-        match crate::dispatch::place_ty(self.interner, self.builder.declared(), &source) {
+        match self.place_ty_pre(&source) {
             Some(declared) if !self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()) => {
                 if let Some(meet) = contract::meet(self.hir_facts(), &declared, &ty) {
                     let narrowed = self.value_at(source, meet);
                     return self.value_at(narrowed, ty);
                 }
                 let local = self.checked_temp(ty.clone());
-                let value = self.retype(Operand::Copy(source), &declared, &ty);
+                self.builder.local_decl_mut(local).meta.may_drop = false;
+                if let Some(src_l) = source.base_local() {
+                    let src_meta = self.builder.local_decl(src_l).meta.clone();
+                    if matches!(
+                        src_meta.kind,
+                        LocalKind::Borrow | LocalKind::BorrowMut | LocalKind::Exclusive
+                    ) {
+                        self.builder.local_decl_mut(local).meta.kind = src_meta.kind;
+                        self.builder.local_decl_mut(local).meta.is_mut_binding =
+                            src_meta.is_mut_binding;
+                    }
+                }
+                let value = self.retype(self.read_place_operand(source), &declared, &ty);
                 self.builder.assign(Place::local(local), value);
                 Place::local(local)
             }
@@ -4977,26 +6863,37 @@ impl LoweringContext<'_, '_> {
     }
 
     fn assign_place(&mut self, dest: Place, source: Place) {
-        let value = match (
-            crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest),
-            crate::dispatch::place_ty(self.interner, self.builder.declared(), &source),
-        ) {
+        let value = match (self.place_ty_pre(&dest), self.place_ty_pre(&source)) {
             (Some(to), Some(from)) => {
                 if let Some(meet) = contract::meet(self.hir_facts(), &from, &to) {
                     let narrowed = self.value_at(source, meet);
                     return self.assign_place(dest, narrowed);
                 }
-                self.retype(Operand::Copy(source), &from, &to)
+                self.retype(self.read_place_operand(source), &from, &to)
             }
-            _ => Rvalue::Use(Operand::Copy(source)),
+            _ => Rvalue::Use(self.read_place_operand(source)),
         };
         self.builder.assign(dest, value);
     }
 
-    fn assign_operand(&mut self, dest: Place, operand: Operand) {
+    fn assign_place_with_mode(&mut self, dest: Place, source: Place, mode: AccessMode) {
+        let value = match (self.place_ty_pre(&dest), self.place_ty_pre(&source)) {
+            (Some(to), Some(from)) => {
+                if let Some(meet) = contract::meet(self.hir_facts(), &from, &to) {
+                    let narrowed = self.value_at(source, meet);
+                    return self.assign_place_with_mode(dest, narrowed, mode);
+                }
+                self.retype(PreOperand::place_with_mode(mode, source), &from, &to)
+            }
+            _ => Rvalue::Use(PreOperand::place_with_mode(mode, source)),
+        };
+        self.builder.assign(dest, value);
+    }
+
+    fn assign_operand(&mut self, dest: Place, operand: PreOperand) {
         match operand {
-            Operand::Constant(constant) => self.assign_constant(dest, constant),
-            Operand::Copy(source) | Operand::Move(source) => self.assign_place(dest, source),
+            PreOperand::Constant(constant) => self.assign_constant(dest, constant),
+            PreOperand::Place { mode, place } => self.assign_place_with_mode(dest, place, mode),
         }
     }
 
@@ -5008,16 +6905,13 @@ impl LoweringContext<'_, '_> {
 
     fn read_at(&mut self, place: Place, read_ty: &RuntimeTy, dest: Place) {
         if matches!(read_ty, RuntimeTy::Unknown) {
-            let declared =
-                crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
-                    .unwrap_or(RuntimeTy::Unknown);
-            self.assign_value(dest, Operand::Copy(place), &declared);
+            let declared = self.place_ty_pre(&place).unwrap_or(RuntimeTy::Unknown);
+            let op = self.read_place_operand(place);
+            self.assign_value(dest, op, &declared);
             return;
         }
         if matches!(read_ty, RuntimeTy::Never) {
-            let declared =
-                crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
-                    .unwrap_or(RuntimeTy::Unknown);
+            let declared = self.place_ty_pre(&place).unwrap_or(RuntimeTy::Unknown);
             // A `catch_all` binding over a non-throwing body is typed `never`
             // by TIR while its MIR landing local holds `baml.panics.Panic`.
             // Copy at `declared` only when `dest` is compatible (equal,
@@ -5025,11 +6919,7 @@ impl LoweringContext<'_, '_> {
             // illegal `Narrow` between unrelated types in an unreachable
             // `never`-typed branch.
             if !matches!(declared, RuntimeTy::Never) {
-                let compatible = match crate::dispatch::place_ty(
-                    self.interner,
-                    self.builder.declared(),
-                    &dest,
-                ) {
+                let compatible = match self.place_ty_pre(&dest) {
                     None => true,
                     Some(to) => {
                         use baml_type::normalize::TypeContext;
@@ -5039,7 +6929,8 @@ impl LoweringContext<'_, '_> {
                     }
                 };
                 if compatible {
-                    self.assign_value(dest, Operand::Copy(place), &declared);
+                    let op = self.read_place_operand(place);
+                    self.assign_value(dest, op, &declared);
                     return;
                 }
             }
@@ -5047,28 +6938,56 @@ impl LoweringContext<'_, '_> {
             return;
         }
         let value = self.value_at(place, read_ty.clone());
-        self.assign_value(dest, Operand::Copy(value), read_ty);
+        let op = self.read_place_operand(value);
+        self.assign_value(dest, op, read_ty);
     }
 
     fn emit_null_test(&mut self, local: Local, on_null: BlockId, on_present: BlockId) {
         let test_local = self.temp(RuntimeTy::Bool);
-        self.assign_null_test(
-            Place::local(test_local),
-            Operand::Copy(Place::Local(local)),
-            false,
+        let tested = self.read_place_operand(Place::Local(local));
+        self.assign_null_test(Place::local(test_local), tested, false);
+        self.builder.branch(
+            PreOperand::copy(Place::Local(test_local)),
+            on_null,
+            on_present,
         );
-        self.builder
-            .branch(Operand::Copy(Place::Local(test_local)), on_null, on_present);
     }
 
     fn present_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
-        self.inference
+        self.inference()
             .present_types
             .get(&expr_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty.as_ty()))
             .ok_or_else(|| {
                 self.internal_error("no type recorded for the value past a null test", expr_id)
             })
+    }
+
+    fn lower_literal_elem(
+        &mut self,
+        expr_id: AstExprId,
+        mode: baml_compiler2_ast::PassMode,
+        in_view: bool,
+    ) -> Lowered<PreOperand> {
+        let desired = match mode {
+            baml_compiler2_ast::PassMode::Own => AccessMode::Own,
+            baml_compiler2_ast::PassMode::Mut => AccessMode::BorrowMut,
+            baml_compiler2_ast::PassMode::None => {
+                if !in_view {
+                    AccessMode::Own
+                } else if self.expr_resolves_to_place(expr_id)
+                    || self.expr_is_projection_read(expr_id)
+                {
+                    AccessMode::Borrow
+                } else {
+                    AccessMode::Exclusive
+                }
+            }
+        };
+        let sub_view = in_view && mode != baml_compiler2_ast::PassMode::Own;
+        self.with_view_context(sub_view, |this| {
+            this.lower_to_operand_with_mode(expr_id, desired)
+        })
     }
 
     fn lower_expr_exact(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
@@ -5078,20 +6997,17 @@ impl LoweringContext<'_, '_> {
             kind: IndexKind::Map,
         } = dest
         {
-            let value = self.lower_to_operand(expr_id)?;
+            let value = self.lower_to_operand_with_mode(expr_id, AccessMode::Own)?;
+            let key_op = self.own_or_copy_place(Place::local(index));
             self.emit_map_call(
-                Operand::Copy(*base),
-                Operand::Copy(Place::local(index)),
+                PreOperand::borrow_mut(*base),
+                key_op,
                 IndexAccess::Store(value),
             )?;
             return Ok(());
         }
         let prev_span = self.builder.current_source_span;
-        if let Some(span) = self.span_for_expr(expr_id)
-            && let Some(bcu_span) = self.interner.intern_span(span)
-        {
-            self.builder.current_source_span = Some(bcu_span);
-        }
+        self.builder.current_source_span = Some(BorrowLocation::Expr(expr_id));
 
         let expr = self.body.exprs[expr_id].clone();
         match expr {
@@ -5138,12 +7054,21 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::IfLet {
+                ownership,
                 pattern,
                 scrutinee,
                 then_branch,
                 else_branch,
             } => {
-                self.lower_if_let(expr_id, pattern, scrutinee, then_branch, else_branch, dest)?;
+                self.lower_if_let(
+                    expr_id,
+                    ownership,
+                    pattern,
+                    scrutinee,
+                    then_branch,
+                    else_branch,
+                    dest,
+                )?;
             }
 
             AstExpr::Binary {
@@ -5161,8 +7086,6 @@ impl LoweringContext<'_, '_> {
                 if matches!(self.expr_ty(expr_id)?, RuntimeTy::Never) {
                     let result = self.temp(RuntimeTy::Never);
                     self.lower_call(expr_id, callee, &arg_exprs, Place::local(result))?;
-                    self.emit_temp_keep_alives_to_depth(0);
-                    self.emit_keep_alives_to_depth(0);
                     self.never_entered();
                 } else {
                     self.lower_call(expr_id, callee, &arg_exprs, dest)?;
@@ -5170,79 +7093,261 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::Array { elements } => {
+                let in_view = self.state.expecting_view;
                 let leading = elements
                     .iter()
-                    .take_while(|element| matches!(element, AstArrayElement::Item(_)))
+                    .take_while(|element| matches!(element, AstArrayElement::Item { .. }))
                     .count();
-                let operands: Vec<Operand> = elements[..leading]
+                let operands: Vec<PreOperand> = elements[..leading]
                     .iter()
-                    .map(|element| self.lower_to_operand(element.expr()))
+                    .map(|element| self.lower_literal_elem(element.expr(), element.mode(), in_view))
                     .collect::<Lowered<Vec<_>>>()?;
                 let element_ty = self.array_element_template(expr_id)?;
                 let bcu_element_ty = self.intern_template(&element_ty);
                 if leading == elements.len() {
-                    self.builder
-                        .assign(dest, Rvalue::Array(bcu_element_ty, operands));
+                    let kind = if in_view {
+                        ConstructKind::Exclusive
+                    } else {
+                        ConstructKind::Own
+                    };
+                    if kind == ConstructKind::Exclusive
+                        && let Place::Local(d) = &dest
+                        && self.builder.local_decl(*d).meta.is_synthetic_temp
+                    {
+                        self.builder.local_decl_mut(*d).meta.kind = LocalKind::Exclusive;
+                    }
+                    self.builder.push_pre_stmt(
+                        PreStmt::Construct {
+                            dest,
+                            kind,
+                            rvalue: Rvalue::Array(bcu_element_ty, operands),
+                            has_mut_struct_field: false,
+                        },
+                        Some(BorrowLocation::Expr(expr_id)),
+                    );
                 } else {
                     self.lower_array_spread_tail(
                         expr_id,
                         bcu_element_ty,
                         operands,
                         &elements[leading..],
+                        in_view,
                         dest,
                     )?;
                 }
             }
 
             AstExpr::Tuple { elements } => {
-                let fields: Vec<Operand> = elements
+                let in_view = self.state.expecting_view;
+                let fields: Vec<PreOperand> = elements
                     .iter()
-                    .map(|&e| self.lower_to_operand(e))
+                    .map(|&e| {
+                        self.lower_literal_elem(e, baml_compiler2_ast::PassMode::None, in_view)
+                    })
                     .collect::<Lowered<Vec<_>>>()?;
                 let element_templates = self
                     .tuple_element_templates(expr_id, fields.len())?
                     .iter()
                     .map(|t| self.intern_template(t))
                     .collect();
-                self.builder.assign(
-                    dest,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Tuple { element_templates },
-                        fields,
+                let kind = if in_view {
+                    ConstructKind::Exclusive
+                } else {
+                    ConstructKind::Own
+                };
+                if kind == ConstructKind::Exclusive
+                    && let Place::Local(d) = &dest
+                    && self.builder.local_decl(*d).meta.is_synthetic_temp
+                {
+                    self.builder.local_decl_mut(*d).meta.kind = LocalKind::Exclusive;
+                }
+                self.builder.push_pre_stmt(
+                    PreStmt::Construct {
+                        dest,
+                        kind,
+                        rvalue: Rvalue::Aggregate {
+                            kind: AggregateKind::Tuple { element_templates },
+                            fields,
+                        },
+                        has_mut_struct_field: false,
                     },
+                    Some(BorrowLocation::Expr(expr_id)),
                 );
             }
 
             AstExpr::Map { members } => {
+                let in_view = self.state.expecting_view;
                 let (key_ty, value_ty) = self.map_kv_templates(expr_id)?;
                 let bcu_key_ty = self.intern_template(&key_ty);
                 let bcu_value_ty = self.intern_template(&value_ty);
-                let map_ty = self.expr_ty(expr_id)?;
-                let map = Place::local(self.checked_temp(map_ty));
-                self.builder.assign(
-                    map.clone(),
-                    Rvalue::Map(bcu_key_ty, bcu_value_ty, Vec::new()),
-                );
-                for member in members {
-                    match member {
-                        AstMapMember::Entry(entry) => {
-                            let key = self.lower_to_operand(entry.key)?;
-                            let value = self.lower_to_operand(entry.value)?;
-                            self.emit_map_call(
-                                Operand::Copy(map.clone()),
-                                key,
-                                IndexAccess::Store(value),
-                            )?;
-                        }
-                        AstMapMember::Spread(operand) => {
-                            let operand_ty = self.expr_ty(operand)?;
-                            let source = self.temp(operand_ty);
-                            self.lower_expr(operand, Place::local(source))?;
-                            self.emit_map_spread(&map, source)?;
+                let has_spread = members.iter().any(|m| matches!(m, AstMapMember::Spread(_)));
+                if !has_spread {
+                    let mut entries = Vec::with_capacity(members.len());
+                    for member in members {
+                        let AstMapMember::Entry(entry) = member else {
+                            unreachable!("checked !has_spread");
+                        };
+                        let key = self.lower_literal_elem(
+                            entry.key,
+                            baml_compiler2_ast::PassMode::None,
+                            in_view,
+                        )?;
+                        let value = self.lower_literal_elem(entry.value, entry.mode, in_view)?;
+                        entries.push((key, value));
+                    }
+                    let kind = if in_view {
+                        ConstructKind::Exclusive
+                    } else {
+                        ConstructKind::Own
+                    };
+                    if kind == ConstructKind::Exclusive
+                        && let Place::Local(d) = &dest
+                        && self.builder.local_decl(*d).meta.is_synthetic_temp
+                    {
+                        self.builder.local_decl_mut(*d).meta.kind = LocalKind::Exclusive;
+                    }
+                    self.builder.push_pre_stmt(
+                        PreStmt::Construct {
+                            dest,
+                            kind,
+                            rvalue: Rvalue::Map(bcu_key_ty, bcu_value_ty, entries),
+                            has_mut_struct_field: false,
+                        },
+                        Some(BorrowLocation::Expr(expr_id)),
+                    );
+                } else {
+                    let map_ty = self.expr_ty(expr_id)?;
+                    let map_local = self.checked_temp(map_ty);
+                    if in_view {
+                        let meta = &mut self.builder.local_decl_mut(map_local).meta;
+                        meta.kind = LocalKind::Exclusive;
+                        meta.is_mut_binding = true;
+                    }
+                    let map = Place::local(map_local);
+                    self.builder.assign(
+                        map.clone(),
+                        Rvalue::Map(bcu_key_ty, bcu_value_ty, Vec::new()),
+                    );
+                    let mut view_sources: Vec<PreOperand> = Vec::new();
+                    for member in members {
+                        match member {
+                            AstMapMember::Entry(entry) => {
+                                let key_is_place = self.expr_resolves_to_place(entry.key);
+                                let key =
+                                    self.with_view_context(in_view && key_is_place, |this| {
+                                        this.lower_to_operand_with_mode(
+                                            entry.key,
+                                            if in_view && key_is_place {
+                                                AccessMode::Borrow
+                                            } else {
+                                                AccessMode::Own
+                                            },
+                                        )
+                                    })?;
+                                let val_is_place = self.expr_resolves_to_place(entry.value);
+                                let val_mode = match entry.mode {
+                                    baml_compiler2_ast::PassMode::Own => AccessMode::Own,
+                                    baml_compiler2_ast::PassMode::Mut => AccessMode::BorrowMut,
+                                    baml_compiler2_ast::PassMode::None => {
+                                        if in_view && val_is_place {
+                                            AccessMode::Borrow
+                                        } else {
+                                            AccessMode::Own
+                                        }
+                                    }
+                                };
+                                let value = self
+                                    .with_view_context(val_mode == AccessMode::Borrow, |this| {
+                                        this.lower_to_operand_with_mode(entry.value, val_mode)
+                                    })?;
+                                if in_view {
+                                    if matches!(
+                                        key.mode(),
+                                        Some(AccessMode::Borrow | AccessMode::BorrowMut)
+                                    ) {
+                                        view_sources.push(key.clone());
+                                    }
+                                    if matches!(
+                                        value.mode(),
+                                        Some(AccessMode::Borrow | AccessMode::BorrowMut)
+                                    ) {
+                                        view_sources.push(value.clone());
+                                    }
+                                }
+                                self.emit_map_call(
+                                    PreOperand::borrow_mut(map.clone()),
+                                    key,
+                                    IndexAccess::Store(value),
+                                )?;
+                            }
+                            AstMapMember::Spread(operand) => {
+                                let entries_are_copy = self
+                                    .tir_expr_type(operand)
+                                    .ok()
+                                    .and_then(|t| {
+                                        let unfolded = unfold_alias_head_tir(self.db, t);
+                                        match unfolded {
+                                            Tir2Ty::Map { key, value } => Some(
+                                                is_copy_tir_type(self.db, &key)
+                                                    && is_copy_tir_type(self.db, &value),
+                                            ),
+                                            _ => None,
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                let spread_mode = if entries_are_copy
+                                    || (in_view && self.expr_resolves_to_place(operand))
+                                {
+                                    AccessMode::Borrow
+                                } else {
+                                    AccessMode::Own
+                                };
+                                let source_op =
+                                    self.lower_to_operand_with_mode(operand, spread_mode)?;
+                                if in_view
+                                    && matches!(
+                                        source_op.mode(),
+                                        Some(AccessMode::Borrow | AccessMode::BorrowMut)
+                                    )
+                                {
+                                    view_sources.push(source_op.clone());
+                                }
+                                let operand_ty = self.expr_ty(operand)?;
+                                let source = self.operand_to_local(source_op, operand_ty);
+                                let spread_consumes_source =
+                                    !in_view && spread_mode == AccessMode::Own;
+                                let mark_spread_borrowed = in_view
+                                    && spread_mode == AccessMode::Borrow
+                                    && !entries_are_copy;
+                                self.emit_map_spread(
+                                    &map,
+                                    source,
+                                    mark_spread_borrowed,
+                                    spread_consumes_source,
+                                )?;
+                            }
                         }
                     }
+                    if in_view && !view_sources.is_empty() {
+                        self.builder.push_pre_stmt(
+                            PreStmt::BeginBorrow {
+                                dest: map_local,
+                                sources: view_sources,
+                                is_mut: false,
+                                is_lends_result: false,
+                            },
+                            Some(BorrowLocation::Expr(expr_id)),
+                        );
+                    }
+                    self.assign_operand(
+                        dest,
+                        if in_view {
+                            PreOperand::exclusive(map)
+                        } else {
+                            PreOperand::own(map)
+                        },
+                    );
                 }
-                self.assign_operand(dest, Operand::Copy(map));
             }
 
             AstExpr::Object { members, .. } => {
@@ -5304,10 +7409,13 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                scrutinee_ownership,
+                arms,
+                ..
             } => {
                 let arms_owned = arms;
-                self.lower_match(expr_id, scrutinee, &arms_owned, dest)?;
+                self.lower_match(expr_id, scrutinee, scrutinee_ownership, &arms_owned, dest)?;
             }
 
             AstExpr::Is { scrutinee, pattern } => {
@@ -5341,19 +7449,7 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::Return { value } => {
-                let ret = Local(0);
-                match value {
-                    Some(e) => self.lower_expr(e, Place::local(ret))?,
-                    // A bare `return` in a void function returns null. Write
-                    // it: the return place is defined by the IR, never by the
-                    // frame's zeroed slots.
-                    None => self.assign_constant(Place::local(ret), Constant::Null),
-                }
-                self.emit_temp_keep_alives_to_depth(0);
-                self.replay_defers_to_depth(0)?;
-                self.emit_keep_alives_to_depth(0);
-                self.builder.goto(self.state.exit_block);
-                self.enter_dead_block();
+                self.lower_return(value)?;
             }
 
             AstExpr::Lambda(func_def) => {
@@ -5365,6 +7461,14 @@ impl LoweringContext<'_, '_> {
                     |this| this.lower_expr(expr, dest.clone()),
                     |this| this.assign_constant(dest.clone(), Constant::Null),
                 )?;
+            }
+
+            AstExpr::GlobalSpawn { lambda, name, with } => {
+                self.lower_global_spawn(expr_id, lambda, name, &with, dest)?;
+            }
+
+            AstExpr::BindingLifetime { .. } => {
+                self.lower_binding_lifetime(expr_id, dest)?;
             }
 
             AstExpr::Missing => {
@@ -5389,23 +7493,412 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    fn emit_throw(&mut self, value: Operand) {
-        self.emit_temp_keep_alives_to_depth(0);
-        self.emit_keep_alives_to_depth(0);
+    fn is_dynamic_callable_interface(&self, head: &DeclName) -> bool {
+        let lang = baml_compiler2_hir::package::lang_roots(self.db);
+        matches!(
+            baml_type::normalize::function_interface_kind_decl(lang, head),
+            Some(baml_type::normalize::FunctionInterfaceKind::Exact(_))
+        )
+    }
+
+    fn expr_resolves_to_place(&self, expr_id: AstExprId) -> bool {
+        use crate::inference_provider::MemberResolution;
+        match &self.body.exprs[expr_id] {
+            AstExpr::Upcast { base, .. } | AstExpr::OptionalChain { expr: base } => {
+                self.expr_resolves_to_place(*base)
+            }
+            AstExpr::Block {
+                stmts,
+                tail_expr: Some(tail),
+            } if stmts.is_empty() => self.expr_resolves_to_place(*tail),
+            AstExpr::Path(segments) => {
+                if segments.is_empty() {
+                    return false;
+                }
+                let base_is_place = self.binding_id_for_path(expr_id, &segments[0]).is_some()
+                    || matches!(
+                        self.tir_path(expr_id).map(|p| &p.base),
+                        Some(PathBase::Local | PathBase::Global { .. })
+                    );
+                if !base_is_place {
+                    return false;
+                }
+                if let Some(resolved) = self.tir_path(expr_id) {
+                    let base_len = match &resolved.base {
+                        PathBase::Global { segments: n, .. } => *n,
+                        PathBase::Local => 1,
+                        PathBase::Variant { .. } => return false,
+                    };
+                    for idx in 0..segments.len().saturating_sub(base_len) {
+                        if matches!(
+                            resolved.member_resolution(idx),
+                            Some(
+                                MemberResolution::Method { .. }
+                                    | MemberResolution::Free { .. }
+                                    | MemberResolution::Variant { .. }
+                            )
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            AstExpr::MemberAccess { base, .. } | AstExpr::OptionalMemberAccess { base, .. } => {
+                if matches!(
+                    self.tir_resolution(expr_id),
+                    Some(
+                        MemberResolution::Method { .. }
+                            | MemberResolution::Free { .. }
+                            | MemberResolution::Variant { .. }
+                    )
+                ) {
+                    return false;
+                }
+                self.expr_resolves_to_place(*base)
+            }
+            AstExpr::Index { base, .. } | AstExpr::OptionalIndex { base, .. } => {
+                self.expr_resolves_to_place(*base)
+            }
+            _ => false,
+        }
+    }
+
+    fn try_lower_dynamic_positional_call(
+        &mut self,
+        expr_id: AstExprId,
+        callee: AstExprId,
+        dest: &Place,
+    ) -> Lowered<bool> {
+        let callee_ty = self.resolve_ty_projections(self.tir_expr_type(callee)?);
+        let Tir2Ty::Interface(head, _, _) = callee_ty else {
+            return Ok(false);
+        };
+        if !self.is_dynamic_callable_interface(&head) {
+            return Ok(false);
+        }
+
+        let is_once_iface = {
+            let lang = baml_compiler2_hir::package::lang_roots(self.db);
+            baml_type::normalize::function_interface_kind_decl(lang, &head)
+                == Some(baml_type::normalize::FunctionInterfaceKind::Exact(
+                    baml_type::ClosureKind::Once,
+                ))
+        };
+        let raw_args = match &self.body.exprs[expr_id] {
+            AstExpr::Call { args, .. } | AstExpr::OptionalCall { args, .. } => args.clone(),
+            _ => Vec::new(),
+        };
+
+        let callee_mode = if is_once_iface {
+            AccessMode::Own
+        } else {
+            AccessMode::Borrow
+        };
+        let callee_op = self.lower_to_operand_with_mode(callee, callee_mode)?;
+
+        let mut arg_ops = Vec::with_capacity(raw_args.len());
+        let mut mark_ops = Vec::with_capacity(raw_args.len());
+        for arg in &raw_args {
+            let is_lambda_arg = matches!(self.body.exprs[arg.expr], AstExpr::Lambda(_));
+            let desired_mode = match arg.mode {
+                baml_compiler2_ast::PassMode::Own => AccessMode::Own,
+                baml_compiler2_ast::PassMode::Mut => AccessMode::BorrowMut,
+                baml_compiler2_ast::PassMode::None => {
+                    let arg_tir = self.resolve_ty_projections(self.tir_expr_type(arg.expr)?);
+                    if is_copy_tir_type(self.db, &arg_tir) {
+                        AccessMode::Copy
+                    } else if self.expr_borrows_in_dynamic_arg(arg.expr) {
+                        AccessMode::Borrow
+                    } else {
+                        AccessMode::Own
+                    }
+                }
+            };
+            let val_op = if arg.mode == baml_compiler2_ast::PassMode::Mut {
+                self.emit_slot_ref_for_place(arg.expr)?
+            } else {
+                let in_view = desired_mode == AccessMode::Borrow;
+                self.with_view_context(in_view, |this| {
+                    this.lower_to_operand_with_mode(arg.expr, desired_mode)
+                })?
+            };
+            let lambda_borrows = is_lambda_arg
+                && self
+                    .builder
+                    .current_block_stmts()
+                    .iter()
+                    .rev()
+                    .find_map(|s| {
+                        if let StatementKind::Phase(PreStmt::ClosureBody { captures, .. }) = &s.kind
+                        {
+                            Some(
+                                captures
+                                    .iter()
+                                    .any(|c| c.mode != baml_compiler2_ast::CaptureMode::Own),
+                            )
+                        } else {
+                            None
+                        }
+                    })
+                    == Some(true);
+            let mark_local = self.temp(RuntimeTy::Int);
+            let val_op = if lambda_borrows {
+                PreOperand::borrow(val_op.place().cloned().unwrap_or(Place::Local(mark_local)))
+            } else {
+                val_op
+            };
+            let mark_src = if arg.mode == baml_compiler2_ast::PassMode::Mut {
+                PreOperand::borrow_mut(val_op.place().cloned().unwrap_or(Place::Local(mark_local)))
+            } else {
+                val_op.clone()
+            };
+            self.builder.push_pre_stmt(
+                PreStmt::MarkDynamicArg {
+                    dest: Place::local(mark_local),
+                    src: mark_src,
+                },
+                Some(BorrowLocation::Expr(arg.expr)),
+            );
+            mark_ops.push(PreOperand::copy(Place::Local(mark_local)));
+            arg_ops.push(val_op);
+        }
+
+        let marks_arr = self.temp(RuntimeTy::List(Box::new(RuntimeTy::Int)));
+        self.builder.assign(
+            Place::local(marks_arr),
+            Rvalue::Array(baml_bcu::mir::TyTemplate::Int, mark_ops),
+        );
+        let args_arr = self.temp(RuntimeTy::List(Box::new(RuntimeTy::Unknown)));
+        self.builder.assign(
+            Place::local(args_arr),
+            Rvalue::Array(baml_bcu::mir::TyTemplate::Unknown, arg_ops),
+        );
+
+        let (call_dest, projection) =
+            self.call_result_place(dest.clone(), |this| this.expr_ty(expr_id))?;
+        let target = self.builder.create_block();
+        self.builder.call_dynamic(
+            callee_op,
+            DynamicCallKind::Positional {
+                args_array: PreOperand::own(Place::Local(args_arr)),
+                marks_array: PreOperand::own(Place::Local(marks_arr)),
+            },
+            call_dest.clone(),
+            target,
+        );
+        self.builder.set_current_block(target);
+        self.store_call_result_in_new_block(call_dest, projection);
+        Ok(true)
+    }
+
+    fn lower_binding_lifetime(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
+        let AstExpr::BindingLifetime { target } = self.body.exprs[expr_id] else {
+            return Ok(());
+        };
+        let (target_place, is_global, global_name) = match &self.body.exprs[target] {
+            AstExpr::Path(segs) if segs.len() == 1 => {
+                if let Some(bid) = self.binding_id_for_path(target, &segs[0]) {
+                    (self.binding_place(bid), false, None)
+                } else if matches!(
+                    self.tir_path(target).map(|p| &p.base),
+                    Some(PathBase::Global { .. })
+                ) {
+                    (None, true, Some(segs[0].clone()))
+                } else {
+                    (None, false, None)
+                }
+            }
+            _ => (self.try_place_for_lend(target)?, false, None),
+        };
+        self.builder.push_pre_stmt(
+            PreStmt::BindingLifetime {
+                dest,
+                expr: expr_id,
+                target: target_place,
+                is_global,
+                global_name,
+            },
+            Some(BorrowLocation::Expr(expr_id)),
+        );
+        Ok(())
+    }
+
+    fn lower_global_spawn(
+        &mut self,
+        expr_id: AstExprId,
+        lambda: AstExprId,
+        name: Option<AstExprId>,
+        with: &[AstExprId],
+        dest: Place,
+    ) -> Lowered<()> {
+        let (ret_tir, throws_tir) = match self.tir_expr_type(lambda)?.clone() {
+            Tir2Ty::Function { ret, throws, .. } => (*ret, *throws),
+            _ => (Tir2Ty::Unknown, Tir2Ty::Unknown),
+        };
+
+        let body_op = self.lower_to_operand_with_mode(lambda, AccessMode::Own)?;
+        let name_op = match name {
+            Some(name_expr) => self.lower_to_operand(name_expr)?,
+            None => PreOperand::Constant(Constant::Null),
+        };
+
+        let plan_cls =
+            layout::lang_class(self.db, baml_base::LangPackage::Baml, &["spawn"], "Plan")
+                .ok_or_else(|| {
+                    self.internal_error("`baml.spawn.Plan` missing from stdlib", expr_id)
+                })?;
+        let plan_new = match plan_cls {
+            DeclRef::Source(cls) => baml_compiler2_hir::item_data::class_data(self.db, cls)
+                .methods
+                .iter()
+                .copied()
+                .find(|&m| baml_compiler2_hir::item_data::function_data(self.db, m).name == "new")
+                .map(DeclRef::Source),
+            DeclRef::External(ext) => baml_compiler2_hir_ty::extern_loc::extern_class_method(
+                self.db,
+                ext.head(self.db),
+                &Name::new("new"),
+            )
+            .map(DeclRef::External),
+        }
+        .ok_or_else(|| self.internal_error("`baml.spawn.Plan.new` missing from stdlib", expr_id))?;
+
+        let generic_params = self.enclosing_generic_params();
+        let ret_ty_op = self.load_type_value(&ret_tir, &generic_params);
+        let throws_ty_op = self.load_type_value(&throws_tir, &generic_params);
+
+        let baml_root = baml_compiler2_hir::package::lang_roots(self.db)
+            .get(baml_base::LangPackage::Baml)
+            .ok_or_else(|| self.internal_error("`baml` package missing", expr_id))?;
+        let plan_head = DeclName::in_root(baml_root, vec![Name::new("spawn")], Name::new("Plan"));
+        let mut cur_t = ret_tir;
+        let mut cur_e = throws_tir;
+        let ret_rty = self.convert_tir_ty_for_runtime(&cur_t);
+        let throws_rty = self.convert_tir_ty_for_runtime(&cur_e);
+        let plan_rty = RuntimeTy::Class(plan_head.clone(), vec![ret_rty, throws_rty].into());
+        let plan_local = self.temp(plan_rty);
+
+        let plan_new_id = self.interner.intern_func(plan_new);
+        let after_new = self.builder.create_block();
+        self.builder.call_with_type_args(
+            PreOperand::Constant(Constant::Function(plan_new_id)),
+            vec![ret_ty_op, throws_ty_op, body_op, name_op],
+            2,
+            false,
+            Place::local(plan_local),
+            after_new,
+        );
+        self.builder.set_current_block(after_new);
+
+        let mut current_plan = plan_local;
+        if !with.is_empty() {
+            let modifier_head =
+                DeclName::in_root(baml_root, vec![Name::new("spawn")], Name::new("Modifier"));
+            for &mod_expr in with {
+                let mod_tir = widen_literal_bases(self.tir_expr_type(mod_expr)?);
+                let modifier_iface = baml_type::Interface::new(
+                    modifier_head.clone(),
+                    vec![cur_t.clone(), cur_e.clone()].into(),
+                    Box::default(),
+                );
+                let next_t = {
+                    let proj = Tir2Ty::AssociatedTypeProjection {
+                        base: Box::new(mod_tir.clone()),
+                        interface: Box::new(modifier_iface.clone()),
+                        member: Name::new("Output"),
+                    };
+                    let resolved = self.resolve_ty_projections(&proj);
+                    if resolved == proj {
+                        cur_t.clone()
+                    } else {
+                        resolved
+                    }
+                };
+                let next_e = {
+                    let proj = Tir2Ty::AssociatedTypeProjection {
+                        base: Box::new(mod_tir),
+                        interface: Box::new(modifier_iface),
+                        member: Name::new("Error"),
+                    };
+                    let resolved = self.resolve_ty_projections(&proj);
+                    if resolved == proj {
+                        cur_e.clone()
+                    } else {
+                        resolved
+                    }
+                };
+                let iface_tmpl = self.intern_iface_template(&TyTemplateInterface {
+                    name: modifier_head.clone(),
+                    generics: vec![
+                        self.ty_to_template(&cur_t, &generic_params),
+                        self.ty_to_template(&cur_e, &generic_params),
+                    ]
+                    .into(),
+                    associated_types: Vec::new().into(),
+                });
+                let mod_op = self.with_view_context(true, |this| {
+                    this.lower_to_operand_with_mode(mod_expr, AccessMode::Borrow)
+                })?;
+                let next_plan_rty = RuntimeTy::Class(
+                    plan_head.clone(),
+                    vec![
+                        self.convert_tir_ty_for_runtime(&next_t),
+                        self.convert_tir_ty_for_runtime(&next_e),
+                    ]
+                    .into(),
+                );
+                let next_plan = self.temp(next_plan_rty);
+                let after_mod = self.builder.create_block();
+                self.builder.virtual_call(
+                    iface_tmpl,
+                    "apply".to_string(),
+                    vec![mod_op, PreOperand::own(Place::Local(current_plan))],
+                    0,
+                    0,
+                    (baml_type::CallLayout::positional(2), false),
+                    Place::local(next_plan),
+                    after_mod,
+                );
+                self.builder.set_current_block(after_mod);
+                current_plan = next_plan;
+                cur_t = next_t;
+                cur_e = next_e;
+            }
+        }
+
+        let fut_rty = RuntimeTy::Future(
+            Box::new(self.convert_tir_ty_for_runtime(&cur_t)),
+            Box::new(self.convert_tir_ty_for_runtime(&cur_e)),
+        );
+        let target = self.builder.create_block();
+        let fut_tmp = self.temp(fut_rty);
+        self.builder.spawn_with_global(
+            PreOperand::own(Place::Local(current_plan)),
+            Place::local(fut_tmp),
+            target,
+            true,
+        );
+        self.builder.set_current_block(target);
+        self.assign_constant(dest, Constant::Null);
+        Ok(())
+    }
+
+    fn emit_throw(&mut self, value: PreOperand) {
         match self.caught_error_context(&value) {
             Some(context) => self.builder.rethrow(value, context),
             None => self.builder.throw(value),
         }
     }
 
-    fn caught_error_context(&self, operand: &Operand) -> Option<Local> {
+    fn caught_error_context(&self, operand: &PreOperand) -> Option<Local> {
         let local = match operand {
-            Operand::Copy(place) | Operand::Move(place) => match place {
+            PreOperand::Place { place, .. } => match place {
                 Place::Local(local) => *local,
                 Place::Deref(cell) => cell.local()?,
                 Place::Capture(_) | Place::Field { .. } | Place::Index { .. } => return None,
             },
-            Operand::Constant(_) => return None,
+            PreOperand::Constant(_) => return None,
         };
         self.state
             .catch_rethrow_locals
@@ -5415,10 +7908,15 @@ impl LoweringContext<'_, '_> {
     }
 
     fn lower_await(&mut self, expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
-        let future_ty = self.expr_ty(future)?;
-        let future_local = self.checked_temp(future_ty);
-        let future_place = Place::Local(future_local);
-        self.lower_expr(future, future_place.clone())?;
+        let future_place = if let Some(direct @ Place::Local(_)) = self.try_direct_place(future) {
+            direct
+        } else {
+            let future_ty = self.expr_ty(future)?;
+            let future_local = self.checked_temp(future_ty);
+            let p = Place::Local(future_local);
+            self.lower_expr_with_mode(future, p.clone(), AccessMode::Own)?;
+            p
+        };
 
         let (await_dest, projection) =
             self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
@@ -5476,8 +7974,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 callee,
                 receiver: Receiver::Bound,
             } => {
-                let receiver_op =
-                    self.path_receiver_operand(expr_id, &segments[..segments.len() - 1])?;
+                let recv_mode = self.bound_method_receiver_mode(callee);
+                let recv_segs = &segments[..segments.len() - 1];
+                let receiver_op = self
+                    .with_slot_ref_mut(recv_mode == AccessMode::BorrowMut, |this| {
+                        this.path_receiver_operand(expr_id, recv_segs)
+                    })?;
                 self.assign_bound_method_value(expr_id, dest.clone(), callee, receiver_op)?;
                 Ok(true)
             }
@@ -5538,6 +8040,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         let name = &segments[0];
 
+        if let Some((loaded, _)) =
+            self.try_load_slot_ref_binding(expr_id, name, true, self.state.slot_ref_load_mut, None)
+        {
+            return self.read_into(expr_id, Place::Local(loaded), dest);
+        }
+
         if let Some(place) = self.place_for_path(expr_id, name) {
             return self.read_into(expr_id, place, dest);
         }
@@ -5588,24 +8096,48 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         expr_id: AstExprId,
         segments: &[Name],
     ) -> Lowered<Option<(Place, RuntimeTy)>> {
+        let projected_place = self.try_path_segments_place(expr_id, segments);
+        if let Some((loaded, effective_ty)) = self.try_load_slot_ref_binding(
+            expr_id,
+            &segments[0],
+            false,
+            self.state.slot_ref_load_mut,
+            projected_place,
+        ) {
+            return Ok(Some((Place::Local(loaded), effective_ty)));
+        }
         if let Some(place) = self
             .place_for_path(expr_id, &segments[0])
             .map(|root| self.root_at_read_type(expr_id, root))
         {
-            let ty = match place {
+            let (place, ty) = match place {
                 Place::Local(root_local) | Place::Deref(CellId::Local(root_local)) => {
-                    self.local_decl_ty(root_local)
+                    let ty = self.local_decl_ty(root_local);
+                    (place, ty)
                 }
                 Place::Deref(CellId::Capture(_)) => {
-                    self.path_base_ty(expr_id).ok_or_else(|| {
+                    let ty = self.path_base_ty(expr_id).ok_or_else(|| {
                         self.internal_error(
                             "the checker recorded no type for a captured path root",
                             expr_id,
                         )
-                    })?
+                    })?;
+                    (place, ty)
                 }
-                Place::Capture(_) | Place::Field { .. } | Place::Index { .. } => {
-                    unreachable!("path roots are locals or the values in cells")
+                Place::Field { .. } | Place::Index { .. } => {
+                    let ty = self.path_base_ty(expr_id).ok_or_else(|| {
+                        self.internal_error(
+                            "the checker recorded no type for an aliased path root",
+                            expr_id,
+                        )
+                    })?;
+                    let tmp = self.checked_temp(ty.clone());
+                    let op = self.read_place_operand(place);
+                    self.assign_operand(Place::local(tmp), op);
+                    (Place::Local(tmp), ty)
+                }
+                Place::Capture(_) => {
+                    unreachable!("path roots are locals, cells, or aliased places")
                 }
             };
             Ok(Some((place, ty)))
@@ -5678,11 +8210,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         dest: Option<Place>,
     ) -> Lowered<(Place, RuntimeTy)> {
         use crate::inference_provider::MemberResolution;
-        let resolution = self.tir_path_member_resolution(expr_id, seg_idx - 1);
+        let resolution = self
+            .tir_path_member_resolution(expr_id, seg_idx - 1)
+            .cloned();
         // An interface's member may share its name with a field of the class it
         // is read off (`default.f`), so the class is asked only for its own.
         if !matches!(
-            resolution,
+            resolution.as_ref(),
             Some(MemberResolution::InterfaceVirtualField { .. } | MemberResolution::Method { .. })
         ) && let Some(slot) = self.path_class_slot(expr_id, seg_idx, seg, &base_ty)?
         {
@@ -5696,7 +8230,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             };
             match read_ty {
                 Some(read_ty) => self.read_at(place, &read_ty, dest.clone()),
-                None => self.assign_operand(dest.clone(), Operand::Copy(place)),
+                None => {
+                    let op = self.read_place_operand(place);
+                    self.assign_operand(dest.clone(), op);
+                }
             }
             return Ok((dest, slot.ty));
         }
@@ -5708,15 +8245,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             Some(dest) => dest,
             None => Place::local(self.checked_temp(ty.clone())),
         };
-        if let Some(MemberResolution::Method { callee, .. }) = resolution {
+        if let Some(MemberResolution::Method { callee, .. }) = resolution.as_ref() {
             // A method read as a value on the way (`d.speak.to_string()`).
-            self.assign_bound_method_value(expr_id, dest.clone(), callee, Operand::Copy(base))?;
+            let recv_mode = self.bound_method_receiver_mode(callee);
+            let base_op = match recv_mode {
+                AccessMode::Own => self.own_or_copy_place(base),
+                AccessMode::BorrowMut => PreOperand::borrow_mut(base),
+                _ => self.read_place_operand(base),
+            };
+            self.assign_bound_method_value(expr_id, dest.clone(), callee, base_op)?;
             return Ok((dest, ty));
         }
         if let Some(((iface_tn, iface_type_args, iface_assoc), _)) =
-            resolution.and_then(Self::virtual_field_view_of)
+            resolution.as_ref().and_then(Self::virtual_field_view_of)
         {
-            let base_local = self.operand_to_local(Operand::Copy(base), base_ty);
+            let base_op = self.read_place_operand(base);
+            let base_local = self.operand_to_local(base_op, base_ty);
             if self.try_lower_interface_field_access(
                 base_local,
                 &iface_tn,
@@ -5745,9 +8289,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
         let key_local = self.temp(RuntimeTy::String);
         self.assign_constant(Place::local(key_local), Constant::String(seg.to_string()));
+        let base_op = self.read_place_operand(base);
         self.emit_map_call(
-            Operand::Copy(base),
-            Operand::Copy(Place::local(key_local)),
+            base_op,
+            PreOperand::copy(Place::local(key_local)),
             IndexAccess::Read(dest.clone()),
         )?;
         Ok((dest, ty))
@@ -5776,11 +8321,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn enum_variant_constant(&mut self, expr_id: AstExprId) -> Lowered<Option<Constant>> {
-        let Tir2Ty::EnumVariant(qtn, variant) = self.tir_expr_type(expr_id)? else {
-            return Ok(None);
+        let (qtn, variant) = match self.tir_expr_type(expr_id)? {
+            Tir2Ty::EnumVariant(qtn, variant) => (qtn.clone(), variant.clone()),
+            _ => return Ok(None),
         };
-        let enum_ref = self.enum_ref_of(qtn)?;
-        self.variant_constant(enum_ref, variant).map(Some)
+        let enum_ref = self.enum_ref_of(&qtn)?;
+        self.variant_constant(enum_ref, &variant).map(Some)
     }
 
     fn variant_constant(
@@ -5860,7 +8406,16 @@ impl LoweringContext<'_, '_> {
             _ => None,
         };
         let applied = match contract::operand_kind(&result_ty) {
-            Some(kind) if computed.is_some() => Place::local(self.builder.temp(kind.ty())),
+            Some(kind) if computed.is_some() => {
+                let ty = match kind {
+                    OperandKind::Int => RuntimeTy::Int,
+                    OperandKind::Bigint => RuntimeTy::Bigint,
+                    OperandKind::Float => RuntimeTy::Float,
+                    OperandKind::String => RuntimeTy::String,
+                    OperandKind::Bool => RuntimeTy::Bool,
+                };
+                Place::local(self.temp(ty))
+            }
             _ => dest.clone(),
         };
         match *expr {
@@ -5920,7 +8475,7 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
 
-        if let Some(&tested) = self.inference.equality_tests.get(&expr_id) {
+        if let Some(&tested) = self.inference().equality_tests.get(&expr_id) {
             let left = self.lower_to_operand(lhs)?;
             let right = self.lower_to_operand(rhs)?;
             let (tested, value_ty) = if tested == lhs {
@@ -5970,11 +8525,18 @@ impl LoweringContext<'_, '_> {
         dest: Place,
         op: BinOp,
         kind: OperandKind,
-        operands: [(Operand, &RuntimeTy); 2],
+        operands: [(PreOperand, &RuntimeTy); 2],
     ) {
         let [left, right] = operands.map(|(operand, ty)| match contract::operand_kind(ty) {
             Some(from) if from != kind => {
-                let converted = self.builder.temp(kind.ty());
+                let ty = match kind {
+                    OperandKind::Int => RuntimeTy::Int,
+                    OperandKind::Bigint => RuntimeTy::Bigint,
+                    OperandKind::Float => RuntimeTy::Float,
+                    OperandKind::String => RuntimeTy::String,
+                    OperandKind::Bool => RuntimeTy::Bool,
+                };
+                let converted = self.temp(ty);
                 self.builder.assign(
                     Place::local(converted),
                     Rvalue::Convert {
@@ -5983,11 +8545,11 @@ impl LoweringContext<'_, '_> {
                         operand,
                     },
                 );
-                Operand::Copy(Place::local(converted))
+                PreOperand::copy(Place::local(converted))
             }
             _ => operand,
         });
-        let res_ty = self.interner.resolve_runtime_ty(&op.result_ty(kind));
+        let res_ty = self.interner.resolve_runtime_ty_hir(&op.result_ty(kind));
         self.assign_typed(
             dest,
             Rvalue::BinaryOp {
@@ -6001,26 +8563,27 @@ impl LoweringContext<'_, '_> {
     }
 
     fn holds_as_is(&self, dest: &Place, ty: &RuntimeTy) -> bool {
-        crate::dispatch::place_ty(self.interner, self.builder.declared(), dest)
+        self.place_ty_pre(dest)
             .is_none_or(|declared| self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()))
     }
 
-    fn assign_typed(&mut self, dest: Place, value: Rvalue, ty: &RuntimeTy) {
+    fn assign_typed(&mut self, dest: Place, value: PreRvalue, ty: &RuntimeTy) {
         if self.holds_as_is(&dest, ty) {
             self.builder.assign(dest, value);
         } else {
             let temp = self.temp(ty.clone());
             self.builder.assign(Place::local(temp), value);
-            self.assign_value(dest, Operand::Copy(Place::local(temp)), ty);
+            let op = self.own_or_copy_place(Place::local(temp));
+            self.assign_value(dest, op, ty);
         }
     }
 
-    fn assign_null_test(&mut self, dest: Place, tested: Operand, negate: bool) {
+    fn assign_null_test(&mut self, dest: Place, tested: PreOperand, negate: bool) {
         let null = TypeTest::Template(crate::TyTemplate::Null);
         self.assign_type_test(dest, tested, null, negate);
     }
 
-    fn assign_type_test(&mut self, dest: Place, tested: Operand, test: TypeTest, negate: bool) {
+    fn assign_type_test(&mut self, dest: Place, tested: PreOperand, test: TypeTest, negate: bool) {
         let test = Rvalue::IsType {
             operand: tested,
             test,
@@ -6030,7 +8593,7 @@ impl LoweringContext<'_, '_> {
             self.builder.assign(Place::local(passed), test);
             Rvalue::UnaryOp {
                 op: crate::UnaryOp::Not,
-                operand: Operand::Copy(Place::local(passed)),
+                operand: PreOperand::copy(Place::local(passed)),
             }
         } else {
             test
@@ -6178,8 +8741,8 @@ impl LoweringContext<'_, '_> {
         &mut self,
         at: AstExprId,
         mir_op: BinOp,
-        lhs_op: Operand,
-        rhs_op: Operand,
+        lhs_op: PreOperand,
+        rhs_op: PreOperand,
         rhs_expr: AstExprId,
         rhs_ty: &RuntimeTy,
         result_ty: &RuntimeTy,
@@ -6212,7 +8775,7 @@ impl LoweringContext<'_, '_> {
         if members.is_empty() {
             self.lower_via_ops_driver(
                 "__dispatch_binary",
-                vec![Operand::Constant(Constant::Int(op_tag)), lhs_op, rhs_op],
+                vec![PreOperand::Constant(Constant::Int(op_tag)), lhs_op, rhs_op],
                 result_ty,
                 dest,
             );
@@ -6234,22 +8797,23 @@ impl LoweringContext<'_, '_> {
                 let template = tir2_to_template(member, &self.runtime(), &generic_params);
                 let test = self.type_test(template)?;
                 let cond = self.temp(RuntimeTy::Bool);
+                let rhs_op = self.read_place_operand(Place::local(rhs_local));
                 self.builder.assign(
                     Place::local(cond),
                     Rvalue::IsType {
-                        operand: Operand::Copy(Place::local(rhs_local)),
+                        operand: rhs_op,
                         test,
                     },
                 );
                 self.builder
-                    .branch(Operand::Copy(Place::local(cond)), bb_arm, bb_next);
+                    .branch(PreOperand::copy(Place::local(cond)), bb_arm, bb_next);
                 self.builder.set_current_block(bb_arm);
                 Some(bb_next)
             };
 
             let member_runtime_ty = self.runtime().convert(member);
-            let narrowed_rhs =
-                Operand::Copy(self.value_at(Place::local(rhs_local), member_runtime_ty));
+            let narrowed_place = self.value_at(Place::local(rhs_local), member_runtime_ty);
+            let narrowed_rhs = self.read_place_operand(narrowed_place);
             let iface = tir2_interface_to_template(
                 &iface_decl,
                 std::slice::from_ref(member),
@@ -6274,13 +8838,10 @@ impl LoweringContext<'_, '_> {
         }
 
         if has_open {
+            let rhs_op = self.read_place_operand(Place::local(rhs_local));
             self.lower_via_ops_driver(
                 "__dispatch_binary",
-                vec![
-                    Operand::Constant(Constant::Int(op_tag)),
-                    lhs_op,
-                    Operand::Copy(Place::local(rhs_local)),
-                ],
+                vec![PreOperand::Constant(Constant::Int(op_tag)), lhs_op, rhs_op],
                 result_ty,
                 call_dest.clone(),
             );
@@ -6291,7 +8852,8 @@ impl LoweringContext<'_, '_> {
 
         self.builder.set_current_block(bb_join);
         if call_dest != dest {
-            self.assign_value(dest, Operand::Copy(call_dest), result_ty);
+            let op = self.own_or_copy_place(call_dest);
+            self.assign_value(dest, op, result_ty);
         }
         Ok(())
     }
@@ -6350,6 +8912,7 @@ impl LoweringContext<'_, '_> {
                 None,
                 false,
                 bool_ty.clone(),
+                None,
                 result.clone(),
             )?;
         } else {
@@ -6363,11 +8926,11 @@ impl LoweringContext<'_, '_> {
         if matches!(op, AstBinaryOp::Ne) {
             let value = Rvalue::UnaryOp {
                 op: crate::UnaryOp::Not,
-                operand: Operand::Copy(result),
+                operand: PreOperand::copy(result),
             };
             self.assign_typed(dest, value, &bool_ty);
         } else if result != dest {
-            self.assign_value(dest, Operand::Copy(result), &bool_ty);
+            self.assign_value(dest, PreOperand::copy(result), &bool_ty);
         }
         Ok(())
     }
@@ -6375,19 +8938,20 @@ impl LoweringContext<'_, '_> {
     fn lower_via_ops_driver(
         &mut self,
         driver: &str,
-        args: Vec<Operand>,
+        args: Vec<PreOperand>,
         result_ty: &RuntimeTy,
         dest: Place,
     ) {
         let driver_fn = self.lang_function(baml_base::LangPackage::Baml, &["ops"], driver);
         let driver_id = self.interner.intern_func(driver_fn);
-        let callee = Operand::Constant(Constant::Function(driver_id));
+        let callee = PreOperand::Constant(Constant::Function(driver_id));
         let call_dest = self.call_destination(&dest, result_ty);
         let resume = self.builder.create_block();
         self.builder.call(callee, args, call_dest.clone(), resume);
         self.builder.set_current_block(resume);
         if call_dest != dest {
-            self.assign_value(dest, Operand::Copy(call_dest), result_ty);
+            let op = self.own_or_copy_place(call_dest);
+            self.assign_value(dest, op, result_ty);
         }
     }
 
@@ -6514,7 +9078,7 @@ impl LoweringContext<'_, '_> {
         is_and: bool,
     ) -> Lowered<()> {
         let result = Place::Local(self.temp(RuntimeTy::Bool));
-        let lhs_op = self.with_temp_scope(|this| this.lower_condition_operand(lhs))?;
+        let lhs_op = self.lower_condition_operand(lhs)?;
         let bb_rhs = self.builder.create_block();
         let bb_decided = self.builder.create_block();
         let bb_join = self.builder.create_block();
@@ -6525,11 +9089,8 @@ impl LoweringContext<'_, '_> {
         }
 
         self.builder.set_current_block(bb_rhs);
-        self.with_temp_scope(|this| {
-            let rhs_op = this.lower_condition_operand(rhs)?;
-            this.assign_operand(result.clone(), rhs_op);
-            Ok(())
-        })?;
+        let rhs_op = self.lower_condition_operand(rhs)?;
+        self.assign_operand(result.clone(), rhs_op);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -6539,7 +9100,7 @@ impl LoweringContext<'_, '_> {
         self.builder.goto(bb_join);
 
         self.builder.set_current_block(bb_join);
-        self.assign_value(dest, Operand::Copy(result), &RuntimeTy::Bool);
+        self.assign_value(dest, PreOperand::copy(result), &RuntimeTy::Bool);
         Ok(())
     }
 
@@ -6551,9 +9112,23 @@ impl LoweringContext<'_, '_> {
         dest: Place,
     ) -> Lowered<()> {
         let result_ty = self.expr_ty(expr_id)?;
-        let result = Place::local(self.checked_temp(result_ty.clone()));
+        let result_local = self.checked_temp(result_ty.clone());
+        let result_is_copy = self
+            .tir_expr_type(expr_id)
+            .is_ok_and(|t| is_copy_tir_type(self.db, t));
+        if self.state.expecting_view {
+            self.builder.local_decl_mut(result_local).meta.kind = LocalKind::Exclusive;
+        } else if !result_is_copy {
+            self.builder.local_decl_mut(result_local).meta.owns_fresh = true;
+        }
+        let result = Place::local(result_local);
         let lhs_ty = self.expr_ty(lhs)?;
-        let lhs_op = self.lower_to_operand(lhs)?;
+        let branch_mode = if self.state.expecting_view {
+            AccessMode::Borrow
+        } else {
+            AccessMode::Own
+        };
+        let lhs_op = self.lower_to_operand_with_mode(lhs, branch_mode)?;
         let lhs_local = self.operand_to_local(lhs_op, lhs_ty);
         let present_ty = self.present_ty(expr_id)?;
         let bb_null = self.builder.create_block();
@@ -6566,25 +9141,35 @@ impl LoweringContext<'_, '_> {
             self.builder.unreachable();
         } else {
             let present = self.value_at(Place::local(lhs_local), present_ty.clone());
-            self.assign_value(result.clone(), Operand::Copy(present), &present_ty);
+            let present_op = if result_is_copy {
+                PreOperand::copy(present)
+            } else {
+                PreOperand::place_with_mode(branch_mode, present)
+            };
+            self.assign_value(result.clone(), present_op, &present_ty);
             self.builder.goto(bb_join);
         }
 
         self.builder.set_current_block(bb_null);
-        self.with_temp_scope(|this| this.lower_expr(rhs, result.clone()))?;
+        self.lower_expr_with_mode(rhs, result.clone(), branch_mode)?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
 
         self.builder.set_current_block(bb_join);
-        self.assign_value(dest, Operand::Copy(result), &result_ty);
+        let out_op = if result_is_copy {
+            PreOperand::copy(result)
+        } else if self.state.expecting_view {
+            PreOperand::exclusive(result)
+        } else {
+            PreOperand::own(result)
+        };
+        self.assign_value(dest, out_op, &result_ty);
         Ok(())
     }
 
     fn active_chain_null_exit(&mut self) -> Option<BlockId> {
-        let (bb_null, first_branch_depth) = self.state.chain_null_exits.last_mut()?;
-        first_branch_depth.get_or_insert(self.state.temp_keep_alives.len());
-        Some(*bb_null)
+        self.state.chain_null_exits.last().copied()
     }
     /// Lower the inside of an `OptionalChain` with `inner`, then `on_null` on
     /// the path every `?.` in it that finds null jumps to. A read, a store and
@@ -6597,20 +9182,14 @@ impl LoweringContext<'_, '_> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
-        self.state.chain_null_exits.push((bb_null, None));
+        self.state.chain_null_exits.push(bb_null);
         inner(self)?;
-        let (_, first_branch_depth) = self
+        let _ = self
             .state
             .chain_null_exits
             .pop()
             .expect("optional chain null exit pushed above");
 
-        // Non-null path: drain only temps created after the first `?.` branch
-        // before joining with `bb_null`; root receiver temps evaluated before
-        // that branch remain rooted until the enclosing statement ends.
-        if let Some(depth) = first_branch_depth {
-            self.pop_temp_keep_alives_to_depth(depth);
-        }
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -6627,8 +9206,7 @@ impl LoweringContext<'_, '_> {
     /// field has no `Place`; see `AstStmt::Assign`.
     fn lower_chain_assign(&mut self, target: AstExprId, value: AstExprId) -> Lowered<()> {
         if !self.try_lower_virtual_field_assign(target, value)? {
-            let place = self.lower_lvalue(target)?;
-            self.lower_expr(value, place)?;
+            self.lower_ownership_assign(target, value)?;
         }
         Ok(())
     }
@@ -6640,9 +9218,101 @@ impl LoweringContext<'_, '_> {
         op: AstAssignOp,
         value: AstExprId,
     ) -> Lowered<()> {
+        if let AstExpr::Path(segments) = &self.body.exprs[target]
+            && segments.len() == 1
+        {
+            let name = segments[0].clone();
+            if let Some(binding_id) = self.binding_id_for_path(target, &name)
+                && let Some(val_ty) = self.binding_slot_ref_ty(binding_id)
+                && let Some(raw_place) = self.binding_place(binding_id)
+            {
+                let loaded =
+                    self.emit_slot_ref_load(self.read_place_operand(raw_place.clone()), val_ty);
+                self.emit_assign_op(Place::Local(loaded), target, op, value)?;
+                if !self.builder.is_current_terminated() {
+                    let loaded_op = self.own_or_copy_place(Place::Local(loaded));
+                    self.emit_slot_ref_store(PreOperand::borrow_mut(raw_place), loaded_op);
+                }
+                return Ok(());
+            }
+        }
         if !self.try_lower_virtual_field_assign_op(target, op, value)? {
-            let place = self.lower_lvalue(target)?;
-            self.emit_assign_op(place, target, op, value)?;
+            // For pure compound targets (`g.player.vx += rhs`, `a[i].x += rhs`), read the current
+            // value and evaluate `rhs` BEFORE taking the `BorrowMut` on the target so `rhs` can
+            // freely read `g.player.vx` or sibling fields (especially when `g` is a `SlotRef`-backed
+            // `mut` parameter).
+            let is_single_segment_path =
+                matches!(&self.body.exprs[target], AstExpr::Path(segs) if segs.len() == 1);
+            if !is_single_segment_path && self.is_pure_assign_target(target) {
+                let mir_op = Self::convert_assign_op(op);
+                let target_ty = self.expr_ty(target)?;
+                let current_local = self.checked_temp(target_ty.clone());
+                let current_op = self.lower_to_operand(target)?;
+                self.assign_operand(Place::local(current_local), current_op);
+                let current = self.read_place_operand(Place::local(current_local));
+                let value_ty = self.expr_ty(value)?;
+                let rhs = self.lower_to_operand(value)?;
+                let result_local = self.checked_temp(target_ty.clone());
+                let result_tir = self
+                    .tir_expr_type(target)
+                    .cloned()
+                    .unwrap_or_else(|_| Tir2Ty::from(&target_ty));
+                self.meta
+                    .set_local_tir_ty(result_local, Some(result_tir.clone()));
+                self.builder.local_decl_mut(result_local).meta.is_copy =
+                    is_copy_tir_type(self.db, &result_tir);
+                match Self::typed_operator(mir_op, &target_ty, &value_ty) {
+                    Some(kind) => {
+                        self.assign_typed_operator(
+                            Place::local(result_local),
+                            mir_op,
+                            kind,
+                            [(current, &target_ty), (rhs, &value_ty)],
+                        );
+                    }
+                    None => {
+                        self.lower_binary_via_interface(
+                            target,
+                            mir_op,
+                            current,
+                            rhs,
+                            value,
+                            &value_ty,
+                            &target_ty,
+                            Place::local(result_local),
+                        )?;
+                    }
+                }
+                if !self.builder.is_current_terminated() {
+                    let place = self.lower_lvalue(target)?;
+                    let mode = self.effective_access_mode(AccessMode::Own, &result_tir);
+                    if let Place::Index {
+                        base,
+                        index,
+                        kind: IndexKind::Map,
+                    } = place
+                    {
+                        let key_op = self.own_or_copy_place(Place::local(index));
+                        self.emit_map_call(
+                            PreOperand::borrow_mut(*base),
+                            key_op,
+                            IndexAccess::Store(PreOperand::place_with_mode(
+                                mode,
+                                Place::Local(result_local),
+                            )),
+                        )?;
+                    } else {
+                        self.assign_value(
+                            place,
+                            PreOperand::place_with_mode(mode, Place::Local(result_local)),
+                            &target_ty,
+                        );
+                    }
+                }
+            } else {
+                let place = self.lower_lvalue(target)?;
+                self.emit_assign_op(place, target, op, value)?;
+            }
         }
         Ok(())
     }
@@ -6681,21 +9351,24 @@ impl LoweringContext<'_, '_> {
         } = place
         {
             let current = Place::local(self.checked_temp(self.expr_ty(target)?));
-            let receiver = Operand::Copy(*base);
-            let key = Operand::Copy(Place::local(index));
-            self.emit_map_call(
-                receiver.clone(),
-                key.clone(),
-                IndexAccess::Read(current.clone()),
-            )?;
+            let base_place = *base;
+            let receiver_read = self.read_place_operand(base_place.clone());
+            let key_read = self.read_place_operand(Place::local(index));
+            self.emit_map_call(receiver_read, key_read, IndexAccess::Read(current.clone()))?;
             self.emit_assign_op(current.clone(), target, op, value)?;
-            self.emit_map_call(receiver, key, IndexAccess::Store(Operand::Copy(current)))?;
+            let key_store = self.own_or_copy_place(Place::local(index));
+            let cur_store = self.own_or_copy_place(current);
+            self.emit_map_call(
+                PreOperand::borrow_mut(base_place),
+                key_store,
+                IndexAccess::Store(cur_store),
+            )?;
             return Ok(());
         }
         let mir_op = Self::convert_assign_op(op);
         let present_ty = match &self.body.exprs[target] {
             AstExpr::Path(_) => self
-                .inference
+                .inference()
                 .present_types
                 .get(&target)
                 .map(|ty| self.convert_tir_ty_for_runtime(ty.as_ty())),
@@ -6707,8 +9380,9 @@ impl LoweringContext<'_, '_> {
         };
         let present = self.value_at(place.clone(), target_ty.clone());
         let current = Place::local(self.checked_temp(target_ty.clone()));
-        self.assign_operand(current.clone(), Operand::Copy(present));
-        let current = Operand::Copy(current);
+        let present_op = self.read_place_operand(present);
+        self.assign_operand(current.clone(), present_op);
+        let current = self.read_place_operand(current);
         let value_ty = self.expr_ty(value)?;
         let rhs = self.lower_to_operand(value)?;
         match Self::typed_operator(mir_op, &target_ty, &value_ty) {
@@ -6739,13 +9413,8 @@ impl LoweringContext<'_, '_> {
         let base_local = self.operand_to_local(base_op, base_ty);
         let present_ty = self.present_ty(expr_id)?;
         self.lower_null_guarded(base_local, present_ty, dest, |this, present, dest, _| {
-            this.lower_member_access_with_base(
-                expr_id,
-                base,
-                field,
-                dest,
-                Some(&Operand::Copy(present)),
-            )
+            let present_op = this.read_place_operand(present);
+            this.lower_member_access_with_base(expr_id, base, field, dest, Some(&present_op))
         })
     }
 
@@ -6811,9 +9480,9 @@ impl LoweringContext<'_, '_> {
         dest: Place,
         bb_null: BlockId,
     ) -> Lowered<()> {
-        let base_op = Operand::Copy(base);
+        let base_op = self.read_place_operand(base);
         let (index_local, index_ty) = self.lower_null_safe_index(index, bb_null)?;
-        let index_op = Operand::Copy(Place::local(index_local));
+        let index_op = self.read_place_operand(Place::local(index_local));
         self.emit_index_access(base_op, base_ty, index_op, index_ty, dest)?;
         Ok(())
     }
@@ -6859,7 +9528,7 @@ impl LoweringContext<'_, '_> {
                         op: crate::UnaryOp::Neg(kind),
                         operand,
                     };
-                    let kind_ty = self.interner.resolve_runtime_ty(&kind.ty());
+                    let kind_ty = self.interner.resolve_runtime_ty_hir(&kind.ty());
                     self.assign_typed(dest, value, &kind_ty);
                 }
                 _ => self.lower_negate_via_virtual_call(expr_id, expr, dest)?,
@@ -6880,7 +9549,7 @@ enum CallSiteBuiltinThunk {
 /// function import table or trying to intern no-slot local intrinsics.
 enum LoweredCallee<'db> {
     Direct(FunctionRef<'db>),
-    Value(Operand),
+    Value(PreOperand),
 }
 
 impl<'db> LoweringContext<'_, 'db> {
@@ -6896,54 +9565,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 .map(|arg| arg.expr),
             _ => None,
         }
-    }
-
-    fn lower_call_arg_operands(
-        &mut self,
-        expr_id: AstExprId,
-        args: &[AstExprId],
-    ) -> Lowered<Vec<Operand>> {
-        let Some(plan) = self.tir_call_plan(expr_id).cloned() else {
-            return args
-                .iter()
-                .map(|&a| self.lower_to_operand(a))
-                .collect::<Lowered<Vec<_>>>();
-        };
-
-        let provided_args: Vec<_> = plan.provided_args().collect();
-        let trace_arg = self.call_trace_arg(expr_id);
-        let mut lowered_args: FxHashMap<AstExprId, Operand> = FxHashMap::default();
-        for &arg in args {
-            if provided_args.contains(&arg) || trace_arg == Some(arg) {
-                lowered_args.insert(arg, self.lower_to_operand(arg)?);
-            }
-        }
-
-        let mut operands = plan
-            .bindings
-            .into_iter()
-            .map(|binding| match binding {
-                crate::inference_provider::ParamBinding::Provided { arg, .. } => {
-                    lowered_args.remove(&arg).ok_or_else(|| {
-                        self.internal_error(
-                            "the call plan binds an argument the call expression does not have",
-                            expr_id,
-                        )
-                    })
-                }
-                crate::inference_provider::ParamBinding::OmittedDefault { .. } => {
-                    Ok(Operand::Constant(Constant::OmittedArg))
-                }
-            })
-            .collect::<Lowered<Vec<_>>>()?;
-        if let Some(trace_arg) = trace_arg {
-            operands.push(
-                lowered_args.remove(&trace_arg).ok_or_else(|| {
-                    self.internal_error("trace attachment was not lowered", expr_id)
-                })?,
-            );
-        }
-        Ok(operands)
     }
 
     fn lower_call(
@@ -7041,7 +9662,9 @@ impl<'db> LoweringContext<'_, 'db> {
             let tmp = self.checked_temp(ty);
             let member = member.clone();
             self.lower_member_access_with_base(callee, *base, &member, Place::local(tmp), None)?;
-            return Ok(LoweredCallee::Value(Operand::Copy(Place::local(tmp))));
+            return Ok(LoweredCallee::Value(
+                self.read_place_operand(Place::local(tmp)),
+            ));
         }
         self.lower_callee_operand(call, callee)
     }
@@ -7052,7 +9675,7 @@ impl<'db> LoweringContext<'_, 'db> {
         callee: AstExprId,
     ) -> Lowered<LoweredCallee<'db>> {
         use crate::inference_provider::MemberResolution;
-        let named = match self.inference.callee_resolution(callee) {
+        let named = match self.inference().callee_resolution(callee) {
             Some(
                 MemberResolution::Free { func }
                 | MemberResolution::Method {
@@ -7071,7 +9694,22 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             return Ok(LoweredCallee::Direct(func));
         }
-        Ok(LoweredCallee::Value(self.lower_to_operand(callee)?))
+        let callee_mode = match self
+            .tir_expr_type(callee)
+            .ok()
+            .map(|ty| self.resolve_ty_projections(ty))
+        {
+            Some(Tir2Ty::Function {
+                kind: baml_type::ClosureKind::Mut,
+                ..
+            }) => AccessMode::BorrowMut,
+            _ => AccessMode::Borrow,
+        };
+        Ok(LoweredCallee::Value(
+            self.with_view_context(true, |this| {
+                this.lower_to_operand_with_mode(callee, callee_mode)
+            })?,
+        ))
     }
 
     fn lower_call_with_callee(
@@ -7084,19 +9722,28 @@ impl<'db> LoweringContext<'_, 'db> {
     ) -> Lowered<()> {
         use crate::inference_provider::MemberResolution;
 
+        if self.try_lower_explicit_drop_call(expr_id, callee, callee_expr, args, &dest)? {
+            return Ok(());
+        }
+        if self.try_lower_reflect_is_owned_call(expr_id, callee, args, &dest)? {
+            return Ok(());
+        }
         if self.try_lower_interface_item_call(expr_id, callee, args, &dest)? {
             return Ok(());
         }
         if self.try_lower_interface_dispatch(expr_id, callee, callee_expr, args, &dest)? {
             return Ok(());
         }
+        if self.try_lower_dynamic_positional_call(expr_id, callee, &dest)? {
+            return Ok(());
+        }
         if self.check_spawn(callee) {
-            let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
-            let target = self.builder.create_block();
-            let plan_operand = arg_operands
-                .into_iter()
-                .next()
+            let plan_arg = args
+                .first()
+                .copied()
                 .expect("__spawn takes exactly one (plan) argument");
+            let plan_operand = self.lower_to_operand_with_mode(plan_arg, AccessMode::Own)?;
+            let target = self.builder.create_block();
             let (call_dest, projection) =
                 self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
             self.builder.spawn(plan_operand, call_dest.clone(), target);
@@ -7106,11 +9753,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        // A method called on a value is a plain function call that passes the
-        // value as `self`: the last segment of a path, or the member of an
-        // access, is the method, and what precedes it is the receiver. Any other
-        // callee takes only the written arguments, `self` among them when it is
-        // a method reached through its type (`Array.length(xs)`).
         let method = match self.tir_resolution(callee) {
             Some(MemberResolution::Method {
                 callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
@@ -7118,20 +9760,94 @@ impl<'db> LoweringContext<'_, 'db> {
             }) => Some(*func),
             _ => None,
         };
+        let mut deferred_recv_mut_borrow: Option<(Local, Place, AstExprId)> = None;
         let (callee_val, receiver_op) = match (method, callee_expr) {
             (Some(func), AstExpr::MemberAccess { base, .. }) => {
-                let receiver_op = self.lower_to_operand(*base)?;
+                let recv_ownership =
+                    baml_compiler2_hir_ty::callable::callable_signature(self.db, func)
+                        .params
+                        .first()
+                        .map_or(baml_type::ParamOwnership::Look, |p| p.ownership);
+                let recv_mode = match recv_ownership {
+                    baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => {
+                        AccessMode::Own
+                    }
+                    baml_type::ParamOwnership::Mut => AccessMode::BorrowMut,
+                    baml_type::ParamOwnership::Look => AccessMode::Borrow,
+                };
+                let receiver_op = self
+                    .with_view_context(recv_mode == AccessMode::Borrow, |this| {
+                        this.lower_to_operand_with_mode(*base, recv_mode)
+                    })?;
                 let receiver_op = self.null_free_receiver(callee, *base, receiver_op)?;
                 (LoweredCallee::Direct(func), Some(receiver_op))
             }
             (Some(func), AstExpr::Path(segments)) => {
-                let receiver_op =
-                    self.path_receiver_operand(callee, &segments[..segments.len() - 1])?;
+                let recv_ownership =
+                    baml_compiler2_hir_ty::callable::callable_signature(self.db, func)
+                        .params
+                        .first()
+                        .map_or(baml_type::ParamOwnership::Look, |p| p.ownership);
+                let recv_mode = match recv_ownership {
+                    baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => {
+                        AccessMode::Own
+                    }
+                    baml_type::ParamOwnership::Mut => AccessMode::BorrowMut,
+                    baml_type::ParamOwnership::Look => AccessMode::Borrow,
+                };
+                let recv_segs = &segments[..segments.len() - 1];
+                let skip_inner_slot_ref_borrow = recv_mode == AccessMode::BorrowMut
+                    && recv_segs.len() >= 2
+                    && self
+                        .binding_id_for_path(callee, &recv_segs[0])
+                        .is_some_and(|bid| self.binding_slot_ref_ty(bid).is_some())
+                    && self.try_path_segments_place(callee, recv_segs).is_some();
+                let prev_skip = self.state.skip_slot_ref_begin_borrow;
+                self.state.skip_slot_ref_begin_borrow = skip_inner_slot_ref_borrow;
+                let mut receiver_op = self.path_receiver_operand(callee, recv_segs)?;
+                self.state.skip_slot_ref_begin_borrow = prev_skip;
+                if let PreOperand::Place { place, .. } = receiver_op {
+                    let recv_tir = if segments.len() == 2 {
+                        self.tir_path_base_type(callee).cloned()
+                    } else {
+                        self.tir_path_segment_type(callee, segments.len() - 2)
+                            .cloned()
+                    };
+                    let eff = recv_tir
+                        .as_ref()
+                        .map_or(recv_mode, |t| self.effective_access_mode(recv_mode, t));
+                    // Two-phase borrow: defer the `BeginBorrow(BorrowMut)` on a `mut self`
+                    // SlotLoad receiver temp until AFTER call args are evaluated so calls like
+                    // `counts.push(counts.length())` evaluate their args first, while still
+                    // exposing the write on the real place (`xs` / `cart.items`) to borrowck
+                    // and `defer` dry-runs under `lend`!
+                    if eff == AccessMode::BorrowMut
+                        && let Place::Local(tmp_l) = place
+                        && self.builder.local_decl(tmp_l).meta.is_synthetic_temp
+                        && let Some(real_recv_place) =
+                            self.try_path_segments_place(callee, recv_segs)
+                        && real_recv_place != Place::Local(tmp_l)
+                    {
+                        let raw_allows_mut = self
+                            .place_root_local(&real_recv_place)
+                            .and_then(|r| self.builder.locals().get(r.0))
+                            .is_none_or(|d| {
+                                d.meta.kind == LocalKind::BorrowMut
+                                    || d.meta.kind == LocalKind::Own
+                                    || d.meta.is_mut_binding
+                            });
+                        self.builder.local_decl_mut(tmp_l).meta.kind = if raw_allows_mut {
+                            LocalKind::BorrowMut
+                        } else {
+                            LocalKind::Borrow
+                        };
+                        self.builder.local_decl_mut(tmp_l).meta.is_mut_binding = raw_allows_mut;
+                        deferred_recv_mut_borrow = Some((tmp_l, real_recv_place, callee));
+                    }
+                    receiver_op = PreOperand::place_with_mode(eff, place);
+                }
                 (LoweredCallee::Direct(func), Some(receiver_op))
             }
-            // With NO resolution, TIR never decided what `.member` is, and
-            // calling whatever a fallback read produces drops the receiver
-            // (B-1788).
             (None, AstExpr::MemberAccess { .. }) if self.tir_resolution(callee).is_none() => {
                 return Err(self.internal_error(
                     "MIR found a method call TIR recorded no member resolution for",
@@ -7143,8 +9859,29 @@ impl<'db> LoweringContext<'_, 'db> {
                 None,
             ),
         };
-        let mut arg_operands: Vec<Operand> = receiver_op.into_iter().collect();
-        arg_operands.extend(self.lower_call_arg_operands(expr_id, args)?);
+        let direct_func_ref = match &callee_val {
+            LoweredCallee::Direct(func) => Some(*func),
+            LoweredCallee::Value(_) => None,
+        };
+        let mut arg_operands: Vec<PreOperand> = receiver_op.into_iter().collect();
+        arg_operands.extend(self.lower_call_arg_operands_with_callee(
+            expr_id,
+            Some(callee),
+            args,
+            direct_func_ref,
+            method.is_some(),
+        )?);
+        if let Some((tmp_l, real_recv_place, recv_loc)) = deferred_recv_mut_borrow {
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: tmp_l,
+                    sources: vec![PreOperand::borrow_mut(real_recv_place)],
+                    is_mut: true,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(recv_loc)),
+            );
+        }
 
         let target = self.builder.create_block();
 
@@ -7154,8 +9891,8 @@ impl<'db> LoweringContext<'_, 'db> {
             }) {
                 if let Some(receiver_operand) = arg_operands.first() {
                     let place = match receiver_operand {
-                        Operand::Copy(p) | Operand::Move(p) => p.clone(),
-                        Operand::Constant(_) => {
+                        PreOperand::Place { place, .. } => place.clone(),
+                        PreOperand::Constant(_) => {
                             return Err(self.internal_error(
                                 "a container's `length` has a constant receiver",
                                 expr_id,
@@ -7170,11 +9907,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        // `string.from(x)`, which every template hole lowers to, when `x` is a
-        // primitive: no package can override how a primitive renders (E0139),
-        // so the generic `baml.ToString` dispatch has nothing to find. A
-        // string renders as itself; an `int`, `float`, `bool` or `null` goes
-        // through the one non-generic formatter.
         if let LoweredCallee::Direct(func) = &callee_val
             && let [arg] = args
             && arg_operands.len() == 1
@@ -7195,13 +9927,49 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        let callee_operand = match callee_val {
+        // Record CallSigInfo for Stage 2 borrow checking!
+        let call_sig_opt = match &callee_val {
+            LoweredCallee::Direct(func) => {
+                let func_id = self.interner.intern_func(*func);
+                let sig = call_sig_from_func_ref(self.db, *func);
+                self.meta.func_call_sigs.insert(func_id, sig.clone());
+                Some(sig)
+            }
+            LoweredCallee::Value(op) => {
+                let mut sig = self.tir_expr_type(callee).ok().and_then(|ty| {
+                    let resolved = self.resolve_ty_projections(ty);
+                    call_sig_from_tir_fn(self.db, &resolved, "")
+                });
+                if let Some(l) = op.base_local()
+                    && let Some(&bm_kind) = self.state.bound_method_kinds.get(&l)
+                {
+                    if let Some(s) = sig.as_mut() {
+                        s.closure_kind = Some(bm_kind);
+                    }
+                }
+                if let (Some(s), Some(l)) = (&sig, op.base_local()) {
+                    self.meta.local_call_sigs.insert(l, s.clone());
+                }
+                sig
+            }
+        };
+
+        let mut callee_operand = match callee_val {
             LoweredCallee::Direct(func) => {
                 let func_id = self.interner.intern_func(func);
-                Operand::Constant(Constant::Function(func_id))
+                PreOperand::Constant(Constant::Function(func_id))
             }
             LoweredCallee::Value(op) => op,
         };
+        if let Some(ck) = call_sig_opt.as_ref().and_then(|s| s.closure_kind)
+            && let PreOperand::Place { mode, .. } = &mut callee_operand
+        {
+            match ck {
+                baml_type::ClosureKind::Once => *mode = AccessMode::Own,
+                baml_type::ClosureKind::Mut => *mode = AccessMode::BorrowMut,
+                baml_type::ClosureKind::Shared => {}
+            }
+        }
 
         let io_type_arg_count = self
             .io_callee(callee)
@@ -7210,7 +9978,7 @@ impl<'db> LoweringContext<'_, 'db> {
         let call_type_arg_operands = self.lower_call_type_args(expr_id, io_type_arg_count);
 
         let owner_prefix_tys = self.call_plan_owner_prefix(expr_id, callee, &callee_operand)?;
-        let receiver_class_type_arg_operands: Vec<Operand> = if !owner_prefix_tys.is_empty() {
+        let receiver_class_type_arg_operands: Vec<PreOperand> = if !owner_prefix_tys.is_empty() {
             let generic_params = self.enclosing_generic_params();
             owner_prefix_tys
                 .iter()
@@ -7220,7 +9988,7 @@ impl<'db> LoweringContext<'_, 'db> {
             vec![]
         };
 
-        let type_arg_operands: Vec<Operand> = if !receiver_class_type_arg_operands.is_empty() {
+        let type_arg_operands: Vec<PreOperand> = if !receiver_class_type_arg_operands.is_empty() {
             let mut combined = receiver_class_type_arg_operands;
             combined.extend(call_type_arg_operands);
             combined
@@ -7228,21 +9996,100 @@ impl<'db> LoweringContext<'_, 'db> {
             call_type_arg_operands
         };
 
+        let receiver_base_expr = match (method, callee_expr) {
+            (Some(_), AstExpr::MemberAccess { base, .. }) => Some(*base),
+            _ => None,
+        };
+        let call_ret_is_copy = self
+            .tir_expr_type(expr_id)
+            .is_ok_and(|t| is_copy_tir_type(self.db, t));
+        let mut from_unnamed_non_lends = false;
+        let lends_args_snapshot: Option<Vec<(PreOperand, bool)>> =
+            call_sig_opt.as_ref().and_then(|sig| {
+                sig.lends.as_ref().map(|lends| {
+                    lends
+                        .places
+                        .iter()
+                        .filter_map(|lp| {
+                            let idx = lp.param_local.0.checked_sub(1)?;
+                            let mut raw_op = arg_operands.get(idx)?.clone();
+                            let arg_ast_expr = if method.is_some() {
+                                if idx == 0 {
+                                    receiver_base_expr
+                                } else {
+                                    args.get(idx - 1).copied()
+                                }
+                            } else {
+                                args.get(idx).copied()
+                            };
+                            if let Some(ae) = arg_ast_expr
+                                && raw_op.base_local().is_some_and(|l| {
+                                    self.builder.local_decl(l).meta.is_synthetic_temp
+                                })
+                                && let Ok(Some(place)) = self.try_place_for_lend(ae)
+                            {
+                                raw_op = PreOperand::place_with_mode(
+                                    raw_op.mode().unwrap_or(AccessMode::Borrow),
+                                    place,
+                                );
+                            }
+                            if !call_ret_is_copy && let Some(ae) = arg_ast_expr {
+                                let is_copy = self
+                                    .tir_expr_type(ae)
+                                    .is_ok_and(|t| is_copy_tir_type(self.db, t));
+                                if !is_copy
+                                    && !self.expr_resolves_to_place(ae)
+                                    && !self.call_expr_is_lends(ae)
+                                {
+                                    from_unnamed_non_lends = true;
+                                }
+                            }
+                            let projected_op = if lp.fields.is_empty() {
+                                raw_op
+                            } else if let PreOperand::Place { mode, mut place } = raw_op {
+                                for &field in &lp.fields {
+                                    place = Place::Field {
+                                        base: Box::new(place),
+                                        field,
+                                    };
+                                }
+                                PreOperand::Place { mode, place }
+                            } else {
+                                raw_op
+                            };
+                            Some((projected_op, lp.is_mut))
+                        })
+                        .collect()
+                })
+            });
+
         let argument_layout = self.call_argument_layout(expr_id, arg_operands.len())?;
-        let (call_operands, call_ntypeargs) = crate::signature::direct_call_operands(
+        let (call_operands, call_ntypeargs) = crate::signature::direct_call_operands_pre(
             self.interner,
             &callee_operand,
             type_arg_operands,
             arg_operands,
         );
 
-        let (call_dest, projection) = self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
-        if is_io_call && matches!(callee_operand, Operand::Constant(Constant::Function(_))) {
-            // A call to an I/O function is an ordinary call whose operands
-            // are the function's own layout: no checked layout, defaults
-            // already materialized, and type arguments trailing
-            // (`direct_call_operands`). The emitter chooses the instruction
-            // from the callee.
+        let call_lends_ret_mut = self.call_lends_ret_mut(callee, direct_func_ref) == Some(true);
+        let (call_dest, projection, sr_local) = if call_lends_ret_mut {
+            let sr = self.checked_temp(RuntimeTy::Unknown);
+            self.builder.local_decl_mut(sr).meta.kind = LocalKind::Exclusive;
+            self.builder.local_decl_mut(sr).meta.is_mut_binding = true;
+            self.builder.local_decl_mut(sr).meta.is_lends_temp = true;
+            if let Ok(tir) = self.tir_expr_type(expr_id).cloned() {
+                self.meta.set_local_tir_ty(sr, Some(tir));
+            }
+            if let Ok(rt) = self.expr_ty(expr_id) {
+                self.meta.slot_ref_locals.insert(sr, rt);
+            }
+            (Place::local(sr), None, Some(sr))
+        } else {
+            let (call_dest, projection) =
+                self.call_result_place(dest.clone(), |this| this.expr_ty(expr_id))?;
+            (call_dest, projection, None)
+        };
+        if is_io_call && matches!(callee_operand, PreOperand::Constant(Constant::Function(_))) {
             self.builder.call_with_type_args(
                 callee_operand,
                 call_operands,
@@ -7263,7 +10110,32 @@ impl<'db> LoweringContext<'_, 'db> {
             )?;
         }
         self.builder.set_current_block(target);
-        self.store_call_result_in_new_block(call_dest, projection);
+        if let Some(lends_args) = lends_args_snapshot
+            && !call_ret_is_copy
+        {
+            let lends_dest_local = sr_local.or_else(|| call_dest.base_local());
+            if let Some(l) = lends_dest_local {
+                self.builder.local_decl_mut(l).meta.is_lends_temp = true;
+                self.builder.local_decl_mut(l).meta.owns_fresh = false;
+                if self.builder.local_decl(l).meta.is_synthetic_temp {
+                    self.builder.local_decl_mut(l).meta.kind = LocalKind::Exclusive;
+                }
+                self.builder.push_pre_stmt(
+                    PreStmt::LendsCheck {
+                        dest: l,
+                        call_args: lends_args,
+                        from_unnamed_non_lends,
+                    },
+                    Some(BorrowLocation::Expr(expr_id)),
+                );
+            }
+        }
+        if let Some(sr_local) = sr_local {
+            let ret_ty = self.expr_ty(expr_id)?;
+            self.finish_lends_mut_call_result(Some(expr_id), sr_local, &ret_ty, dest);
+        } else {
+            self.store_call_result_in_new_block(call_dest, projection);
+        }
         Ok(())
     }
 
@@ -7358,12 +10230,12 @@ impl<'db> LoweringContext<'_, 'db> {
             .saturating_sub(declared_type_value_params)
     }
 
-    fn materialize_site_token(&self, token: SiteToken, expr_id: AstExprId) -> Rvalue {
+    fn materialize_site_token(&self, token: SiteToken, expr_id: AstExprId) -> PreRvalue {
         match token {
             SiteToken::File => {
                 let path =
                     baml_compiler2_hir::file_package::artifact_source_path(self.db, self.file);
-                Rvalue::Use(Operand::Constant(Constant::String(path)))
+                Rvalue::Use(PreOperand::Constant(Constant::String(path)))
             }
             SiteToken::Line | SiteToken::Column => {
                 let text = self.file.written_text(self.db);
@@ -7379,13 +10251,13 @@ impl<'db> LoweringContext<'_, 'db> {
                 } else {
                     col
                 };
-                Rvalue::Use(Operand::Constant(Constant::Int(value)))
+                Rvalue::Use(PreOperand::Constant(Constant::Int(value)))
             }
             SiteToken::Function => {
                 let name = self.current_site_function_name();
-                Rvalue::Use(Operand::Constant(Constant::String(name)))
+                Rvalue::Use(PreOperand::Constant(Constant::String(name)))
             }
-            SiteToken::PackageName => Rvalue::Use(Operand::Constant(Constant::String(
+            SiteToken::PackageName => Rvalue::Use(PreOperand::Constant(Constant::String(
                 package_name_token(self.db, self.file.source_root(self.db)),
             ))),
             SiteToken::Package => Rvalue::PackageConst(baml_type::wire::DepSlot::SELF),
@@ -7470,7 +10342,7 @@ impl<'db> LoweringContext<'_, 'db> {
             .collect()
     }
 
-    fn emit_frame_type_arg_ops(&mut self, tys: &[Tir2Ty]) -> Vec<Operand> {
+    fn emit_frame_type_arg_ops(&mut self, tys: &[Tir2Ty]) -> Vec<PreOperand> {
         if tys.is_empty() {
             return Vec::new();
         }
@@ -7533,7 +10405,7 @@ impl<'db> LoweringContext<'_, 'db> {
             );
             let next = self.builder.create_block();
             self.builder
-                .branch(Operand::Copy(Place::local(satisfied)), next, miss);
+                .branch(PreOperand::copy(Place::local(satisfied)), next, miss);
             self.builder.set_current_block(next);
         }
         let bound = self.builder.current_block();
@@ -7556,7 +10428,11 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    fn type_operand_as_type(&mut self, operand: AstExprId, value: Operand) -> Lowered<Operand> {
+    fn type_operand_as_type(
+        &mut self,
+        operand: AstExprId,
+        value: PreOperand,
+    ) -> Lowered<PreOperand> {
         if !Self::type_operand_needs_as_type(self.tir_expr_type(operand)?) {
             return Ok(value);
         }
@@ -7578,10 +10454,10 @@ impl<'db> LoweringContext<'_, 'db> {
             RuntimeTy::type_type(),
             Place::local(converted),
         )?;
-        Ok(Operand::Copy(Place::local(converted)))
+        Ok(PreOperand::copy(Place::local(converted)))
     }
 
-    fn load_type_value(&mut self, ty: &Tir2Ty, generic_params: &[ParamTy]) -> Operand {
+    fn load_type_value(&mut self, ty: &Tir2Ty, generic_params: &[ParamTy]) -> PreOperand {
         let template = self.ty_to_template(ty, generic_params);
         let scoped_ty = (!template.is_fully_concrete()
             && generic_params.iter().any(ParamTy::is_scoped))
@@ -7605,14 +10481,14 @@ impl<'db> LoweringContext<'_, 'db> {
                 scoped_ty,
             },
         );
-        Operand::Copy(Place::local(temp))
+        PreOperand::copy(Place::local(temp))
     }
 
     fn call_plan_owner_prefix(
         &self,
         call: AstExprId,
         callee: AstExprId,
-        callee_operand: &Operand,
+        callee_operand: &PreOperand,
     ) -> Lowered<Vec<Tir2Ty>> {
         use crate::inference_provider::MemberResolution;
         if matches!(
@@ -7625,7 +10501,7 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(Vec::new());
         }
         let plan = self.tir_call_plan(call);
-        if let Operand::Constant(Constant::Function(func_id)) = callee_operand
+        if let PreOperand::Constant(Constant::Function(func_id)) = callee_operand
             && let Some(func) = self.interner.resolve_function_ref(*func_id)
         {
             let frame_len = callable_generic_frame(self.db, func).params.len();
@@ -7650,7 +10526,7 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         call_expr_id: AstExprId,
         max_count: Option<usize>,
-    ) -> Vec<Operand> {
+    ) -> Vec<PreOperand> {
         if max_count == Some(0) {
             return Vec::new();
         }
@@ -7731,12 +10607,16 @@ impl<'db> LoweringContext<'_, 'db> {
             self.builder.assign(dest, thunk);
             return Ok(());
         }
-        let templates = self
+        let templates: Vec<crate::TyTemplate> = self
             .planned_generic_apply_type_arg_templates(expr_id)
             .iter()
             .map(|t| self.intern_template(t))
             .collect();
-        let value = resolved_function_value(self.interner, item, templates);
+        if let Some(thunk) = self.synthesize_mut_param_slot_ref_thunk(expr_id, item, &templates)? {
+            self.builder.assign(dest, thunk);
+            return Ok(());
+        }
+        let value = resolved_function_value_pre(self.interner, item, templates);
         self.builder.assign(dest, value);
         Ok(())
     }
@@ -7777,17 +10657,20 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         expr_id: AstExprId,
         item: FunctionRef<'db>,
-    ) -> Lowered<Rvalue> {
+    ) -> Lowered<PreRvalue> {
         if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item)? {
             return Ok(thunk);
         }
-        let templates = self
+        let templates: Vec<crate::TyTemplate> = self
             .inferred_value_type_arg_templates(expr_id, item)?
             .unwrap_or_default()
             .iter()
             .map(|t| self.intern_template(t))
             .collect();
-        Ok(resolved_function_value(self.interner, item, templates))
+        if let Some(thunk) = self.synthesize_mut_param_slot_ref_thunk(expr_id, item, &templates)? {
+            return Ok(thunk);
+        }
+        Ok(resolved_function_value_pre(self.interner, item, templates))
     }
 
     fn call_site_builtin_thunk_kind(&self, item: FunctionRef<'db>) -> Option<CallSiteBuiltinThunk> {
@@ -7816,7 +10699,7 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         expr_id: AstExprId,
         item: FunctionRef<'db>,
-    ) -> Lowered<Option<Rvalue>> {
+    ) -> Lowered<Option<PreRvalue>> {
         let Some(kind) = self.call_site_builtin_thunk_kind(item) else {
             return Ok(None);
         };
@@ -7832,7 +10715,7 @@ impl<'db> LoweringContext<'_, 'db> {
             .and_then(|s| self.interner.intern_span(s));
         let generic_params = self.enclosing_generic_params();
         let thunk_builder = |arity| {
-            let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+            let mut b = MirBuilder::<RuntimeMir>::new(lambda_callee.clone(), arity);
             if let Some(s) = span {
                 b.set_span(s);
             }
@@ -7903,7 +10786,9 @@ impl<'db> LoweringContext<'_, 'db> {
         };
 
         lambda_mir.scoped_type_params = self.scoped_type_params();
-        optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
+        if !self.lenient_for_borrowck {
+            optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
+        }
         lambda_mir.signature = Some(crate::ir::RuntimeSignature {
             docstring: None,
             display_type_params: Vec::new(),
@@ -7913,13 +10798,16 @@ impl<'db> LoweringContext<'_, 'db> {
             display_return_type: sig_display_return_type,
             param_names: sig_param_names,
             param_has_default: sig_param_has_default,
+            param_ownership: vec![baml_type::ParamOwnership::Look; sig_param_types.len()],
+            closure_kind: baml_type::ClosureKind::Shared,
+            has_lends: false,
             param_types: sig_param_types,
             return_type: sig_return_type,
             throws_type: baml_bcu::mir::TyTemplate::Never,
         });
 
-        let lambda_idx = self.state.pending_lambdas.len();
-        self.state.pending_lambdas.push(lambda_mir);
+        let lambda_idx = self.meta.prebuilt_lambdas.len();
+        self.meta.prebuilt_lambdas.push(lambda_mir);
 
         let type_arg_templates = self
             .enclosing_runtime_type_arg_templates()
@@ -7941,13 +10829,69 @@ impl<'db> LoweringContext<'_, 'db> {
     /// is that of the impl its receiver's run-time type selects at bind time.
     /// The reference's inferred own type arguments, when it has any, follow the
     /// owner frame.
+    fn bound_method_receiver_mode(&self, callee: &MethodCallee<'db>) -> AccessMode {
+        let self_ownership = callee
+            .callable(self.db)
+            .and_then(|func| {
+                baml_compiler2_hir_ty::callable::callable_signature(self.db, func)
+                    .params
+                    .first()
+                    .map(|p| p.ownership)
+            })
+            .unwrap_or(baml_type::ParamOwnership::Look);
+        match self_ownership {
+            baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => AccessMode::Own,
+            baml_type::ParamOwnership::Mut => AccessMode::BorrowMut,
+            baml_type::ParamOwnership::Look => AccessMode::Borrow,
+        }
+    }
+
     fn assign_bound_method_value(
         &mut self,
         expr_id: AstExprId,
         dest: Place,
         callee: &MethodCallee<'db>,
-        receiver: Operand,
+        receiver: PreOperand,
     ) -> Lowered<()> {
+        let recv_mode = self.bound_method_receiver_mode(callee);
+        let receiver = match receiver {
+            PreOperand::Place { place, .. } => {
+                let eff_mode = if recv_mode == AccessMode::BorrowMut {
+                    AccessMode::BorrowMut
+                } else if let Some(root_l) = self.place_root_local(&place)
+                    && self
+                        .meta
+                        .local_tir_tys
+                        .get(root_l.0)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|t| {
+                            matches!(place, Place::Local(_) | Place::Deref(_))
+                                && is_copy_tir_type(self.db, t)
+                        })
+                {
+                    AccessMode::Copy
+                } else {
+                    recv_mode
+                };
+                PreOperand::place_with_mode(eff_mode, place)
+            }
+            other @ PreOperand::Constant(_) => other,
+        };
+        if let Place::Local(dl) | Place::Deref(CellId::Local(dl)) = &dest {
+            match recv_mode {
+                AccessMode::Own => {
+                    self.state
+                        .bound_method_kinds
+                        .insert(*dl, baml_type::ClosureKind::Once);
+                }
+                AccessMode::BorrowMut => {
+                    self.state
+                        .bound_method_kinds
+                        .insert(*dl, baml_type::ClosureKind::Mut);
+                }
+                _ => {}
+            }
+        }
         match callee {
             MethodCallee::Inherent(func) => {
                 let func_id = self.interner.intern_func(*func);
@@ -7996,13 +10940,22 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         expr_id: AstExprId,
         func: FunctionRef<'db>,
-        type_args: Vec<Operand>,
+        type_args: Vec<PreOperand>,
         args: &[AstExprId],
         dest: &Place,
     ) -> Lowered<()> {
         let ntypeargs = type_args.len();
         let mut operands = type_args;
-        operands.extend(self.lower_call_arg_operands(expr_id, args)?);
+        operands.extend(self.lower_call_arg_operands_with_callee(
+            expr_id,
+            None,
+            args,
+            Some(func),
+            false,
+        )?);
+        let func_id = self.interner.intern_func(func);
+        let sig_info = call_sig_from_func_ref(self.db, func);
+        self.meta.func_call_sigs.insert(func_id, sig_info);
         let layout = self.call_argument_layout(expr_id, operands.len() - ntypeargs)?;
         self.emit_direct_call(
             func,
@@ -8011,8 +10964,10 @@ impl<'db> LoweringContext<'_, 'db> {
             layout,
             self.call_trace_arg(expr_id).is_some(),
             self.expr_ty(expr_id)?,
+            Some(expr_id),
             dest.clone(),
-        )
+        )?;
+        Ok(())
     }
 
     fn assign_resolved_bound_method(
@@ -8021,7 +10976,7 @@ impl<'db> LoweringContext<'_, 'db> {
         dest: Place,
         func: FunctionRef<'db>,
         frame: &[Tir2Ty],
-        receiver: Operand,
+        receiver: PreOperand,
     ) -> Lowered<()> {
         let templates: Vec<crate::TyTemplate> = self
             .resolved_frame_templates(expr_id, func, frame)?
@@ -8029,10 +10984,10 @@ impl<'db> LoweringContext<'_, 'db> {
             .map(|t| self.intern_template(t))
             .collect();
         let receiver_ty =
-            crate::dispatch::operand_ty(self.interner, self.builder.declared(), &receiver);
+            crate::dispatch::operand_ty_pre(self.interner, self.builder.declared(), &receiver);
         let generic_params = self.enclosing_generic_params();
         let runtime = self.runtime();
-        let value = bound_method(
+        let value = bound_method_pre(
             self.interner,
             func,
             receiver,
@@ -8052,7 +11007,7 @@ impl<'db> LoweringContext<'_, 'db> {
         expr_id: AstExprId,
         dest: Place,
         callee: FunctionRef<'db>,
-        bound: Rvalue,
+        bound: PreRvalue,
     ) -> Lowered<()> {
         let Some(type_arg_templates) = self.inferred_value_type_arg_templates(expr_id, callee)?
         else {
@@ -8069,7 +11024,7 @@ impl<'db> LoweringContext<'_, 'db> {
         self.builder.assign(
             dest,
             Rvalue::MakeGenericFunctionFromValue {
-                value: Operand::Copy(Place::local(bound_local)),
+                value: self.own_or_copy_place(Place::local(bound_local)),
                 type_arg_templates: bcu_templates,
             },
         );
@@ -8144,13 +11099,32 @@ impl<'db> LoweringContext<'_, 'db> {
 }
 
 impl<'db> LoweringContext<'_, 'db> {
-    fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
+    fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<PreOperand> {
+        self.lower_to_operand_with_mode(expr_id, AccessMode::Borrow)
+    }
+
+    fn lower_to_operand_with_mode(
+        &mut self,
+        expr_id: AstExprId,
+        desired_mode: AccessMode,
+    ) -> Lowered<PreOperand> {
+        if let Some(&value) = self.state.evaluated.get(&self.expr_metadata_key(expr_id)) {
+            let expr_tir = self
+                .tir_expr_type(expr_id)
+                .cloned()
+                .unwrap_or_else(|_| Tir2Ty::from(&self.local_decl_ty(value)));
+            let mode = self.effective_access_mode(desired_mode, &expr_tir);
+            return Ok(PreOperand::place_with_mode(mode, Place::local(value)));
+        }
+        if let Some(direct_place) = self.try_direct_place(expr_id)
+            && let Ok(expr_tir) = self.tir_expr_type(expr_id).cloned()
+        {
+            let mode = self.effective_access_mode(desired_mode, &expr_tir);
+            if mode != AccessMode::Copy {
+                return Ok(PreOperand::place_with_mode(mode, direct_place));
+            }
+        }
         let mut ty = self.expr_ty(expr_id)?;
-        // A `catch_all` binding over a non-throwing body is typed `never` by
-        // TIR, while its MIR landing local holds `baml.panics.Panic` (the
-        // runtime panics the clause traps). Keep the local's MIR type instead
-        // of materializing a `never`-typed temporary that `Rule::NeverRead`
-        // forbids reading.
         if matches!(ty, RuntimeTy::Never)
             && let Some(name) = match &self.body.exprs[expr_id] {
                 AstExpr::Path(path) => match path.segments() {
@@ -8160,8 +11134,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 _ => None,
             }
             && let Some(place) = self.place_for_path(expr_id, &name)
-            && let Some(local_ty) =
-                crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
+            && let Some(local_ty) = self.place_ty_pre(&place)
             && !matches!(local_ty, RuntimeTy::Never)
         {
             ty = local_ty;
@@ -8177,13 +11150,75 @@ impl<'db> LoweringContext<'_, 'db> {
                 PrimitiveType::from_literal(value),
             ));
         }
-        let temp = self.checked_temp(ty);
-        self.lower_expr(expr_id, Place::local(temp))?;
-        self.push_temp_keep_alive(temp);
-        Ok(Operand::Copy(Place::Local(temp)))
+        let temp = self.checked_temp(ty.clone());
+        let expr_tir = self
+            .tir_expr_type(expr_id)
+            .cloned()
+            .unwrap_or_else(|_| Tir2Ty::from(&ty));
+        self.meta.set_local_tir_ty(temp, Some(expr_tir.clone()));
+        self.builder.local_decl_mut(temp).meta.is_copy = is_copy_tir_type(self.db, &expr_tir);
+        let is_projection_read = self.expr_is_projection_read(expr_id);
+        let effective_desired = if is_projection_read
+            && desired_mode == AccessMode::Exclusive
+            && !is_copy_tir_type(self.db, &expr_tir)
+        {
+            AccessMode::Borrow
+        } else {
+            desired_mode
+        };
+        let is_fresh = !self.expr_resolves_to_place(expr_id) && !is_projection_read;
+        if is_fresh {
+            self.builder.local_decl_mut(temp).meta.owns_fresh = true;
+            if matches!(
+                effective_desired,
+                AccessMode::Borrow | AccessMode::BorrowMut | AccessMode::Exclusive
+            ) && !is_copy_tir_type(self.db, &expr_tir)
+            {
+                self.builder.local_decl_mut(temp).meta.kind = LocalKind::Exclusive;
+                if effective_desired == AccessMode::BorrowMut {
+                    self.builder.local_decl_mut(temp).meta.is_mut_binding = true;
+                }
+            }
+        } else if !matches!(effective_desired, AccessMode::Own)
+            && !is_copy_tir_type(self.db, &expr_tir)
+        {
+            let meta = &mut self.builder.local_decl_mut(temp).meta;
+            meta.kind = if effective_desired == AccessMode::BorrowMut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            meta.is_mut_binding = effective_desired == AccessMode::BorrowMut;
+            meta.may_drop = false;
+        }
+        self.lower_expr_with_mode(expr_id, Place::local(temp), effective_desired)?;
+        let mode = self.effective_access_mode(effective_desired, &expr_tir);
+        Ok(PreOperand::place_with_mode(mode, Place::Local(temp)))
     }
 
-    fn lower_index_operand(&mut self, index: AstExprId) -> Lowered<Operand> {
+    fn expr_is_projection_read(&self, expr_id: AstExprId) -> bool {
+        match &self.body.exprs[expr_id] {
+            AstExpr::MemberAccess { member, .. } | AstExpr::OptionalMemberAccess { member, .. } => {
+                if member.as_str().parse::<usize>().is_ok() {
+                    return true;
+                }
+                if let Some(res) = self.tir_resolution(expr_id) {
+                    use crate::inference_provider::MemberResolution;
+                    matches!(
+                        res,
+                        MemberResolution::Field { .. }
+                            | MemberResolution::InterfaceVirtualField { .. }
+                    )
+                } else {
+                    true
+                }
+            }
+            AstExpr::Index { .. } | AstExpr::OptionalIndex { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn lower_index_operand(&mut self, index: AstExprId) -> Lowered<PreOperand> {
         if let AstExpr::Literal(_) = &self.body.exprs[index]
             && let RuntimeTy::Literal(value, _) = self.expr_ty(index)?
         {
@@ -8191,7 +11226,7 @@ impl<'db> LoweringContext<'_, 'db> {
             let prim_ty = self.convert_tir_ty_for_runtime(&primitive);
             let temp = self.temp(prim_ty);
             self.lower_expr(index, Place::local(temp))?;
-            return Ok(Operand::Copy(Place::Local(temp)));
+            return Ok(PreOperand::copy(Place::Local(temp)));
         }
         self.lower_to_operand(index)
     }
@@ -8200,14 +11235,23 @@ impl<'db> LoweringContext<'_, 'db> {
     /// through its cell, never through a temp: a thrown catch binding must
     /// still read the caught error's local, or it would not be a rethrow (see
     /// `caught_error_context`).
-    fn lower_throw_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
+    fn lower_throw_operand(&mut self, expr_id: AstExprId) -> Lowered<PreOperand> {
         if let AstExpr::Path(segments) = &self.body.exprs[expr_id]
             && let [name] = segments.segments()
             && let Some(local) = self.local_for_path(expr_id, name)
         {
-            return Ok(Operand::Copy(self.value_place(local)));
+            return Ok(self.read_place_operand(self.value_place(local)));
         }
         self.lower_to_operand(expr_id)
+    }
+
+    fn span_for_borrow_loc(&self, loc: BorrowLocation) -> Option<baml_base::Span> {
+        match loc {
+            BorrowLocation::Expr(e) => self.span_for_expr(e),
+            BorrowLocation::Stmt(s) => self.span_for_stmt(s),
+            BorrowLocation::Pat(p) => self.span_for_pat(p),
+            _ => None,
+        }
     }
 
     fn internal_error(&self, message: &str, expr_id: AstExprId) -> MirInternalError {
@@ -8216,7 +11260,7 @@ impl<'db> LoweringContext<'_, 'db> {
             span: self.span_for_expr(expr_id).or_else(|| {
                 self.builder
                     .current_source_span
-                    .and_then(|s| self.interner.resolve_span(s))
+                    .and_then(|s| self.span_for_borrow_loc(s))
             }),
         }
     }
@@ -8227,11 +11271,11 @@ impl<'db> LoweringContext<'_, 'db> {
             span: self
                 .builder
                 .current_source_span
-                .and_then(|s| self.interner.resolve_span(s)),
+                .and_then(|s| self.span_for_borrow_loc(s)),
         }
     }
 
-    fn lower_condition_operand(&mut self, condition: AstExprId) -> Lowered<Operand> {
+    fn lower_condition_operand(&mut self, condition: AstExprId) -> Lowered<PreOperand> {
         let op = self.lower_to_operand(condition)?;
         // `!value` performs truthiness itself, so its operand need not have a
         // TIR adjustment. Predicate lowering can remove that Not; the branch
@@ -8251,7 +11295,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 operand: op,
             },
         );
-        Ok(Operand::Copy(Place::Local(coerced)))
+        Ok(PreOperand::copy(Place::Local(coerced)))
     }
 
     fn lower_condition(
@@ -8288,8 +11332,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.lower_condition(expr, on_false, on_true)?;
             }
             _ => {
-                let operand =
-                    self.with_temp_scope(|this| this.lower_condition_operand(condition))?;
+                let operand = self.lower_condition_operand(condition)?;
                 self.builder.branch(operand, on_true, on_false);
             }
         }
@@ -8298,13 +11341,14 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn lower_if(
         &mut self,
-        _expr_id: AstExprId,
+        expr_id: AstExprId,
         condition: AstExprId,
         then_branch: AstExprId,
         else_branch: Option<AstExprId>,
         dest: Place,
     ) -> Lowered<()> {
         self.lower_if_arms(
+            Some(expr_id),
             |this, bb_then, bb_else| this.lower_condition(condition, bb_then, bb_else),
             |_| Ok(()),
             then_branch,
@@ -8315,6 +11359,7 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn lower_if_arms(
         &mut self,
+        _if_expr_id: Option<AstExprId>,
         test: impl FnOnce(&mut Self, BlockId, BlockId) -> Lowered<()>,
         bind: impl FnOnce(&mut Self) -> Lowered<()>,
         then_branch: AstExprId,
@@ -8327,26 +11372,29 @@ impl<'db> LoweringContext<'_, 'db> {
 
         test(self, bb_then, bb_else)?;
 
+        let branch_mode = if self.state.expecting_view {
+            AccessMode::Borrow
+        } else {
+            AccessMode::Own
+        };
+
         self.builder.set_current_block(bb_then);
-        let then_keep_alive_depth = self.state.keep_alive_stack.len();
-        self.with_temp_scope(|this| {
-            bind(this)?;
-            this.lower_expr(then_branch, dest.clone())
-        })?;
-        self.pop_keep_alives_to_depth(then_keep_alive_depth);
+        let then_cleanup_depth = self.state.active_cleanups.len();
+        bind(self)?;
+        self.lower_expr_with_mode(then_branch, dest.clone(), branch_mode)?;
+        self.pop_pre_cleanups_to_depth(then_cleanup_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
 
         self.builder.set_current_block(bb_else);
-        self.with_temp_scope(|this| {
-            if let Some(else_expr) = else_branch {
-                this.lower_expr(else_expr, dest)?;
-            } else {
-                this.assign_constant(dest, Constant::Null);
-            }
-            Ok(())
-        })?;
+        let else_cleanup_depth = self.state.active_cleanups.len();
+        if let Some(else_expr) = else_branch {
+            self.lower_expr_with_mode(else_expr, dest, branch_mode)?;
+        } else {
+            self.assign_constant(dest, Constant::Null);
+        }
+        self.pop_pre_cleanups_to_depth(else_cleanup_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -8355,33 +11403,141 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
+    fn pattern_contains_borrow_mut(&self, pat_id: AstPatId) -> bool {
+        match &self.body.patterns[pat_id] {
+            AstPattern::Bind {
+                ownership,
+                is_mut,
+                subpat,
+                ..
+            } => {
+                *is_mut
+                    || *ownership == Some(baml_compiler2_ast::BindingOwnership::BorrowMut)
+                    || subpat.is_some_and(|s| self.pattern_contains_borrow_mut(s))
+            }
+            AstPattern::Class {
+                ownership, fields, ..
+            } => {
+                *ownership == Some(baml_compiler2_ast::BindingOwnership::BorrowMut)
+                    || fields
+                        .iter()
+                        .any(|f| f.is_mut || self.pattern_contains_borrow_mut(f.pat))
+            }
+            AstPattern::Tuple {
+                ownership,
+                elements,
+            } => {
+                *ownership == Some(baml_compiler2_ast::BindingOwnership::BorrowMut)
+                    || elements
+                        .iter()
+                        .any(|p| self.pattern_contains_borrow_mut(*p))
+            }
+            AstPattern::Array {
+                ownership,
+                prefix,
+                suffix,
+                ..
+            } => {
+                *ownership == Some(baml_compiler2_ast::BindingOwnership::BorrowMut)
+                    || prefix.iter().any(|p| self.pattern_contains_borrow_mut(*p))
+                    || suffix.iter().any(|p| self.pattern_contains_borrow_mut(*p))
+            }
+            AstPattern::Or(pats) => pats.iter().any(|p| self.pattern_contains_borrow_mut(*p)),
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn lower_if_let(
         &mut self,
         _expr_id: AstExprId,
+        if_ownership: baml_compiler2_ast::BindingOwnership,
         pattern: AstPatId,
         scrutinee: AstExprId,
         then_branch: AstExprId,
         else_branch: Option<AstExprId>,
         dest: Place,
     ) -> Lowered<()> {
-        let scrutinee_local = self.scrutinee_local(scrutinee)?;
-        self.lower_if_arms(
-            |this, bb_then, bb_else| {
-                this.lower_pattern_test(scrutinee_local, pattern, bb_then, bb_else)
-            },
-            |this| {
-                this.bind_pattern(
-                    scrutinee_local,
-                    pattern,
-                    DefinitionSite::PatternBinding(pattern),
-                )?;
-                this.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
-                Ok(())
-            },
-            then_branch,
-            else_branch,
-            dest,
-        )
+        let outer_cleanup_depth = self.state.active_cleanups.len();
+        let inherited_own = if_ownership == baml_compiler2_ast::BindingOwnership::Own;
+        let has_mut_pat = if_ownership == baml_compiler2_ast::BindingOwnership::BorrowMut
+            || (!inherited_own && self.pattern_contains_borrow_mut(pattern));
+        let is_fresh = !self.expr_resolves_to_place(scrutinee);
+        let scrutinee_mode = if inherited_own && is_fresh {
+            AccessMode::Own
+        } else if has_mut_pat {
+            AccessMode::BorrowMut
+        } else {
+            AccessMode::Borrow
+        };
+        let scrutinee_local = self.with_view_context(!inherited_own && !has_mut_pat, |this| {
+            this.scrutinee_local_with_mode(scrutinee, scrutinee_mode)
+        })?;
+        let is_lends = self.builder.local_decl(scrutinee_local).meta.is_lends_temp;
+        if !is_lends && is_fresh {
+            let always_owned = self.scrutinee_always_owned(scrutinee, scrutinee_local);
+            self.builder.local_decl_mut(scrutinee_local).meta.owns_fresh = true;
+            self.builder.local_decl_mut(scrutinee_local).meta.kind =
+                if inherited_own || always_owned {
+                    LocalKind::Own
+                } else {
+                    LocalKind::Exclusive
+                };
+            self.state
+                .active_cleanups
+                .push(ActivePreCleanup::Local(scrutinee_local));
+        }
+
+        let bb_then = self.builder.create_block();
+        let bb_else = self.builder.create_block();
+        let bb_join = self.builder.create_block();
+
+        self.lower_pattern_test(scrutinee_local, pattern, bb_then, bb_else)?;
+
+        let branch_mode = if self.state.expecting_view {
+            AccessMode::Borrow
+        } else {
+            AccessMode::Own
+        };
+
+        self.builder.set_current_block(bb_then);
+        let then_cleanup_depth = self.state.active_cleanups.len();
+        self.state.scope_depth += 1;
+        let site = DefinitionSite::PatternBinding(pattern);
+        let ownership = if inherited_own {
+            baml_compiler2_ast::BindingOwnership::Own
+        } else if has_mut_pat {
+            baml_compiler2_ast::BindingOwnership::BorrowMut
+        } else {
+            baml_compiler2_ast::BindingOwnership::Borrow
+        };
+        if !inherited_own && self.pattern_contains_structural(pattern) {
+            self.bind_structural_borrow_pattern(scrutinee_local, pattern, site, ownership)?;
+        } else {
+            self.bind_pattern_with_ownership(scrutinee_local, pattern, site, ownership)?;
+        }
+        self.lower_expr_with_mode(then_branch, dest.clone(), branch_mode)?;
+        self.pop_pre_cleanups_to_depth(then_cleanup_depth);
+        self.state.scope_depth -= 1;
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(bb_join);
+        }
+
+        self.builder.set_current_block(bb_else);
+        let else_cleanup_depth = self.state.active_cleanups.len();
+        if let Some(else_expr) = else_branch {
+            self.lower_expr_with_mode(else_expr, dest, branch_mode)?;
+        } else {
+            self.assign_constant(dest, Constant::Null);
+        }
+        self.pop_pre_cleanups_to_depth(else_cleanup_depth);
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(bb_join);
+        }
+
+        self.builder.set_current_block(bb_join);
+        self.pop_pre_cleanups_to_depth(outer_cleanup_depth);
+        Ok(())
     }
 
     fn lower_object(
@@ -8390,6 +11546,7 @@ impl<'db> LoweringContext<'_, 'db> {
         members: &[AstObjectMember],
         dest: Place,
     ) -> Lowered<()> {
+        let in_view = self.state.expecting_view;
         let type_arg_templates = self.object_class_type_arg_templates(expr_id)?;
         let ty = self.expr_ty(expr_id)?;
         let RuntimeTy::Class(head, class_args) = &ty else {
@@ -8399,69 +11556,199 @@ impl<'db> LoweringContext<'_, 'db> {
             )));
         };
         let class = self.class_ref_of(head)?;
-        // Members run in source order. A slot no member writes is null: TIR
-        // admitted leaving it out.
-        let mut slots =
-            vec![Operand::Constant(Constant::Null); layout::class_field_count(self.db, class)];
+        let field_count = layout::class_field_count(self.db, class);
+        let mut slots = vec![PreOperand::Constant(Constant::Null); field_count];
+        let mut written_locals: Vec<Option<Local>> = vec![None; field_count];
+        let mut overwritten_locals: Vec<Local> = Vec::new();
+        let mut has_mut_struct_field = false;
+
+        let mut seen_mut_field_roots: Vec<Local> = Vec::new();
         for (position, member) in members.iter().enumerate() {
             match member {
                 AstObjectMember::Field(field) => {
                     let Some(slot) = layout::class_field_index(self.db, class, &field.name) else {
-                        // TIR admitted every written field against this
-                        // declaration, so a field the layout does not know is a
-                        // compiler bug, never a value silently dropped.
                         return Err(self.internal_error_here(&format!(
                             "object literal names field `{}`, which `{}` does not declare",
                             field.name,
                             class_display_name(self.db, class)
                         )));
                     };
-                    slots[usize::try_from(slot).expect("u32 fits usize")] =
-                        self.lower_to_operand(field.value)?;
+                    let slot_idx = usize::try_from(slot).expect("u32 fits usize");
+                    if !in_view && let Some(prev_local) = written_locals[slot_idx].take() {
+                        overwritten_locals.push(prev_local);
+                    }
+                    let field_is_mut = layout::class_fields_with_mutability(self.db, class)
+                        .iter()
+                        .any(|(n, is_mut, _)| *n == field.name && *is_mut);
+                    if field.mode == baml_compiler2_ast::PassMode::Mut {
+                        self.builder.push_pre_stmt(
+                            PreStmt::SurfaceError {
+                                id: baml_compiler2_borrowck::DiagnosticId::ViewMutFromShared,
+                                message: format!(
+                                    "mutable field in view cannot `{}` from a `{}` place",
+                                    baml_words::BORROW,
+                                    baml_words::MUT
+                                ),
+                            },
+                            Some(BorrowLocation::Expr(field.value)),
+                        );
+                        let sr_op = self.emit_slot_ref_for_place_inner(field.value, false, true)?;
+                        if let Some(p) = self.try_place_for_lend(field.value)? {
+                            let dup = p
+                                .base_local()
+                                .is_some_and(|l| seen_mut_field_roots.contains(&l));
+                            if let Some(l) = p.base_local()
+                                && !dup
+                            {
+                                seen_mut_field_roots.push(l);
+                            }
+                            slots[slot_idx] = if dup {
+                                PreOperand::Constant(Constant::Null)
+                            } else {
+                                PreOperand::borrow_mut(p)
+                            };
+                        } else {
+                            slots[slot_idx] = sr_op;
+                        }
+                    } else {
+                        let val_op = self.lower_literal_elem(field.value, field.mode, in_view)?;
+                        if in_view && field_is_mut && val_op.mode() == Some(AccessMode::Borrow) {
+                            has_mut_struct_field = true;
+                        }
+                        if !in_view && let Some(l) = val_op.base_local() {
+                            written_locals[slot_idx] = Some(l);
+                        }
+                        slots[slot_idx] = val_op;
+                    }
                 }
                 AstObjectMember::Spread(spread) => {
-                    let operand = self.lower_to_operand(*spread)?;
+                    let spread_is_place = self.expr_resolves_to_place(*spread);
+                    let spread_mode = if in_view {
+                        if spread_is_place {
+                            AccessMode::Borrow
+                        } else {
+                            AccessMode::Exclusive
+                        }
+                    } else {
+                        AccessMode::Own
+                    };
+                    // Read the spread source via Borrow first; for owned spreads (`!in_view`),
+                    // emit a single whole-value `PreStmt::Destructure` below so Stage 2 checks
+                    // `DestructureDropClass` and consumes the source cleanly without partial moves!
+                    let operand = if !in_view && spread_is_place {
+                        self.lower_to_operand_with_mode(*spread, AccessMode::Borrow)?
+                    } else {
+                        self.lower_to_operand_with_mode(*spread, spread_mode)?
+                    };
                     let spread_ty = self.expr_ty(*spread)?;
                     let source = Place::Local(self.operand_to_local(operand, spread_ty));
-                    // The fields a later member does not replace are read at
-                    // the spread's own position: a value evaluated later
-                    // cannot change what was copied.
                     let later = &members[position + 1..];
+                    let mut spread_bindings: Vec<Local> = Vec::new();
+                    let mut spread_discarded: Vec<Place> = Vec::new();
+                    let mut spread_moves_non_copy = false;
                     for (name, _) in layout::class_fields(self.db, class) {
-                        if later.iter().any(|member| match member {
+                        let overwritten_by_later = later.iter().any(|member| match member {
                             AstObjectMember::Field(field) => field.name == name,
                             AstObjectMember::Spread(_) => true,
-                        }) {
-                            continue;
-                        }
+                        });
                         let slot = self
                             .class_field_slot(class, &name, class_args)
                             .unwrap_or_else(|| unreachable!("the class declares its own field"));
-                        let copied = self.checked_temp(slot.ty);
+                        let field_place = Place::Field {
+                            base: Box::new(source.clone()),
+                            field: slot.index,
+                        };
+                        if overwritten_by_later {
+                            if !in_view {
+                                spread_discarded.push(field_place);
+                            }
+                            continue;
+                        }
+                        if !in_view && let Some(prev_local) = written_locals[slot.index].take() {
+                            overwritten_locals.push(prev_local);
+                        }
+                        let copied = self.checked_temp(slot.ty.clone());
+                        let field_tir = Tir2Ty::from(&slot.ty);
+                        let read_mode = self.effective_access_mode(AccessMode::Borrow, &field_tir);
+                        if !in_view && read_mode != AccessMode::Copy {
+                            spread_moves_non_copy = true;
+                        }
                         self.assign_operand(
                             Place::local(copied),
-                            Operand::Copy(Place::Field {
-                                base: Box::new(source.clone()),
-                                field: slot.index,
-                            }),
+                            PreOperand::place_with_mode(read_mode, field_place),
                         );
-                        slots[slot.index] = Operand::Copy(Place::local(copied));
+                        let slot_mode = if in_view && spread_mode == AccessMode::Borrow {
+                            if read_mode == AccessMode::Borrow
+                                && layout::class_fields_with_mutability(self.db, class)
+                                    .iter()
+                                    .any(|(n, is_mut, _)| *n == name && *is_mut)
+                            {
+                                has_mut_struct_field = true;
+                            }
+                            read_mode
+                        } else {
+                            self.effective_access_mode(AccessMode::Own, &field_tir)
+                        };
+                        slots[slot.index] =
+                            PreOperand::place_with_mode(slot_mode, Place::local(copied));
+                        if !in_view {
+                            spread_bindings.push(copied);
+                            written_locals[slot.index] = Some(copied);
+                        }
+                    }
+                    if !in_view && (spread_moves_non_copy || !spread_is_place) {
+                        self.builder.push_pre_stmt(
+                            PreStmt::Destructure {
+                                scrutinee: PreOperand::own(source),
+                                bindings: spread_bindings,
+                                discarded_places: spread_discarded,
+                            },
+                            Some(BorrowLocation::Expr(expr_id)),
+                        );
                     }
                 }
             }
         }
         let kind = self.class_aggregate(class, type_arg_templates);
-        self.builder.assign(
-            dest,
-            Rvalue::Aggregate {
-                kind,
-                fields: slots,
+        let construct_kind = if in_view {
+            ConstructKind::Exclusive
+        } else {
+            ConstructKind::Own
+        };
+        if construct_kind == ConstructKind::Exclusive
+            && let Place::Local(d) = &dest
+            && self.builder.local_decl(*d).meta.is_synthetic_temp
+        {
+            self.builder.local_decl_mut(*d).meta.kind = LocalKind::Exclusive;
+        }
+        self.builder.push_pre_stmt(
+            PreStmt::Construct {
+                dest,
+                kind: construct_kind,
+                rvalue: Rvalue::Aggregate {
+                    kind,
+                    fields: slots,
+                },
+                has_mut_struct_field,
             },
+            Some(BorrowLocation::Expr(expr_id)),
         );
+        for old_local in overwritten_locals {
+            if self.builder.local_decl(old_local).meta.may_drop {
+                self.builder.push_pre_stmt(
+                    PreStmt::DropLocal { local: old_local },
+                    Some(BorrowLocation::Expr(expr_id)),
+                );
+            }
+        }
         Ok(())
     }
 
-    fn cached_or_lowered(&mut self, base: AstExprId, cached: Option<&Operand>) -> Lowered<Operand> {
+    fn cached_or_lowered(
+        &mut self,
+        base: AstExprId,
+        cached: Option<&PreOperand>,
+    ) -> Lowered<PreOperand> {
         match cached {
             Some(base) => Ok(base.clone()),
             None => self.lower_to_operand(base),
@@ -8474,23 +11761,22 @@ impl<'db> LoweringContext<'_, 'db> {
         base: AstExprId,
         field: &Name,
         dest: Place,
-        cached_base: Option<&Operand>,
+        cached_base: Option<&PreOperand>,
     ) -> Lowered<()> {
         if let Ok(slot) = field.as_str().parse::<usize>() {
             let base_ty = self.receiver_ty(expr_id, base)?;
-            let base = self.cached_or_lowered(base, cached_base)?;
+            let base_op = self.cached_or_lowered(base, cached_base)?;
             let tuple = self
                 .unfold_index_receiver(&base_ty, &mut Vec::new())
                 .strip_null();
-            let base_local = self.operand_to_local(base, base_ty);
+            let base_local = self.operand_to_local(base_op, base_ty);
             let tuple = self.value_at(Place::local(base_local), tuple);
-            self.assign_operand(
-                dest,
-                Operand::Copy(Place::Field {
-                    base: Box::new(tuple),
-                    field: slot,
-                }),
-            );
+            let field_place = Place::Field {
+                base: Box::new(tuple),
+                field: slot,
+            };
+            let op = self.read_place_operand(field_place);
+            self.assign_operand(dest, op);
             return Ok(());
         }
         if let Some(resolution) = self.tir_resolution(expr_id).cloned() {
@@ -8522,7 +11808,14 @@ impl<'db> LoweringContext<'_, 'db> {
                     callee,
                     receiver: Receiver::Bound,
                 } => {
-                    let receiver_op = self.cached_or_lowered(base, cached_base)?;
+                    let recv_mode = self.bound_method_receiver_mode(callee);
+                    let receiver_op = match cached_base {
+                        Some(PreOperand::Place { place, .. }) => {
+                            PreOperand::place_with_mode(recv_mode, place.clone())
+                        }
+                        Some(other) => other.clone(),
+                        None => self.lower_to_operand_with_mode(base, recv_mode)?,
+                    };
                     return self.assign_bound_method_value(expr_id, dest, callee, receiver_op);
                 }
                 MemberResolution::Field { .. }
@@ -8552,13 +11845,12 @@ impl<'db> LoweringContext<'_, 'db> {
         let base_local = self.operand_to_local(base_op, base_ty);
 
         if let Some(idx) = field_idx {
-            self.assign_operand(
-                dest,
-                Operand::Copy(Place::Field {
-                    base: Box::new(Place::Local(base_local)),
-                    field: idx,
-                }),
-            );
+            let field_place = Place::Field {
+                base: Box::new(Place::Local(base_local)),
+                field: idx,
+            };
+            let op = self.read_place_operand(field_place);
+            self.assign_operand(dest, op);
         } else {
             // The recorded view names the interface the access was *checked*
             // through, including the shared interface of a union receiver, which
@@ -8646,7 +11938,7 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn lower_index(&mut self, base: AstExprId, index: AstExprId, dest: Place) -> Lowered<()> {
         let base_ty = self.expr_ty(base)?;
-        let base_op = self.lower_to_operand(base)?;
+        let base_op = self.lower_to_operand_with_mode(base, AccessMode::Borrow)?;
         let index_ty = self.expr_ty(index)?;
         let index_op = self.lower_index_operand(index)?;
         self.emit_index_access(base_op, &base_ty, index_op, index_ty, dest)?;
@@ -8655,11 +11947,30 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn emit_index_access(
         &mut self,
-        base_op: Operand,
+        base_op: PreOperand,
         base_ty: &RuntimeTy,
-        index_op: Operand,
+        index_op: PreOperand,
         index_ty: RuntimeTy,
         dest: Place,
+    ) -> Lowered<()> {
+        self.emit_index_access_with_mode(
+            base_op,
+            base_ty,
+            index_op,
+            index_ty,
+            dest,
+            AccessMode::Borrow,
+        )
+    }
+
+    fn emit_index_access_with_mode(
+        &mut self,
+        base_op: PreOperand,
+        base_ty: &RuntimeTy,
+        index_op: PreOperand,
+        index_ty: RuntimeTy,
+        dest: Place,
+        desired_elem_mode: AccessMode,
     ) -> Lowered<()> {
         let base_local = self.operand_to_local(base_op, base_ty.clone());
         let index_local = self.operand_to_local(index_op, index_ty);
@@ -8667,19 +11978,26 @@ impl<'db> LoweringContext<'_, 'db> {
         let kind = self.index_kind_of(base_ty);
         if kind == IndexKind::Map {
             return self.emit_map_call(
-                Operand::Copy(Place::local(base_local)),
-                Operand::Copy(Place::local(index_local)),
+                self.read_place_operand(Place::local(base_local)),
+                self.read_place_operand(Place::local(index_local)),
                 IndexAccess::Read(dest),
             );
         }
 
+        let elem_mode = self
+            .place_ty_pre(&dest)
+            .map(|rt| self.effective_access_mode(desired_elem_mode, &Tir2Ty::from(&rt)))
+            .unwrap_or(desired_elem_mode);
         self.assign_operand(
             dest,
-            Operand::Copy(Place::Index {
-                base: Box::new(Place::Local(base_local)),
-                index: index_local,
-                kind,
-            }),
+            PreOperand::place_with_mode(
+                elem_mode,
+                Place::Index {
+                    base: Box::new(Place::Local(base_local)),
+                    index: index_local,
+                    kind,
+                },
+            ),
         );
         Ok(())
     }
@@ -8719,12 +12037,12 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn emit_map_call(
         &mut self,
-        receiver: Operand,
-        key: Operand,
+        receiver: PreOperand,
+        key: PreOperand,
         access: IndexAccess,
     ) -> Lowered<()> {
         let Some(declared) =
-            crate::dispatch::operand_ty(self.interner, self.builder.declared(), &receiver)
+            crate::dispatch::operand_ty_pre(self.interner, self.builder.declared(), &receiver)
         else {
             return Err(
                 self.internal_error_here("an index whose receiver's type no declaration states")
@@ -8738,9 +12056,9 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn emit_index_on(
         &mut self,
-        receiver: Operand,
+        receiver: PreOperand,
         receiver_ty: &RuntimeTy,
-        key: Operand,
+        key: PreOperand,
         access: IndexAccess,
     ) -> Lowered<()> {
         match receiver_ty {
@@ -8763,7 +12081,15 @@ impl<'db> LoweringContext<'_, 'db> {
                 };
                 match access {
                     IndexAccess::Store(value) => self.assign_operand(element, value),
-                    IndexAccess::Read(dest) => self.assign_operand(dest, Operand::Copy(element)),
+                    IndexAccess::Read(dest) => {
+                        let elem_mode = self
+                            .place_ty_pre(&dest)
+                            .map(|rt| {
+                                self.effective_access_mode(AccessMode::Borrow, &Tir2Ty::from(&rt))
+                            })
+                            .unwrap_or(AccessMode::Borrow);
+                        self.assign_operand(dest, PreOperand::place_with_mode(elem_mode, element));
+                    }
                 }
                 Ok(())
             }
@@ -8785,16 +12111,10 @@ impl<'db> LoweringContext<'_, 'db> {
                     }
                     self.builder.set_current_block(arm);
                     let narrowed = self.temp(member.clone());
-                    self.assign_operand(
-                        Place::local(narrowed),
-                        Operand::Copy(Place::Local(receiver)),
-                    );
-                    self.emit_index_on(
-                        Operand::Copy(Place::Local(narrowed)),
-                        member,
-                        key.clone(),
-                        access.clone(),
-                    )?;
+                    let recv_op = self.read_place_operand(Place::Local(receiver));
+                    self.assign_operand(Place::local(narrowed), recv_op);
+                    let narrowed_op = self.read_place_operand(Place::Local(narrowed));
+                    self.emit_index_on(narrowed_op, member, key.clone(), access.clone())?;
                     if !self.builder.is_current_terminated() {
                         self.builder.goto(join);
                     }
@@ -8815,12 +12135,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 };
                 match access {
                     IndexAccess::Store(value) => {
-                        let key_ty = widened(crate::dispatch::operand_ty(
+                        let key_ty = widened(crate::dispatch::operand_ty_pre(
                             self.interner,
                             self.builder.declared(),
                             &key,
                         ));
-                        let value_ty = widened(crate::dispatch::operand_ty(
+                        let value_ty = widened(crate::dispatch::operand_ty_pre(
                             self.interner,
                             self.builder.declared(),
                             &value,
@@ -8835,7 +12155,7 @@ impl<'db> LoweringContext<'_, 'db> {
                         );
                     }
                     IndexAccess::Read(dest) => {
-                        let declared_key = crate::dispatch::operand_ty(
+                        let declared_key = crate::dispatch::operand_ty_pre(
                             self.interner,
                             self.builder.declared(),
                             &key,
@@ -8886,10 +12206,8 @@ impl<'db> LoweringContext<'_, 'db> {
                             let arm = self.builder.create_block();
                             let next = self.builder.create_block();
                             let snapshot = self.temp(declared_key.clone());
-                            self.assign_operand(
-                                Place::local(snapshot),
-                                Operand::Copy(Place::Local(key)),
-                            );
+                            let key_op = self.read_place_operand(Place::Local(key));
+                            self.assign_operand(Place::local(snapshot), key_op);
                             let saved = self.state.atomic_pattern_test;
                             self.state.atomic_pattern_test = true;
                             let tested = self.emit_type_pattern_test(snapshot, &idx, arm, next);
@@ -8897,13 +12215,12 @@ impl<'db> LoweringContext<'_, 'db> {
                             tested?;
                             self.builder.set_current_block(arm);
                             let narrowed = self.temp(self.runtime().convert(&idx));
-                            self.assign_operand(
-                                Place::local(narrowed),
-                                Operand::Copy(Place::Local(snapshot)),
-                            );
+                            let snap_op = self.read_place_operand(Place::Local(snapshot));
+                            self.assign_operand(Place::local(narrowed), snap_op);
+                            let narrowed_op = self.read_place_operand(Place::Local(narrowed));
                             self.emit_index_dispatch(
                                 receiver.clone(),
-                                Operand::Copy(Place::Local(narrowed)),
+                                narrowed_op,
                                 idx,
                                 dest.clone(),
                             )?;
@@ -8923,8 +12240,8 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn emit_index_dispatch(
         &mut self,
-        receiver: Operand,
-        key: Operand,
+        receiver: PreOperand,
+        key: PreOperand,
         idx: Tir2Ty,
         dest: Place,
     ) -> Lowered<()> {
@@ -8936,8 +12253,7 @@ impl<'db> LoweringContext<'_, 'db> {
             &self.runtime(),
             &generic_params,
         );
-        let result_ty = crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest)
-            .unwrap_or(RuntimeTy::Unknown);
+        let result_ty = self.place_ty_pre(&dest).unwrap_or(RuntimeTy::Unknown);
         self.emit_virtual_call_with_operands(
             iface,
             "index",
@@ -8947,6 +12263,7 @@ impl<'db> LoweringContext<'_, 'db> {
             None,
             false,
             result_ty,
+            None,
             dest,
         )
     }
@@ -8955,30 +12272,43 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         access: IndexAccess,
         value_ty: RuntimeTy,
-        mut args: Vec<Operand>,
+        mut args: Vec<PreOperand>,
     ) {
-        let (method, call_dest, copy_to) = match access {
-            IndexAccess::Read(dest @ Place::Local(_)) => ("index", dest, None),
+        let (method, call_dest, copy_to, drop_overwritten) = match access {
+            IndexAccess::Read(dest @ Place::Local(_)) => ("index", dest, None, None),
             IndexAccess::Read(dest) => (
                 "index",
                 Place::local(self.checked_temp(value_ty)),
                 Some(dest),
+                None,
             ),
             IndexAccess::Store(value) => {
                 args.push(value);
                 let result_ty = crate::ir::union_of(self.hir_facts(), [value_ty, RuntimeTy::Null]);
-                ("set", Place::local(self.checked_temp(result_ty)), None)
+                let dest_local = self.checked_temp(result_ty);
+                let may_drop = self.builder.local_decl(dest_local).meta.may_drop;
+                (
+                    "set",
+                    Place::local(dest_local),
+                    None,
+                    may_drop.then_some(dest_local),
+                )
             }
         };
         let map_fn = self.lang_class_method(baml_base::LangPackage::Baml, "Map", method);
         let map_fn_id = self.interner.intern_func(map_fn);
-        let callee = Operand::Constant(Constant::Function(map_fn_id));
+        let callee = PreOperand::Constant(Constant::Function(map_fn_id));
         let resume = self.builder.create_block();
         self.builder
             .call_with_type_args(callee, args, 2, false, call_dest.clone(), resume);
         self.builder.set_current_block(resume);
+        if let Some(old_local) = drop_overwritten {
+            self.builder
+                .push_pre_stmt(PreStmt::DropLocal { local: old_local }, None);
+        }
         if let Some(dest) = copy_to {
-            self.assign_operand(dest, Operand::Copy(call_dest));
+            let op = self.read_place_operand(call_dest);
+            self.assign_operand(dest, op);
         }
     }
 
@@ -8986,7 +12316,7 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         method: &str,
         list: Local,
-        args: Vec<Operand>,
+        args: Vec<PreOperand>,
         dest: Local,
     ) -> Lowered<()> {
         let list_ty = self
@@ -8996,11 +12326,11 @@ impl<'db> LoweringContext<'_, 'db> {
             return Err(self.internal_error_here("a list operation whose receiver is not a list"));
         };
         let mut all = self.emit_frame_type_arg_ops(&[Tir2Ty::from(*element)]);
-        all.push(Operand::Copy(Place::local(list)));
+        all.push(PreOperand::borrow_mut(Place::local(list)));
         all.extend(args);
         let func_ref = self.lang_class_method(baml_base::LangPackage::Baml, "Array", method);
         let func_id = self.interner.intern_func(func_ref);
-        let callee = Operand::Constant(Constant::Function(func_id));
+        let callee = PreOperand::Constant(Constant::Function(func_id));
         let resume = self.builder.create_block();
         self.builder
             .call_with_type_args(callee, all, 1, false, Place::local(dest), resume);
@@ -9012,43 +12342,220 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         expr_id: AstExprId,
         element_ty: crate::TyTemplate,
-        leading: Vec<Operand>,
+        leading: Vec<PreOperand>,
         rest: &[AstArrayElement],
+        in_view: bool,
         dest: Place,
     ) -> Lowered<()> {
         let list_ty = self.expr_ty(expr_id)?;
+        let list_elem_ty = match &list_ty {
+            RuntimeTy::List(e) => (**e).clone(),
+            _ => RuntimeTy::Unknown,
+        };
         let list = self.temp(list_ty);
-        self.builder
-            .assign(Place::local(list), Rvalue::Array(element_ty, leading));
+        if in_view {
+            let meta = &mut self.builder.local_decl_mut(list).meta;
+            meta.kind = LocalKind::Exclusive;
+            meta.is_mut_binding = true;
+        }
+        let mut view_sources: Vec<PreOperand> = leading
+            .iter()
+            .filter(|op| matches!(op.mode(), Some(AccessMode::Borrow | AccessMode::BorrowMut)))
+            .cloned()
+            .collect();
+        self.builder.push_pre_stmt(
+            PreStmt::Construct {
+                dest: Place::local(list),
+                kind: if in_view {
+                    ConstructKind::Exclusive
+                } else {
+                    ConstructKind::Own
+                },
+                rvalue: Rvalue::Array(element_ty, leading),
+                has_mut_struct_field: false,
+            },
+            Some(BorrowLocation::Expr(expr_id)),
+        );
         for element in rest {
             match *element {
-                AstArrayElement::Item(item) => {
-                    let value = self.lower_to_operand(item)?;
+                AstArrayElement::Item {
+                    expr: item, mode, ..
+                } => {
+                    let item_is_place = self.expr_resolves_to_place(item);
+                    let item_mode = match mode {
+                        baml_compiler2_ast::PassMode::Own => AccessMode::Own,
+                        baml_compiler2_ast::PassMode::Mut => AccessMode::BorrowMut,
+                        baml_compiler2_ast::PassMode::None => {
+                            if in_view && item_is_place {
+                                AccessMode::Borrow
+                            } else {
+                                AccessMode::Own
+                            }
+                        }
+                    };
+                    let value = self
+                        .with_view_context(item_mode == AccessMode::Borrow, |this| {
+                            this.lower_to_operand_with_mode(item, item_mode)
+                        })?;
+                    if in_view
+                        && matches!(
+                            value.mode(),
+                            Some(AccessMode::Borrow | AccessMode::BorrowMut)
+                        )
+                    {
+                        view_sources.push(value.clone());
+                    }
                     let length = self.temp(RuntimeTy::Int);
                     self.emit_array_call("push", list, vec![value], length)?;
                 }
                 AstArrayElement::Spread(operand) => {
+                    let elem_is_copy = self
+                        .tir_expr_type(operand)
+                        .ok()
+                        .and_then(|t| {
+                            let unfolded = unfold_alias_head_tir(self.db, t);
+                            match unfolded {
+                                Tir2Ty::List(elem) => Some(is_copy_tir_type(self.db, &elem)),
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or_else(|| is_copy_tir_type(self.db, &Tir2Ty::from(&list_elem_ty)));
+                    let spread_mode = if elem_is_copy {
+                        AccessMode::Borrow
+                    } else if in_view {
+                        if self.expr_resolves_to_place(operand) {
+                            AccessMode::Borrow
+                        } else {
+                            AccessMode::Exclusive
+                        }
+                    } else {
+                        AccessMode::Own
+                    };
+                    let source_op = self.lower_to_operand_with_mode(operand, spread_mode)?;
+                    if in_view
+                        && matches!(
+                            source_op.mode(),
+                            Some(AccessMode::Borrow | AccessMode::BorrowMut)
+                        )
+                    {
+                        view_sources.push(source_op.clone());
+                    }
                     let operand_ty = self.expr_ty(operand)?;
-                    let source = self.temp(operand_ty);
-                    self.lower_expr(operand, Place::local(source))?;
-                    let end = self.array_len_local(list);
-                    let none = self.const_int_local(0);
-                    let ignored = self.temp(RuntimeTy::Null);
-                    self.emit_array_call(
-                        "splice",
-                        list,
-                        vec![
-                            Operand::Copy(Place::local(end)),
-                            Operand::Copy(Place::local(none)),
-                            Operand::Copy(Place::local(source)),
-                        ],
-                        ignored,
-                    )?;
+                    let source = self.operand_to_local(source_op, operand_ty.clone());
+                    let mark_spread_borrowed = in_view
+                        && spread_mode == AccessMode::Borrow
+                        && !runtime_ty_is_always_copy(&list_elem_ty);
+                    if mark_spread_borrowed {
+                        let src_elem_ty = match self
+                            .unfold_index_receiver(&operand_ty, &mut Vec::new())
+                            .strip_null()
+                        {
+                            RuntimeTy::List(e) => *e,
+                            _ => list_elem_ty.clone(),
+                        };
+                        let src_len = self.array_len_local(source);
+                        let idx = self.const_int_local(0);
+                        let one = self.const_int_local(1);
+                        let bb_cond = self.builder.create_block();
+                        let bb_body = self.builder.create_block();
+                        let bb_done = self.builder.create_block();
+                        self.builder.goto(bb_cond);
+
+                        self.builder.set_current_block(bb_cond);
+                        let more = self.temp(RuntimeTy::Bool);
+                        self.builder.assign(
+                            Place::local(more),
+                            Rvalue::BinaryOp {
+                                op: BinOp::Lt,
+                                kind: OperandKind::Int,
+                                left: PreOperand::copy(Place::local(idx)),
+                                right: PreOperand::copy(Place::local(src_len)),
+                            },
+                        );
+                        self.builder
+                            .branch(PreOperand::copy(Place::local(more)), bb_body, bb_done);
+
+                        self.builder.set_current_block(bb_body);
+                        let elem = self.checked_temp(src_elem_ty);
+                        self.builder.local_decl_mut(elem).meta.kind = LocalKind::Borrow;
+                        self.assign_operand(
+                            Place::local(elem),
+                            PreOperand::borrow(Place::Index {
+                                base: Box::new(Place::Local(source)),
+                                index: idx,
+                                kind: IndexKind::Array,
+                            }),
+                        );
+                        self.builder.push_pre_stmt(
+                            PreStmt::BeginBorrow {
+                                dest: elem,
+                                sources: vec![PreOperand::borrow(Place::Local(source))],
+                                is_mut: false,
+                                is_lends_result: false,
+                            },
+                            Some(BorrowLocation::Expr(operand)),
+                        );
+                        let length = self.temp(RuntimeTy::Int);
+                        self.emit_array_call(
+                            "push",
+                            list,
+                            vec![PreOperand::borrow(Place::local(elem))],
+                            length,
+                        )?;
+                        self.builder.assign(
+                            Place::local(idx),
+                            Rvalue::BinaryOp {
+                                op: BinOp::Add,
+                                kind: OperandKind::Int,
+                                left: PreOperand::copy(Place::local(idx)),
+                                right: PreOperand::copy(Place::local(one)),
+                            },
+                        );
+                        self.builder.goto(bb_cond);
+                        self.builder.set_current_block(bb_done);
+                    } else {
+                        let end = self.array_len_local(list);
+                        let none = self.const_int_local(0);
+                        let ignored = self.temp(RuntimeTy::Null);
+                        let elem_is_copy = is_copy_tir_type(self.db, &Tir2Ty::from(&list_elem_ty));
+                        let splice_src = if !in_view && !elem_is_copy {
+                            PreOperand::own(Place::local(source))
+                        } else {
+                            self.read_place_operand(Place::local(source))
+                        };
+                        self.emit_array_call(
+                            "splice",
+                            list,
+                            vec![
+                                PreOperand::copy(Place::local(end)),
+                                PreOperand::copy(Place::local(none)),
+                                splice_src,
+                            ],
+                            ignored,
+                        )?;
+                    }
                 }
             }
         }
-        self.builder
-            .assign(dest, Rvalue::Use(Operand::Copy(Place::local(list))));
+        if in_view && !view_sources.is_empty() {
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: list,
+                    sources: view_sources,
+                    is_mut: false,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(expr_id)),
+            );
+        }
+        self.builder.assign(
+            dest,
+            Rvalue::Use(if in_view {
+                PreOperand::borrow(Place::local(list))
+            } else {
+                PreOperand::own(Place::local(list))
+            }),
+        );
         Ok(())
     }
 
@@ -9070,7 +12577,13 @@ impl<'db> LoweringContext<'_, 'db> {
     ///
     /// Both lists have the operand's own key and value types, which the
     /// checker already proved fit the literal's.
-    fn emit_map_spread(&mut self, map: &Place, source: Local) -> Lowered<()> {
+    fn emit_map_spread(
+        &mut self,
+        map: &Place,
+        source: Local,
+        mark_borrowed_entries: bool,
+        clear_source: bool,
+    ) -> Lowered<()> {
         let source_ty = self
             .unfold_index_receiver(&self.local_decl_ty(source), &mut Vec::new())
             .strip_null();
@@ -9087,10 +12600,10 @@ impl<'db> LoweringContext<'_, 'db> {
             Tir2Ty::from((*key).clone()),
             Tir2Ty::from((*value).clone()),
         ]);
-        args.push(Operand::Copy(Place::local(source)));
+        args.push(PreOperand::borrow(Place::local(source)));
         let func_ref = self.lang_class_method(baml_base::LangPackage::Baml, "Map", "_entries");
         let func_id = self.interner.intern_func(func_ref);
-        let callee = Operand::Constant(Constant::Function(func_id));
+        let callee = PreOperand::Constant(Constant::Function(func_id));
         let resume = self.builder.create_block();
         self.builder
             .call_with_type_args(callee, args, 2, false, Place::local(entries), resume);
@@ -9099,7 +12612,7 @@ impl<'db> LoweringContext<'_, 'db> {
         for (slot, list) in [keys, values].into_iter().enumerate() {
             self.builder.assign(
                 Place::local(list),
-                Rvalue::Use(Operand::Copy(Place::Field {
+                Rvalue::Use(PreOperand::borrow(Place::Field {
                     base: Box::new(Place::local(entries)),
                     field: slot,
                 })),
@@ -9123,43 +12636,91 @@ impl<'db> LoweringContext<'_, 'db> {
             Rvalue::BinaryOp {
                 op: BinOp::Lt,
                 kind: crate::OperandKind::Int,
-                left: Operand::Copy(Place::local(index)),
-                right: Operand::Copy(Place::local(length)),
+                left: PreOperand::copy(Place::local(index)),
+                right: PreOperand::copy(Place::local(length)),
             },
         );
         self.builder
-            .branch(Operand::Copy(Place::local(more)), body, exit);
+            .branch(PreOperand::copy(Place::local(more)), body, exit);
 
         self.builder.set_current_block(body);
-        let [key, value] = [(keys, *key), (values, *value)].map(|(list, ty)| {
-            let element = self.checked_temp(ty);
-            self.builder.assign(
-                Place::local(element),
-                Rvalue::Use(Operand::Copy(Place::Index {
-                    base: Box::new(Place::Local(list)),
-                    index,
-                    kind: IndexKind::Array,
-                })),
+        let key_ty = (*key).clone();
+        let val_ty = (*value).clone();
+        let [key_local, val_local] =
+            [(keys, key_ty.clone()), (values, val_ty.clone())].map(|(list, ty)| {
+                let mode = self.effective_access_mode(AccessMode::Borrow, &Tir2Ty::from(&ty));
+                let element = self.checked_temp(ty);
+                self.builder.assign(
+                    Place::local(element),
+                    Rvalue::Use(PreOperand::place_with_mode(
+                        mode,
+                        Place::Index {
+                            base: Box::new(Place::Local(list)),
+                            index,
+                            kind: IndexKind::Array,
+                        },
+                    )),
+                );
+                element
+            });
+        let key_op = if mark_borrowed_entries {
+            self.builder.local_decl_mut(key_local).meta.kind = LocalKind::Borrow;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: key_local,
+                    sources: vec![PreOperand::borrow(Place::Local(source))],
+                    is_mut: false,
+                    is_lends_result: false,
+                },
+                None,
             );
-            element
-        });
+            PreOperand::borrow(Place::local(key_local))
+        } else {
+            self.own_or_copy_place(Place::local(key_local))
+        };
+        let val_op = if mark_borrowed_entries {
+            self.builder.local_decl_mut(val_local).meta.kind = LocalKind::Borrow;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: val_local,
+                    sources: vec![PreOperand::borrow(Place::Local(source))],
+                    is_mut: false,
+                    is_lends_result: false,
+                },
+                None,
+            );
+            PreOperand::borrow(Place::local(val_local))
+        } else {
+            self.own_or_copy_place(Place::local(val_local))
+        };
+        let _ = (&key_ty, &val_ty);
         self.emit_map_call(
-            Operand::Copy(map.clone()),
-            Operand::Copy(Place::local(key)),
-            IndexAccess::Store(Operand::Copy(Place::local(value))),
+            PreOperand::borrow_mut(map.clone()),
+            key_op,
+            IndexAccess::Store(val_op),
         )?;
         self.builder.assign(
             Place::local(index),
             Rvalue::BinaryOp {
                 op: BinOp::Add,
                 kind: crate::OperandKind::Int,
-                left: Operand::Copy(Place::local(index)),
-                right: Operand::Copy(Place::local(one)),
+                left: PreOperand::copy(Place::local(index)),
+                right: PreOperand::copy(Place::local(one)),
             },
         );
         self.builder.goto(header);
 
         self.builder.set_current_block(exit);
+        if clear_source {
+            let ignored = self.temp(RuntimeTy::Null);
+            self.builder.assign(
+                Place::local(ignored),
+                Rvalue::Heap {
+                    op: InlineHeapOp::InPlaceMut(baml_bcu::mir::InPlaceMutHeapOp::MapClear),
+                    args: vec![PreOperand::borrow_mut(Place::local(source))],
+                },
+            );
+        }
         Ok(())
     }
 
@@ -9167,6 +12728,11 @@ impl<'db> LoweringContext<'_, 'db> {
         let expr = &self.body.exprs[expr_id];
         if let AstExpr::Path(segments) = expr {
             if segments.len() == 1 {
+                if let Some(binding_id) = self.binding_id_for_path(expr_id, &segments[0])
+                    && self.binding_slot_ref_ty(binding_id).is_some()
+                {
+                    return None;
+                }
                 if let Some(local) = self.local_for_path(expr_id, &segments[0])
                     && !self.builder.local_decl(local).is_captured
                 {
@@ -9177,25 +12743,142 @@ impl<'db> LoweringContext<'_, 'db> {
         None
     }
 
+    fn scrutinee_always_owned(&self, scrutinee: AstExprId, scrutinee_local: Local) -> bool {
+        if self.builder.local_decl(scrutinee_local).meta.is_lends_temp {
+            return false;
+        }
+        if self.expr_borrows_in_view(scrutinee) {
+            return false;
+        }
+        matches!(
+            self.body.exprs[scrutinee],
+            AstExpr::Object { .. }
+                | AstExpr::Array { .. }
+                | AstExpr::Map { .. }
+                | AstExpr::Tuple { .. }
+                | AstExpr::Call { .. }
+                | AstExpr::Scope { .. }
+                | AstExpr::Await { .. }
+                | AstExpr::Lambda(_)
+        )
+    }
+
+    fn expr_borrows_in_view(&self, expr_id: AstExprId) -> bool {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Upcast { base: inner, .. } => self.expr_borrows_in_view(*inner),
+            AstExpr::Block { tail_expr, .. } => {
+                tail_expr.is_some_and(|t| self.expr_borrows_in_view(t))
+            }
+            AstExpr::Literal(_)
+            | AstExpr::Scope { .. }
+            | AstExpr::Await { .. }
+            | AstExpr::SiteToken(_) => false,
+            AstExpr::Call { callee, .. } | AstExpr::OptionalCall { callee, .. } => {
+                self.call_has_lends(*callee)
+            }
+            AstExpr::Object { members, .. } => members.iter().any(|m| match m {
+                AstObjectMember::Field(f) => {
+                    f.mode != baml_compiler2_ast::PassMode::Own
+                        && self.expr_borrows_in_view(f.value)
+                }
+                AstObjectMember::Spread(s) => self.expr_borrows_in_view(*s),
+            }),
+            AstExpr::Array { elements } => elements.iter().any(|e| match e {
+                AstArrayElement::Item { expr, mode } => {
+                    *mode != baml_compiler2_ast::PassMode::Own && self.expr_borrows_in_view(*expr)
+                }
+                AstArrayElement::Spread(s) => self.expr_borrows_in_view(*s),
+            }),
+            AstExpr::Tuple { elements } => elements.iter().any(|e| self.expr_borrows_in_view(*e)),
+            AstExpr::Map { members } => members.iter().any(|e| match e {
+                AstMapMember::Entry(entry) => {
+                    (entry.mode != baml_compiler2_ast::PassMode::Own
+                        && self.expr_borrows_in_view(entry.value))
+                        || self.expr_borrows_in_view(entry.key)
+                }
+                AstMapMember::Spread(s) => self.expr_borrows_in_view(*s),
+            }),
+            AstExpr::Lambda(_) => self.expr_borrows_in_dynamic_arg(expr_id),
+            _ => !self
+                .tir_expr_type(expr_id)
+                .is_ok_and(|ty| is_copy_tir_type(self.db, ty)),
+        }
+    }
+
     fn scrutinee_local(&mut self, scrutinee: AstExprId) -> Lowered<Local> {
-        if let Some(local) = self.try_resolve_to_local(scrutinee) {
+        self.scrutinee_local_with_mode(scrutinee, AccessMode::Borrow)
+    }
+
+    fn scrutinee_local_with_mode(
+        &mut self,
+        scrutinee: AstExprId,
+        mode: AccessMode,
+    ) -> Lowered<Local> {
+        if mode != AccessMode::Own
+            && let Some(local) = self.try_resolve_to_local(scrutinee)
+        {
             return Ok(local);
         }
-        let value = self.lower_to_operand(scrutinee)?;
+        let lend_place = if mode != AccessMode::Own {
+            self.try_place_for_lend(scrutinee)?
+        } else {
+            None
+        };
+        let value = self.lower_to_operand_with_mode(scrutinee, mode)?;
         let ty = self.expr_ty(scrutinee)?;
-        Ok(self.operand_to_local(value, ty))
+        if mode == AccessMode::Own {
+            let tmp = self.checked_temp(ty);
+            self.builder.local_decl_mut(tmp).meta.kind = LocalKind::Own;
+            self.assign_operand(Place::local(tmp), value);
+            return Ok(tmp);
+        }
+        let local = self.operand_to_local(value, ty);
+        if mode != AccessMode::Own
+            && self.builder.local_decl(local).meta.is_synthetic_temp
+            && self.expr_resolves_to_place(scrutinee)
+        {
+            self.builder.local_decl_mut(local).meta.kind = if mode == AccessMode::BorrowMut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(local).meta.is_mut_binding = mode == AccessMode::BorrowMut;
+        }
+        if let Some(src_place) = lend_place
+            && mode != AccessMode::Own
+            && src_place != Place::Local(local)
+        {
+            self.builder.local_decl_mut(local).meta.kind = if mode == AccessMode::BorrowMut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(local).meta.is_mut_binding = mode == AccessMode::BorrowMut;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: local,
+                    sources: vec![PreOperand::place_with_mode(mode, src_place)],
+                    is_mut: mode == AccessMode::BorrowMut,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(scrutinee)),
+            );
+        }
+        Ok(local)
     }
 
     fn copied_out(&mut self, place: Place, ty: RuntimeTy) -> Local {
         let local = self.checked_temp(ty);
-        self.assign_operand(Place::local(local), Operand::Copy(place));
+        let op = self.read_place_operand(place);
+        self.assign_operand(Place::local(local), op);
         local
     }
 
-    fn call_primitive_formatter(&mut self, args: Vec<Operand>, dest: Place, target: BlockId) {
+    fn call_primitive_formatter(&mut self, args: Vec<PreOperand>, dest: Place, target: BlockId) {
         let formatter =
             self.lang_function(baml_base::LangPackage::Baml, &[], "_to_string_primitive");
-        let formatter = Operand::Constant(Constant::Function(self.interner.intern_func(formatter)));
+        let formatter =
+            PreOperand::Constant(Constant::Function(self.interner.intern_func(formatter)));
         let (call_dest, projection) = match dest {
             Place::Local(_) => (dest, None),
             projection => (Place::local(self.temp(RuntimeTy::String)), Some(projection)),
@@ -9222,24 +12905,69 @@ impl<'db> LoweringContext<'_, 'db> {
 
     fn store_call_result(&mut self, call_dest: Place, projection: Option<Place>) {
         if let Some(projection) = projection {
-            self.assign_operand(projection, Operand::Copy(call_dest));
+            let op = self.own_or_copy_place(call_dest);
+            self.assign_operand(projection, op);
         }
     }
 
     fn store_call_result_in_new_block(&mut self, call_dest: Place, projection: Option<Place>) {
         if let Some(projection) = projection {
             let after = self.builder.create_block();
-            self.assign_operand(projection, Operand::Copy(call_dest));
+            let op = self.own_or_copy_place(call_dest);
+            self.assign_operand(projection, op);
             self.builder.goto(after);
             self.builder.set_current_block(after);
         }
     }
 
-    fn operand_to_local(&mut self, op: Operand, ty: RuntimeTy) -> Local {
+    fn operand_to_local(&mut self, op: PreOperand, ty: RuntimeTy) -> Local {
         match op {
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => l,
+            PreOperand::Place {
+                place: Place::Local(l),
+                ..
+            } if matches!(ty, RuntimeTy::Unknown | RuntimeTy::Literal(..))
+                || self
+                    .hir_facts()
+                    .equivalent(self.local_decl_ty(l).as_ty(), ty.as_ty()) =>
+            {
+                l
+            }
             _ => {
                 let temp = self.checked_temp(ty);
+                if let PreOperand::Place { mode, place } = &op {
+                    let src_kind = place
+                        .base_local()
+                        .map(|l| self.builder.local_decl(l).meta.kind);
+                    let meta = &mut self.builder.local_decl_mut(temp).meta;
+                    match mode {
+                        AccessMode::Borrow => {
+                            meta.kind = LocalKind::Borrow;
+                            meta.may_drop = false;
+                        }
+                        AccessMode::BorrowMut => {
+                            meta.kind = LocalKind::BorrowMut;
+                            meta.is_mut_binding = true;
+                            meta.may_drop = false;
+                        }
+                        AccessMode::Exclusive => {
+                            meta.kind = LocalKind::Exclusive;
+                        }
+                        AccessMode::Copy => {
+                            if let Some(
+                                kind @ (LocalKind::Borrow
+                                | LocalKind::BorrowMut
+                                | LocalKind::Exclusive),
+                            ) = src_kind
+                            {
+                                meta.kind = kind;
+                                if matches!(kind, LocalKind::Borrow | LocalKind::BorrowMut) {
+                                    meta.may_drop = false;
+                                }
+                            }
+                        }
+                        AccessMode::Own => {}
+                    }
+                }
                 self.assign_operand(Place::local(temp), op);
                 temp
             }
@@ -9269,16 +12997,40 @@ impl<'db> LoweringContext<'_, 'db> {
         let Some((view, method)) = Self::virtual_slot(method) else {
             return Ok(false);
         };
+        let recv_ownership = self
+            .interface_ref_of_type_name(&view.0)
+            .and_then(|iface| self.interface_method_ref(iface, &method))
+            .and_then(|m| {
+                baml_compiler2_hir_ty::callable::callable_signature(self.db, m)
+                    .params
+                    .first()
+                    .map(|p| p.ownership)
+            })
+            .unwrap_or(baml_type::ParamOwnership::Look);
+        let recv_is_mut = recv_ownership == baml_type::ParamOwnership::Mut;
+        let recv_is_own = matches!(
+            recv_ownership,
+            baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last
+        );
         let recv_local = match callee_expr {
             AstExpr::MemberAccess { base, .. } => {
-                let receiver_op = self.lower_to_operand(*base)?;
+                let recv_mode = if recv_is_own {
+                    AccessMode::Own
+                } else if recv_is_mut {
+                    AccessMode::BorrowMut
+                } else {
+                    AccessMode::Borrow
+                };
+                let receiver_op = self.lower_to_operand_with_mode(*base, recv_mode)?;
                 let receiver_op = self.null_free_receiver(callee, *base, receiver_op)?;
-                let receiver_ty = self.expr_ty(*base)?;
+                let receiver_ty = self.receiver_ty(callee, *base)?;
                 self.operand_to_local(receiver_op, receiver_ty)
             }
-            AstExpr::Path(segments) => {
-                self.lower_path_receiver_to_local(callee, &segments[..segments.len() - 1])?
-            }
+            AstExpr::Path(segments) => self.lower_path_receiver_to_local_with_mut(
+                callee,
+                &segments[..segments.len() - 1],
+                recv_is_mut,
+            )?,
             _ => {
                 return Err(self.internal_error(
                     "a virtual method call through an expression that names no member",
@@ -9286,6 +13038,83 @@ impl<'db> LoweringContext<'_, 'db> {
                 ));
             }
         };
+        if method.as_str() == "call_dynamic" && self.is_dynamic_callable_interface(&view.0) {
+            let is_once_iface = {
+                let lang = baml_compiler2_hir::package::lang_roots(self.db);
+                baml_type::normalize::function_interface_kind_decl(lang, &view.0)
+                    == Some(baml_type::normalize::FunctionInterfaceKind::Exact(
+                        baml_type::ClosureKind::Once,
+                    ))
+            };
+
+            let plan = self.tir_call_plan(expr_id).cloned();
+            let args_map_expr = match &plan {
+                Some(p) => match p.bindings.first() {
+                    Some(crate::inference_provider::ParamBinding::Provided { arg, .. }) => {
+                        Some(*arg)
+                    }
+                    _ => None,
+                },
+                None => args.first().copied(),
+            };
+            let allow_coercion_expr = match &plan {
+                Some(p) => match p.bindings.get(1) {
+                    Some(crate::inference_provider::ParamBinding::Provided { arg, .. }) => {
+                        Some(*arg)
+                    }
+                    _ => None,
+                },
+                None => args.get(1).copied(),
+            };
+            let mut lowered_args: FxHashMap<AstExprId, PreOperand> = FxHashMap::default();
+            for &arg in args {
+                if Some(arg) == args_map_expr {
+                    let op = self.lower_to_operand_with_mode(arg, AccessMode::Own)?;
+                    lowered_args.insert(arg, op);
+                } else if Some(arg) == allow_coercion_expr {
+                    let op = self.lower_to_operand(arg)?;
+                    lowered_args.insert(arg, op);
+                }
+            }
+            let args_map = args_map_expr
+                .and_then(|e| lowered_args.remove(&e))
+                .ok_or_else(|| {
+                    self.internal_error("call_dynamic requires an args map argument", expr_id)
+                })?;
+            let allow_coercion = allow_coercion_expr
+                .and_then(|e| lowered_args.remove(&e))
+                .unwrap_or(PreOperand::Constant(Constant::Bool(false)));
+            let ret_ty = view
+                .2
+                .iter()
+                .find_map(|(name, ty)| (name.as_str() == "Returns").then_some(ty))
+                .filter(|ty| !matches!(ty, Tir2Ty::Unknown))
+                .map(|ty| {
+                    let generic_params = self.enclosing_generic_params();
+                    self.load_type_value(ty, &generic_params)
+                });
+            let (call_dest, projection) =
+                self.call_result_place(dest.clone(), |this| this.expr_ty(expr_id))?;
+            let target = self.builder.create_block();
+            let recv_op = if is_once_iface {
+                PreOperand::own(Place::Local(recv_local))
+            } else {
+                PreOperand::borrow(Place::Local(recv_local))
+            };
+            self.builder.call_dynamic(
+                recv_op,
+                DynamicCallKind::Named {
+                    args_map,
+                    allow_coercion,
+                    ret_ty,
+                },
+                call_dest.clone(),
+                target,
+            );
+            self.builder.set_current_block(target);
+            self.store_call_result_in_new_block(call_dest, projection);
+            return Ok(true);
+        }
         self.emit_virtual_call(recv_local, &view, &method, expr_id, args, dest)?;
         Ok(true)
     }
@@ -9294,18 +13123,44 @@ impl<'db> LoweringContext<'_, 'db> {
     fn emit_direct_call(
         &mut self,
         func: FunctionRef<'db>,
-        args: Vec<Operand>,
+        args: Vec<PreOperand>,
         ntypeargs: usize,
         layout: Option<baml_type::CallLayout>,
         has_trace: bool,
         result_ty: RuntimeTy,
+        expr_id: Option<AstExprId>,
         dest: Place,
     ) -> Lowered<()> {
-        let (call_dest, projection) = self.call_result_place(dest, |_| Ok(result_ty))?;
         let resume = self.builder.create_block();
         let func_id = self.interner.intern_func(func);
+        if self.func_ref_lends_ret_mut(func) == Some(true) {
+            let sr_local = self.checked_temp(RuntimeTy::Unknown);
+            self.builder.local_decl_mut(sr_local).meta.kind = LocalKind::Exclusive;
+            self.builder.local_decl_mut(sr_local).meta.is_lends_temp = true;
+            if let Some(eid) = expr_id
+                && let Ok(tir) = self.tir_expr_type(eid).cloned()
+            {
+                self.meta.set_local_tir_ty(sr_local, Some(tir));
+            }
+            self.meta
+                .slot_ref_locals
+                .insert(sr_local, result_ty.clone());
+            self.emit_call(
+                PreOperand::Constant(Constant::Function(func_id)),
+                args,
+                ntypeargs,
+                layout,
+                has_trace,
+                Place::local(sr_local),
+                resume,
+            )?;
+            self.builder.set_current_block(resume);
+            self.finish_lends_mut_call_result(expr_id, sr_local, &result_ty, dest);
+            return Ok(());
+        }
+        let (call_dest, projection) = self.call_result_place(dest, |_| Ok(result_ty))?;
         self.emit_call(
-            Operand::Constant(Constant::Function(func_id)),
+            PreOperand::Constant(Constant::Function(func_id)),
             args,
             ntypeargs,
             layout,
@@ -9321,8 +13176,8 @@ impl<'db> LoweringContext<'_, 'db> {
     #[expect(clippy::too_many_arguments)]
     fn emit_call(
         &mut self,
-        callee: Operand,
-        args: Vec<Operand>,
+        callee: PreOperand,
+        args: Vec<PreOperand>,
         ntypeargs: usize,
         layout: Option<baml_type::CallLayout>,
         has_trace: bool,
@@ -9330,7 +13185,7 @@ impl<'db> LoweringContext<'_, 'db> {
         target: BlockId,
     ) -> Lowered<()> {
         let function = match &callee {
-            Operand::Constant(Constant::Function(func_id)) => {
+            PreOperand::Constant(Constant::Function(func_id)) => {
                 self.interner.resolve_function_ref(*func_id)
             }
             _ => None,
@@ -9339,7 +13194,7 @@ impl<'db> LoweringContext<'_, 'db> {
             let mut operands = args;
             if layout.is_some() {
                 let values = operands.split_off(ntypeargs);
-                operands.extend(crate::dispatch::arguments_for_callee(
+                operands.extend(crate::dispatch::arguments_for_callee_pre(
                     self.db,
                     func,
                     &values,
@@ -9351,7 +13206,11 @@ impl<'db> LoweringContext<'_, 'db> {
                 .call_with_type_args(callee, operands, ntypeargs, has_trace, call_dest, target);
             return Ok(());
         }
-        let Some(layout) = layout.filter(|_| ntypeargs == 0) else {
+        let layout = if let Some(layout) = layout.filter(|_| ntypeargs == 0) {
+            layout
+        } else if self.lenient_for_borrowck {
+            baml_type::CallLayout::positional(args.len())
+        } else {
             return Err(self.internal_error_here(
                 "MIR lowered a call through a value that TIR recorded no call plan for, or that \
                  passes type arguments",
@@ -9373,8 +13232,8 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         access: AstExprId,
         base: AstExprId,
-        operand: Operand,
-    ) -> Lowered<Operand> {
+        operand: PreOperand,
+    ) -> Lowered<PreOperand> {
         if !matches!(
             &self.body.exprs[access],
             AstExpr::OptionalMemberAccess { .. }
@@ -9383,10 +13242,10 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         let present_ty = self.receiver_ty(access, base)?;
         Ok(match operand {
-            Operand::Copy(place) | Operand::Move(place) => {
-                Operand::Copy(self.value_at(place, present_ty))
+            PreOperand::Place { mode, place } => {
+                PreOperand::place_with_mode(mode, self.value_at(place, present_ty))
             }
-            constant @ Operand::Constant(_) => constant,
+            constant @ PreOperand::Constant(_) => constant,
         })
     }
 
@@ -9396,14 +13255,64 @@ impl<'db> LoweringContext<'_, 'db> {
     fn emit_virtual_call(
         &mut self,
         recv_local: Local,
+        view: &InterfaceTypeView,
+        method: &Name,
+        expr_id: AstExprId,
+        args: &[AstExprId],
+        dest: &Place,
+    ) -> Lowered<()> {
+        self.emit_virtual_call_with_recv_mode(recv_local, None, view, method, expr_id, args, dest)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn emit_virtual_call_with_recv_mode(
+        &mut self,
+        recv_local: Local,
+        recv_mode_override: Option<AccessMode>,
         (iface_tn, iface_type_args, iface_assoc): &InterfaceTypeView,
         method: &Name,
         expr_id: AstExprId,
         args: &[AstExprId],
         dest: &Place,
     ) -> Lowered<()> {
-        let mut value_ops = vec![Operand::Copy(Place::Local(recv_local))];
-        value_ops.extend(self.lower_call_arg_operands(expr_id, args)?);
+        let iface_method = self
+            .interface_ref_of_type_name(iface_tn)
+            .and_then(|iface| self.interface_method_ref(iface, method));
+        let recv_mode = recv_mode_override.unwrap_or_else(|| {
+            iface_method
+                .and_then(|m| {
+                    baml_compiler2_hir_ty::callable::callable_signature(self.db, m)
+                        .params
+                        .first()
+                        .map(|p| p.ownership)
+                })
+                .map_or(AccessMode::Borrow, |own| match own {
+                    baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last => {
+                        AccessMode::Own
+                    }
+                    baml_type::ParamOwnership::Mut => AccessMode::BorrowMut,
+                    baml_type::ParamOwnership::Look => AccessMode::Borrow,
+                })
+        });
+        let recv_tir = Tir2Ty::from(&self.local_decl_ty(recv_local));
+        let eff_recv_mode = self.effective_access_mode(recv_mode, &recv_tir);
+        let mut value_ops = vec![PreOperand::place_with_mode(
+            eff_recv_mode,
+            Place::Local(recv_local),
+        )];
+        value_ops.extend(self.lower_call_arg_operands_with_callee(
+            expr_id,
+            None,
+            args,
+            iface_method,
+            true,
+        )?);
+        if let Some(m) = iface_method {
+            let sig_info = call_sig_from_func_ref(self.db, m);
+            self.meta
+                .virtual_call_sigs
+                .insert((method.to_string(), 0), sig_info);
+        }
         self.emit_virtual_call_with_value_operands(
             0,
             value_ops,
@@ -9413,14 +13322,15 @@ impl<'db> LoweringContext<'_, 'db> {
             method,
             expr_id,
             dest,
-        )
+        )?;
+        Ok(())
     }
 
     #[expect(clippy::too_many_arguments)]
     fn emit_virtual_call_with_value_operands(
         &mut self,
         self_arg: usize,
-        value_ops: Vec<Operand>,
+        value_ops: Vec<PreOperand>,
         iface_tn: &DeclName,
         iface_type_args: &[Tir2Ty],
         iface_assoc: &[(Name, Tir2Ty)],
@@ -9437,7 +13347,10 @@ impl<'db> LoweringContext<'_, 'db> {
                 baml_base::LangPackage::Baml,
                 "ToString",
             )
-            && let Some(Operand::Copy(Place::Local(receiver))) = value_ops.get(self_arg)
+            && let Some(PreOperand::Place {
+                place: Place::Local(receiver),
+                ..
+            }) = value_ops.get(self_arg)
             && let Some(rendering) =
                 primitive_rendering(&Tir2Ty::from(self.local_decl_ty(*receiver)))
         {
@@ -9497,6 +13410,7 @@ impl<'db> LoweringContext<'_, 'db> {
             argument_layout,
             self.call_trace_arg(expr_id).is_some(),
             result_ty,
+            Some(expr_id),
             dest.clone(),
         )
     }
@@ -9505,12 +13419,12 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         iface: TyTemplateInterface,
         method: &str,
-        args: Vec<Operand>,
+        args: Vec<PreOperand>,
         result_ty: RuntimeTy,
         dest: Place,
     ) -> Lowered<()> {
         self.emit_virtual_call_with_operands(
-            iface, method, args, 0, 0, None, false, result_ty, dest,
+            iface, method, args, 0, 0, None, false, result_ty, None, dest,
         )
     }
 
@@ -9518,14 +13432,15 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         iface: TyTemplateInterface,
         method: &str,
-        args: Vec<Operand>,
+        args: Vec<PreOperand>,
         result_ty: &RuntimeTy,
         dest: Place,
     ) -> Lowered<()> {
         let call_dest = self.call_destination(&dest, result_ty);
         self.emit_operator_call(iface, method, args, result_ty.clone(), call_dest.clone())?;
         if call_dest != dest && !self.builder.is_current_terminated() {
-            self.assign_value(dest, Operand::Copy(call_dest), result_ty);
+            let op = self.own_or_copy_place(call_dest);
+            self.assign_value(dest, op, result_ty);
         }
         Ok(())
     }
@@ -9535,18 +13450,54 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         iface: TyTemplateInterface,
         method: &str,
-        args: Vec<Operand>,
+        args: Vec<PreOperand>,
         ntypeargs: usize,
         self_arg: usize,
         argument_layout: Option<baml_type::CallLayout>,
         has_trace: bool,
         result_ty: RuntimeTy,
+        expr_id: Option<AstExprId>,
         dest: Place,
     ) -> Lowered<()> {
         let bcu_iface = self.intern_iface_template(&iface);
+        if method == baml_words::CLONE_METHOD
+            && layout::clone_interface_head(self.db).as_ref() == Some(&iface.name)
+            && ntypeargs == 0
+            && self_arg == 0
+            && args.len() == 1
+            && !has_trace
+            && let Some(eid) = expr_id
+            && let Ok(tir_ty) = self.tir_expr_type(eid)
+        {
+            let unfolded = unfold_alias_head_tir(self.db, tir_ty);
+            let generic_params = self.enclosing_generic_params();
+            if matches!(&unfolded, Tir2Ty::Tuple(_))
+                && !baml_type::contains_ty_where(
+                    &unfolded,
+                    &|t| matches!(t, Tir2Ty::TypeVar(p) if !generic_params.contains(p)),
+                )
+            {
+                let receiver = args.into_iter().next().expect("checked len == 1");
+                let recv_local = self.checked_temp(result_ty.clone());
+                self.builder
+                    .assign(Place::local(recv_local), Rvalue::Use(receiver));
+                let cloned = self.emit_inline_clone_value(
+                    &bcu_iface,
+                    &generic_params,
+                    recv_local,
+                    &unfolded,
+                );
+                let (call_dest, projection) = self.call_result_place(dest, |_| Ok(result_ty))?;
+                self.builder.assign(call_dest.clone(), Rvalue::Use(cloned));
+                self.store_call_result(call_dest, projection);
+                return Ok(());
+            }
+        }
+        let iface_method_ref =
+            crate::signature::interface_method(self.interner, &bcu_iface, method);
         let layout = match argument_layout {
             Some(layout) => layout,
-            None => crate::signature::interface_method(self.interner, &bcu_iface, method)
+            None => iface_method_ref
                 .map(|function| crate::function_layout(self.db, function))
                 .ok_or_else(|| {
                     self.internal_error_here(&format!(
@@ -9555,6 +13506,24 @@ impl<'db> LoweringContext<'_, 'db> {
                 })?,
         };
         let resume = self.builder.create_block();
+        if let Some(method_ref) = iface_method_ref
+            && self.func_ref_lends_ret_mut(method_ref) == Some(true)
+        {
+            let sr_local = self.checked_temp(RuntimeTy::Unknown);
+            self.builder.virtual_call(
+                bcu_iface,
+                method.to_string(),
+                args,
+                ntypeargs,
+                self_arg,
+                (layout, has_trace),
+                Place::local(sr_local),
+                resume,
+            );
+            self.builder.set_current_block(resume);
+            self.finish_lends_mut_call_result(expr_id, sr_local, &result_ty, dest);
+            return Ok(());
+        }
         let (call_dest, projection) = self.call_result_place(dest, |_| Ok(result_ty))?;
         self.builder.virtual_call(
             bcu_iface,
@@ -9571,6 +13540,80 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
+    /// Inline-clones a value inside MIR lowering for statically-known tuple
+    /// `baml.Clone.clone` calls (including nested tuples and Copy elements).
+    fn emit_inline_clone_value(
+        &mut self,
+        clone_iface_tmpl: &baml_bcu::mir::TyTemplateInterface,
+        generic_params: &[ParamTy],
+        raw_local: Local,
+        tir_ty: &Tir2Ty,
+    ) -> PreOperand {
+        let decl_ty = self.convert_tir_ty_for_runtime(tir_ty);
+        if is_copy_tir_type(self.db, tir_ty) {
+            if runtime_ty_is_always_copy(&decl_ty) {
+                return PreOperand::copy(Place::Local(raw_local));
+            }
+            let cleared_local = self.checked_temp(decl_ty);
+            self.builder.assign(
+                Place::local(cleared_local),
+                Rvalue::Heap {
+                    op: InlineHeapOp::Pure(PureHeapOp::ClearBorrowed),
+                    args: vec![PreOperand::copy(Place::Local(raw_local))],
+                },
+            );
+            return PreOperand::copy(Place::Local(cleared_local));
+        }
+        let unfolded = unfold_alias_head_tir(self.db, tir_ty);
+        if let Tir2Ty::Tuple(elem_tys) = &unfolded {
+            let mut cloned_elems = Vec::with_capacity(elem_tys.len());
+            let mut element_templates = Vec::with_capacity(elem_tys.len());
+            for (elem_idx, elem_tir_ty) in elem_tys.iter().enumerate() {
+                let elem_decl_ty = self.convert_tir_ty_for_runtime(elem_tir_ty);
+                let elem_raw = self.checked_temp(elem_decl_ty);
+                let field_place = Place::Field {
+                    base: Box::new(Place::Local(raw_local)),
+                    field: elem_idx,
+                };
+                let field_op = self.read_place_operand(field_place);
+                self.builder
+                    .assign(Place::local(elem_raw), Rvalue::Use(field_op));
+                let cloned_elem = self.emit_inline_clone_value(
+                    clone_iface_tmpl,
+                    generic_params,
+                    elem_raw,
+                    elem_tir_ty,
+                );
+                cloned_elems.push(cloned_elem);
+                let tmpl = self.ty_to_template(elem_tir_ty, generic_params);
+                element_templates.push(self.intern_template(&tmpl));
+            }
+            let cloned_tuple = self.checked_temp(decl_ty);
+            self.builder.assign(
+                Place::local(cloned_tuple),
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Tuple { element_templates },
+                    fields: cloned_elems,
+                },
+            );
+            return PreOperand::own(Place::Local(cloned_tuple));
+        }
+        let cloned_local = self.checked_temp(decl_ty);
+        let next_bb = self.builder.create_block();
+        self.builder.virtual_call(
+            clone_iface_tmpl.clone(),
+            baml_words::CLONE_METHOD.to_string(),
+            vec![PreOperand::borrow(Place::Local(raw_local))],
+            0,
+            0,
+            (baml_type::CallLayout::positional(1), false),
+            Place::local(cloned_local),
+            next_bb,
+        );
+        self.builder.set_current_block(next_bb);
+        PreOperand::own(Place::Local(cloned_local))
+    }
+
     /// `dest = receiver.m` for the interface method `callee` names, as an
     /// [`Rvalue::MakeVirtualBoundMethod`] — the value analogue of
     /// [`Self::emit_virtual_call`]. The runtime-converted interface template
@@ -9585,7 +13628,7 @@ impl<'db> LoweringContext<'_, 'db> {
         expr_id: AstExprId,
         dest: Place,
         callee: &MethodCallee<'db>,
-        receiver: Operand,
+        receiver: PreOperand,
     ) -> Lowered<()> {
         let (Some(((iface_tn, iface_args, iface_assoc), method)), Some(func)) =
             (Self::virtual_slot(callee), callee.callable(self.db))
@@ -9615,7 +13658,17 @@ impl<'db> LoweringContext<'_, 'db> {
         self.assign_specialized_bound_value(expr_id, dest, func, bound)
     }
 
-    fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Lowered<Option<Place>> {
+    fn path_receiver_root(
+        &mut self,
+        expr_id: AstExprId,
+        name: &Name,
+        need_mut: bool,
+    ) -> Lowered<Option<Place>> {
+        if let Some((loaded, _)) =
+            self.try_load_slot_ref_binding(expr_id, name, true, need_mut, None)
+        {
+            return Ok(Some(Place::Local(loaded)));
+        }
         Ok(match self.place_for_path(expr_id, name) {
             Some(place) => Some(self.root_at_read_type(expr_id, place)),
             None => match self.load_value_base(expr_id)? {
@@ -9625,15 +13678,124 @@ impl<'db> LoweringContext<'_, 'db> {
         })
     }
 
+    fn try_path_segments_place(&self, expr_id: AstExprId, segments: &[Name]) -> Option<Place> {
+        let first = segments.first()?;
+        let bid = self.binding_id_for_path(expr_id, first)?;
+        let mut cur_place = self.binding_place(bid)?;
+        if segments.len() == 1 {
+            return Some(cur_place);
+        }
+        let mut cur_ty = self.binding_tir_types.get(&bid)?.clone();
+        for seg in segments.iter().skip(1) {
+            let unfolded = unfold_alias_head_tir(self.db, &cur_ty);
+            match unfolded {
+                Tir2Ty::Class(decl, args) => {
+                    let cls = layout::class_ref_of(self.db, &decl)?;
+                    let slot = layout::class_field_index(self.db, cls, seg)?;
+                    let slot_usize = usize::try_from(slot).ok()?;
+                    cur_place = Place::Field {
+                        base: Box::new(cur_place),
+                        field: slot_usize,
+                    };
+                    let fields = layout::class_fields(self.db, cls);
+                    let (_, raw_fty) = fields.get(slot_usize)?;
+                    let params = layout::class_generic_params(self.db, cls);
+                    let bindings = baml_type_runtime::bind_type_vars(&params, &args);
+                    cur_ty = if bindings.is_empty() {
+                        raw_fty.clone()
+                    } else {
+                        baml_type_runtime::substitute_ty(raw_fty, &bindings)
+                    };
+                }
+                Tir2Ty::Tuple(elems) => {
+                    let idx = seg.as_str().parse::<usize>().ok()?;
+                    cur_place = Place::Field {
+                        base: Box::new(cur_place),
+                        field: idx,
+                    };
+                    cur_ty = elems.get(idx)?.clone();
+                }
+                _ => return None,
+            }
+        }
+        Some(cur_place)
+    }
+
     fn path_receiver_operand(
         &mut self,
         expr_id: AstExprId,
         receiver_segments: &[Name],
-    ) -> Lowered<Operand> {
+    ) -> Lowered<PreOperand> {
         if receiver_segments.len() == 1 {
             return Ok(self
-                .path_receiver_root(expr_id, &receiver_segments[0])?
-                .map_or_else(|| Operand::Constant(Constant::Null), Operand::Copy));
+                .path_receiver_root(expr_id, &receiver_segments[0], self.state.slot_ref_load_mut)?
+                .map_or_else(
+                    || PreOperand::Constant(Constant::Null),
+                    |p| self.read_place_operand(p),
+                ));
+        }
+        if let Some(bid) = self.binding_id_for_path(expr_id, &receiver_segments[0])
+            && self.binding_slot_ref_ty(bid).is_none()
+            && let Some(mut cur_place) = self.binding_place(bid)
+            && let Some(mut cur_ty) = self.binding_tir_types.get(&bid).cloned()
+        {
+            let mut ok = true;
+            for seg in receiver_segments.iter().skip(1) {
+                let unfolded = unfold_alias_head_tir(self.db, &cur_ty);
+                match unfolded {
+                    Tir2Ty::Class(decl, args) => {
+                        if let Some(cls) = layout::class_ref_of(self.db, &decl)
+                            && let Some(slot) = layout::class_field_index(self.db, cls, seg)
+                            && let Ok(slot_usize) = usize::try_from(slot)
+                            && let Some((_, raw_fty)) =
+                                layout::class_fields(self.db, cls).get(slot_usize)
+                        {
+                            let params = layout::class_generic_params(self.db, cls);
+                            if baml_type::contains_ty_where(
+                                raw_fty,
+                                &|ty| matches!(ty, baml_type::Ty::TypeVar(p) if params.contains(p)),
+                            ) {
+                                ok = false;
+                                break;
+                            }
+                            cur_place = Place::Field {
+                                base: Box::new(cur_place),
+                                field: slot_usize,
+                            };
+                            let bindings = baml_type_runtime::bind_type_vars(&params, &args);
+                            cur_ty = if bindings.is_empty() {
+                                raw_fty.clone()
+                            } else {
+                                baml_type_runtime::substitute_ty(raw_fty, &bindings)
+                            };
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    Tir2Ty::Tuple(elems) => {
+                        if let Ok(idx) = seg.as_str().parse::<usize>()
+                            && let Some(ety) = elems.get(idx)
+                        {
+                            cur_place = Place::Field {
+                                base: Box::new(cur_place),
+                                field: idx,
+                            };
+                            cur_ty = ety.clone();
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                return Ok(self.read_place_operand(cur_place));
+            }
         }
         let recv_ty = self.path_receiver_ty(expr_id, receiver_segments)?;
         let recv_local = self.checked_temp(recv_ty);
@@ -9642,13 +13804,14 @@ impl<'db> LoweringContext<'_, 'db> {
             receiver_segments,
             Place::local(recv_local),
         )?;
-        Ok(Operand::copy_local(recv_local))
+        Ok(self.read_place_operand(Place::Local(recv_local)))
     }
 
-    fn lower_path_receiver_to_local(
+    fn lower_path_receiver_to_local_with_mut(
         &mut self,
         callee: AstExprId,
         receiver_segments: &[Name],
+        is_mut: bool,
     ) -> Lowered<Local> {
         let recv_ty_idx = receiver_segments.len() - 1;
         let recv_ty = self
@@ -9659,17 +13822,26 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.internal_error("the checker recorded no type for a method receiver", callee)
             })?;
         if let [root] = receiver_segments {
-            let root = self.path_receiver_root(callee, root)?.ok_or_else(|| {
-                self.internal_error("the receiver of an interface method has no value", callee)
-            })?;
-            return Ok(self.operand_to_local(Operand::Copy(root), recv_ty));
+            let root = self
+                .path_receiver_root(callee, root, is_mut)?
+                .ok_or_else(|| {
+                    self.internal_error("the receiver of an interface method has no value", callee)
+                })?;
+            let root_op = if is_mut {
+                PreOperand::borrow_mut(root)
+            } else {
+                self.read_place_operand(root)
+            };
+            return Ok(self.operand_to_local(root_op, recv_ty));
         }
         let local = self.checked_temp(recv_ty);
-        self.lower_multi_segment_path_as_field_chain(
-            callee,
-            receiver_segments,
-            Place::local(local),
-        )?;
+        self.with_slot_ref_mut(is_mut, |this| {
+            this.lower_multi_segment_path_as_field_chain(
+                callee,
+                receiver_segments,
+                Place::local(local),
+            )
+        })?;
         Ok(local)
     }
 
@@ -9678,11 +13850,11 @@ impl<'db> LoweringContext<'_, 'db> {
     /// frame `[Self] ++ interface generics ++ own generics` divides
     /// (associated types are not slots). `None` when the interface declares
     /// no such method.
-    fn interface_method_shape(
+    fn interface_method_ref(
         &self,
         interface: InterfaceRef<'db>,
         method: &Name,
-    ) -> Option<InterfaceMethodShape> {
+    ) -> Option<FunctionRef<'db>> {
         match interface {
             DeclRef::Source(iface_loc) => {
                 use baml_compiler2_hir::item_data::{function_data, interface_data};
@@ -9692,41 +13864,55 @@ impl<'db> LoweringContext<'_, 'db> {
                     .iter()
                     .copied()
                     .find(|&fn_loc| function_data(self.db, fn_loc).name == *method)?;
-                let interface_generics = data.generic_params.len();
-                let own_start = 1 + interface_generics;
-                let frame_len = own_start + function_data(self.db, fn_loc).generic_params.len();
-                Some(InterfaceMethodShape {
-                    dispatch_param: match callable_self_dispatch(self.db, DeclRef::Source(fn_loc)) {
-                        SelfDispatch::OnParam(index) => Some(index),
-                        SelfDispatch::NoSelfParam | SelfDispatch::Breaks(_) => None,
-                    },
-                    interface_generics,
-                    own_start,
-                    frame_len,
-                })
+                Some(DeclRef::Source(fn_loc))
             }
             DeclRef::External(interface) => {
-                let row =
-                    baml_compiler2_hir_ty::extern_loc::extern_interface_row(self.db, interface);
                 let method = extern_interface_method(self.db, interface.head(self.db), method)?;
-                let interface_generics = row.generic_params.len();
-                let own_start = 1 + interface_generics;
-                let frame_len = own_start
-                    + baml_compiler2_hir_ty::extern_loc::extern_function_row(self.db, method)
-                        .generic_params
-                        .len();
-                Some(InterfaceMethodShape {
-                    dispatch_param: match callable_self_dispatch(self.db, DeclRef::External(method))
-                    {
-                        SelfDispatch::OnParam(index) => Some(index),
-                        SelfDispatch::NoSelfParam | SelfDispatch::Breaks(_) => None,
-                    },
-                    interface_generics,
-                    own_start,
-                    frame_len,
-                })
+                Some(DeclRef::External(method))
             }
         }
+    }
+
+    fn interface_method_shape(
+        &self,
+        interface: InterfaceRef<'db>,
+        method: &Name,
+    ) -> Option<InterfaceMethodShape> {
+        let func = self.interface_method_ref(interface, method)?;
+        let interface_generics = match interface {
+            DeclRef::Source(iface_loc) => {
+                baml_compiler2_hir::item_data::interface_data(self.db, iface_loc)
+                    .generic_params
+                    .len()
+            }
+            DeclRef::External(iface) => {
+                baml_compiler2_hir_ty::extern_loc::extern_interface_row(self.db, iface)
+                    .generic_params
+                    .len()
+            }
+        };
+        let own_generics = match func {
+            DeclRef::Source(fn_loc) => {
+                baml_compiler2_hir::item_data::function_data(self.db, fn_loc)
+                    .generic_params
+                    .len()
+            }
+            DeclRef::External(ext) => {
+                baml_compiler2_hir_ty::extern_loc::extern_function_row(self.db, ext)
+                    .generic_params
+                    .len()
+            }
+        };
+        let own_start = 1 + interface_generics;
+        Some(InterfaceMethodShape {
+            dispatch_param: match callable_self_dispatch(self.db, func) {
+                SelfDispatch::OnParam(index) => Some(index),
+                SelfDispatch::NoSelfParam | SelfDispatch::Breaks(_) => None,
+            },
+            interface_generics,
+            own_start,
+            frame_len: own_start + own_generics,
+        })
     }
 
     fn try_lower_interface_field_access(
@@ -9781,11 +13967,12 @@ impl<'db> LoweringContext<'_, 'db> {
         dest: &Place,
     ) {
         let bcu_iface = self.intern_iface_template(&iface);
+        let recv_op = self.read_place_operand(Place::Local(recv_local));
         self.builder.assign(
             dest.clone(),
             Rvalue::VirtualFieldAccess {
                 iface: bcu_iface,
-                receiver: Operand::Copy(Place::Local(recv_local)),
+                receiver: recv_op,
                 field_index,
                 field: field.clone(),
             },
@@ -9819,16 +14006,32 @@ impl<'db> LoweringContext<'_, 'db> {
                 else {
                     return Ok(None);
                 };
-                let (recv_op, recv_ty) = if optional {
+                let (receiver_place, receiver) = if optional {
                     let (present, present_ty) =
                         self.lvalue_present_base(target, base, OPTIONAL_MEMBER_OUTSIDE_CHAIN)?;
-                    (Operand::Copy(present), present_ty)
+                    let recv =
+                        self.operand_to_local(self.read_place_operand(present.clone()), present_ty);
+                    (present, recv)
                 } else {
-                    (self.lower_to_operand(base)?, self.expr_ty(base)?)
+                    let recv_ty = self.expr_ty(base)?;
+                    let recv_op = self.lower_to_operand_with_mode(base, AccessMode::BorrowMut)?;
+                    match recv_op.place().cloned() {
+                        Some(p @ Place::Local(l)) => (p, l),
+                        Some(p) => {
+                            let recv =
+                                self.operand_to_local(self.read_place_operand(p.clone()), recv_ty);
+                            (p, recv)
+                        }
+                        None => {
+                            let recv = self.operand_to_local(recv_op, recv_ty);
+                            (Place::Local(recv), recv)
+                        }
+                    }
                 };
-                let receiver = self.operand_to_local(recv_op, recv_ty);
                 Ok(Some(VirtualFieldTarget {
+                    receiver_place,
                     receiver,
+                    slot_ref_mut_borrow: None,
                     field,
                     iface,
                     field_index,
@@ -9844,12 +14047,102 @@ impl<'db> LoweringContext<'_, 'db> {
                 else {
                     return Ok(None);
                 };
+                let recv_segs = &segments[..segments.len() - 1];
+                let recv_ty = self
+                    .tir_path_segment_type(target, recv_segs.len() - 1)
+                    .cloned()
+                    .map(|t| self.convert_tir_ty_for_runtime(&t))
+                    .ok_or_else(|| {
+                        self.internal_error(
+                            "the checker recorded no type for a virtual field receiver",
+                            target,
+                        )
+                    })?;
+                if recv_segs.len() == 1 {
+                    let root_name = &recv_segs[0];
+                    if let Some(bid) = self.binding_id_for_path(target, root_name)
+                        && self.binding_slot_ref_ty(bid).is_some()
+                        && let Some(raw_place) = self.binding_place(bid)
+                        && let Some((loaded, _)) =
+                            self.try_load_slot_ref_binding(target, root_name, true, false, None)
+                    {
+                        return Ok(Some(VirtualFieldTarget {
+                            receiver_place: Place::Local(loaded),
+                            receiver: loaded,
+                            slot_ref_mut_borrow: Some((loaded, raw_place, target)),
+                            field,
+                            iface,
+                            field_index,
+                        }));
+                    }
+                    let receiver_place = match self.place_for_path(target, root_name) {
+                        Some(p) => self.root_at_read_type(target, p),
+                        None => match self.load_value_base(target)? {
+                            Some(g) => Place::Local(g),
+                            None => self.default_receiver(target, root_name)?.ok_or_else(|| {
+                                self.internal_error(
+                                    "the receiver of an interface field has no value",
+                                    target,
+                                )
+                            })?,
+                        },
+                    };
+                    let receiver = match &receiver_place {
+                        Place::Local(l) => *l,
+                        other => {
+                            self.operand_to_local(self.read_place_operand(other.clone()), recv_ty)
+                        }
+                    };
+                    return Ok(Some(VirtualFieldTarget {
+                        receiver_place,
+                        receiver,
+                        slot_ref_mut_borrow: None,
+                        field,
+                        iface,
+                        field_index,
+                    }));
+                }
+                let raw_place_opt = self.try_path_segments_place(target, recv_segs);
+                let is_slot_ref_root = self
+                    .binding_id_for_path(target, &recv_segs[0])
+                    .is_some_and(|bid| self.binding_slot_ref_ty(bid).is_some());
+                if is_slot_ref_root {
+                    let prev_skip = self.state.skip_slot_ref_begin_borrow;
+                    self.state.skip_slot_ref_begin_borrow = raw_place_opt.is_some();
+                    let recv =
+                        self.lower_path_receiver_to_local_with_mut(target, recv_segs, false)?;
+                    self.state.skip_slot_ref_begin_borrow = prev_skip;
+                    return Ok(Some(VirtualFieldTarget {
+                        receiver_place: Place::Local(recv),
+                        receiver: recv,
+                        slot_ref_mut_borrow: raw_place_opt.map(|rp| (recv, rp, target)),
+                        field,
+                        iface,
+                        field_index,
+                    }));
+                }
+                if let Some(rp) = raw_place_opt {
+                    let receiver = match &rp {
+                        Place::Local(l) => *l,
+                        other => {
+                            self.operand_to_local(self.read_place_operand(other.clone()), recv_ty)
+                        }
+                    };
+                    return Ok(Some(VirtualFieldTarget {
+                        receiver_place: rp,
+                        receiver,
+                        slot_ref_mut_borrow: None,
+                        field,
+                        iface,
+                        field_index,
+                    }));
+                }
                 let receiver =
-                    self.lower_path_receiver_to_local(target, &segments[..segments.len() - 1])?;
-                let ty = self.local_decl_ty(receiver);
-                let receiver = self.copied_out(Place::local(receiver), ty);
+                    self.lower_path_receiver_to_local_with_mut(target, recv_segs, true)?;
                 Ok(Some(VirtualFieldTarget {
+                    receiver_place: Place::Local(receiver),
                     receiver,
+                    slot_ref_mut_borrow: None,
                     field,
                     iface,
                     field_index,
@@ -9867,12 +14160,31 @@ impl<'db> LoweringContext<'_, 'db> {
         let Some(field_target) = self.virtual_field_assign_target(target)? else {
             return Ok(false);
         };
+        let target_ty = self.expr_ty(target)?;
         // Take the value as an operand rather than parking it in a temp: a temp
         // defined here is a single-use local the emitter may classify as inlinable
         // and drop the store for, while this statement still emits a plain load of
         // it — reading an uninitialized slot.
-        let value_op = self.lower_to_operand(value)?;
-        self.emit_interface_field_store(&field_target, value_op);
+        let value_op = self.lower_to_operand_with_mode(value, AccessMode::Own)?;
+        let target_tir = Tir2Ty::from(&target_ty);
+        if !self.builder.is_current_terminated()
+            && !self.state.suppress_owned_drops
+            && tir_type_may_drop(self.db, &target_tir)
+        {
+            let old_val = self.checked_temp(target_ty);
+            self.emit_virtual_field_access(
+                field_target.receiver,
+                field_target.iface.clone(),
+                field_target.field_index,
+                &field_target.field,
+                &Place::local(old_val),
+            );
+            self.emit_interface_field_store(&field_target, value_op);
+            self.builder
+                .push_pre_stmt(PreStmt::DropLocal { local: old_val }, None);
+        } else {
+            self.emit_interface_field_store(&field_target, value_op);
+        }
         Ok(true)
     }
 
@@ -9894,15 +14206,42 @@ impl<'db> LoweringContext<'_, 'db> {
             &Place::local(current),
         );
         self.emit_assign_op(Place::local(current), target, op, value)?;
-        self.emit_interface_field_store(&field_target, Operand::Copy(Place::Local(current)));
+        let cur_op = self.own_or_copy_place(Place::Local(current));
+        self.emit_interface_field_store(&field_target, cur_op);
         Ok(true)
     }
 
-    fn emit_interface_field_store(&mut self, target: &VirtualFieldTarget, value: Operand) {
+    fn emit_interface_field_store(&mut self, target: &VirtualFieldTarget, value: PreOperand) {
+        if let Some((loaded_l, ref raw_place, loc_expr)) = target.slot_ref_mut_borrow {
+            let raw_allows_mut = self
+                .place_root_local(raw_place)
+                .and_then(|r| self.builder.locals().get(r.0))
+                .is_none_or(|d| {
+                    d.meta.kind == LocalKind::BorrowMut
+                        || d.meta.kind == LocalKind::Own
+                        || d.meta.is_mut_binding
+                });
+            self.builder.local_decl_mut(loaded_l).meta.kind = if raw_allows_mut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(loaded_l).meta.is_mut_binding = raw_allows_mut;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: loaded_l,
+                    sources: vec![PreOperand::borrow_mut(raw_place.clone())],
+                    is_mut: true,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(loc_expr)),
+            );
+        }
         let bcu_iface = self.intern_iface_template(&target.iface);
+        let recv_op = PreOperand::borrow_mut(target.receiver_place.clone());
         self.builder.virtual_field_store(
             bcu_iface,
-            Operand::Copy(Place::Local(target.receiver)),
+            recv_op,
             target.field_index,
             target.field.clone(),
             value,
@@ -9961,19 +14300,45 @@ impl<'db> LoweringContext<'_, 'db> {
 impl LoweringContext<'_, '_> {
     fn lower_stmt(&mut self, stmt_id: AstStmtId) -> Lowered<()> {
         let prev_span = self.builder.current_source_span;
-        if let Some(span) = self.span_for_stmt(stmt_id)
-            && let Some(bcu_span) = self.interner.intern_span(span)
-        {
-            self.builder.current_source_span = Some(bcu_span);
-        }
+        self.builder.current_source_span = Some(BorrowLocation::Stmt(stmt_id));
 
         let stmt = self.body.stmts[stmt_id].clone();
-        let stmt_temp_depth = self.state.temp_keep_alives.len();
+        self.lower_stmt_inner(stmt_id, stmt)?;
+
+        self.builder.current_source_span = prev_span;
+        Ok(())
+    }
+
+    fn lower_stmt_inner(&mut self, stmt_id: AstStmtId, stmt: AstStmt) -> Lowered<()> {
         match stmt {
             AstStmt::Expr(expr_id) => {
                 let ty = self.expr_ty(expr_id)?;
                 let temp = self.checked_temp(ty);
-                self.lower_expr(expr_id, Place::local(temp))?;
+                let is_fresh = !self.expr_resolves_to_place(expr_id);
+                if is_fresh {
+                    self.builder.local_decl_mut(temp).meta.owns_fresh = true;
+                }
+                self.with_view_context(false, |this| this.lower_expr(expr_id, Place::local(temp)))?;
+                let is_scoped_spawn = self.state.active_cleanups.iter().rev().any(|c| {
+                    matches!(
+                        *c,
+                        ActivePreCleanup::Scope { expr, .. }
+                            if matches!(
+                                &self.body.exprs[expr],
+                                AstExpr::Scope { spawns, .. } if spawns.contains(&expr_id)
+                            )
+                    )
+                });
+                if is_scoped_spawn {
+                    self.state
+                        .active_cleanups
+                        .push(ActivePreCleanup::Local(temp));
+                } else if is_fresh && self.builder.local_decl(temp).meta.may_drop {
+                    self.builder.push_pre_stmt(
+                        PreStmt::DropLocal { local: temp },
+                        Some(BorrowLocation::Stmt(stmt_id)),
+                    );
+                }
             }
 
             AstStmt::TypeBinding {
@@ -9990,16 +14355,8 @@ impl LoweringContext<'_, '_> {
                         binding.name
                     )));
                 }
-                // The slot is reserved before the operand is lowered: the
-                // layout must already contain this binding for `T` to be
-                // addressable by the bound checks and right after the
-                // statement.
                 self.scoped_type_binding_params
                     .push(binding.parameter.clone());
-                // A bounded binding's members dispatch through its bounds as a
-                // declared generic parameter's do. The parameter is unique to
-                // this statement, so its entry outlives the block harmlessly
-                // (a lambda written in the block is lowered after it closes).
                 if !binding.bounds.is_empty() {
                     self.facts
                         .add_bounds(binding.parameter.clone(), binding.bounds.clone());
@@ -10008,18 +14365,87 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::Let {
+                ownership,
                 pattern,
                 initializer,
                 else_branch: Some(else_expr),
                 ..
             } => {
+                self.check_pattern_ownership_surface(pattern, ownership);
+                let is_borrow_binding = matches!(
+                    ownership,
+                    baml_compiler2_ast::BindingOwnership::Borrow
+                        | baml_compiler2_ast::BindingOwnership::BorrowMut
+                );
                 let scrutinee_ty = match initializer {
                     Some(init) => self.expr_ty(init)?,
                     None => self.pat_ty(pattern)?,
                 };
                 let scrutinee = self.checked_temp(scrutinee_ty);
+                let init_mode = match ownership {
+                    baml_compiler2_ast::BindingOwnership::Own
+                    | baml_compiler2_ast::BindingOwnership::Let
+                    | baml_compiler2_ast::BindingOwnership::Const => AccessMode::Own,
+                    baml_compiler2_ast::BindingOwnership::Borrow => AccessMode::Borrow,
+                    baml_compiler2_ast::BindingOwnership::BorrowMut => AccessMode::BorrowMut,
+                };
+                let is_fresh = initializer.is_some_and(|i| !self.expr_resolves_to_place(i));
+                let is_lends_init = initializer.is_some_and(|i| self.expr_is_lends_value(i));
+                let lend_src_place = if is_borrow_binding && !is_fresh {
+                    if let Some(init) = initializer {
+                        self.try_place_for_lend(init)?
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if is_fresh {
+                    self.builder.local_decl_mut(scrutinee).meta.owns_fresh = !is_lends_init;
+                    self.builder.local_decl_mut(scrutinee).meta.kind = if is_borrow_binding {
+                        LocalKind::Exclusive
+                    } else {
+                        LocalKind::Own
+                    };
+                } else if is_borrow_binding {
+                    self.builder.local_decl_mut(scrutinee).meta.kind =
+                        if ownership == baml_compiler2_ast::BindingOwnership::BorrowMut {
+                            LocalKind::BorrowMut
+                        } else {
+                            LocalKind::Borrow
+                        };
+                    self.builder.local_decl_mut(scrutinee).meta.is_mut_binding =
+                        ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
+                }
+                let deferred_own_place = if !is_borrow_binding && !is_fresh {
+                    initializer.and_then(|init| self.try_direct_place(init))
+                } else {
+                    None
+                };
+                let pre_test_mode = if deferred_own_place.is_some() {
+                    AccessMode::Borrow
+                } else {
+                    init_mode
+                };
                 if let Some(init) = initializer {
-                    self.lower_expr(init, Place::local(scrutinee))?;
+                    self.with_view_context(
+                        is_borrow_binding || deferred_own_place.is_some(),
+                        |this| {
+                            this.lower_expr_with_mode(init, Place::local(scrutinee), pre_test_mode)
+                        },
+                    )?;
+                    if let Some(src_p) = lend_src_place {
+                        self.builder.push_pre_stmt(
+                            PreStmt::BeginBorrow {
+                                dest: scrutinee,
+                                sources: vec![PreOperand::place_with_mode(init_mode, src_p)],
+                                is_mut: ownership
+                                    == baml_compiler2_ast::BindingOwnership::BorrowMut,
+                                is_lends_result: false,
+                            },
+                            Some(BorrowLocation::Stmt(stmt_id)),
+                        );
+                    }
                 } else {
                     self.assign_constant(Place::local(scrutinee), Constant::Null);
                 }
@@ -10029,84 +14455,290 @@ impl LoweringContext<'_, '_> {
                 self.lower_pattern_test(scrutinee, pattern, bb_match, bb_fail)?;
 
                 self.builder.set_current_block(bb_fail);
-                let else_temp_depth = self.state.temp_keep_alives.len();
+                if is_fresh && self.builder.local_decl(scrutinee).meta.may_drop {
+                    self.builder.push_pre_stmt(
+                        PreStmt::DropLocal { local: scrutinee },
+                        Some(BorrowLocation::Stmt(stmt_id)),
+                    );
+                }
                 let else_ty = self.expr_ty(else_expr)?;
                 let else_dest = self.checked_temp(else_ty);
                 self.lower_expr(else_expr, Place::local(else_dest))?;
-                self.pop_temp_keep_alives_to_depth(else_temp_depth);
-                // The checker requires the `else` to diverge, but a diverging
-                // expression need not end its block with a terminator (a
-                // call typed `never` returns to a successor), so terminate
-                // it with an unreachable to keep the CFG valid.
                 if !self.builder.is_current_terminated() {
                     self.builder.unreachable();
                 }
 
                 self.builder.set_current_block(bb_match);
-                self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
-                self.push_keep_alive(scrutinee);
-                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
+                let site = DefinitionSite::Statement(stmt_id);
+                if let Some(own_src_place) = deferred_own_place {
+                    let mode = initializer
+                        .and_then(|init| self.tir_expr_type(init).ok())
+                        .map_or(AccessMode::Own, |t| {
+                            self.effective_access_mode(AccessMode::Own, t)
+                        });
+                    if mode == AccessMode::Own {
+                        self.assign_operand(
+                            Place::local(scrutinee),
+                            PreOperand::own(own_src_place),
+                        );
+                    }
+                }
+                if is_fresh && is_borrow_binding {
+                    self.state
+                        .active_cleanups
+                        .push(ActivePreCleanup::Local(scrutinee));
+                }
+                self.bind_pattern_with_ownership(scrutinee, pattern, site, ownership)?;
             }
 
             AstStmt::Let {
+                ownership,
                 pattern,
                 initializer,
                 ..
             } if self.pattern_contains_structural(pattern) => {
+                let is_borrow = matches!(
+                    ownership,
+                    baml_compiler2_ast::BindingOwnership::Borrow
+                        | baml_compiler2_ast::BindingOwnership::BorrowMut
+                );
+                let has_mut_struct = ownership == baml_compiler2_ast::BindingOwnership::BorrowMut
+                    || (is_borrow && self.pattern_contains_borrow_mut(pattern));
                 let local_ty = self.pat_ty(pattern)?;
                 let scrutinee = self.checked_temp(local_ty);
-
+                if let Ok(tir) = self.tir_pat_type(pattern).cloned() {
+                    self.meta.set_local_tir_ty(scrutinee, Some(tir));
+                }
+                let init_mode = match ownership {
+                    baml_compiler2_ast::BindingOwnership::Own
+                    | baml_compiler2_ast::BindingOwnership::Let
+                    | baml_compiler2_ast::BindingOwnership::Const => AccessMode::Own,
+                    baml_compiler2_ast::BindingOwnership::Borrow => {
+                        if has_mut_struct {
+                            AccessMode::BorrowMut
+                        } else {
+                            AccessMode::Borrow
+                        }
+                    }
+                    baml_compiler2_ast::BindingOwnership::BorrowMut => AccessMode::BorrowMut,
+                };
+                let is_fresh = initializer.is_some_and(|i| !self.expr_resolves_to_place(i));
+                let struct_src_place = if is_borrow && !is_fresh {
+                    if let Some(init) = initializer
+                        && !self.expr_root_is_slot_ref(init)
+                    {
+                        self.try_place_for_lend(init)?
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if is_fresh {
+                    self.builder.local_decl_mut(scrutinee).meta.owns_fresh = true;
+                    self.builder.local_decl_mut(scrutinee).meta.kind = if is_borrow {
+                        LocalKind::Exclusive
+                    } else {
+                        LocalKind::Own
+                    };
+                } else if is_borrow {
+                    self.builder.local_decl_mut(scrutinee).meta.kind = if has_mut_struct {
+                        LocalKind::BorrowMut
+                    } else {
+                        LocalKind::Borrow
+                    };
+                    self.builder.local_decl_mut(scrutinee).meta.is_mut_binding = has_mut_struct;
+                }
                 if let Some(init) = initializer {
-                    self.lower_expr(init, Place::local(scrutinee))?;
+                    self.with_view_context(is_borrow && !has_mut_struct, |this| {
+                        this.lower_expr_with_mode(init, Place::local(scrutinee), init_mode)
+                    })?;
+                    if let Some(src_p) = struct_src_place {
+                        self.builder.push_pre_stmt(
+                            PreStmt::BeginBorrow {
+                                dest: scrutinee,
+                                sources: vec![PreOperand::place_with_mode(init_mode, src_p)],
+                                is_mut: has_mut_struct,
+                                is_lends_result: false,
+                            },
+                            Some(BorrowLocation::Stmt(stmt_id)),
+                        );
+                    }
                 } else {
                     self.assign_constant(Place::local(scrutinee), Constant::Null);
                 }
-
-                self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
-                self.push_keep_alive(scrutinee);
-                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
+                if is_borrow {
+                    if is_fresh {
+                        self.state
+                            .active_cleanups
+                            .push(ActivePreCleanup::Local(scrutinee));
+                    }
+                    self.bind_structural_borrow_pattern(
+                        scrutinee,
+                        pattern,
+                        DefinitionSite::Statement(stmt_id),
+                        ownership,
+                    )?;
+                } else {
+                    self.bind_pattern_with_ownership(
+                        scrutinee,
+                        pattern,
+                        DefinitionSite::Statement(stmt_id),
+                        ownership,
+                    )?;
+                }
             }
 
             AstStmt::Let {
+                ownership,
                 pattern,
                 initializer,
                 ..
             } => {
-                let pat = self.body.patterns[pattern].clone();
-                let names: Vec<Name> = pat
-                    .bound_names(&self.body.patterns)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                let first_name = names.first().cloned();
+                self.check_pattern_ownership_surface(pattern, ownership);
+                if !self.try_lower_ownership_let(stmt_id, ownership, pattern, initializer)? {
+                    let pat = self.body.patterns[pattern].clone();
+                    let names: Vec<Name> = pat
+                        .bound_names(&self.body.patterns)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    let first_name = names.first().cloned();
 
-                let local_ty = self.pat_ty(pattern)?;
-                let site = DefinitionSite::Statement(stmt_id);
-                let local = match &first_name {
-                    Some(name) => self.declare_binding(pattern, site, name, local_ty.clone())?,
-                    None => {
-                        let ty = match initializer {
-                            Some(init) => self.expr_ty(init)?,
-                            None => local_ty.clone(),
-                        };
-                        self.checked_temp(ty)
+                    let local_ty = self.pat_ty(pattern)?;
+                    let site = DefinitionSite::Statement(stmt_id);
+                    let is_borrow_binding = matches!(
+                        ownership,
+                        baml_compiler2_ast::BindingOwnership::Borrow
+                            | baml_compiler2_ast::BindingOwnership::BorrowMut
+                    );
+                    let is_fresh_exclusive = is_borrow_binding
+                        && initializer.is_some_and(|i| {
+                            !self.expr_resolves_to_place(i)
+                                && !matches!(
+                                    self.body.exprs[i],
+                                    AstExpr::MemberAccess { .. } | AstExpr::Index { .. }
+                                )
+                        });
+                    let local_kind = match ownership {
+                        baml_compiler2_ast::BindingOwnership::Own
+                        | baml_compiler2_ast::BindingOwnership::Let
+                        | baml_compiler2_ast::BindingOwnership::Const => LocalKind::Own,
+                        baml_compiler2_ast::BindingOwnership::Borrow => {
+                            if is_fresh_exclusive {
+                                LocalKind::Exclusive
+                            } else {
+                                LocalKind::Borrow
+                            }
+                        }
+                        baml_compiler2_ast::BindingOwnership::BorrowMut => {
+                            if is_fresh_exclusive {
+                                LocalKind::Exclusive
+                            } else {
+                                LocalKind::BorrowMut
+                            }
+                        }
+                    };
+                    let local = match &first_name {
+                        Some(name) => self.declare_binding_with_kind(
+                            pattern,
+                            site,
+                            name,
+                            local_ty.clone(),
+                            None,
+                            local_kind,
+                        )?,
+                        None => {
+                            let ty = match initializer {
+                                Some(init) => self.expr_ty(init)?,
+                                None => local_ty.clone(),
+                            };
+                            let l = self.checked_temp(ty);
+                            self.builder.local_decl_mut(l).meta.kind = local_kind;
+                            if ownership == baml_compiler2_ast::BindingOwnership::Own
+                                || is_fresh_exclusive
+                            {
+                                self.builder.local_decl_mut(l).meta.owns_fresh = true;
+                            }
+                            l
+                        }
+                    };
+                    if is_fresh_exclusive {
+                        self.builder.local_decl_mut(local).meta.owns_fresh = true;
                     }
-                };
+                    if is_borrow_binding && let Some(init) = initializer {
+                        self.check_borrow_init_surface_rules(
+                            init,
+                            Some(BorrowLocation::Stmt(stmt_id)),
+                        );
+                    }
+                    if ownership == baml_compiler2_ast::BindingOwnership::BorrowMut {
+                        self.builder.local_decl_mut(local).meta.is_mut_binding = true;
+                    }
 
-                let value = self.value_place(local);
-                if let Some(init) = initializer {
-                    self.lower_expr(init, value)?;
-                } else {
-                    self.assign_constant(value, Constant::Null);
-                }
+                    let value = self.value_place(local);
+                    let init_mode = match ownership {
+                        baml_compiler2_ast::BindingOwnership::Own
+                        | baml_compiler2_ast::BindingOwnership::Let
+                        | baml_compiler2_ast::BindingOwnership::Const => AccessMode::Own,
+                        baml_compiler2_ast::BindingOwnership::Borrow => AccessMode::Borrow,
+                        baml_compiler2_ast::BindingOwnership::BorrowMut => AccessMode::BorrowMut,
+                    };
+                    if let Some(init) = initializer {
+                        let direct_src = if is_borrow_binding && !is_fresh_exclusive {
+                            self.try_place_for_lend(init)?
+                        } else {
+                            None
+                        };
+                        self.with_view_context(is_borrow_binding, |this| {
+                            this.lower_expr_with_mode(init, value.clone(), init_mode)
+                        })?;
+                        if is_borrow_binding && !is_fresh_exclusive {
+                            let src_op = direct_src.map_or_else(
+                                || PreOperand::place_with_mode(init_mode, value.clone()),
+                                |p| PreOperand::place_with_mode(init_mode, p),
+                            );
+                            self.builder.push_pre_stmt(
+                                PreStmt::BeginBorrow {
+                                    dest: local,
+                                    sources: vec![src_op],
+                                    is_mut: ownership
+                                        == baml_compiler2_ast::BindingOwnership::BorrowMut,
+                                    is_lends_result: self.call_expr_is_lends(init),
+                                },
+                                Some(BorrowLocation::Stmt(stmt_id)),
+                            );
+                        }
+                    } else {
+                        self.assign_constant(value, Constant::Null);
+                    }
 
-                for extra in names.iter().skip(1) {
-                    let alias = self.declare_binding(pattern, site, extra, local_ty.clone())?;
-                    let (alias_value, value) = (self.value_place(alias), self.value_place(local));
-                    self.assign_operand(alias_value, Operand::Copy(value));
-                    self.push_keep_alive(alias);
+                    for extra in names.iter().skip(1) {
+                        let alias = self.declare_binding_with_kind(
+                            pattern,
+                            site,
+                            extra,
+                            local_ty.clone(),
+                            None,
+                            local_kind,
+                        )?;
+                        let (alias_value, src_value) =
+                            (self.value_place(alias), self.value_place(local));
+                        let src_op = self.read_place_operand(src_value);
+                        self.assign_operand(alias_value, src_op);
+                    }
+                    // Wildcard `own _ = expr;` or `borrow _ = View { ... };` drops immediately.
+                    if first_name.is_none()
+                        && (ownership == baml_compiler2_ast::BindingOwnership::Own
+                            || is_fresh_exclusive)
+                        && self.builder.local_decl(local).meta.may_drop
+                    {
+                        self.builder.push_pre_stmt(
+                            PreStmt::DropLocal { local },
+                            Some(BorrowLocation::Stmt(stmt_id)),
+                        );
+                    }
                 }
-                self.push_keep_alive(local);
             }
 
             AstStmt::While {
@@ -10124,13 +14756,6 @@ impl LoweringContext<'_, '_> {
                 };
                 let bb_exit = self.builder.create_block();
 
-                // A C-style header binding is per-iteration: the closures one
-                // iteration makes keep that iteration's value while the step
-                // advances the next one's (JS/Go). The header `let` ran once,
-                // before the loop; each captured binding it declared is
-                // re-celled, carrying its value, at the top of the step — the
-                // `continue` target too, so a skipped tail still gets its own
-                // cell.
                 let per_iteration_cells = match origin {
                     LoopOrigin::For { init } => self.captured_locals_of_statement(init),
                     LoopOrigin::While => Vec::new(),
@@ -10140,9 +14765,7 @@ impl LoweringContext<'_, '_> {
                 self.state.loop_context = Some(LoopContext {
                     break_target: bb_exit,
                     continue_target: bb_after,
-                    defer_depth: self.state.defer_stack.len(),
-                    keep_alive_depth: self.state.keep_alive_stack.len(),
-                    temp_keep_alive_depth: self.state.temp_keep_alives.len(),
+                    cleanup_depth: self.state.active_cleanups.len(),
                 });
 
                 if !self.builder.is_current_terminated() {
@@ -10156,11 +14779,9 @@ impl LoweringContext<'_, '_> {
                 self.lower_condition(condition, bb_body, bb_exit)?;
 
                 self.builder.set_current_block(bb_body);
-                let body_temp_depth = self.state.temp_keep_alives.len();
                 let body_ty = self.expr_ty(body)?;
                 let body_temp = self.checked_temp(body_ty);
                 self.lower_expr(body, Place::local(body_temp))?;
-                self.pop_temp_keep_alives_to_depth(body_temp_depth);
 
                 if !self.builder.is_current_terminated() {
                     self.builder.goto(bb_after);
@@ -10181,10 +14802,12 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::WhileLet {
+                ownership,
                 pattern,
                 scrutinee,
                 body,
             } => {
+                let inherited_own = ownership == baml_compiler2_ast::BindingOwnership::Own;
                 let bb_header = self.builder.create_block();
                 let bb_body = self.builder.create_block();
                 let bb_exit = self.builder.create_block();
@@ -10193,9 +14816,7 @@ impl LoweringContext<'_, '_> {
                 self.state.loop_context = Some(LoopContext {
                     break_target: bb_exit,
                     continue_target: bb_header,
-                    defer_depth: self.state.defer_stack.len(),
-                    keep_alive_depth: self.state.keep_alive_stack.len(),
-                    temp_keep_alive_depth: self.state.temp_keep_alives.len(),
+                    cleanup_depth: self.state.active_cleanups.len(),
                 });
 
                 if !self.builder.is_current_terminated() {
@@ -10203,31 +14824,77 @@ impl LoweringContext<'_, '_> {
                 }
 
                 self.builder.set_current_block(bb_header);
-                let header_temp_depth = self.state.temp_keep_alives.len();
-                let scrutinee_local = self.scrutinee_local(scrutinee)?;
-                self.pop_temp_keep_alives_to_depth(header_temp_depth);
-                self.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_exit)?;
+                let header_cleanup_depth = self.state.active_cleanups.len();
+                let has_mut_pat = !inherited_own && self.pattern_contains_borrow_mut(pattern);
+                let scrutinee_mode = if inherited_own {
+                    AccessMode::Own
+                } else if has_mut_pat {
+                    AccessMode::BorrowMut
+                } else {
+                    AccessMode::Borrow
+                };
+                let scrutinee_local = self
+                    .with_view_context(!inherited_own && !has_mut_pat, |this| {
+                        this.scrutinee_local_with_mode(scrutinee, scrutinee_mode)
+                    })?;
+                let is_fresh = !self.expr_resolves_to_place(scrutinee);
+                if is_fresh {
+                    let always_owned = self.scrutinee_always_owned(scrutinee, scrutinee_local);
+                    self.builder.local_decl_mut(scrutinee_local).meta.owns_fresh = true;
+                    self.builder.local_decl_mut(scrutinee_local).meta.kind =
+                        if inherited_own || always_owned {
+                            LocalKind::Own
+                        } else {
+                            LocalKind::Exclusive
+                        };
+                }
+                let bb_mismatch =
+                    if is_fresh && self.builder.local_decl(scrutinee_local).meta.may_drop {
+                        self.builder.create_block()
+                    } else {
+                        bb_exit
+                    };
+                self.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_mismatch)?;
+                if bb_mismatch != bb_exit {
+                    self.builder.set_current_block(bb_mismatch);
+                    self.builder.push_pre_stmt(
+                        PreStmt::DropLocal {
+                            local: scrutinee_local,
+                        },
+                        Some(BorrowLocation::Stmt(stmt_id)),
+                    );
+                    if !self.builder.is_current_terminated() {
+                        self.builder.goto(bb_exit);
+                    }
+                }
 
                 self.builder.set_current_block(bb_body);
-                let body_keep_alive_depth = self.state.keep_alive_stack.len();
-                let body_temp_depth = self.state.temp_keep_alives.len();
-                self.bind_pattern(scrutinee_local, pattern, DefinitionSite::Statement(stmt_id))?;
-                self.push_keep_alive(scrutinee_local);
-                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
+                self.state.scope_depth += 1;
+                if is_fresh && !inherited_own {
+                    self.state
+                        .active_cleanups
+                        .push(ActivePreCleanup::Local(scrutinee_local));
+                }
+                let site = DefinitionSite::Statement(stmt_id);
+                if !inherited_own && self.pattern_contains_structural(pattern) {
+                    self.bind_structural_borrow_pattern(scrutinee_local, pattern, site, ownership)?;
+                } else {
+                    self.bind_pattern_with_ownership(scrutinee_local, pattern, site, ownership)?;
+                }
                 let body_temp = self.checked_temp(self.expr_ty(body)?);
                 self.lower_expr(body, Place::local(body_temp))?;
-                self.pop_temp_keep_alives_to_depth(body_temp_depth);
+                self.pop_pre_cleanups_to_depth(header_cleanup_depth);
+                self.state.scope_depth -= 1;
                 if !self.builder.is_current_terminated() {
-                    self.emit_keep_alives_to_depth(body_keep_alive_depth);
                     self.builder.goto(bb_header);
                 }
-                self.state.keep_alive_stack.truncate(body_keep_alive_depth);
 
                 self.state.loop_context = prev_loop;
                 self.builder.set_current_block(bb_exit);
             }
 
             AstStmt::For {
+                ownership,
                 binding,
                 collection,
                 body,
@@ -10236,20 +14903,19 @@ impl LoweringContext<'_, '_> {
                 if matches!(coll_tir_ty, Tir2Ty::Never) {
                     return self.lower_dead_for_loop(stmt_id, binding, collection, body);
                 }
-                self.lower_iterable_for_loop(stmt_id, binding, collection, body)?;
+                self.lower_iterable_for_loop(stmt_id, ownership, binding, collection, body)?;
+            }
+
+            AstStmt::Drop { target } => {
+                self.lower_drop_stmt(target);
+            }
+
+            AstStmt::Lend { value } => {
+                self.lower_lend_stmt(value)?;
             }
 
             AstStmt::Return(expr) => {
-                let ret = Local(0);
-                match expr {
-                    Some(e) => self.lower_expr(e, Place::local(ret))?,
-                    None => self.assign_constant(Place::local(ret), Constant::Null),
-                }
-                self.emit_temp_keep_alives_to_depth(0);
-                self.replay_defers_to_depth(0)?;
-                self.emit_keep_alives_to_depth(0);
-                self.builder.goto(self.state.exit_block);
-                self.enter_dead_block();
+                self.lower_return(expr)?;
             }
 
             AstStmt::Throw { value } => {
@@ -10265,12 +14931,8 @@ impl LoweringContext<'_, '_> {
                     } else {
                         loop_ctx.continue_target
                     };
-                    let defer_depth = loop_ctx.defer_depth;
-                    let keep_alive_depth = loop_ctx.keep_alive_depth;
-                    let temp_keep_alive_depth = loop_ctx.temp_keep_alive_depth;
-                    self.emit_temp_keep_alives_to_depth(temp_keep_alive_depth);
-                    self.replay_defers_to_depth(defer_depth)?;
-                    self.emit_keep_alives_to_depth(keep_alive_depth);
+                    let cleanup_depth = loop_ctx.cleanup_depth;
+                    self.emit_pre_cleanups_to_depth(cleanup_depth);
                     self.builder.goto(target);
                 }
                 self.enter_dead_block();
@@ -10283,31 +14945,11 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::Assign { target, value } => {
-                let target_expr = &self.body.exprs[target];
-                if let AstExpr::OptionalChain { expr: inner } = target_expr {
+                if let AstExpr::OptionalChain { expr: inner } = &self.body.exprs[target] {
                     let inner = *inner;
                     self.in_optional_chain(|this| this.lower_chain_assign(inner, value), |_| ())?;
-                } else if self.try_lower_virtual_field_assign(target, value)? {
                 } else {
-                    let place = self.lower_lvalue(target)?;
-                    let target_local = match &place {
-                        Place::Local(local) => Some(*local),
-                        Place::Deref(cell) => cell.local(),
-                        _ => None,
-                    };
-                    if let Some(local) = target_local
-                        && self.state.keep_alive_stack.contains(&local)
-                    {
-                        let rhs_ty = self.expr_ty(value)?;
-                        let rhs_tmp = self.checked_temp(rhs_ty);
-                        self.lower_expr(value, Place::local(rhs_tmp))?;
-                        self.emit_keep_alive(local);
-                        if !self.builder.is_current_terminated() {
-                            self.assign_operand(place, Operand::Copy(Place::Local(rhs_tmp)));
-                        }
-                    } else {
-                        self.lower_expr(value, place)?;
-                    }
+                    self.lower_chain_assign(target, value)?;
                 }
             }
 
@@ -10324,8 +14966,8 @@ impl LoweringContext<'_, '_> {
             AstStmt::Missing => {
                 let panic_fn = self.lang_function(baml_base::LangPackage::Baml, &["sys"], "panic");
                 let panic_id = self.interner.intern_func(panic_fn);
-                let callee = Operand::Constant(Constant::Function(panic_id));
-                let msg = Operand::Constant(Constant::String("missing statement".to_string()));
+                let callee = PreOperand::Constant(Constant::Function(panic_id));
+                let msg = PreOperand::Constant(Constant::String("missing statement".to_string()));
                 let temp = self.temp(RuntimeTy::Never);
                 let unreachable_block = self.builder.create_block();
                 self.builder
@@ -10334,9 +14976,6 @@ impl LoweringContext<'_, '_> {
                 self.never_entered();
             }
         }
-
-        self.pop_temp_keep_alives_to_depth(stmt_temp_depth);
-        self.builder.current_source_span = prev_span;
         Ok(())
     }
 
@@ -10361,7 +15000,7 @@ impl LoweringContext<'_, '_> {
         base_id: AstExprId,
         outside_chain: &str,
     ) -> Lowered<(Place, RuntimeTy)> {
-        let base_op = self.lower_to_operand(base_id)?;
+        let base_op = self.lower_to_operand_with_mode(base_id, AccessMode::BorrowMut)?;
         let base_ty = self.expr_ty(base_id)?;
         let base_local = self.operand_to_local(base_op, base_ty);
         let present_ty = self.present_ty(expr_id)?;
@@ -10379,6 +15018,11 @@ impl LoweringContext<'_, '_> {
         let expr = self.body.exprs[expr_id].clone();
         match &expr {
             AstExpr::Path(segments) if segments.len() == 1 => {
+                if let Some((loaded, _)) =
+                    self.try_load_slot_ref_binding(expr_id, &segments[0], true, true, None)
+                {
+                    return Ok(Place::Local(loaded));
+                }
                 self.place_for_path(expr_id, &segments[0]).ok_or_else(|| {
                     self.internal_error(
                         &format!(
@@ -10392,7 +15036,7 @@ impl LoweringContext<'_, '_> {
             }
             AstExpr::Path(segments) if segments.len() >= 2 => {
                 let Some((mut current_place, mut current_ty)) =
-                    self.path_chain_root(expr_id, segments)?
+                    self.with_slot_ref_mut(true, |this| this.path_chain_root(expr_id, segments))?
                 else {
                     return Err(self.internal_error(
                         &format!(
@@ -10428,9 +15072,12 @@ impl LoweringContext<'_, '_> {
                         expr_id,
                     ));
                 };
-                let receiver = self.copied_out(current_place, current_ty);
+                let base_place = match current_place {
+                    p @ (Place::Local(_) | Place::Field { .. } | Place::Deref(_)) => p,
+                    other => Place::local(self.copied_out(other, current_ty)),
+                };
                 Ok(Place::Field {
-                    base: Box::new(Place::local(receiver)),
+                    base: Box::new(base_place),
                     field: slot.index,
                 })
             }
@@ -10438,7 +15085,7 @@ impl LoweringContext<'_, '_> {
                 let base_id = *base;
                 let member_name = member.clone();
                 let base_ty = self.expr_ty(base_id)?;
-                let base_op = self.lower_to_operand(base_id)?;
+                let base_op = self.lower_to_operand_with_mode(base_id, AccessMode::BorrowMut)?;
                 let base_place = Place::local(self.operand_to_local(base_op, base_ty.clone()));
                 if let RuntimeTy::Class(ref tn, _) = base_ty {
                     if let Some(idx) =
@@ -10470,15 +15117,20 @@ impl LoweringContext<'_, '_> {
                 let base_id = *base;
                 let index_id = *index;
                 let base_ty = self.expr_ty(base_id)?;
-                let base_op = self.lower_to_operand(base_id)?;
+                let base_op = self.lower_to_operand_with_mode(base_id, AccessMode::BorrowMut)?;
                 let base_place = Place::local(self.operand_to_local(base_op, base_ty.clone()));
-                let index_op = self.lower_index_operand(index_id)?;
+                let kind = self.index_kind_of(&base_ty);
+                let index_op = if kind == IndexKind::Map {
+                    self.lower_to_operand_with_mode(index_id, AccessMode::Own)?
+                } else {
+                    self.lower_index_operand(index_id)?
+                };
                 let index_ty = self.expr_ty(index_id)?;
                 let index_local = self.operand_to_local(index_op, index_ty);
                 Ok(Place::Index {
                     base: Box::new(base_place),
                     index: index_local,
-                    kind: self.index_kind_of(&base_ty),
+                    kind,
                 })
             }
             AstExpr::OptionalMemberAccess { base, member } => {
@@ -10530,11 +15182,12 @@ impl LoweringContext<'_, '_> {
                         expr_id,
                     )
                 })?;
-                let (index_local, _) = self.lower_null_safe_index(index_id, bb_null)?;
+                let kind = self.index_kind_of(&present_ty);
+                let (index_local, _index_ty) = self.lower_null_safe_index(index_id, bb_null)?;
                 Ok(Place::Index {
                     base: Box::new(present),
                     index: index_local,
-                    kind: self.index_kind_of(&present_ty),
+                    kind,
                 })
             }
             _ => {
@@ -10552,25 +15205,90 @@ impl LoweringContext<'_, '_> {
         &mut self,
         expr_id: AstExprId,
         scrutinee: AstExprId,
+        scrutinee_ownership: baml_compiler2_ast::BindingOwnership,
         arm_ids: &[baml_compiler2_ast::MatchArmId],
         dest: Place,
     ) -> Lowered<()> {
-        let is_exhaustive = self.tir_is_exhaustive_match(expr_id);
-
-        let mut scrutinee_local = self.scrutinee_local(scrutinee)?;
-        // Every arm asks about the value the match began with, which a guard
-        // can replace in the variable it was read from.
-        if arm_ids
-            .iter()
-            .any(|arm| self.body.match_arms[*arm].guard.is_some())
+        if self.state.expecting_view
+            && let Place::Local(d) = &dest
+            && self.builder.local_decl(*d).meta.is_synthetic_temp
+            && self.builder.local_decl(*d).meta.kind == LocalKind::Own
         {
-            let value = self.checked_temp(self.local_decl_ty(scrutinee_local));
-            self.assign_operand(
-                Place::local(value),
-                Operand::Copy(Place::local(scrutinee_local)),
-            );
-            self.push_temp_keep_alive(value);
-            scrutinee_local = value;
+            self.builder.local_decl_mut(*d).meta.kind = LocalKind::Borrow;
+        }
+        let match_cleanup_depth = self.state.active_cleanups.len();
+        let is_exhaustive = self.tir_is_exhaustive_match(expr_id);
+        let scrutinee_is_own = scrutinee_ownership == baml_compiler2_ast::BindingOwnership::Own;
+        let scrutinee_is_mut =
+            scrutinee_ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
+        let scrutinee_mode = if scrutinee_is_own {
+            AccessMode::Own
+        } else if scrutinee_is_mut {
+            AccessMode::BorrowMut
+        } else {
+            AccessMode::Borrow
+        };
+
+        let has_guards = arm_ids
+            .iter()
+            .any(|arm| self.body.match_arms[*arm].guard.is_some());
+        let is_slot_ref_scrutinee = !scrutinee_is_own
+            && has_guards
+            && matches!(&self.body.exprs[scrutinee], AstExpr::Path(segs) if segs.len() == 1
+                && self.binding_id_for_path(scrutinee, &segs[0])
+                    .is_some_and(|bid| self.binding_slot_ref_ty(bid).is_some()));
+        let reload_slot_ref = is_slot_ref_scrutinee.then_some((scrutinee, scrutinee_mode));
+
+        let mut scrutinee_local = if is_slot_ref_scrutinee {
+            let AstExpr::Path(segs) = &self.body.exprs[scrutinee] else {
+                unreachable!()
+            };
+            self.local_for_path(scrutinee, &segs[0]).unwrap_or(Local(0))
+        } else {
+            self.with_view_context(!scrutinee_is_own && !scrutinee_is_mut, |this| {
+                this.scrutinee_local_with_mode(scrutinee, scrutinee_mode)
+            })?
+        };
+        let is_fresh = !self.expr_resolves_to_place(scrutinee);
+        let is_lends = self.builder.local_decl(scrutinee_local).meta.is_lends_temp;
+        if !is_lends && (is_fresh || scrutinee_is_own) {
+            let always_owned = self.scrutinee_always_owned(scrutinee, scrutinee_local);
+            self.builder.local_decl_mut(scrutinee_local).meta.owns_fresh = true;
+            self.builder.local_decl_mut(scrutinee_local).meta.kind =
+                if scrutinee_is_own || always_owned {
+                    LocalKind::Own
+                } else {
+                    LocalKind::Exclusive
+                };
+            self.state
+                .active_cleanups
+                .push(ActivePreCleanup::Local(scrutinee_local));
+        } else if self
+            .builder
+            .local_decl(scrutinee_local)
+            .meta
+            .is_synthetic_temp
+        {
+            self.builder
+                .local_decl_mut(scrutinee_local)
+                .meta
+                .is_match_scrutinee = true;
+        }
+
+        let orig_scrutinee = scrutinee_local;
+        if !is_fresh && !scrutinee_is_own && !is_slot_ref_scrutinee && has_guards {
+            let scrut_tir = self
+                .tir_expr_type(scrutinee)
+                .cloned()
+                .unwrap_or_else(|_| Tir2Ty::from(&self.local_decl_ty(scrutinee_local)));
+            if is_copy_tir_type(self.db, &scrut_tir) {
+                let value = self.checked_temp(self.local_decl_ty(scrutinee_local));
+                self.assign_operand(
+                    Place::local(value),
+                    PreOperand::copy(Place::local(scrutinee_local)),
+                );
+                scrutinee_local = value;
+            }
         }
 
         let bb_join = self.builder.create_block();
@@ -10586,29 +15304,31 @@ impl LoweringContext<'_, '_> {
             .collect();
 
         let scrutinee_ty = self.expr_ty(scrutinee)?;
-        let saved_scrutinee = self
-            .state
-            .match_scrutinee
-            .replace(MatchScrutinee::new(scrutinee_local, scrutinee_ty));
+        let scrutinee_header_is_mut =
+            scrutinee_ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
+        let mut ms = MatchScrutinee::new(
+            orig_scrutinee,
+            scrutinee_ty,
+            scrutinee_is_own,
+            scrutinee_header_is_mut,
+        );
+        if scrutinee_local != orig_scrutinee {
+            ms.record_copy(orig_scrutinee, scrutinee_local);
+        }
+        let saved_scrutinee = self.state.match_scrutinee.replace(ms);
 
-        let switched = self.try_lower_as_switch(
-            scrutinee_local,
-            &switch_arms,
-            dest.clone(),
-            bb_join,
-            SwitchOtherwise::Match { is_exhaustive },
-        )?;
+        let switched = if reload_slot_ref.is_some() {
+            false
+        } else {
+            self.try_lower_as_switch(
+                scrutinee_local,
+                &switch_arms,
+                dest.clone(),
+                bb_join,
+                SwitchOtherwise::Match { is_exhaustive },
+            )?
+        };
         if !switched {
-            // Whether any non-final arm's emitted test can reject a value the
-            // static exhaustiveness proof counted as matched (a typevar
-            // template test meeting a callable with no reconstructible type —
-            // see `pattern_test_can_reject_covered_values`). If so, the final
-            // arm's test must be emitted (with a throw on fall-through)
-            // instead of skipped: a wrongly-rejected value falling into an
-            // untested final arm would silently bind at the wrong type,
-            // while the throw fails loud. The same goes for an arm that tests
-            // a part: `[_, ..]` and `[]` together take every list, but neither
-            // test failing shows the value is not a list.
             let mut backstop_last_arm = false;
             if let Some((_, covered)) = arms.split_last() {
                 for arm in covered {
@@ -10622,6 +15342,7 @@ impl LoweringContext<'_, '_> {
             }
             self.lower_match_chain(
                 scrutinee_local,
+                reload_slot_ref,
                 &arms,
                 dest,
                 bb_join,
@@ -10632,6 +15353,7 @@ impl LoweringContext<'_, '_> {
 
         self.state.match_scrutinee = saved_scrutinee;
         self.builder.set_current_block(bb_join);
+        self.pop_pre_cleanups_to_depth(match_cleanup_depth);
         Ok(())
     }
 
@@ -10830,7 +15552,7 @@ impl LoweringContext<'_, '_> {
 
         let bb_entry = self.builder.current_block();
 
-        let read: Option<fn(Place) -> Rvalue> = match &switch_kind {
+        let read: Option<fn(Place) -> PreRvalue> = match &switch_kind {
             Some(SwitchKind::EnumDiscriminant(_)) => Some(Rvalue::Discriminant),
             Some(SwitchKind::TypeTag) => Some(Rvalue::TypeTag),
             _ => None,
@@ -10840,9 +15562,9 @@ impl LoweringContext<'_, '_> {
                 let key = self.temp(RuntimeTy::Int);
                 self.builder
                     .assign(Place::local(key), read(Place::local(scrutinee)));
-                Operand::copy_local(key)
+                PreOperand::copy(Place::Local(key))
             }
-            None => Operand::Copy(Place::Local(scrutinee)),
+            None => self.read_place_operand(Place::Local(scrutinee)),
         };
         let lower_arm = |this: &mut Self, arm_idx: usize, dest: Place| {
             let (pattern, body, _) = arms[arm_idx];
@@ -10917,8 +15639,8 @@ impl LoweringContext<'_, '_> {
                 self.emit_catch_wildcard_entry(error_local, true, bb_panic);
                 let bb_wildcard_body = self.builder.current_block();
                 self.builder.set_current_block(bb_panic);
-                self.builder
-                    .rethrow(Operand::Copy(Place::Local(error_local)), context_local);
+                let err_op = self.read_place_operand(Place::Local(error_local));
+                self.builder.rethrow(err_op, context_local);
                 self.builder.set_current_block(bb_wildcard_body);
             }
             lower_arm(self, idx, dest)?;
@@ -10939,8 +15661,8 @@ impl LoweringContext<'_, '_> {
                     context_local,
                     ..
                 } => {
-                    self.builder
-                        .rethrow(Operand::Copy(Place::Local(*error_local)), *context_local);
+                    let err_op = self.read_place_operand(Place::Local(*error_local));
+                    self.builder.rethrow(err_op, *context_local);
                 }
             }
         }
@@ -10989,35 +15711,109 @@ impl LoweringContext<'_, '_> {
         join: BlockId,
     ) -> Lowered<()> {
         let site = DefinitionSite::PatternBinding(arm.pattern);
-        let keep_alive_depth = self.state.keep_alive_stack.len();
-        let arm_temp_depth = self.state.temp_keep_alives.len();
-        if let AstPattern::Or(parts) = self.body.patterns[arm.pattern].clone() {
+        let arm_cleanup_depth = self.state.active_cleanups.len();
+        self.state.scope_depth += 1;
+        let arm_ownership = if self
+            .state
+            .match_scrutinee
+            .as_ref()
+            .is_some_and(|ms| ms.scrutinee_is_own)
+        {
+            baml_compiler2_ast::BindingOwnership::Own
+        } else {
+            baml_compiler2_ast::BindingOwnership::Borrow
+        };
+        let orig_scrutinee = self
+            .state
+            .match_scrutinee
+            .as_ref()
+            .and_then(|ms| ms.orig_for(scrutinee))
+            .unwrap_or(scrutinee);
+        let deferred_commit = if let AstPattern::Or(parts) = self.body.patterns[arm.pattern].clone()
+        {
             self.declare_or_pattern_bindings(arm.pattern, arm.pattern, site)?;
-            self.lower_or_pattern_assign_existing(scrutinee, &parts, arm.pattern, site, bb_next)?;
+            self.lower_or_pattern_assign_existing(
+                scrutinee,
+                &parts,
+                arm.pattern,
+                site,
+                arm_ownership,
+                bb_next,
+            )?;
+            None
         } else {
             let bb_body = self.builder.create_block();
             self.lower_pattern_test(scrutinee, arm.pattern, bb_body, bb_next)?;
             self.builder.set_current_block(bb_body);
-            self.bind_pattern(scrutinee, arm.pattern, site)?;
-        }
-        self.push_keep_alive_for_pattern(arm.pattern, site);
+            if arm_ownership != baml_compiler2_ast::BindingOwnership::Own
+                && self.pattern_contains_structural(arm.pattern)
+            {
+                self.bind_structural_borrow_pattern(scrutinee, arm.pattern, site, arm_ownership)?;
+                None
+            } else {
+                Some(self.bind_pattern_with_ownership_parts(
+                    scrutinee,
+                    arm.pattern,
+                    site,
+                    arm_ownership,
+                )?)
+            }
+        };
         if let Some(guard) = arm.guard {
             let bb_guarded = self.builder.create_block();
-            self.lower_condition(guard, bb_guarded, bb_next)?;
+            let bb_guard_fail = self.builder.create_block();
+            self.lower_condition(guard, bb_guarded, bb_guard_fail)?;
+            self.builder.set_current_block(bb_guard_fail);
+            if arm_ownership == baml_compiler2_ast::BindingOwnership::Own {
+                // Guard failed: this arm did NOT take ownership of the scrutinee!
+                // Disarm arm bindings without dropping them so the next arm sees the live value.
+                let arm_locals: Vec<Local> = self.state.active_cleanups[arm_cleanup_depth..]
+                    .iter()
+                    .filter_map(|c| match *c {
+                        ActivePreCleanup::Local(l) => Some(l),
+                        _ => None,
+                    })
+                    .collect();
+                for l in arm_locals {
+                    self.builder
+                        .push_pre_stmt(PreStmt::InitLocal { local: l }, None);
+                }
+            } else {
+                self.emit_pre_cleanups_to_depth(arm_cleanup_depth);
+            }
+            self.builder.goto(bb_next);
             self.builder.set_current_block(bb_guarded);
         }
-        self.lower_expr(arm.body, dest.clone())?;
-        self.pop_temp_keep_alives_to_depth(arm_temp_depth);
-        self.pop_keep_alives_to_depth(keep_alive_depth);
+        if let Some((bound_locals, discarded_places, moved_scrutinee_directly)) = deferred_commit {
+            self.commit_pattern_ownership(
+                orig_scrutinee,
+                scrutinee,
+                arm.pattern,
+                arm_ownership,
+                bound_locals,
+                discarded_places,
+                moved_scrutinee_directly,
+            );
+        }
+        let branch_mode = if self.state.expecting_view {
+            AccessMode::Borrow
+        } else {
+            AccessMode::Own
+        };
+        self.lower_expr_with_mode(arm.body, dest.clone(), branch_mode)?;
+        self.pop_pre_cleanups_to_depth(arm_cleanup_depth);
+        self.state.scope_depth -= 1;
         if !self.builder.is_current_terminated() {
             self.builder.goto(join);
         }
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn lower_match_chain(
         &mut self,
         scrutinee: Local,
+        reload_slot_ref: Option<(AstExprId, AccessMode)>,
         arms: &[baml_compiler2_ast::MatchArm],
         dest: Place,
         join: BlockId,
@@ -11039,6 +15835,16 @@ impl LoweringContext<'_, '_> {
         let arm = &arms[0];
         let rest = &arms[1..];
 
+        let arm_scrutinee = if let Some((scrut_expr, mode)) = reload_slot_ref {
+            let loaded = self.scrutinee_local_with_mode(scrut_expr, mode)?;
+            if let Some(ms) = self.state.match_scrutinee.as_mut() {
+                ms.record_copy(scrutinee, loaded);
+            }
+            loaded
+        } else {
+            scrutinee
+        };
+
         // Exhaustive last arm: skip the pattern test — it must match. Do not
         // take this shortcut for Or-patterns because bindings must come from
         // the specific alternative that matched.
@@ -11059,7 +15865,7 @@ impl LoweringContext<'_, '_> {
             // skip.
             let last_is_refutable = !matches!(
                 self.body.patterns[arm.pattern],
-                AstPattern::Wildcard | AstPattern::Bind { subpat: None, .. }
+                AstPattern::Wildcard { subpat: None, .. } | AstPattern::Bind { subpat: None, .. }
             );
             // A pattern that takes the value apart is tested too. That it must
             // match can follow from several parts at once (`(A, B)` after
@@ -11067,25 +15873,44 @@ impl LoweringContext<'_, '_> {
             if (backstop_last_arm || self.tests_a_part(arm.pattern)) && last_is_refutable {
                 let bb_body = self.builder.create_block();
                 let bb_unmatched = self.builder.create_block();
-                self.lower_pattern_test(scrutinee, arm.pattern, bb_body, bb_unmatched)?;
+                self.lower_pattern_test(arm_scrutinee, arm.pattern, bb_body, bb_unmatched)?;
                 self.builder.set_current_block(bb_unmatched);
                 self.throw_no_arm_matched();
                 self.builder.set_current_block(bb_body);
             }
-            let keep_alive_depth = self.state.keep_alive_stack.len();
-            let arm_temp_depth = self.state.temp_keep_alives.len();
-            self.bind_pattern(
-                scrutinee,
-                arm.pattern,
-                DefinitionSite::PatternBinding(arm.pattern),
-            )?;
-            self.push_keep_alive_for_pattern(
-                arm.pattern,
-                DefinitionSite::PatternBinding(arm.pattern),
-            );
-            self.lower_expr(arm.body, dest)?;
-            self.pop_temp_keep_alives_to_depth(arm_temp_depth);
-            self.pop_keep_alives_to_depth(keep_alive_depth);
+            let arm_cleanup_depth = self.state.active_cleanups.len();
+            self.state.scope_depth += 1;
+            let site = DefinitionSite::PatternBinding(arm.pattern);
+            let arm_ownership = if self
+                .state
+                .match_scrutinee
+                .as_ref()
+                .is_some_and(|ms| ms.scrutinee_is_own)
+            {
+                baml_compiler2_ast::BindingOwnership::Own
+            } else {
+                baml_compiler2_ast::BindingOwnership::Borrow
+            };
+            if arm_ownership != baml_compiler2_ast::BindingOwnership::Own
+                && self.pattern_contains_structural(arm.pattern)
+            {
+                self.bind_structural_borrow_pattern(
+                    arm_scrutinee,
+                    arm.pattern,
+                    site,
+                    arm_ownership,
+                )?;
+            } else {
+                self.bind_pattern_with_ownership(arm_scrutinee, arm.pattern, site, arm_ownership)?;
+            }
+            let branch_mode = if self.state.expecting_view {
+                AccessMode::Borrow
+            } else {
+                AccessMode::Own
+            };
+            self.lower_expr_with_mode(arm.body, dest, branch_mode)?;
+            self.pop_pre_cleanups_to_depth(arm_cleanup_depth);
+            self.state.scope_depth -= 1;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(join);
             }
@@ -11093,10 +15918,18 @@ impl LoweringContext<'_, '_> {
         }
 
         let bb_next = self.builder.create_block();
-        self.lower_tested_arm(scrutinee, arm, bb_next, &dest, join)?;
+        self.lower_tested_arm(arm_scrutinee, arm, bb_next, &dest, join)?;
 
         self.builder.set_current_block(bb_next);
-        self.lower_match_chain(scrutinee, rest, dest, join, exhaustive, backstop_last_arm)?;
+        self.lower_match_chain(
+            scrutinee,
+            reload_slot_ref,
+            rest,
+            dest,
+            join,
+            exhaustive,
+            backstop_last_arm,
+        )?;
         Ok(())
     }
 
@@ -11114,24 +15947,28 @@ impl LoweringContext<'_, '_> {
             panic.clone(),
             Rvalue::Aggregate {
                 kind,
-                fields: vec![Operand::Constant(Constant::String(message))],
+                fields: vec![PreOperand::Constant(Constant::String(message))],
             },
         );
-        self.builder.throw(Operand::Copy(panic));
+        self.builder.throw(PreOperand::own(panic));
     }
 
     fn tests_a_part(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Bind { subpat, .. } => subpat.is_some_and(|sub| self.tests_a_part(sub)),
+            AstPattern::Bind { subpat, .. } | AstPattern::Wildcard { subpat, .. } => {
+                subpat.is_some_and(|sub| self.tests_a_part(sub))
+            }
             AstPattern::Or(parts) => parts.iter().any(|part| self.tests_a_part(*part)),
-            AstPattern::Tuple(parts) => parts
+            AstPattern::Tuple {
+                elements: parts, ..
+            } => parts
                 .iter()
                 .any(|part| !self.is_irrefutable_catch_all(*part)),
             AstPattern::Class { fields, .. } => fields
                 .iter()
                 .any(|field| !self.is_irrefutable_catch_all(field.pat)),
             AstPattern::Array { .. } => true,
-            AstPattern::Type(_) | AstPattern::Wildcard => false,
+            AstPattern::Type(_) => false,
         }
     }
 
@@ -11151,7 +15988,10 @@ impl LoweringContext<'_, '_> {
     /// pattern it does not match.
     fn pattern_test_can_reject_covered_values(&self, pat_id: AstPatId) -> Lowered<bool> {
         match &self.body.patterns[pat_id] {
-            AstPattern::Or(parts) | AstPattern::Tuple(parts) => {
+            AstPattern::Or(parts)
+            | AstPattern::Tuple {
+                elements: parts, ..
+            } => {
                 for part in parts {
                     if self.pattern_test_can_reject_covered_values(*part)? {
                         return Ok(true);
@@ -11161,8 +16001,13 @@ impl LoweringContext<'_, '_> {
             }
             AstPattern::Bind {
                 subpat: Some(sp), ..
+            }
+            | AstPattern::Wildcard {
+                subpat: Some(sp), ..
             } => self.pattern_test_can_reject_covered_values(*sp),
-            AstPattern::Wildcard | AstPattern::Bind { subpat: None, .. } => Ok(false),
+            AstPattern::Wildcard { subpat: None, .. } | AstPattern::Bind { subpat: None, .. } => {
+                Ok(false)
+            }
             // Typevar-carrying patterns route through the dispatch-guard
             // template (see `lower_pattern_test`); only their realized
             // bindings can name a function type a closure would need to
@@ -11254,13 +16099,13 @@ impl LoweringContext<'_, '_> {
         failure: BlockId,
     ) {
         let test = Rvalue::IsTypeTag {
-            operand: Operand::Copy(Place::Local(scrutinee)),
+            operand: self.read_place_operand(Place::Local(scrutinee)),
             tag,
         };
         let test_local = self.temp(RuntimeTy::Bool);
         self.builder.assign(Place::local(test_local), test);
         self.builder
-            .branch(Operand::Copy(Place::Local(test_local)), success, failure);
+            .branch(PreOperand::copy(Place::Local(test_local)), success, failure);
     }
 
     fn emit_tuple_shape_branch(
@@ -11319,22 +16164,18 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let test = self.type_test(ty_template)?;
         if self.state.atomic_pattern_test {
-            self.builder.narrow_bind(
-                Operand::Copy(Place::Local(scrutinee)),
-                test,
-                scrutinee,
-                success,
-                failure,
-            );
+            let scrut_op = self.read_place_operand(Place::Local(scrutinee));
+            self.builder
+                .narrow_bind(scrut_op, test, scrutinee, success, failure);
         } else {
             let test = Rvalue::IsType {
-                operand: Operand::Copy(Place::Local(scrutinee)),
+                operand: self.read_place_operand(Place::Local(scrutinee)),
                 test,
             };
             let test_local = self.temp(RuntimeTy::Bool);
             self.builder.assign(Place::local(test_local), test);
             self.builder
-                .branch(Operand::Copy(Place::Local(test_local)), success, failure);
+                .branch(PreOperand::copy(Place::Local(test_local)), success, failure);
         }
         Ok(())
     }
@@ -11371,12 +16212,17 @@ impl LoweringContext<'_, '_> {
 
     fn pattern_contains_structural(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Class { .. } | AstPattern::Array { .. } | AstPattern::Tuple(_) => true,
+            AstPattern::Class { .. } | AstPattern::Array { .. } | AstPattern::Tuple { .. } => true,
             AstPattern::Or(parts) => parts.iter().any(|p| self.pattern_contains_structural(*p)),
             AstPattern::Bind {
                 subpat: Some(sub), ..
+            }
+            | AstPattern::Wildcard {
+                subpat: Some(sub), ..
             } => self.pattern_contains_structural(*sub),
-            AstPattern::Wildcard | AstPattern::Bind { .. } | AstPattern::Type(_) => false,
+            AstPattern::Wildcard { subpat: None, .. }
+            | AstPattern::Bind { subpat: None, .. }
+            | AstPattern::Type(_) => false,
         }
     }
 
@@ -11455,13 +16301,12 @@ impl LoweringContext<'_, '_> {
             None => Place::Local(scrutinee),
         };
         let field_local = self.checked_temp(field_ty);
-        self.assign_operand(
-            Place::local(field_local),
-            Operand::Copy(Place::Field {
-                base: Box::new(object),
-                field: field_idx,
-            }),
-        );
+        let field_place = Place::Field {
+            base: Box::new(object),
+            field: field_idx,
+        };
+        let field_op = self.read_place_operand(field_place);
+        self.assign_operand(Place::local(field_local), field_op);
         Ok(field_local)
     }
 
@@ -11577,12 +16422,12 @@ impl LoweringContext<'_, '_> {
             Rvalue::BinaryOp {
                 op: if has_rest { BinOp::Ge } else { BinOp::Eq },
                 kind: OperandKind::Int,
-                left: Operand::Copy(Place::local(len_local)),
-                right: Operand::Copy(Place::local(expected)),
+                left: PreOperand::copy(Place::local(len_local)),
+                right: PreOperand::copy(Place::local(expected)),
             },
         );
         self.builder
-            .branch(Operand::Copy(Place::local(test_local)), success, failure);
+            .branch(PreOperand::copy(Place::local(test_local)), success, failure);
     }
 
     fn project_array_pattern_element_from_start(
@@ -11609,8 +16454,8 @@ impl LoweringContext<'_, '_> {
             Rvalue::BinaryOp {
                 op: BinOp::Sub,
                 kind: OperandKind::Int,
-                left: Operand::Copy(Place::local(len_local)),
-                right: Operand::Copy(Place::local(offset)),
+                left: PreOperand::copy(Place::local(len_local)),
+                right: PreOperand::copy(Place::local(offset)),
             },
         );
         self.project_array_pattern_element(scrutinee, elem_pat, index_local)
@@ -11662,14 +16507,18 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<Local> {
         let held = self.list_element(&self.local_decl_ty(scrutinee));
         let elem_ty = self.pattern_element_ty(held, elem_pat)?;
+        let elem_mode = self.effective_access_mode(AccessMode::Borrow, &Tir2Ty::from(&elem_ty));
         let elem_local = self.checked_temp(elem_ty);
         self.assign_operand(
             Place::local(elem_local),
-            Operand::Copy(Place::Index {
-                base: Box::new(Place::Local(scrutinee)),
-                index: index_local,
-                kind: IndexKind::Array,
-            }),
+            PreOperand::place_with_mode(
+                elem_mode,
+                Place::Index {
+                    base: Box::new(Place::Local(scrutinee)),
+                    index: index_local,
+                    kind: IndexKind::Array,
+                },
+            ),
         );
         Ok(elem_local)
     }
@@ -11682,6 +16531,16 @@ impl LoweringContext<'_, '_> {
         suffix_len: usize,
     ) -> Lowered<Local> {
         let rest_ty = self.pat_ty(rest_pat)?;
+        self.project_array_pattern_rest_ty(scrutinee, rest_ty, prefix_len, suffix_len)
+    }
+
+    fn project_array_pattern_rest_ty(
+        &mut self,
+        scrutinee: Local,
+        rest_ty: RuntimeTy,
+        prefix_len: usize,
+        suffix_len: usize,
+    ) -> Lowered<Local> {
         let rest_local = self.checked_temp(rest_ty);
         let start = self.const_usize_int_local(prefix_len);
         let end = if suffix_len == 0 {
@@ -11695,8 +16554,8 @@ impl LoweringContext<'_, '_> {
                 Rvalue::BinaryOp {
                     op: BinOp::Sub,
                     kind: OperandKind::Int,
-                    left: Operand::Copy(Place::local(len_local)),
-                    right: Operand::Copy(Place::local(suffix)),
+                    left: PreOperand::copy(Place::local(len_local)),
+                    right: PreOperand::copy(Place::local(suffix)),
                 },
             );
             end
@@ -11705,8 +16564,8 @@ impl LoweringContext<'_, '_> {
             .unfold_index_receiver(&self.local_decl_ty(scrutinee), &mut Vec::new())
             .strip_null()
         {
-            let bounds = [start, end].map(|bound| Operand::Copy(Place::local(bound)));
-            self.emit_array_call("slice", scrutinee, bounds.to_vec(), rest_local)?;
+            let bounds = [start, end].map(|bound| PreOperand::copy(Place::local(bound)));
+            self.emit_array_call("_slice_raw", scrutinee, bounds.to_vec(), rest_local)?;
         } else {
             self.copy_elements(scrutinee, start, end, rest_local)?;
         }
@@ -11737,39 +16596,40 @@ impl LoweringContext<'_, '_> {
             Rvalue::BinaryOp {
                 op: BinOp::Lt,
                 kind: OperandKind::Int,
-                left: Operand::Copy(Place::local(start)),
-                right: Operand::Copy(Place::local(end)),
+                left: PreOperand::copy(Place::local(start)),
+                right: PreOperand::copy(Place::local(end)),
             },
         );
         self.builder
-            .branch(Operand::Copy(Place::local(more)), body, done);
+            .branch(PreOperand::copy(Place::local(more)), body, done);
 
         self.builder.set_current_block(body);
         let held = self.list_element(&self.local_decl_ty(from));
-        let element = self.checked_temp(held.unwrap_or(RuntimeTy::Unknown));
+        let elem_rt = held.unwrap_or(RuntimeTy::Unknown);
+        let elem_mode = self.effective_access_mode(AccessMode::Borrow, &Tir2Ty::from(&elem_rt));
+        let element = self.checked_temp(elem_rt);
         self.assign_operand(
             Place::local(element),
-            Operand::Copy(Place::Index {
-                base: Box::new(Place::Local(from)),
-                index: start,
-                kind: IndexKind::Array,
-            }),
+            PreOperand::place_with_mode(
+                elem_mode,
+                Place::Index {
+                    base: Box::new(Place::Local(from)),
+                    index: start,
+                    kind: IndexKind::Array,
+                },
+            ),
         );
         let length = self.temp(RuntimeTy::Int);
-        self.emit_array_call(
-            "push",
-            into,
-            vec![Operand::Copy(Place::local(element))],
-            length,
-        )?;
+        let elem_op = self.own_or_copy_place(Place::local(element));
+        self.emit_array_call("push", into, vec![elem_op], length)?;
         let one = self.const_int_local(1);
         self.builder.assign(
             Place::local(start),
             Rvalue::BinaryOp {
                 op: BinOp::Add,
                 kind: OperandKind::Int,
-                left: Operand::Copy(Place::local(start)),
-                right: Operand::Copy(Place::local(one)),
+                left: PreOperand::copy(Place::local(start)),
+                right: PreOperand::copy(Place::local(one)),
             },
         );
         self.builder.goto(test);
@@ -11919,41 +16779,130 @@ impl LoweringContext<'_, '_> {
         failure: BlockId,
         wildcard_skips_panics: bool,
     ) -> Lowered<()> {
-        let scrutinee = if self.state.atomic_pattern_test {
-            let snapshot = self.checked_temp(self.local_decl_ty(scrutinee));
-            self.assign_operand(
-                Place::local(snapshot),
-                Operand::Copy(Place::Local(scrutinee)),
-            );
-            if let Some(match_scrutinee) = self.state.match_scrutinee.as_mut() {
-                match_scrutinee.record_copy(scrutinee, snapshot);
-            }
-            self.state
-                .tested_pattern_values
-                .insert(self.pat_metadata_key(pat_id), snapshot);
-            snapshot
-        } else {
-            scrutinee
-        };
+        let scrutinee =
+            if self.state.atomic_pattern_test {
+                let snapshot = self.checked_temp(self.local_decl_ty(scrutinee));
+                let src_meta = self.builder.local_decl(scrutinee).meta.clone();
+                let in_borrow_match =
+                    self.state.match_scrutinee.as_ref().is_some_and(|ms| {
+                        ms.ty_held_by(scrutinee).is_some() && !ms.scrutinee_is_own
+                    });
+                let in_mut_match =
+                    self.state.match_scrutinee.as_ref().is_some_and(|ms| {
+                        ms.ty_held_by(scrutinee).is_some() && ms.scrutinee_is_mut
+                    });
+                if matches!(
+                    src_meta.kind,
+                    LocalKind::Borrow | LocalKind::BorrowMut | LocalKind::Exclusive
+                ) {
+                    let is_mut = src_meta.kind == LocalKind::BorrowMut
+                        || (src_meta.kind == LocalKind::Exclusive && src_meta.is_mut_binding);
+                    self.builder.local_decl_mut(snapshot).meta.kind = if is_mut {
+                        LocalKind::BorrowMut
+                    } else {
+                        LocalKind::Borrow
+                    };
+                    self.builder.local_decl_mut(snapshot).meta.is_mut_binding = is_mut;
+                    if in_borrow_match {
+                        self.builder
+                            .local_decl_mut(snapshot)
+                            .meta
+                            .is_match_scrutinee = true;
+                    }
+                } else if in_borrow_match {
+                    self.builder.local_decl_mut(snapshot).meta.kind = if in_mut_match {
+                        LocalKind::BorrowMut
+                    } else {
+                        LocalKind::Borrow
+                    };
+                    self.builder.local_decl_mut(snapshot).meta.is_mut_binding = in_mut_match;
+                    self.builder
+                        .local_decl_mut(snapshot)
+                        .meta
+                        .is_match_scrutinee = true;
+                }
+                let scrut_op = self.read_place_operand(Place::Local(scrutinee));
+                self.assign_operand(Place::local(snapshot), scrut_op);
+                if let Some(match_scrutinee) = self.state.match_scrutinee.as_mut() {
+                    match_scrutinee.record_copy(scrutinee, snapshot);
+                }
+                self.state
+                    .tested_pattern_values
+                    .insert(self.pat_metadata_key(pat_id), snapshot);
+                snapshot
+            } else {
+                scrutinee
+            };
         let pat = self.body.patterns[pat_id].clone();
 
         if let AstPattern::Bind {
-            subpat: Some(sp), ..
+            ownership: bind_own,
+            subpat: Some(sp),
+            ..
+        }
+        | AstPattern::Wildcard {
+            ownership: bind_own,
+            subpat: Some(sp),
+            ..
         } = &pat
         {
             if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp)? {
                 let test = self.type_test(template)?;
                 let bound = self.checked_temp(ty);
+                let src_meta = self.builder.local_decl(scrutinee).meta.clone();
+                let in_borrow_match =
+                    self.state.match_scrutinee.as_ref().is_some_and(|ms| {
+                        ms.ty_held_by(scrutinee).is_some() && !ms.scrutinee_is_own
+                    });
+                let in_mut_match =
+                    self.state.match_scrutinee.as_ref().is_some_and(|ms| {
+                        ms.ty_held_by(scrutinee).is_some() && ms.scrutinee_is_mut
+                    });
+                let is_borrow_bind = in_borrow_match
+                    || matches!(
+                        bind_own,
+                        Some(
+                            baml_compiler2_ast::BindingOwnership::Borrow
+                                | baml_compiler2_ast::BindingOwnership::BorrowMut
+                        )
+                    );
+                if matches!(
+                    src_meta.kind,
+                    LocalKind::Borrow | LocalKind::BorrowMut | LocalKind::Exclusive
+                ) {
+                    let is_mut = src_meta.kind == LocalKind::BorrowMut
+                        || (src_meta.kind == LocalKind::Exclusive && src_meta.is_mut_binding);
+                    self.builder.local_decl_mut(bound).meta.kind = if is_mut {
+                        LocalKind::BorrowMut
+                    } else {
+                        LocalKind::Borrow
+                    };
+                    self.builder.local_decl_mut(bound).meta.is_mut_binding = is_mut;
+                    if in_borrow_match {
+                        self.builder.local_decl_mut(bound).meta.is_match_scrutinee = true;
+                    }
+                } else if is_borrow_bind {
+                    let is_mut = if in_borrow_match {
+                        in_mut_match
+                    } else {
+                        *bind_own == Some(baml_compiler2_ast::BindingOwnership::BorrowMut)
+                    };
+                    self.builder.local_decl_mut(bound).meta.kind = if is_mut {
+                        LocalKind::BorrowMut
+                    } else {
+                        LocalKind::Borrow
+                    };
+                    self.builder.local_decl_mut(bound).meta.is_mut_binding = is_mut;
+                    if in_borrow_match {
+                        self.builder.local_decl_mut(bound).meta.is_match_scrutinee = true;
+                    }
+                }
                 self.state
                     .tested_pattern_values
                     .insert(self.pat_metadata_key(*sp), bound);
-                self.builder.narrow_bind(
-                    Operand::Copy(Place::Local(scrutinee)),
-                    test,
-                    bound,
-                    success,
-                    failure,
-                );
+                let scrut_op = self.read_place_operand(Place::Local(scrutinee));
+                self.builder
+                    .narrow_bind(scrut_op, test, bound, success, failure);
                 return Ok(());
             }
             let saved = self.state.atomic_pattern_test;
@@ -11980,7 +16929,7 @@ impl LoweringContext<'_, '_> {
         }
 
         match &pat {
-            AstPattern::Wildcard | AstPattern::Bind { .. } => {
+            AstPattern::Wildcard { .. } | AstPattern::Bind { .. } => {
                 // A wildcard takes what reaches it. A bare `let e` (no
                 // annotation — annotated binds carry the annotation as a
                 // subpattern and recursed above) is likewise
@@ -12085,7 +17034,7 @@ impl LoweringContext<'_, '_> {
                     }
                 }
             }
-            AstPattern::Tuple(elements) => {
+            AstPattern::Tuple { elements, .. } => {
                 let arity = elements.len();
                 let statically_tuple = matches!(
                     self.local_decl_ty(scrutinee),
@@ -12129,7 +17078,7 @@ impl LoweringContext<'_, '_> {
                 prefix,
                 rest,
                 suffix,
-                ascription: _,
+                ..
             } => {
                 let array_success = self.builder.create_block();
 
@@ -12244,13 +17193,30 @@ impl LoweringContext<'_, '_> {
                     if let Some(rest_entry) = rest_entry {
                         self.builder.set_current_block(rest_entry);
                     }
-                    let rest_local = self.project_array_pattern_rest(
-                        scrutinee,
-                        rest_pat,
-                        prefix.len(),
-                        suffix.len(),
-                    )?;
-                    self.lower_part_test(rest_local, rest_pat, success, failure)?;
+                    let scrut_is_owned =
+                        self.builder.local_decl(scrutinee).meta.kind == LocalKind::Own;
+                    if !scrut_is_owned {
+                        self.builder.push_pre_stmt(
+                            PreStmt::SurfaceError {
+                                id: baml_compiler2_borrowck::DiagnosticId::BorrowNamedArrayRest,
+                                message: format!(
+                                    "cannot `{}` an array rest slice; use `..` or `{}`",
+                                    baml_words::BORROW,
+                                    baml_words::OWN,
+                                ),
+                            },
+                            Some(BorrowLocation::Pat(rest_pat)),
+                        );
+                        self.builder.goto(failure);
+                    } else {
+                        let rest_local = self.project_array_pattern_rest(
+                            scrutinee,
+                            rest_pat,
+                            prefix.len(),
+                            suffix.len(),
+                        )?;
+                        self.lower_part_test(rest_local, rest_pat, success, failure)?;
+                    }
                 }
             }
         }
@@ -12259,8 +17225,7 @@ impl LoweringContext<'_, '_> {
 
     fn is_irrefutable_catch_all(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Wildcard => true,
-            AstPattern::Bind { subpat, .. } => match subpat {
+            AstPattern::Wildcard { subpat, .. } | AstPattern::Bind { subpat, .. } => match subpat {
                 None => true,
                 Some(sp) => self.is_irrefutable_catch_all(*sp),
             },
@@ -12270,7 +17235,7 @@ impl LoweringContext<'_, '_> {
             AstPattern::Type(_)
             | AstPattern::Class { .. }
             | AstPattern::Array { .. }
-            | AstPattern::Tuple(_) => false,
+            | AstPattern::Tuple { .. } => false,
         }
     }
 
@@ -12281,48 +17246,362 @@ impl LoweringContext<'_, '_> {
     /// lets panics pass.
     fn takes_value_untested(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
-            AstPattern::Wildcard => true,
-            AstPattern::Bind { subpat, .. } => {
+            AstPattern::Wildcard { subpat, .. } | AstPattern::Bind { subpat, .. } => {
                 subpat.is_none_or(|subpat| self.takes_value_untested(subpat))
             }
             _ => false,
         }
     }
 
-    fn bind_pattern(
+    fn bind_pattern_with_ownership(
         &mut self,
         scrutinee: Local,
         pat_id: AstPatId,
         site: DefinitionSite,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
     ) -> Lowered<()> {
-        // Pass the root pat_id through recursion: HIR registers bindings
-        // keyed by the OUTER pattern PatId (the let-stmt's pattern, the
-        // match-arm's pattern, etc.), never by the inner Bind. To wire up
-        // closure capture lookups correctly, we register the local against
-        // that root.
-        self.bind_pattern_parts(scrutinee, pat_id, pat_id, site, PatternBindMode::Declare)
+        let orig_scrutinee = self
+            .state
+            .match_scrutinee
+            .as_ref()
+            .and_then(|ms| ms.orig_for(scrutinee))
+            .unwrap_or(scrutinee);
+        let (bound_locals, discarded_places, moved_scrutinee_directly) =
+            self.bind_pattern_with_ownership_parts(scrutinee, pat_id, site, default_ownership)?;
+        self.commit_pattern_ownership(
+            orig_scrutinee,
+            scrutinee,
+            pat_id,
+            default_ownership,
+            bound_locals,
+            discarded_places,
+            moved_scrutinee_directly,
+        );
+        Ok(())
     }
 
-    fn bind_pattern_parts(
+    fn bind_pattern_with_ownership_parts(
+        &mut self,
+        scrutinee: Local,
+        pat_id: AstPatId,
+        site: DefinitionSite,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
+    ) -> Lowered<(Vec<Local>, Vec<Place>, bool)> {
+        let mut bound_locals = Vec::new();
+        let mut discarded_places = Vec::new();
+        let mut moved_scrutinee_directly = false;
+        self.bind_pattern_parts_owned(
+            scrutinee,
+            pat_id,
+            pat_id,
+            site,
+            PatternBindMode::Declare,
+            default_ownership,
+            &mut bound_locals,
+            &mut discarded_places,
+            &mut moved_scrutinee_directly,
+        )?;
+        self.check_pattern_ownership_surface(pat_id, default_ownership);
+        Ok((bound_locals, discarded_places, moved_scrutinee_directly))
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn commit_pattern_ownership(
+        &mut self,
+        orig_scrutinee: Local,
+        scrutinee: Local,
+        pat_id: AstPatId,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
+        bound_locals: Vec<Local>,
+        discarded_places: Vec<Place>,
+        moved_scrutinee_directly: bool,
+    ) {
+        if default_ownership != baml_compiler2_ast::BindingOwnership::Own
+            || !self.pattern_moves_any_binding(pat_id, default_ownership)
+        {
+            return;
+        }
+        let orig_is_copy = self.builder.local_decl(orig_scrutinee).meta.is_copy;
+        if orig_scrutinee == scrutinee && moved_scrutinee_directly {
+            return;
+        }
+        if self.pattern_contains_structural(pat_id) && !moved_scrutinee_directly {
+            let scrut_op = if orig_is_copy {
+                PreOperand::copy(Place::Local(orig_scrutinee))
+            } else {
+                PreOperand::own(Place::Local(orig_scrutinee))
+            };
+            self.builder.push_pre_stmt(
+                PreStmt::Destructure {
+                    scrutinee: scrut_op,
+                    bindings: bound_locals,
+                    discarded_places,
+                },
+                Some(BorrowLocation::Pat(pat_id)),
+            );
+        } else if !orig_is_copy {
+            let orig_ty = self.local_decl_ty(orig_scrutinee);
+            let consumed = self.temp(orig_ty);
+            self.builder.local_decl_mut(consumed).meta.may_drop = false;
+            self.builder.assign(
+                Place::local(consumed),
+                Rvalue::Use(PreOperand::own(Place::Local(orig_scrutinee))),
+            );
+        }
+    }
+
+    fn check_pattern_ownership_surface(
+        &mut self,
+        pat_id: AstPatId,
+        inherited: baml_compiler2_ast::BindingOwnership,
+    ) {
+        use baml_compiler2_ast::BindingOwnership;
+        match self.body.patterns[pat_id].clone() {
+            AstPattern::Bind {
+                ownership,
+                is_mut,
+                subpat,
+                ..
+            } => {
+                if is_mut && ownership.is_none() {
+                    self.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::InvalidOwnershipMark,
+                            message: format!(
+                                "use `{} {}` instead of bare `{}` in patterns",
+                                baml_words::BORROW,
+                                baml_words::MUT,
+                                baml_words::MUT,
+                            ),
+                        },
+                        Some(BorrowLocation::Pat(pat_id)),
+                    );
+                }
+                if ownership == Some(BindingOwnership::Let) {
+                    self.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::LegacyLetInOwnershipMode,
+                            message: format!(
+                                "use `{}` or `{}` instead of `let` in ownership mode",
+                                baml_words::OWN,
+                                baml_words::BORROW,
+                            ),
+                        },
+                        Some(BorrowLocation::Pat(pat_id)),
+                    );
+                }
+                let eff = ownership.unwrap_or(if is_mut {
+                    BindingOwnership::BorrowMut
+                } else {
+                    inherited
+                });
+                if let Some(sp) = subpat {
+                    if self.pattern_binds_names(sp) {
+                        if eff == BindingOwnership::Own {
+                            let pat_is_copy = self
+                                .tir_pat_type(pat_id)
+                                .is_ok_and(|ty| is_copy_tir_type(self.db, ty));
+                            if !pat_is_copy {
+                                self.builder.push_pre_stmt(
+                                    PreStmt::SurfaceError {
+                                        id: baml_compiler2_borrowck::DiagnosticId::MoveOfPartialValue,
+                                        message: format!(
+                                            "cannot create a nested binding inside an `{}` binding",
+                                            baml_words::OWN,
+                                        ),
+                                    },
+                                    Some(BorrowLocation::Pat(sp)),
+                                );
+                            }
+                        } else if eff == BindingOwnership::BorrowMut {
+                            self.builder.push_pre_stmt(
+                                PreStmt::SurfaceError {
+                                    id: baml_compiler2_borrowck::DiagnosticId::WriteOfBorrowedValue,
+                                    message: format!(
+                                        "cannot bind an inner alias inside a `{} {}` binding",
+                                        baml_words::BORROW,
+                                        baml_words::MUT,
+                                    ),
+                                },
+                                Some(BorrowLocation::Pat(sp)),
+                            );
+                        }
+                    }
+                    self.check_pattern_ownership_surface(sp, eff);
+                }
+            }
+            AstPattern::Class {
+                ownership, fields, ..
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                for f in fields {
+                    if f.is_mut {
+                        self.builder.push_pre_stmt(
+                            PreStmt::SurfaceError {
+                                id: baml_compiler2_borrowck::DiagnosticId::InvalidOwnershipMark,
+                                message: format!(
+                                    "use `{} {}` instead of bare `{}` in patterns",
+                                    baml_words::BORROW,
+                                    baml_words::MUT,
+                                    baml_words::MUT,
+                                ),
+                            },
+                            Some(BorrowLocation::Pat(f.pat)),
+                        );
+                    }
+                    self.check_pattern_ownership_surface(f.pat, eff);
+                }
+            }
+            AstPattern::Tuple {
+                ownership,
+                elements,
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                for e in elements {
+                    self.check_pattern_ownership_surface(e, eff);
+                }
+            }
+            AstPattern::Array {
+                ownership,
+                prefix,
+                rest,
+                suffix,
+                ..
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                for e in prefix {
+                    self.check_pattern_ownership_surface(e, eff);
+                }
+                if let Some(r) = rest
+                    && let Some(rp) = r.pat
+                {
+                    self.check_pattern_ownership_surface(rp, eff);
+                }
+                for e in suffix {
+                    self.check_pattern_ownership_surface(e, eff);
+                }
+            }
+            AstPattern::Or(parts) => {
+                for p in parts {
+                    self.check_pattern_ownership_surface(p, inherited);
+                }
+            }
+            AstPattern::Wildcard {
+                ownership,
+                subpat: Some(sp),
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                self.check_pattern_ownership_surface(sp, eff);
+            }
+            _ => {}
+        }
+    }
+
+    fn pattern_moves_any_binding(
+        &self,
+        pat_id: AstPatId,
+        inherited: baml_compiler2_ast::BindingOwnership,
+    ) -> bool {
+        use baml_compiler2_ast::BindingOwnership;
+        match &self.body.patterns[pat_id] {
+            AstPattern::Bind {
+                ownership,
+                is_mut,
+                subpat,
+                ..
+            } => {
+                let eff = ownership.unwrap_or(if *is_mut {
+                    BindingOwnership::BorrowMut
+                } else {
+                    inherited
+                });
+                if matches!(eff, BindingOwnership::Own | BindingOwnership::Let) {
+                    true
+                } else {
+                    subpat.is_some_and(|s| self.pattern_moves_any_binding(s, eff))
+                }
+            }
+            AstPattern::Class {
+                ownership, fields, ..
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                fields
+                    .iter()
+                    .any(|f| !f.is_mut && self.pattern_moves_any_binding(f.pat, eff))
+            }
+            AstPattern::Tuple {
+                ownership,
+                elements,
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                elements
+                    .iter()
+                    .any(|&e| self.pattern_moves_any_binding(e, eff))
+            }
+            AstPattern::Array {
+                ownership,
+                prefix,
+                rest,
+                suffix,
+                ..
+            } => {
+                let eff = ownership.unwrap_or(inherited);
+                prefix
+                    .iter()
+                    .any(|&e| self.pattern_moves_any_binding(e, eff))
+                    || suffix
+                        .iter()
+                        .any(|&e| self.pattern_moves_any_binding(e, eff))
+                    || rest
+                        .as_ref()
+                        .and_then(|r| r.pat)
+                        .is_some_and(|rp| self.pattern_moves_any_binding(rp, eff))
+            }
+            AstPattern::Or(parts) => parts
+                .iter()
+                .any(|&p| self.pattern_moves_any_binding(p, inherited)),
+            _ => false,
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn bind_pattern_parts_owned(
         &mut self,
         scrutinee: Local,
         pat_id: AstPatId,
         root: AstPatId,
         site: DefinitionSite,
         mode: PatternBindMode,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
+        bound_locals: &mut Vec<Local>,
+        discarded_places: &mut Vec<Place>,
+        moved_scrutinee_directly: &mut bool,
     ) -> Lowered<()> {
-        // Where the pattern's test left the value, at the type it proved.
         let scrutinee = self
             .state
             .tested_pattern_values
             .get(&self.pat_metadata_key(pat_id))
             .copied()
             .unwrap_or(scrutinee);
-        let recurse = |this: &mut Self, part: Local, part_pat: AstPatId| {
-            this.bind_pattern_parts(part, part_pat, root, site, mode)
-        };
         match self.body.patterns[pat_id].clone() {
-            AstPattern::Bind { name, subpat } => {
+            AstPattern::Bind {
+                name,
+                ownership,
+                is_mut,
+                subpat,
+            } => {
+                let eff_ownership = ownership.unwrap_or(if is_mut {
+                    baml_compiler2_ast::BindingOwnership::BorrowMut
+                } else {
+                    default_ownership
+                });
+                let local_kind = match eff_ownership {
+                    baml_compiler2_ast::BindingOwnership::Own
+                    | baml_compiler2_ast::BindingOwnership::Let
+                    | baml_compiler2_ast::BindingOwnership::Const => LocalKind::Own,
+                    baml_compiler2_ast::BindingOwnership::BorrowMut => LocalKind::BorrowMut,
+                    baml_compiler2_ast::BindingOwnership::Borrow => LocalKind::Borrow,
+                };
                 let bound_scrutinee = subpat
                     .and_then(|subpat| {
                         self.state
@@ -12333,16 +17612,16 @@ impl LoweringContext<'_, '_> {
                     .unwrap_or(scrutinee);
                 let local = match mode {
                     PatternBindMode::Declare => {
-                        // For Or-patterns we look up `pat_types` against the
-                        // inner bind's `pat_id`, not the outer `root`. That's safe
-                        // because TIR rejects Or-branches whose shared bindings
-                        // disagree on type (`OrPatternBindingTypeMismatch`), so by
-                        // the time we reach MIR every alternative's bind for
-                        // `name` carries the same type. If you ever loosen that
-                        // TIR invariant, switch this lookup to `root` so we don't
-                        // over-narrow.
                         let ty = self.pat_ty(pat_id)?;
-                        self.declare_binding(root, site, &name, ty)?
+                        let pat_tir = self.tir_pat_type(pat_id).ok().cloned();
+                        self.declare_binding_with_kind(
+                            root,
+                            site,
+                            &name,
+                            ty,
+                            pat_tir,
+                            local_kind,
+                        )?
                     }
                     PatternBindMode::Assign => self
                         .binding_id_for_pattern_site_name(root, site, &name)
@@ -12353,10 +17632,66 @@ impl LoweringContext<'_, '_> {
                             )
                         }),
                 };
+                bound_locals.push(local);
                 let value = self.value_place(local);
-                self.assign_place(value, Place::Local(bound_scrutinee));
-                if let Some(sp) = subpat {
-                    recurse(self, bound_scrutinee, sp)?;
+                let scrut_is_copy = self.builder.local_decl(bound_scrutinee).meta.is_copy;
+                let access_mode = match local_kind {
+                    LocalKind::Own => {
+                        if scrut_is_copy {
+                            AccessMode::Copy
+                        } else {
+                            let pat_is_copy = self
+                                .tir_pat_type(pat_id)
+                                .is_ok_and(|tir| is_copy_tir_type(self.db, tir));
+                            if pat_is_copy {
+                                AccessMode::Borrow
+                            } else {
+                                AccessMode::Own
+                            }
+                        }
+                    }
+                    LocalKind::BorrowMut => AccessMode::BorrowMut,
+                    LocalKind::Borrow | LocalKind::Exclusive => {
+                        if scrut_is_copy {
+                            AccessMode::Copy
+                        } else {
+                            AccessMode::Borrow
+                        }
+                    }
+                };
+                self.assign_place_with_mode(value, Place::Local(bound_scrutinee), access_mode);
+                if pat_id == root && bound_scrutinee == scrutinee && access_mode == AccessMode::Own
+                {
+                    *moved_scrutinee_directly = true;
+                }
+                if matches!(local_kind, LocalKind::Borrow | LocalKind::BorrowMut) {
+                    self.builder.push_pre_stmt(
+                        PreStmt::BeginBorrow {
+                            dest: local,
+                            sources: vec![PreOperand::place_with_mode(
+                                access_mode,
+                                Place::Local(bound_scrutinee),
+                            )],
+                            is_mut: local_kind == LocalKind::BorrowMut,
+                            is_lends_result: false,
+                        },
+                        Some(BorrowLocation::Pat(pat_id)),
+                    );
+                }
+                if let Some(sp) = subpat
+                    && (access_mode != AccessMode::Own || self.pattern_binds_names(sp))
+                {
+                    self.bind_pattern_parts_owned(
+                        bound_scrutinee,
+                        sp,
+                        root,
+                        site,
+                        mode,
+                        eff_ownership,
+                        bound_locals,
+                        discarded_places,
+                        moved_scrutinee_directly,
+                    )?;
                 }
             }
             AstPattern::Or(parts) => {
@@ -12369,58 +17704,149 @@ impl LoweringContext<'_, '_> {
                     self.declare_or_pattern_bindings(pat_id, root, site)?;
                 }
                 let failure = self.builder.create_block();
-                self.lower_or_pattern_assign_existing(scrutinee, &parts, root, site, failure)?;
+                self.lower_or_pattern_assign_existing(
+                    scrutinee,
+                    &parts,
+                    root,
+                    site,
+                    default_ownership,
+                    failure,
+                )?;
                 let matched = self.builder.current_block();
                 self.builder.set_current_block(failure);
                 self.throw_no_arm_matched();
                 self.builder.set_current_block(matched);
             }
-            AstPattern::Class { fields, .. } => {
+            AstPattern::Class {
+                ownership, fields, ..
+            } => {
+                let eff_own = ownership.unwrap_or(default_ownership);
+                let mut bound_field_names: FxHashSet<Name> = FxHashSet::default();
                 for f in fields {
+                    bound_field_names.insert(f.field.clone());
                     let field_local = self.tested_part(f.pat, |this| {
                         this.project_class_pattern_field(scrutinee, pat_id, f.pat, &f.field)
                     })?;
-                    recurse(self, field_local, f.pat)?;
+                    self.bind_pattern_parts_owned(
+                        field_local,
+                        f.pat,
+                        root,
+                        site,
+                        mode,
+                        eff_own,
+                        bound_locals,
+                        discarded_places,
+                        moved_scrutinee_directly,
+                    )?;
+                }
+                if eff_own == baml_compiler2_ast::BindingOwnership::Own {
+                    let scrut_ty = self.local_decl_ty(scrutinee);
+                    if let RuntimeTy::Class(head, _) = &scrut_ty
+                        && let Ok(cls) = self.class_ref_of(head)
+                    {
+                        for (idx, (fname, _)) in
+                            layout::class_fields(self.db, cls).iter().enumerate()
+                        {
+                            if !bound_field_names.contains(fname) {
+                                discarded_places.push(Place::Field {
+                                    base: Box::new(Place::Local(scrutinee)),
+                                    field: idx,
+                                });
+                            }
+                        }
+                    }
                 }
             }
-            AstPattern::Tuple(elements) => {
+            AstPattern::Tuple {
+                ownership,
+                elements,
+                ..
+            } => {
+                let eff_own = ownership.unwrap_or(default_ownership);
                 let arity = elements.len();
                 for (idx, elem_pat) in elements.into_iter().enumerate() {
                     if !self.pattern_binds_names(elem_pat) {
+                        if eff_own == baml_compiler2_ast::BindingOwnership::Own {
+                            discarded_places.push(Place::Field {
+                                base: Box::new(Place::Local(scrutinee)),
+                                field: idx,
+                            });
+                        }
                         continue;
                     }
                     let elem_local = self.tested_part(elem_pat, |this| {
                         this.project_tuple_pattern_element(scrutinee, elem_pat, idx, arity)
                     })?;
-                    recurse(self, elem_local, elem_pat)?;
+                    self.bind_pattern_parts_owned(
+                        elem_local,
+                        elem_pat,
+                        root,
+                        site,
+                        mode,
+                        eff_own,
+                        bound_locals,
+                        discarded_places,
+                        moved_scrutinee_directly,
+                    )?;
                 }
             }
             AstPattern::Array {
+                ownership,
                 prefix,
                 rest,
                 suffix,
-                ascription: _,
+                ..
             } => {
+                let eff_own = ownership.unwrap_or(default_ownership);
                 for (idx, elem_pat) in prefix.iter().copied().enumerate() {
                     let elem_local = self.tested_part(elem_pat, |this| {
                         this.project_array_pattern_element_from_start(scrutinee, elem_pat, idx)
                     })?;
-                    recurse(self, elem_local, elem_pat)?;
+                    self.bind_pattern_parts_owned(
+                        elem_local,
+                        elem_pat,
+                        root,
+                        site,
+                        mode,
+                        eff_own,
+                        bound_locals,
+                        discarded_places,
+                        moved_scrutinee_directly,
+                    )?;
                 }
-                if let Some(rest) = rest
-                    && let Some(rest_pat) = rest.pat
-                    // A rest that binds nothing skips the slice copy.
-                    && self.pattern_binds_names(rest_pat)
-                {
-                    let rest_local = self.tested_part(rest_pat, |this| {
-                        this.project_array_pattern_rest(
-                            scrutinee,
+                if let Some(rest) = rest {
+                    if let Some(rest_pat) = rest.pat
+                        && self.pattern_binds_names(rest_pat)
+                    {
+                        let rest_local = self.tested_part(rest_pat, |this| {
+                            this.project_array_pattern_rest(
+                                scrutinee,
+                                rest_pat,
+                                prefix.len(),
+                                suffix.len(),
+                            )
+                        })?;
+                        self.bind_pattern_parts_owned(
+                            rest_local,
                             rest_pat,
+                            root,
+                            site,
+                            mode,
+                            eff_own,
+                            bound_locals,
+                            discarded_places,
+                            moved_scrutinee_directly,
+                        )?;
+                    } else if eff_own == baml_compiler2_ast::BindingOwnership::Own {
+                        let rest_ty = self.local_decl_ty(scrutinee);
+                        let rest_discard = self.project_array_pattern_rest_ty(
+                            scrutinee,
+                            rest_ty,
                             prefix.len(),
                             suffix.len(),
-                        )
-                    })?;
-                    recurse(self, rest_local, rest_pat)?;
+                        )?;
+                        discarded_places.push(Place::Local(rest_discard));
+                    }
                 }
                 for (suffix_idx, elem_pat) in suffix.iter().copied().enumerate() {
                     let absolute_idx_from_end = suffix.len() - suffix_idx;
@@ -12431,17 +17857,50 @@ impl LoweringContext<'_, '_> {
                             absolute_idx_from_end,
                         )
                     })?;
-                    recurse(self, elem_local, elem_pat)?;
+                    self.bind_pattern_parts_owned(
+                        elem_local,
+                        elem_pat,
+                        root,
+                        site,
+                        mode,
+                        eff_own,
+                        bound_locals,
+                        discarded_places,
+                        moved_scrutinee_directly,
+                    )?;
                 }
             }
-            AstPattern::Wildcard | AstPattern::Type(_) => {}
+            AstPattern::Wildcard { subpat, .. } => {
+                if let Some(sp) = subpat {
+                    let bound_scrutinee = self
+                        .state
+                        .tested_pattern_values
+                        .get(&self.pat_metadata_key(sp))
+                        .copied()
+                        .unwrap_or(scrutinee);
+                    self.bind_pattern_parts_owned(
+                        bound_scrutinee,
+                        sp,
+                        root,
+                        site,
+                        mode,
+                        default_ownership,
+                        bound_locals,
+                        discarded_places,
+                        moved_scrutinee_directly,
+                    )?;
+                } else if default_ownership == baml_compiler2_ast::BindingOwnership::Own {
+                    discarded_places.push(Place::Local(scrutinee));
+                }
+            }
+            AstPattern::Type(_) => {}
         }
         Ok(())
     }
 
     fn collect_pattern_bindings(&self, pat_id: AstPatId, out: &mut Vec<(Name, AstPatId)>) {
         match self.body.patterns[pat_id].clone() {
-            AstPattern::Bind { name, subpat } => {
+            AstPattern::Bind { name, subpat, .. } => {
                 out.push((name, pat_id));
                 if let Some(sp) = subpat {
                     self.collect_pattern_bindings(sp, out);
@@ -12461,7 +17920,7 @@ impl LoweringContext<'_, '_> {
                 prefix,
                 rest,
                 suffix,
-                ascription: _,
+                ..
             } => {
                 for part in prefix {
                     self.collect_pattern_bindings(part, out);
@@ -12475,12 +17934,17 @@ impl LoweringContext<'_, '_> {
                     self.collect_pattern_bindings(part, out);
                 }
             }
-            AstPattern::Tuple(elements) => {
+            AstPattern::Tuple { elements, .. } => {
                 for part in elements {
                     self.collect_pattern_bindings(part, out);
                 }
             }
-            AstPattern::Wildcard | AstPattern::Type(_) => {}
+            AstPattern::Wildcard { subpat, .. } => {
+                if let Some(sp) = subpat {
+                    self.collect_pattern_bindings(sp, out);
+                }
+            }
+            AstPattern::Type(_) => {}
         }
     }
 
@@ -12536,13 +18000,12 @@ impl LoweringContext<'_, '_> {
         });
         let tuple = self.value_at(Place::Local(scrutinee), RuntimeTy::Tuple(slots.into()));
         let elem_local = self.checked_temp(elem_ty);
-        self.assign_operand(
-            Place::local(elem_local),
-            Operand::Copy(Place::Field {
-                base: Box::new(tuple),
-                field: index,
-            }),
-        );
+        let field_place = Place::Field {
+            base: Box::new(tuple),
+            field: index,
+        };
+        let field_op = self.read_place_operand(field_place);
+        self.assign_operand(Place::local(elem_local), field_op);
         Ok(elem_local)
     }
 
@@ -12570,6 +18033,7 @@ impl LoweringContext<'_, '_> {
         parts: &[AstPatId],
         root: AstPatId,
         site: DefinitionSite,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
         failure: BlockId,
     ) -> Lowered<()> {
         let join = self.builder.create_block();
@@ -12584,7 +18048,20 @@ impl LoweringContext<'_, '_> {
             self.lower_pattern_test(scrutinee, part, body, next)?;
 
             self.builder.set_current_block(body);
-            self.bind_pattern_parts(scrutinee, part, root, site, PatternBindMode::Assign)?;
+            let mut bound_locals = Vec::new();
+            let mut discarded_places = Vec::new();
+            let mut moved_scrutinee_directly = false;
+            self.bind_pattern_parts_owned(
+                scrutinee,
+                part,
+                root,
+                site,
+                PatternBindMode::Assign,
+                default_ownership,
+                &mut bound_locals,
+                &mut discarded_places,
+                &mut moved_scrutinee_directly,
+            )?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(join);
             }
@@ -12704,7 +18181,7 @@ fn format_type_tag_name(tag: i64) -> String {
 impl LoweringContext<'_, '_> {
     fn lower_catch(
         &mut self,
-        _expr_id: AstExprId,
+        expr_id: AstExprId,
         base: AstExprId,
         clause: &baml_compiler2_ast::CatchClause,
         dest: &Place,
@@ -12785,7 +18262,7 @@ impl LoweringContext<'_, '_> {
 
         let outer_unwind = self.builder.unwind();
         self.builder.transition_unwind(Some(bb_handler));
-        self.with_temp_scope(|this| this.lower_expr(base, dest.clone()))?;
+        self.lower_expr(base, dest.clone())?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -12795,12 +18272,10 @@ impl LoweringContext<'_, '_> {
             .iter()
             .map(|(arm, _)| (arm.pattern, arm.body, None))
             .collect();
-        // The arms are lowered out of line in `bb_handler`, unwinding to the
-        // outer handler, as this catch's handler body: a throw in an arm is
-        // "during handling of" the caught error (the cause chain).
         let arms_out_of_line =
             self.builder
                 .begin_out_of_line(bb_handler, outer_unwind, Some(bb_handler));
+        let _ = expr_id;
         let otherwise = SwitchOtherwise::Catch {
             error_local,
             context_local,
@@ -12836,8 +18311,8 @@ impl LoweringContext<'_, '_> {
         }
 
         if !self.builder.is_current_terminated() {
-            self.builder
-                .rethrow(Operand::Copy(Place::Local(error_local)), context_local);
+            let err_op = self.read_place_operand(Place::Local(error_local));
+            self.builder.rethrow(err_op, context_local);
         }
 
         for &(ref arm, body_block, _) in &arms_with_blocks {
@@ -12895,9 +18370,6 @@ impl LoweringContext<'_, '_> {
                 contract::meet(self.hir_facts(), &landing, &ty).unwrap_or(ty)
             });
         let error_copy = self.install_catch_binding(bindings.error, error_local, arm_ty)?;
-        if bindings.error.is_some() {
-            self.push_keep_alive(error_copy.unwrap_or(error_local));
-        }
         self.install_catch_binding(bindings.stack_trace, context_local, None)?;
         self.state
             .catch_rethrow_locals
@@ -12917,14 +18389,30 @@ impl LoweringContext<'_, '_> {
         dest: Place,
         join: BlockId,
     ) -> Lowered<()> {
-        let keep_alive_depth = self.state.keep_alive_stack.len();
-        let arm_temp_depth = self.state.temp_keep_alives.len();
+        let arm_cleanup_depth = self.state.active_cleanups.len();
+        self.state.scope_depth += 1;
         let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
-        self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
-        self.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
-        self.lower_expr(body, dest)?;
-        self.pop_temp_keep_alives_to_depth(arm_temp_depth);
-        self.pop_keep_alives_to_depth(keep_alive_depth);
+        let site = DefinitionSite::PatternBinding(pattern);
+        let arm_ownership = if matches!(otherwise, SwitchOtherwise::Match { .. })
+            && !self
+                .state
+                .match_scrutinee
+                .as_ref()
+                .is_some_and(|ms| ms.scrutinee_is_own)
+        {
+            baml_compiler2_ast::BindingOwnership::Borrow
+        } else {
+            baml_compiler2_ast::BindingOwnership::Own
+        };
+        self.bind_pattern_with_ownership(scrutinee, pattern, site, arm_ownership)?;
+        let branch_mode = if self.state.expecting_view {
+            AccessMode::Borrow
+        } else {
+            AccessMode::Own
+        };
+        self.lower_expr_with_mode(body, dest, branch_mode)?;
+        self.pop_pre_cleanups_to_depth(arm_cleanup_depth);
+        self.state.scope_depth -= 1;
         self.state.catch_rethrow_locals.truncate(rethrow_mark);
         if !self.builder.is_current_terminated() {
             self.builder.goto(join);
@@ -13020,7 +18508,10 @@ fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
 /// verifier's `initializer-type` rule compares against. `null` for a global
 /// without an initializer; `None` when the checker recorded no type, an
 /// internal error.
-pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> Option<RuntimeTy> {
+pub fn global_runtime_type<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
+) -> Option<RuntimeTy> {
     if let_body(db, binding).is_none() {
         return Some(RuntimeTy::Null);
     }
@@ -13029,6 +18520,172 @@ pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) ->
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
     let normalized = baml_type::normalize::normalize(&value, &facts);
     Some(RuntimeLowering::of(db, root).convert(&erase_slotless_effect_params(&normalized)))
+}
+
+/// Stage 1 entrypoint for `check_body_borrows` / `check_body_pre_mir`: lowers any
+/// `BodyOwnerId` into `(MirBody<PreMir>, PreMirMeta)` using a lightweight body-local
+/// `ModuleInterner`, tolerating TIR errors cleanly without panicking.
+pub(crate) fn build_pre_mir_for_owner<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interner: &mut ModuleInterner<'db>,
+    owner: BodyOwnerId<'db>,
+) -> Option<(MirBody<PreMir>, PreMirMeta)> {
+    let tables = crate::inference_provider::InferenceTables::for_borrow_check(db, owner);
+    let dummy_func_id = FuncId::new(0);
+    match owner {
+        BodyOwnerId::Function(func_loc) => {
+            let FunctionBody::Expr(expr_body) =
+                baml_compiler2_hir::body::function_body(db, func_loc)
+            else {
+                return None;
+            };
+            let mut ctx = LoweringContext::new(
+                db,
+                interner,
+                dummy_func_id,
+                owner,
+                tables,
+                expr_body,
+                crate::OptLevel::Zero,
+                true,
+            );
+            ctx.build_pre_mir_function().ok()
+        }
+        BodyOwnerId::ParameterDefaults(func_loc) => {
+            let parameter_defaults =
+                baml_compiler2_hir::signature::function_parameter_defaults(db, func_loc);
+            let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
+            if (0..func_data.params.len()).all(|i| parameter_defaults.param_default(i).is_none()) {
+                return None;
+            }
+            let signature = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);
+            let defaults_body = &parameter_defaults.defaults.exprs;
+            let mut ctx = LoweringContext::new(
+                db,
+                interner,
+                dummy_func_id,
+                owner,
+                tables,
+                defaults_body,
+                crate::OptLevel::Zero,
+                true,
+            );
+            ctx.state.current_metadata_scope =
+                MetadataScope::ParameterDefault(ctx.state.current_scope);
+            let ret = ctx.declare_local(Some(Name::new("_0")), RuntimeTy::Null);
+            ctx.open_body();
+            for (idx, param) in signature.params.iter().enumerate() {
+                let Some(default_ref) = parameter_defaults.param_default(idx) else {
+                    continue;
+                };
+                let p_ty = ctx.convert_tir_ty_for_runtime(&param.ty);
+                let tmp = ctx.checked_temp(p_ty);
+                let _ = ctx.lower_expr_with_mode(
+                    default_ref.expr(),
+                    Place::local(tmp),
+                    AccessMode::Own,
+                );
+            }
+            ctx.assign_constant(Place::local(ret), Constant::Null);
+            ctx.close_body(ctx.state.current_scope, None);
+            let pre_body = ctx.take_builder().build_body();
+            let meta = std::mem::replace(&mut ctx.meta, PreMirMeta::new(String::new()));
+            Some((pre_body, meta))
+        }
+        BodyOwnerId::Let(let_loc) => {
+            let expr_body = let_body(db, let_loc)?;
+            let mut ctx = LoweringContext::new(
+                db,
+                interner,
+                dummy_func_id,
+                owner,
+                tables,
+                expr_body,
+                crate::OptLevel::Zero,
+                true,
+            );
+            ctx.lower_let_body_inner().ok()
+        }
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            let expr_body = baml_compiler2_hir::body::body(db, owner)?;
+            let mut ctx = LoweringContext::new(
+                db,
+                interner,
+                dummy_func_id,
+                owner,
+                tables,
+                expr_body,
+                crate::OptLevel::Zero,
+                true,
+            );
+            let ret = ctx.declare_local(Some(Name::new("_0")), RuntimeTy::Null);
+            ctx.open_body();
+            if let Some(root) = ctx.body.root_expr {
+                let _ = ctx.lower_expr(root, Place::local(ret));
+            } else {
+                ctx.assign_constant(Place::local(ret), Constant::Null);
+            }
+            ctx.close_body(ctx.state.current_scope, None);
+            let pre_body = ctx.take_builder().build_body();
+            let meta = std::mem::replace(&mut ctx.meta, PreMirMeta::new(String::new()));
+            Some((pre_body, meta))
+        }
+    }
+}
+
+/// Shared Stage 2 + Stage 3 runner: borrow-checks `pre_body` (failing compilation if
+/// any ownership/borrow diagnostics exist) and elaborates `CheckedPreMir` into
+/// `(MirBody<RuntimeMir>, Vec<MirFunction>)` with ZERO `&ExprBody`.
+#[expect(clippy::too_many_arguments)]
+fn check_and_elaborate_pre_mir<'db>(
+    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    file: baml_base::SourceFile,
+    owner: BodyOwnerId<'db>,
+    callee: &InlineCallee,
+    pre_body: MirBody<PreMir>,
+    meta: PreMirMeta,
+    opt: crate::OptLevel,
+) -> Result<(MirFunctionBody, Vec<MirFunction>), MirInternalError> {
+    let root = file.source_root(db);
+    let (checked, diagnostics) =
+        crate::borrow_ctx::run_borrow_check_on_pre_mir(db, root, pre_body, &meta);
+    if !diagnostics.is_empty() {
+        let rendered: Vec<String> = diagnostics
+            .iter()
+            .map(|d| format!("[{:?}] {}", d.id, d.message))
+            .collect();
+        return Err(MirInternalError {
+            message: format!(
+                "borrow check failed in `{}`:\n{}",
+                meta.fn_name,
+                rendered.join("\n")
+            ),
+            span: meta.body_span.and_then(|s| interner.resolve_span(s)),
+        });
+    }
+    let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
+    let enclosing_function = match owner {
+        BodyOwnerId::Function(f) | BodyOwnerId::ParameterDefaults(f) => Some(f),
+        _ => None,
+    };
+    let enclosing_generic_params = crate::dispatch::frame_params(db, enclosing_function);
+    let mut elab_ctx = crate::elaborate::ElaborateCtx {
+        db,
+        interner,
+        file,
+        owner,
+        source_map,
+        enclosing_function,
+        enclosing_generic_params,
+        opt,
+        meta,
+        lambdas_out: Vec::new(),
+        callee: callee.clone(),
+        owned_capture_flags: FxHashMap::default(),
+    };
+    let rt_body = crate::elaborate::elaborate_drops(checked, &mut elab_ctx)?;
+    Ok((rt_body, elab_ctx.lambdas_out))
 }
 
 /// A global's initializer lowered directly into `interner`: no parameters,
@@ -13086,6 +18743,7 @@ pub(crate) fn lower_package_init_direct<'db>(
             ty: bcu_ty,
             is_captured: false,
             maybe_omitted: false,
+            meta: (),
         }
     };
     let mut locals = vec![make_local(interner, RuntimeTy::Null)];
@@ -13179,9 +18837,17 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     let expr_body = baml_compiler2_hir::body::body(db, tag.owner)
         .unwrap_or_else(|| unreachable!("a declaration's tags have an arena"));
     let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
-    let mut ctx = LoweringContext::new(db, interner, func_id, tag.owner, tables, expr_body, opt);
-    let body = ctx.lower_tag_thunk_inner(tag)?;
-    let lambdas = std::mem::take(&mut ctx.state.pending_lambdas);
+    let file = tag.owner.file(db);
+    let callee = InlineCallee::Func(func_id);
+    let (pre_body, meta) = {
+        let mut ctx = LoweringContext::new(
+            db, interner, func_id, tag.owner, tables, expr_body, opt, false,
+        );
+        ctx.lower_tag_thunk_inner(tag)?
+    };
+    let (mut body, lambdas) =
+        check_and_elaborate_pre_mir(db, interner, file, tag.owner, &callee, pre_body, meta, opt)?;
+    optimize::optimize_function_body(interner, &mut body, opt, file);
 
     let function = MirFunction {
         origin: baml_bcu::mir::FunctionOrigin::Internal,
@@ -13194,7 +18860,6 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
             baml_type::CallLayout::default(),
         )
     };
-    let callee = InlineCallee::Func(func_id);
     optimize::verify_compiled(
         interner,
         crate::Subject::Function {
@@ -13208,7 +18873,7 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
 #[derive(Clone)]
 enum IndexAccess {
     Read(Place),
-    Store(Operand),
+    Store(PreOperand),
 }
 
 fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
@@ -13275,22 +18940,23 @@ fn lower_let_body_impl<'db>(
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
+                meta: (),
             }],
         };
         return Ok((body, Vec::new()));
     };
     let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
-    let mut ctx = LoweringContext::new(
-        db,
-        interner,
-        func_id,
-        BodyOwnerId::Let(let_loc),
-        tables,
-        expr_body,
-        opt,
-    );
-    let mir_body = ctx.lower_let_body_inner()?;
-    let lambdas = std::mem::take(&mut ctx.state.pending_lambdas);
+    let owner = BodyOwnerId::Let(let_loc);
+    let file = let_loc.file(db);
+    let callee = InlineCallee::Func(func_id);
+    let (pre_body, meta) = {
+        let mut ctx =
+            LoweringContext::new(db, interner, func_id, owner, tables, expr_body, opt, false);
+        ctx.lower_let_body_inner()?
+    };
+    let (mut mir_body, lambdas) =
+        check_and_elaborate_pre_mir(db, interner, file, owner, &callee, pre_body, meta, opt)?;
+    optimize::optimize_function_body(interner, &mut mir_body, opt, file);
     Ok((mir_body, lambdas))
 }
 
@@ -13351,16 +19017,31 @@ pub(crate) fn lower_function_direct<'db>(
     match body {
         FunctionBody::Expr(expr_body) => {
             let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc)?;
-            let mut ctx = LoweringContext::new(
-                db,
-                interner,
-                func_id,
-                BodyOwnerId::Function(func_loc),
-                tables,
-                expr_body,
-                opt,
-            );
-            ctx.lower_function_body()
+            let owner = BodyOwnerId::Function(func_loc);
+            let file = func_loc.file(db);
+            let callee = InlineCallee::Func(func_id);
+            let (pre_body, meta) = {
+                let mut ctx = LoweringContext::new(
+                    db, interner, func_id, owner, tables, expr_body, opt, false,
+                );
+                ctx.build_pre_mir_function()?
+            };
+            let body_span = meta.body_span;
+            let (rt_body, lambdas) = check_and_elaborate_pre_mir(
+                db, interner, file, owner, &callee, pre_body, meta, opt,
+            )?;
+            let layout = crate::function_layout(db, DeclRef::Source(func_loc));
+            let mut mir = MirFunction {
+                lambdas,
+                ..crate::builder::bare_function(
+                    arity,
+                    body_span,
+                    MirFunctionKind::Bytecode(rt_body),
+                    layout,
+                )
+            };
+            optimize::optimize_function(interner, &callee, &mut mir, opt);
+            Ok(mir)
         }
         FunctionBody::Builtin(kind) => {
             let mir = crate::builder::bare_function(
@@ -13413,6 +19094,7 @@ pub(crate) fn lower_function_direct<'db>(
                                 layout.0.get(param).is_some_and(Option::is_some)
                             }),
                             checked_unknown: false,
+                            meta: (),
                         })
                         .collect(),
                 }),
@@ -13461,5 +19143,2716 @@ fn index_kind_for(ty: &RuntimeTy) -> IndexKind {
         IndexKind::Array
     } else {
         IndexKind::Map
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn emit_auto_clone_value<'db>(
+    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    lowering: &RuntimeLowering<'db>,
+    frame: &[ParamTy],
+    clone_iface_tmpl: &baml_bcu::mir::TyTemplateInterface,
+    b: &mut MirBuilder,
+    raw_local: Local,
+    tir_ty: &Tir2Ty,
+) -> Operand {
+    let decl_ty = lowering.convert(tir_ty);
+    let bcu_ty = interner.intern_runtime_ty(&decl_ty);
+    if is_copy_tir_type(db, tir_ty) {
+        if runtime_ty_is_always_copy(&decl_ty) {
+            return Operand::Copy(Place::Local(raw_local));
+        }
+        // Copy heap values (e.g. Copy tuples `(int, string)`, `BindingLifetime`)
+        // may carry `BORROWED = 1` when `self` is a view; clear `BORROWED` so
+        // the cloned instance owns its field cleanly.
+        let cleared_local = b.checked_temp(bcu_ty);
+        b.assign(
+            Place::local(cleared_local),
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::ClearBorrowed),
+                args: vec![Operand::Copy(Place::Local(raw_local))],
+            },
+        );
+        return Operand::Copy(Place::Local(cleared_local));
+    }
+    let unfolded = unfold_alias_head_tir(db, tir_ty);
+    if let Tir2Ty::Tuple(elem_tys) = &unfolded {
+        let mut cloned_elems = Vec::with_capacity(elem_tys.len());
+        let mut element_templates = Vec::with_capacity(elem_tys.len());
+        for (elem_idx, elem_tir_ty) in elem_tys.iter().enumerate() {
+            let elem_decl_ty = lowering.convert(elem_tir_ty);
+            let elem_bcu_ty = interner.intern_runtime_ty(&elem_decl_ty);
+            let elem_raw = b.checked_temp(elem_bcu_ty);
+            b.assign(
+                Place::local(elem_raw),
+                Rvalue::Use(Operand::Copy(Place::Field {
+                    base: Box::new(Place::Local(raw_local)),
+                    field: elem_idx,
+                })),
+            );
+            let cloned_elem = emit_auto_clone_value(
+                db,
+                interner,
+                lowering,
+                frame,
+                clone_iface_tmpl,
+                b,
+                elem_raw,
+                elem_tir_ty,
+            );
+            cloned_elems.push(cloned_elem);
+            element_templates.push(interner.intern_template(&tir2_to_template(
+                elem_tir_ty,
+                lowering,
+                frame,
+            )));
+        }
+        let cloned_tuple = b.checked_temp(bcu_ty);
+        b.assign(
+            Place::local(cloned_tuple),
+            Rvalue::Aggregate {
+                kind: AggregateKind::Tuple { element_templates },
+                fields: cloned_elems,
+            },
+        );
+        return Operand::Copy(Place::Local(cloned_tuple));
+    }
+    let cloned_local = b.checked_temp(bcu_ty);
+    let next_bb = b.create_block();
+    b.virtual_call(
+        clone_iface_tmpl.clone(),
+        baml_words::CLONE_METHOD.to_string(),
+        vec![Operand::Copy(Place::Local(raw_local))],
+        0,
+        0,
+        (baml_type::CallLayout::positional(1), false),
+        Place::local(cloned_local),
+        next_bb,
+    );
+    b.set_current_block(next_bb);
+    Operand::Copy(Place::Local(cloned_local))
+}
+
+/// Synthesize field-by-field `clone(self) -> Self` for an auto-derived
+/// `implements baml.Clone {}` block on a non-rust class.
+pub(crate) fn lower_auto_clone_direct<'db>(
+    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    func_id: FuncId,
+    impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
+    class_loc: baml_compiler2_hir::loc::ClassLoc<'db>,
+    opt: crate::OptLevel,
+) -> Result<MirFunction, MirInternalError> {
+    let root = class_loc.file(db).source_root(db);
+    let lowering = RuntimeLowering::of(db, root);
+    let class_data = baml_compiler2_hir::item_data::class_data(db, class_loc);
+    let class_head = baml_compiler2_hir_ty::lower::qualify_def(
+        db,
+        Definition::Class(class_loc),
+        &class_data.name,
+    );
+    let header = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc)
+        .resolved()
+        .ok_or_else(|| MirInternalError {
+            message: format!(
+                "auto-derived `{}` block on `{}` has no resolved facts",
+                baml_words::CLONE_INTERFACE,
+                class_data.name
+            ),
+            span: None,
+        })?;
+    let frame: Vec<ParamTy> = header
+        .generic_params
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    let self_tir = header.for_ty_pattern.to_plain();
+    let self_decl_ty = lowering.convert(&self_tir);
+    let self_bcu_ty = interner.intern_runtime_ty(&self_decl_ty);
+    let self_tmpl = interner.intern_template(&tir2_to_template(&self_tir, &lowering, &frame));
+
+    let clone_head = layout::clone_interface_head(db).ok_or_else(|| MirInternalError {
+        message: format!(
+            "`{}` interface missing from stdlib",
+            baml_words::CLONE_INTERFACE
+        ),
+        span: None,
+    })?;
+    let clone_iface_tmpl = interner.intern_template_interface(&TyTemplateInterface {
+        name: clone_head,
+        generics: Vec::new().into(),
+        associated_types: Vec::new().into(),
+    });
+
+    let callee = InlineCallee::Func(func_id);
+    let mut b = MirBuilder::new(callee.clone(), 1);
+    let ret = b.declare_local(Some(Name::new("_0")), self_bcu_ty.clone());
+    let self_local = b.declare_local(Some(Name::new("self")), self_bcu_ty);
+    let bb0 = b.create_block();
+    b.set_current_block(bb0);
+
+    let class_generic_params = layout::class_generic_params(db, DeclRef::Source(class_loc));
+    let self_type_args: &[Tir2Ty] = match &self_tir {
+        Tir2Ty::Class(_, args) => args,
+        _ => &[],
+    };
+    let field_bindings = baml_type_runtime::bind_type_vars(&class_generic_params, self_type_args);
+
+    let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
+    let mut cloned_operands = Vec::with_capacity(resolved_fields.len());
+    for (idx, (_field_name, raw_field_tir_ty)) in resolved_fields.iter().enumerate() {
+        let field_tir_ty = if field_bindings.is_empty() {
+            raw_field_tir_ty.clone()
+        } else {
+            baml_type_runtime::substitute_ty(raw_field_tir_ty, &field_bindings)
+        };
+        let field_decl_ty = lowering.convert(&field_tir_ty);
+        let field_bcu_ty = interner.intern_runtime_ty(&field_decl_ty);
+        let raw_local = b.checked_temp(field_bcu_ty);
+        b.assign(
+            Place::local(raw_local),
+            Rvalue::Use(Operand::Copy(Place::Field {
+                base: Box::new(Place::Local(self_local)),
+                field: idx,
+            })),
+        );
+        cloned_operands.push(emit_auto_clone_value(
+            db,
+            interner,
+            &lowering,
+            &frame,
+            &clone_iface_tmpl,
+            &mut b,
+            raw_local,
+            &field_tir_ty,
+        ));
+    }
+
+    let class_tid = interner.intern_type_def(&class_head);
+    let class_type_args: Vec<baml_bcu::mir::TyTemplate> = match &self_tir {
+        Tir2Ty::Class(_, args) => args
+            .iter()
+            .map(|arg| interner.intern_template(&tir2_to_template(arg, &lowering, &frame)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    b.assign(
+        Place::local(ret),
+        Rvalue::Aggregate {
+            kind: AggregateKind::Class {
+                class: class_tid,
+                type_arg_templates: class_type_args,
+                finalizable: crate::escape::may_finalize(db, root, &DeclRef::Source(class_loc)),
+            },
+            fields: cloned_operands,
+        },
+    );
+    b.return_();
+
+    let mut mir = b.build(baml_type::CallLayout::positional(1));
+    let vp = Viewpoint::user_facing(db, root);
+    let display_self = self_tir.render_with(&vp);
+    mir.signature = Some(crate::ir::RuntimeSignature {
+        docstring: None,
+        display_type_params: frame.iter().map(|p| p.name().to_string()).collect(),
+        type_param_names: frame_type_param_names(&frame),
+        generic_param_bounds: vec![Vec::new(); frame.len()],
+        display_param_types: vec![display_self.clone()],
+        display_return_type: display_self,
+        param_names: vec!["self".to_string()],
+        param_has_default: vec![false],
+        param_ownership: vec![baml_type::ParamOwnership::Look],
+        closure_kind: baml_type::ClosureKind::Shared,
+        has_lends: false,
+        param_types: vec![self_tmpl.clone()],
+        return_type: self_tmpl,
+        throws_type: baml_bcu::mir::TyTemplate::Never,
+    });
+    mir.origin = crate::FunctionOrigin::AutoDerive;
+    optimize::optimize_function(interner, &callee, &mut mir, opt);
+    Ok(mir)
+}
+
+#[allow(clippy::elidable_lifetime_names)]
+impl<'a, 'db> LoweringContext<'a, 'db> {
+    fn collect_extra_cell_bindings(&mut self, lends_ret_mut: bool) {
+        let mut needed: FxHashSet<BindingId> = FxHashSet::default();
+        let index = file_semantic_index(self.db, self.file);
+
+        let resolve_path_bid =
+            |expr_id: AstExprId, meta_scope: MetadataScope| -> Option<BindingId> {
+                match index.path_resolution(ExprMetadataKey {
+                    scope: meta_scope,
+                    expr: expr_id,
+                })? {
+                    PathResolution::Local(bid) => Some(bid),
+                    PathResolution::Item(_) => None,
+                }
+            };
+
+        let meta_scope = self.state.current_metadata_scope;
+
+        // 1. Scan expressions for view `mut` fields, and `mut` call args
+        //    where the callee may need slot indirection.
+        for (expr_id, expr) in self.body.exprs.iter() {
+            match expr {
+                AstExpr::Object { members, .. } => {
+                    for member in members {
+                        if let AstObjectMember::Field(f) = member
+                            && f.mode == baml_compiler2_ast::PassMode::Mut
+                            && let AstExpr::Path(segs) = &self.body.exprs[f.value]
+                            && segs.len() == 1
+                            && let Some(bid) = resolve_path_bid(f.value, meta_scope)
+                        {
+                            needed.insert(bid);
+                        }
+                    }
+                }
+                AstExpr::Call { args, .. } | AstExpr::OptionalCall { args, .. } => {
+                    for arg in args {
+                        if arg.mode == baml_compiler2_ast::PassMode::Mut
+                            && let AstExpr::Path(segs) = &self.body.exprs[arg.expr]
+                            && segs.len() == 1
+                            && let Some(bid) = resolve_path_bid(arg.expr, meta_scope)
+                        {
+                            needed.insert(bid);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let _ = expr_id;
+        }
+
+        // 2. If this function has `lends mut`, cell any single-segment binding lent directly
+        //    (`lend x`) so `SlotRefNewCell` can reference its cell.
+        if lends_ret_mut {
+            for (_, stmt) in self.body.stmts.iter() {
+                if let AstStmt::Lend { value } = stmt
+                    && let AstExpr::Path(segs) = &self.body.exprs[*value]
+                    && segs.len() == 1
+                    && let Some(bid) = resolve_path_bid(*value, meta_scope)
+                {
+                    needed.insert(bid);
+                }
+            }
+        }
+
+        // 3. Propagate through `borrow mut r = x`: if `r` needs a cell, `x` does too.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (stmt_id, stmt) in self.body.stmts.iter() {
+                if let AstStmt::Let {
+                    ownership: baml_compiler2_ast::BindingOwnership::BorrowMut,
+                    pattern,
+                    initializer: Some(init),
+                    ..
+                } = stmt
+                    && let AstExpr::Path(segs) = &self.body.exprs[*init]
+                    && segs.len() == 1
+                    && let Some(src_bid) = resolve_path_bid(*init, meta_scope)
+                {
+                    let pat = &self.body.patterns[*pattern];
+                    if let Some(name) = pat.bound_names(&self.body.patterns).first()
+                        && let Some(dst_bid) = self.binding_id_for_pattern_site_name(
+                            *pattern,
+                            DefinitionSite::Statement(stmt_id),
+                            name,
+                        )
+                        && needed.contains(&dst_bid)
+                        && needed.insert(src_bid)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        self.state.extra_cell_bindings = needed;
+    }
+
+    /// True if `func_loc`'s `param_idx` uses the uniform `SlotRef` ABI.
+    ///
+    /// Every required, non-`self`, non-`trust_me_bro`, non-builtin BAML
+    /// `ParamOwnership::Mut` parameter uses `SlotRef` so that direct calls,
+    /// cross-package calls (`DeclRef::External`), first-class function values
+    /// (`CallValue`), `reflect.Package.get_function`, and dynamic positional
+    /// calls all share one sound, signature-only ABI.
+    fn callee_param_needs_slot_ref(&self, func_loc: FunctionLoc<'db>, param_idx: usize) -> bool {
+        let sig = baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc);
+        let Some(param) = sig.params.get(param_idx) else {
+            return false;
+        };
+        if param.ownership != baml_type::ParamOwnership::Mut || param.name.as_str() == "self" {
+            return false;
+        }
+        if baml_compiler2_hir::item_data::function_data(self.db, func_loc)
+            .trust_me_bro
+            .is_some()
+        {
+            return false;
+        }
+        if matches!(
+            baml_compiler2_hir::body::function_body(self.db, func_loc),
+            FunctionBody::Builtin(_)
+        ) {
+            return false;
+        }
+        let parameter_defaults =
+            baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
+        parameter_defaults.param_default(param_idx).is_none()
+    }
+
+    fn func_ref_param_needs_slot_ref(&self, func_ref: FunctionRef<'db>, param_idx: usize) -> bool {
+        match func_ref {
+            DeclRef::Source(fl) => self.callee_param_needs_slot_ref(fl, param_idx),
+            DeclRef::External(ext) => {
+                let row = extern_function_row(self.db, ext);
+                if row.builtin_kind.is_some() {
+                    return false;
+                }
+                let Some(param) = row.params.get(param_idx) else {
+                    return false;
+                };
+                param.ownership == baml_type::ParamOwnership::Mut
+                    && param.name.as_deref() != Some("self")
+                    && param.mode == baml_type::FunctionParamMode::Required
+            }
+        }
+    }
+
+    /// When a named function with a non-`SlotRef` `ParamOwnership::Mut` parameter (e.g.
+    /// `function add_item(mut cart: Cart)`) is used as a first-class function value
+    /// (e.g. `shared.with(add_item)`), wrap it in a synthetic adapter closure matching the
+    /// uniform indirect `CallValue` `SlotRef` ABI.
+    fn synthesize_mut_param_slot_ref_thunk(
+        &mut self,
+        expr_id: AstExprId,
+        item: FunctionRef<'db>,
+        templates: &[crate::TyTemplate],
+    ) -> Lowered<Option<PreRvalue>> {
+        let sig = baml_compiler2_hir_ty::callable::callable_signature(self.db, item);
+        let unwrap_flags: Vec<bool> = sig
+            .params
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                p.ownership == baml_type::ParamOwnership::Mut
+                    && !self.func_ref_param_needs_slot_ref(item, idx)
+            })
+            .collect();
+        if !unwrap_flags.iter().any(|&b| b) {
+            return Ok(None);
+        }
+        let Tir2Ty::Function {
+            kind,
+            params,
+            ret,
+            lends,
+            throws,
+        } = self.tir_expr_type(expr_id)?.clone()
+        else {
+            return Ok(None);
+        };
+        if params.len() != sig.params.len() {
+            return Ok(None);
+        }
+
+        let ordinal = self.synthetic_ordinals.next(SyntheticKind::Lambda);
+        let lambda_callee = InlineCallee::Synthetic {
+            parent: Box::new(self.builder.callee().clone()),
+            kind: SyntheticKind::Lambda,
+            ordinal,
+        };
+        let span = self
+            .span_for_expr(expr_id)
+            .and_then(|s| self.interner.intern_span(s));
+        let generic_params = self.enclosing_generic_params();
+        let ret_mut = lends.as_ref().is_some_and(|l| l.ret_mut);
+        let ret_rt = self.convert_tir_ty_for_runtime(&ret);
+        let decl_ret_bcu = if ret_mut {
+            baml_bcu::mir::RuntimeTy::Unknown
+        } else {
+            self.interner.intern_runtime_ty(&ret_rt)
+        };
+
+        let mut b = MirBuilder::<RuntimeMir>::new(lambda_callee.clone(), params.len());
+        if let Some(s) = span {
+            b.set_span(s);
+        }
+        let ret_local = b.declare_local(Some(Name::new("_0")), decl_ret_bcu);
+        if ret_mut {
+            b.record_checked_unknown(ret_local);
+        }
+
+        let mut param_locals = Vec::with_capacity(params.len());
+        let mut param_bcu_tys = Vec::with_capacity(params.len());
+        let mut sig_param_names = Vec::with_capacity(params.len());
+        let mut sig_param_types = Vec::with_capacity(params.len());
+        let mut sig_display_param_types = Vec::with_capacity(params.len());
+        let mut sig_param_ownership = Vec::with_capacity(params.len());
+
+        for (idx, p) in params.iter().enumerate() {
+            let p_rt = self.convert_tir_ty_for_runtime(&p.ty);
+            let p_bcu = self.interner.intern_runtime_ty(&p_rt);
+            let p_tmpl_decl = self.ty_to_template(&p.ty, &generic_params);
+            sig_param_types.push(self.interner.intern_template(&p_tmpl_decl));
+            sig_display_param_types.push(p.ty.render_with(&self.display_viewpoint()));
+            let pname = p
+                .name
+                .as_ref()
+                .map_or_else(|| format!("p{idx}"), ToString::to_string);
+            sig_param_names.push(pname.clone());
+            sig_param_ownership.push(p.ownership);
+
+            let local = if p.ownership == baml_type::ParamOwnership::Mut {
+                let l = b.declare_local(Some(Name::new(&pname)), baml_bcu::mir::RuntimeTy::Unknown);
+                b.record_checked_unknown(l);
+                l
+            } else {
+                b.declare_local(Some(Name::new(&pname)), p_bcu.clone())
+            };
+            param_locals.push(local);
+            param_bcu_tys.push(p_bcu);
+        }
+
+        let bb_entry = b.create_block();
+        b.set_current_block(bb_entry);
+
+        let mut value_ops = Vec::with_capacity(params.len());
+        for (idx, (&plocal, &needs_load)) in param_locals.iter().zip(&unwrap_flags).enumerate() {
+            if needs_load {
+                let loaded = b.checked_temp(param_bcu_tys[idx].clone());
+                let next_bb = b.create_block();
+                b.heap_call(
+                    CallHeapOp::Fallible(FallibleHeapOp::SlotRefLoad),
+                    Vec::new(),
+                    vec![Operand::Copy(Place::Local(plocal))],
+                    Place::local(loaded),
+                    next_bb,
+                );
+                b.set_current_block(next_bb);
+                value_ops.push(Operand::Copy(Place::Local(loaded)));
+            } else {
+                value_ops.push(Operand::Copy(Place::Local(plocal)));
+            }
+        }
+
+        let type_arg_ops: Vec<Operand> = templates
+            .iter()
+            .map(|tmpl| {
+                let t_local = b.temp(baml_bcu::mir::RuntimeTy::Type);
+                b.assign(
+                    Place::local(t_local),
+                    Rvalue::LoadType {
+                        template: tmpl.clone(),
+                        scoped_ty: None,
+                    },
+                );
+                Operand::Copy(Place::Local(t_local))
+            })
+            .collect();
+        let callee_op = Operand::Constant(Constant::Function(self.interner.intern_func(item)));
+        let (call_ops, call_ntypeargs) = crate::signature::direct_call_operands(
+            self.interner,
+            &callee_op,
+            type_arg_ops,
+            value_ops,
+        );
+        let bb_done = b.create_block();
+        b.call_with_type_args(
+            callee_op,
+            call_ops,
+            call_ntypeargs,
+            false,
+            Place::local(ret_local),
+            bb_done,
+        );
+        b.set_current_block(bb_done);
+        b.return_();
+
+        let mut lambda_mir = b.build(baml_type::CallLayout::positional(params.len()));
+        lambda_mir.scoped_type_params = self.scoped_type_params();
+        let ret_tmpl_decl = self.ty_to_template(&ret, &generic_params);
+        let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
+        let throws_tmpl_decl = self.ty_to_template(&throws, &generic_params);
+        let throws_tmpl = self.interner.intern_template(&throws_tmpl_decl);
+        lambda_mir.signature = Some(crate::ir::RuntimeSignature {
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: frame_type_param_names(&generic_params),
+            generic_param_bounds: Vec::new(),
+            display_param_types: sig_display_param_types,
+            display_return_type: ret.render_with(&self.display_viewpoint()),
+            param_names: sig_param_names,
+            param_has_default: vec![false; params.len()],
+            param_ownership: sig_param_ownership,
+            closure_kind: kind,
+            has_lends: lends.is_some(),
+            param_types: sig_param_types,
+            return_type: ret_tmpl,
+            throws_type: throws_tmpl,
+        });
+        if !self.lenient_for_borrowck {
+            optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
+        }
+
+        let lambda_idx = self.meta.prebuilt_lambdas.len();
+        self.meta.prebuilt_lambdas.push(lambda_mir);
+        let type_arg_templates = self
+            .enclosing_runtime_type_arg_templates()
+            .iter()
+            .map(|t| self.intern_template(t))
+            .collect();
+        Ok(Some(Rvalue::MakeClosure {
+            lambda_idx,
+            captures: Vec::new(),
+            type_arg_templates,
+        }))
+    }
+
+    fn lower_body_root(
+        &mut self,
+        root: AstExprId,
+        ret: Local,
+        ret_ty: RuntimeTy,
+        lends_ret_mut: Option<bool>,
+    ) -> Lowered<()> {
+        if lends_ret_mut == Some(true) {
+            let body_tmp = self.checked_temp(ret_ty);
+            self.lower_expr(root, Place::local(body_tmp))?;
+            if !self.builder.is_current_terminated() {
+                let ty = self.local_decl_ty(body_tmp);
+                let cell = self.declare_captured_local(None, ty);
+                let body_op = self.own_or_copy_place(Place::Local(body_tmp));
+                self.assign_operand(Place::Deref(CellId::Local(cell)), body_op);
+                let sr_op = self.emit_slot_ref_for_existing_place(
+                    Place::Deref(CellId::Local(cell)),
+                    root,
+                    false,
+                )?;
+                self.assign_operand(Place::local(ret), sr_op);
+            }
+        } else {
+            self.lower_expr_with_mode(root, Place::local(ret), AccessMode::Own)?;
+        }
+        Ok(())
+    }
+
+    fn emit_exit_jump(&mut self) {
+        self.emit_pre_cleanups_to_depth(0);
+        self.builder.goto(self.state.exit_block);
+        self.enter_dead_block();
+    }
+
+    fn lower_return(&mut self, value: Option<AstExprId>) -> Lowered<()> {
+        let ret = Local(0);
+        match value {
+            Some(e) => {
+                self.lower_expr_with_mode(e, Place::local(ret), AccessMode::Own)?;
+            }
+            None => self.assign_constant(Place::local(ret), Constant::Null),
+        }
+        self.emit_exit_jump();
+        Ok(())
+    }
+
+    fn lower_lends_mut_raw_slot_ref(
+        &mut self,
+        expr_id: AstExprId,
+        ty: RuntimeTy,
+    ) -> Lowered<Option<Local>> {
+        let prev_expect = self.state.expecting_raw_slot_ref;
+        self.state.expecting_raw_slot_ref = Some(expr_id);
+        self.state.pending_raw_slot_ref = None;
+        let discard = self.checked_temp(ty);
+        self.lower_expr(expr_id, Place::local(discard))?;
+        self.state.expecting_raw_slot_ref = prev_expect;
+        Ok(self.state.pending_raw_slot_ref.take())
+    }
+
+    fn try_load_slot_ref_binding(
+        &mut self,
+        expr_id: AstExprId,
+        name: &Name,
+        fallback_expr_ty: bool,
+        need_mut: bool,
+        borrow_place_override: Option<Place>,
+    ) -> Option<(Local, RuntimeTy)> {
+        let binding_id = self.binding_id_for_path(expr_id, name)?;
+        let val_ty = self.binding_slot_ref_ty(binding_id)?;
+        let raw_place = self.binding_place(binding_id)?;
+        let effective_ty = self
+            .path_base_ty(expr_id)
+            .or_else(|| {
+                fallback_expr_ty
+                    .then(|| self.expr_ty(expr_id).ok())
+                    .flatten()
+            })
+            .filter(|t| !matches!(t, RuntimeTy::Unknown))
+            .unwrap_or(val_ty);
+        let loaded = self.emit_slot_ref_load(
+            self.read_place_operand(raw_place.clone()),
+            effective_ty.clone(),
+        );
+        let (raw_allows_mut, raw_allowed_paths) = self
+            .place_root_local(&raw_place)
+            .and_then(|root_l| self.builder.locals().get(root_l.0))
+            .map_or((true, None), |decl| {
+                (
+                    decl.meta.kind == LocalKind::BorrowMut
+                        || decl.meta.kind == LocalKind::Own
+                        || decl.meta.is_mut_binding,
+                    decl.meta.allowed_mut_paths.clone(),
+                )
+            });
+        if need_mut {
+            let meta = &mut self.builder.local_decl_mut(loaded).meta;
+            meta.kind = if raw_allows_mut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            meta.is_mut_binding = raw_allows_mut;
+            meta.allowed_mut_paths = raw_allowed_paths;
+        } else {
+            let meta = &mut self.builder.local_decl_mut(loaded).meta;
+            meta.kind = LocalKind::Borrow;
+            meta.is_mut_binding = false;
+        }
+        if !self.state.skip_slot_ref_begin_borrow {
+            let borrow_src = borrow_place_override.unwrap_or(raw_place);
+            let mode = if need_mut {
+                AccessMode::BorrowMut
+            } else {
+                AccessMode::Borrow
+            };
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: loaded,
+                    sources: vec![PreOperand::place_with_mode(mode, borrow_src)],
+                    is_mut: need_mut,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(expr_id)),
+            );
+        }
+        Some((loaded, effective_ty))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn declare_slot_ref_binding(
+        &mut self,
+        pattern: AstPatId,
+        site: DefinitionSite,
+        name: &Name,
+        binding_id: BindingId,
+        local_ty: RuntimeTy,
+        local_kind: LocalKind,
+        sr_op: PreOperand,
+    ) -> Lowered<Local> {
+        let tir_ty = self
+            .tir_pat_type(pattern)
+            .cloned()
+            .unwrap_or_else(|_| Tir2Ty::from(&local_ty));
+        let sr_local = self.declare_binding_with_kind(
+            pattern,
+            site,
+            name,
+            RuntimeTy::Unknown,
+            Some(tir_ty),
+            local_kind,
+        )?;
+        self.builder.record_checked_unknown(sr_local);
+        self.assign_operand(self.value_place(sr_local), sr_op);
+        self.state
+            .slot_ref_bindings
+            .insert(binding_id, local_ty.clone());
+        self.meta.slot_ref_locals.insert(sr_local, local_ty.clone());
+        self.binding_types.insert(binding_id, local_ty);
+        Ok(sr_local)
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn finish_lends_mut_call_result(
+        &mut self,
+        expr_id: Option<AstExprId>,
+        sr_local: Local,
+        result_ty: &RuntimeTy,
+        dest: Place,
+    ) {
+        if expr_id.is_some() && self.state.expecting_raw_slot_ref == expr_id {
+            self.state.pending_raw_slot_ref = Some(sr_local);
+        } else {
+            let loaded = self.emit_slot_ref_load(
+                PreOperand::borrow(Place::Local(sr_local)),
+                result_ty.clone(),
+            );
+            let loaded_op = self.read_place_operand(Place::Local(loaded));
+            self.assign_operand(dest.clone(), loaded_op);
+            if self.state.expecting_view
+                && let Place::Local(dest_local) = dest
+                && dest_local != sr_local
+            {
+                if self.builder.local_decl(dest_local).meta.is_synthetic_temp {
+                    self.builder.local_decl_mut(dest_local).meta.kind = LocalKind::Exclusive;
+                    self.builder.local_decl_mut(dest_local).meta.is_lends_temp = true;
+                }
+                self.builder.push_pre_stmt(
+                    PreStmt::BeginBorrow {
+                        dest: dest_local,
+                        sources: vec![PreOperand::borrow(Place::Local(sr_local))],
+                        is_mut: false,
+                        is_lends_result: true,
+                    },
+                    expr_id.map(BorrowLocation::Expr),
+                );
+            }
+        }
+    }
+
+    fn call_arg_pass_mode(
+        &self,
+        call_expr: AstExprId,
+        arg_expr: AstExprId,
+    ) -> baml_compiler2_ast::PassMode {
+        match &self.body.exprs[call_expr] {
+            AstExpr::Call { args, .. } | AstExpr::OptionalCall { args, .. } => args
+                .iter()
+                .find(|a| a.expr == arg_expr)
+                .map_or(baml_compiler2_ast::PassMode::None, |a| a.mode),
+            _ => baml_compiler2_ast::PassMode::None,
+        }
+    }
+
+    fn emit_slot_ref_load(&mut self, sr_op: PreOperand, val_ty: RuntimeTy) -> Local {
+        let out = self.checked_temp(val_ty);
+        let next = self.builder.create_block();
+        self.builder.heap_call(
+            CallHeapOp::Fallible(FallibleHeapOp::SlotRefLoad),
+            Vec::new(),
+            vec![sr_op],
+            Place::local(out),
+            next,
+        );
+        self.builder.set_current_block(next);
+        out
+    }
+
+    fn emit_slot_ref_store(&mut self, sr_op: PreOperand, val_op: PreOperand) {
+        let ignored = self.temp(RuntimeTy::Null);
+        let next = self.builder.create_block();
+        self.builder.heap_call(
+            CallHeapOp::Fallible(FallibleHeapOp::SlotRefStore),
+            Vec::new(),
+            vec![sr_op, val_op],
+            Place::local(ignored),
+            next,
+        );
+        self.builder.set_current_block(next);
+    }
+
+    fn emit_slot_ref_for_existing_place(
+        &mut self,
+        place: Place,
+        expr_id: AstExprId,
+        emit_begin_borrow: bool,
+    ) -> Lowered<PreOperand> {
+        let sr = self.checked_temp(RuntimeTy::Unknown);
+        self.builder.local_decl_mut(sr).meta.kind = LocalKind::BorrowMut;
+        self.builder.local_decl_mut(sr).meta.is_mut_binding = true;
+        if let Ok(tir) = self.tir_expr_type(expr_id).cloned() {
+            self.meta.set_local_tir_ty(sr, Some(tir));
+        }
+        let borrow_place = place.clone();
+        match place {
+            Place::Deref(CellId::Local(local)) => {
+                let arg = self.read_place_operand(Place::Local(local));
+                self.builder.assign(
+                    Place::local(sr),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewCell),
+                        args: vec![arg],
+                    },
+                );
+            }
+            Place::Deref(CellId::Capture(cap)) => {
+                let arg = self.read_place_operand(Place::Capture(cap));
+                self.builder.assign(
+                    Place::local(sr),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewCell),
+                        args: vec![arg],
+                    },
+                );
+            }
+            Place::Field { base, field } => {
+                let base_arg = self.read_place_operand(*base);
+                self.builder.assign(
+                    Place::local(sr),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewField),
+                        args: vec![
+                            base_arg,
+                            PreOperand::Constant(Constant::Int(
+                                i64::try_from(field).expect("field index fits i64"),
+                            )),
+                        ],
+                    },
+                );
+            }
+            Place::Index {
+                base,
+                index,
+                kind: IndexKind::Array,
+            } => {
+                let next = self.builder.create_block();
+                let base_arg = self.read_place_operand(*base);
+                self.builder.heap_call(
+                    CallHeapOp::Fallible(FallibleHeapOp::SlotRefNewArrayElem),
+                    Vec::new(),
+                    vec![base_arg, PreOperand::copy(Place::Local(index))],
+                    Place::local(sr),
+                    next,
+                );
+                self.builder.set_current_block(next);
+            }
+            Place::Index {
+                base,
+                index,
+                kind: IndexKind::Map,
+            } => {
+                let base_arg = self.read_place_operand(*base);
+                let idx_arg = self.read_place_operand(Place::Local(index));
+                self.builder.assign(
+                    Place::local(sr),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewMapEntry),
+                        args: vec![base_arg, idx_arg],
+                    },
+                );
+            }
+            Place::Local(local) => {
+                // Fallback: copy into a fresh celled local if not already celled.
+                let ty = self.local_decl_ty(local);
+                let cell_local = self.declare_captured_local(None, ty);
+                let local_op = self.read_place_operand(Place::Local(local));
+                self.assign_operand(Place::Deref(CellId::Local(cell_local)), local_op);
+                let cell_arg = self.read_place_operand(Place::Local(cell_local));
+                self.builder.assign(
+                    Place::local(sr),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewCell),
+                        args: vec![cell_arg],
+                    },
+                );
+            }
+            Place::Capture(_) => {
+                return Err(self.internal_error(
+                    "cannot create slot reference for raw capture place",
+                    expr_id,
+                ));
+            }
+        }
+        if emit_begin_borrow {
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: sr,
+                    sources: vec![PreOperand::borrow_mut(borrow_place)],
+                    is_mut: true,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(expr_id)),
+            );
+        }
+        Ok(PreOperand::borrow_mut(Place::Local(sr)))
+    }
+
+    fn emit_slot_ref_for_place(&mut self, expr_id: AstExprId) -> Lowered<PreOperand> {
+        self.emit_slot_ref_for_place_inner(expr_id, true, false)
+    }
+
+    fn emit_slot_ref_for_place_inner(
+        &mut self,
+        expr_id: AstExprId,
+        emit_begin_borrow: bool,
+        is_lend: bool,
+    ) -> Lowered<PreOperand> {
+        let expr = self.body.exprs[expr_id].clone();
+        match &expr {
+            AstExpr::Path(segments) if segments.len() == 1 => {
+                if let Some(binding_id) = self.binding_id_for_path(expr_id, &segments[0]) {
+                    if self.binding_slot_ref_ty(binding_id).is_some()
+                        && let Some(raw_place) = self.binding_place(binding_id)
+                    {
+                        return Ok(if !is_lend {
+                            PreOperand::borrow_mut(raw_place)
+                        } else {
+                            self.read_place_operand(raw_place)
+                        });
+                    }
+                    if let Some(place) = self.binding_place(binding_id) {
+                        return self.emit_slot_ref_for_existing_place(
+                            place,
+                            expr_id,
+                            emit_begin_borrow,
+                        );
+                    }
+                }
+                let place = self.lower_lvalue(expr_id)?;
+                self.emit_slot_ref_for_existing_place(place, expr_id, emit_begin_borrow)
+            }
+            AstExpr::Path(segments) if segments.len() >= 2 => {
+                let place = self.lower_lvalue(expr_id)?;
+                self.emit_slot_ref_for_existing_place(place, expr_id, emit_begin_borrow)
+            }
+            AstExpr::MemberAccess { .. } | AstExpr::Index { .. } => {
+                let place = self.lower_lvalue(expr_id)?;
+                self.emit_slot_ref_for_existing_place(place, expr_id, emit_begin_borrow)
+            }
+            _ => {
+                // Rvalue expression lent mutably: box into a fresh cell and create a SlotRef to it.
+                let ty = self.expr_ty(expr_id)?;
+                let cell_local = self.declare_captured_local(None, ty);
+                if is_lend {
+                    self.builder.local_decl_mut(cell_local).meta.may_drop = false;
+                }
+                self.lower_expr(expr_id, Place::Deref(CellId::Local(cell_local)))?;
+                self.emit_slot_ref_for_existing_place(
+                    Place::Deref(CellId::Local(cell_local)),
+                    expr_id,
+                    emit_begin_borrow,
+                )
+            }
+        }
+    }
+
+    fn link_structural_borrow_proj(
+        &mut self,
+        proj_local: Local,
+        src_place: Place,
+        pat_id: AstPatId,
+        eff_own: baml_compiler2_ast::BindingOwnership,
+    ) {
+        let is_mut = eff_own == baml_compiler2_ast::BindingOwnership::BorrowMut;
+        if !is_mut && self.builder.local_decl(proj_local).meta.is_copy {
+            return;
+        }
+        let mode = if is_mut {
+            AccessMode::BorrowMut
+        } else {
+            AccessMode::Borrow
+        };
+        self.builder.local_decl_mut(proj_local).meta.kind = if is_mut {
+            LocalKind::BorrowMut
+        } else {
+            LocalKind::Borrow
+        };
+        self.builder.local_decl_mut(proj_local).meta.is_mut_binding = is_mut;
+        self.builder.push_pre_stmt(
+            PreStmt::BeginBorrow {
+                dest: proj_local,
+                sources: vec![PreOperand::place_with_mode(mode, src_place.clone())],
+                is_mut,
+                is_lends_result: false,
+            },
+            Some(BorrowLocation::Pat(pat_id)),
+        );
+        if let Some(&tested) = self
+            .state
+            .tested_pattern_values
+            .get(&self.pat_metadata_key(pat_id))
+            && tested != proj_local
+        {
+            self.builder.local_decl_mut(tested).meta.kind = if is_mut {
+                LocalKind::BorrowMut
+            } else {
+                LocalKind::Borrow
+            };
+            self.builder.local_decl_mut(tested).meta.is_mut_binding = is_mut;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: tested,
+                    sources: vec![PreOperand::place_with_mode(mode, src_place)],
+                    is_mut,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Pat(pat_id)),
+            );
+        }
+    }
+
+    fn bind_structural_borrow_pattern(
+        &mut self,
+        scrutinee: Local,
+        pat_id: AstPatId,
+        site: DefinitionSite,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
+    ) -> Lowered<()> {
+        self.check_pattern_ownership_surface(pat_id, default_ownership);
+        self.bind_structural_borrow_parts(scrutinee, pat_id, pat_id, site, default_ownership)
+    }
+
+    fn try_alias_mut_bind_pat_deferred(
+        &mut self,
+        pat_id: AstPatId,
+        root: AstPatId,
+        site: DefinitionSite,
+        emit_borrow: bool,
+        make_place: impl FnOnce(&mut Self) -> Option<Place>,
+    ) -> Lowered<Option<Local>> {
+        let AstPattern::Bind {
+            name,
+            ownership,
+            is_mut,
+            subpat: None,
+        } = &self.body.patterns[pat_id]
+        else {
+            return Ok(None);
+        };
+        if !*is_mut && *ownership != Some(baml_compiler2_ast::BindingOwnership::BorrowMut) {
+            return Ok(None);
+        }
+        let name = name.clone();
+        let Some(binding_id) = self.binding_id_for_pattern_site_name(root, site, &name) else {
+            return Ok(None);
+        };
+        if self.binding_needs_cell(binding_id) {
+            return Ok(None);
+        }
+        let Some(place) = make_place(self) else {
+            return Ok(None);
+        };
+        let ty = self.pat_ty(pat_id)?;
+        let pat_tir = self.tir_pat_type(pat_id).ok().cloned();
+        let alias_local =
+            self.declare_binding_with_kind(root, site, &name, ty, pat_tir, LocalKind::BorrowMut)?;
+        if emit_borrow {
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: alias_local,
+                    sources: vec![PreOperand::borrow_mut(place.clone())],
+                    is_mut: true,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Pat(pat_id)),
+            );
+        }
+        self.meta.place_alias_locals.insert(alias_local, place);
+        Ok(Some(alias_local))
+    }
+
+    fn try_alias_mut_bind_pat(
+        &mut self,
+        pat_id: AstPatId,
+        root: AstPatId,
+        site: DefinitionSite,
+        make_place: impl FnOnce(&mut Self) -> Option<Place>,
+    ) -> Lowered<bool> {
+        Ok(self
+            .try_alias_mut_bind_pat_deferred(pat_id, root, site, true, make_place)?
+            .is_some())
+    }
+
+    fn bind_structural_borrow_parts(
+        &mut self,
+        scrutinee: Local,
+        pat_id: AstPatId,
+        root: AstPatId,
+        site: DefinitionSite,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
+    ) -> Lowered<()> {
+        match self.body.patterns[pat_id].clone() {
+            AstPattern::Class {
+                ownership, fields, ..
+            } => {
+                let eff_own = ownership.unwrap_or(default_ownership);
+                let scrutinee_ty = self.local_decl_ty(scrutinee);
+                for f in fields {
+                    if !self.pattern_binds_names(f.pat) {
+                        continue;
+                    }
+                    let aliased = self.try_alias_mut_bind_pat(f.pat, root, site, |this| {
+                        let RuntimeTy::Class(ref head, _) = scrutinee_ty else {
+                            return None;
+                        };
+                        let cls = this.class_ref_of(head).ok()?;
+                        let slot = layout::class_field_index(this.db, cls, &f.field)?;
+                        Some(Place::Field {
+                            base: Box::new(Place::Local(scrutinee)),
+                            field: usize::try_from(slot).expect("u32 fits usize"),
+                        })
+                    })?;
+                    if aliased {
+                        continue;
+                    }
+                    let field_local =
+                        self.project_class_pattern_field(scrutinee, pat_id, f.pat, &f.field)?;
+                    let field_src_place = match &scrutinee_ty {
+                        RuntimeTy::Class(head, _) => self
+                            .class_ref_of(head)
+                            .ok()
+                            .and_then(|cls| layout::class_field_index(self.db, cls, &f.field))
+                            .map_or(Place::Local(scrutinee), |slot| Place::Field {
+                                base: Box::new(Place::Local(scrutinee)),
+                                field: usize::try_from(slot).expect("u32 fits usize"),
+                            }),
+                        _ => Place::Local(scrutinee),
+                    };
+                    self.link_structural_borrow_proj(field_local, field_src_place, f.pat, eff_own);
+                    self.bind_structural_borrow_parts(field_local, f.pat, root, site, eff_own)?;
+                }
+                Ok(())
+            }
+            AstPattern::Array {
+                ownership,
+                prefix,
+                rest,
+                suffix,
+                ..
+            } => {
+                let eff_own = ownership.unwrap_or(default_ownership);
+                let suffix_len = suffix.len();
+                let precomputed_len = if suffix_len > 0 {
+                    let len_local = self.temp(RuntimeTy::Int);
+                    self.builder.assign(
+                        Place::local(len_local),
+                        Rvalue::Len(Place::Local(scrutinee)),
+                    );
+                    Some(len_local)
+                } else {
+                    None
+                };
+                let mut disjoint_mut_aliases: Vec<Local> = Vec::new();
+                for (idx, elem_pat) in prefix.iter().copied().enumerate() {
+                    if let Some(alias_l) =
+                        self.try_alias_mut_bind_pat_deferred(elem_pat, root, site, false, |this| {
+                            let idx_local = this.temp(RuntimeTy::Int);
+                            this.assign_constant(
+                                Place::local(idx_local),
+                                Constant::Int(i64::try_from(idx).expect("idx fits i64")),
+                            );
+                            Some(Place::Index {
+                                base: Box::new(Place::Local(scrutinee)),
+                                index: idx_local,
+                                kind: IndexKind::Array,
+                            })
+                        })?
+                    {
+                        disjoint_mut_aliases.push(alias_l);
+                        continue;
+                    }
+                    let elem_local =
+                        self.project_array_pattern_element_from_start(scrutinee, elem_pat, idx)?;
+                    self.link_structural_borrow_proj(
+                        elem_local,
+                        Place::Local(scrutinee),
+                        elem_pat,
+                        eff_own,
+                    );
+                    self.bind_structural_borrow_parts(elem_local, elem_pat, root, site, eff_own)?;
+                }
+                if let Some(rest_pat) = rest
+                    && let Some(rp) = rest_pat.pat
+                    && !matches!(
+                        &self.body.patterns[rp],
+                        AstPattern::Wildcard { subpat: None, .. }
+                    )
+                {
+                    self.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::BorrowNamedArrayRest,
+                            message: format!(
+                                "cannot `{}` an array rest slice; use `..` or `{}`",
+                                baml_words::BORROW,
+                                baml_words::OWN,
+                            ),
+                        },
+                        Some(BorrowLocation::Pat(rp)),
+                    );
+                    // Bind any pattern names to a placeholder local (without calling
+                    // `Array._slice_raw` on a borrowed array) so lowering of the arm
+                    // body continues and Stage 2 reports the `SurfaceError`.
+                    if self.pattern_binds_names(rp) {
+                        let rest_ty = self.pat_ty(rp)?;
+                        let dummy_local = self.checked_temp(rest_ty);
+                        self.assign_constant(Place::local(dummy_local), Constant::Null);
+                        self.link_structural_borrow_proj(
+                            dummy_local,
+                            Place::Local(scrutinee),
+                            rp,
+                            eff_own,
+                        );
+                        self.bind_structural_borrow_parts(dummy_local, rp, root, site, eff_own)?;
+                    }
+                }
+                for (k, elem_pat) in suffix.iter().copied().enumerate() {
+                    let offset_from_end = suffix_len - k;
+                    if let Some(alias_l) =
+                        self.try_alias_mut_bind_pat_deferred(elem_pat, root, site, false, |this| {
+                            let len_local = precomputed_len.unwrap_or_else(|| {
+                                let l = this.temp(RuntimeTy::Int);
+                                this.builder
+                                    .assign(Place::local(l), Rvalue::Len(Place::Local(scrutinee)));
+                                l
+                            });
+                            let offset = i64::try_from(offset_from_end).expect("offset fits i64");
+                            let idx_local = this.temp(RuntimeTy::Int);
+                            this.builder.assign(
+                                Place::local(idx_local),
+                                Rvalue::BinaryOp {
+                                    op: BinOp::Sub,
+                                    kind: OperandKind::Int,
+                                    left: PreOperand::copy(Place::Local(len_local)),
+                                    right: PreOperand::Constant(Constant::Int(offset)),
+                                },
+                            );
+                            Some(Place::Index {
+                                base: Box::new(Place::Local(scrutinee)),
+                                index: idx_local,
+                                kind: IndexKind::Array,
+                            })
+                        })?
+                    {
+                        disjoint_mut_aliases.push(alias_l);
+                        continue;
+                    }
+                    let elem_local = self.project_array_pattern_element_from_end(
+                        scrutinee,
+                        elem_pat,
+                        offset_from_end,
+                    )?;
+                    self.link_structural_borrow_proj(
+                        elem_local,
+                        Place::Local(scrutinee),
+                        elem_pat,
+                        eff_own,
+                    );
+                    self.bind_structural_borrow_parts(elem_local, elem_pat, root, site, eff_own)?;
+                }
+                if !disjoint_mut_aliases.is_empty() {
+                    self.builder.push_pre_stmt(
+                        PreStmt::Destructure {
+                            scrutinee: PreOperand::borrow_mut(Place::Local(scrutinee)),
+                            bindings: disjoint_mut_aliases,
+                            discarded_places: Vec::new(),
+                        },
+                        Some(BorrowLocation::Pat(pat_id)),
+                    );
+                }
+                Ok(())
+            }
+            AstPattern::Tuple {
+                ownership,
+                elements,
+                ..
+            } => {
+                let eff_own = ownership.unwrap_or(default_ownership);
+                let arity = elements.len();
+                for (idx, elem_pat) in elements.into_iter().enumerate() {
+                    if !self.pattern_binds_names(elem_pat) {
+                        continue;
+                    }
+                    let aliased = self.try_alias_mut_bind_pat(elem_pat, root, site, |_| {
+                        Some(Place::Field {
+                            base: Box::new(Place::Local(scrutinee)),
+                            field: idx,
+                        })
+                    })?;
+                    if aliased {
+                        continue;
+                    }
+                    let elem_local =
+                        self.project_tuple_pattern_element(scrutinee, elem_pat, idx, arity)?;
+                    self.link_structural_borrow_proj(
+                        elem_local,
+                        Place::Field {
+                            base: Box::new(Place::Local(scrutinee)),
+                            field: idx,
+                        },
+                        elem_pat,
+                        eff_own,
+                    );
+                    self.bind_structural_borrow_parts(elem_local, elem_pat, root, site, eff_own)?;
+                }
+                Ok(())
+            }
+            _ => {
+                let mut bound_locals = Vec::new();
+                let mut discarded_places = Vec::new();
+                let mut moved_scrutinee_directly = false;
+                self.bind_pattern_parts_owned(
+                    scrutinee,
+                    pat_id,
+                    root,
+                    site,
+                    PatternBindMode::Declare,
+                    default_ownership,
+                    &mut bound_locals,
+                    &mut discarded_places,
+                    &mut moved_scrutinee_directly,
+                )
+            }
+        }
+    }
+
+    fn try_lower_ownership_let(
+        &mut self,
+        stmt_id: AstStmtId,
+        ownership: baml_compiler2_ast::BindingOwnership,
+        pattern: AstPatId,
+        initializer: Option<AstExprId>,
+    ) -> Lowered<bool> {
+        use baml_compiler2_ast::BindingOwnership;
+
+        let Some(init) = initializer else {
+            return Ok(false);
+        };
+        if ownership != BindingOwnership::BorrowMut {
+            return Ok(false);
+        }
+
+        let pat = self.body.patterns[pattern].clone();
+        let names: Vec<Name> = pat
+            .bound_names(&self.body.patterns)
+            .into_iter()
+            .cloned()
+            .collect();
+        if names.len() != 1 {
+            return Ok(false);
+        }
+        let name = &names[0];
+        let site = DefinitionSite::Statement(stmt_id);
+        let Some(binding_id) = self.binding_id_for_pattern_site_name(pattern, site, name) else {
+            return Ok(false);
+        };
+        let local_ty = self.pat_ty(pattern)?;
+
+        // 1. `borrow mut x = lends_mut_call(...)`: capture raw `SlotRef` directly!
+        if self.expr_is_lends_mut_call(init) {
+            if let Some(val_local) = self.lower_lends_mut_raw_slot_ref(init, local_ty.clone())? {
+                let sr_local = self.declare_slot_ref_binding(
+                    pattern,
+                    site,
+                    name,
+                    binding_id,
+                    local_ty,
+                    LocalKind::BorrowMut,
+                    PreOperand::exclusive(Place::Local(val_local)),
+                )?;
+                self.builder.local_decl_mut(sr_local).meta.is_lends_temp = true;
+                return Ok(true);
+            }
+        }
+
+        // 2. Mutable borrow of an existing place (`borrow mut r = x.field` / `borrow mut r = x`):
+        if self.expr_resolves_to_place(init) {
+            // If `init` itself is a single-segment `SlotRef` binding, forward the `SlotRef`.
+            if let AstExpr::Path(segs) = &self.body.exprs[init]
+                && segs.len() == 1
+                && let Some(src_bid) = self.binding_id_for_path(init, &segs[0])
+                && self.binding_slot_ref_ty(src_bid).is_some()
+                && let Some(src_place) = self.binding_place(src_bid)
+            {
+                let sr_local = self.declare_slot_ref_binding(
+                    pattern,
+                    site,
+                    name,
+                    binding_id,
+                    local_ty,
+                    LocalKind::BorrowMut,
+                    PreOperand::borrow_mut(src_place.clone()),
+                )?;
+                self.builder.push_pre_stmt(
+                    PreStmt::BeginBorrow {
+                        dest: sr_local,
+                        sources: vec![PreOperand::borrow_mut(src_place)],
+                        is_mut: true,
+                        is_lends_result: false,
+                    },
+                    Some(BorrowLocation::Stmt(stmt_id)),
+                );
+                return Ok(true);
+            }
+
+            // If captured by a closure or needing a cell, wrap in a `SlotRef`;
+            // otherwise stay ZERO-INDIRECTION (`place_alias_locals`)!
+            if self.binding_needs_cell(binding_id) {
+                let src_place = self.try_direct_place(init);
+                let sr_op = self.emit_slot_ref_for_place(init)?;
+                let sr_local = self.declare_slot_ref_binding(
+                    pattern,
+                    site,
+                    name,
+                    binding_id,
+                    local_ty,
+                    LocalKind::BorrowMut,
+                    sr_op.clone(),
+                )?;
+                let loan_src = src_place.map_or(sr_op, PreOperand::borrow_mut);
+                self.builder.push_pre_stmt(
+                    PreStmt::BeginBorrow {
+                        dest: sr_local,
+                        sources: vec![loan_src],
+                        is_mut: true,
+                        is_lends_result: false,
+                    },
+                    Some(BorrowLocation::Stmt(stmt_id)),
+                );
+                return Ok(true);
+            }
+
+            let aliased_place = if self.expr_root_is_slot_ref(init) {
+                self.lower_lvalue(init)?
+            } else {
+                match self.try_place_for_lend(init)? {
+                    Some(p) => p,
+                    None => self.lower_lvalue(init)?,
+                }
+            };
+            let alias_local = self.declare_binding_with_kind(
+                pattern,
+                site,
+                name,
+                local_ty,
+                None,
+                LocalKind::BorrowMut,
+            )?;
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: alias_local,
+                    sources: vec![PreOperand::borrow_mut(aliased_place.clone())],
+                    is_mut: true,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Stmt(stmt_id)),
+            );
+            self.builder.local_decl_mut(alias_local).meta.is_place_alias = true;
+            self.meta
+                .place_alias_locals
+                .insert(alias_local, aliased_place);
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
+    fn lower_ownership_assign(&mut self, target: AstExprId, value: AstExprId) -> Lowered<()> {
+        // 1. Direct reassignment of a `SlotRef`-backed binding:
+        if let AstExpr::Path(segments) = &self.body.exprs[target]
+            && segments.len() == 1
+        {
+            let name = segments[0].clone();
+            if let Some(binding_id) = self.binding_id_for_path(target, &name)
+                && let Some(val_ty) = self.binding_slot_ref_ty(binding_id)
+                && let Some(raw_place) = self.binding_place(binding_id)
+            {
+                let rhs_ty = self.expr_ty(value)?;
+                let rhs_tmp = self.checked_temp(rhs_ty);
+                self.lower_expr_with_mode(value, Place::local(rhs_tmp), AccessMode::Own)?;
+                if !self.builder.is_current_terminated() {
+                    let old_val = (!self.state.suppress_owned_drops
+                        && tir_type_may_drop(self.db, &Tir2Ty::from(&val_ty)))
+                    .then(|| {
+                        let sr_op = self.read_place_operand(raw_place.clone());
+                        self.emit_slot_ref_load(sr_op, val_ty)
+                    });
+                    self.emit_slot_ref_store(
+                        PreOperand::borrow_mut(raw_place.clone()),
+                        PreOperand::own(Place::Local(rhs_tmp)),
+                    );
+                    if let Some(old_val) = old_val {
+                        self.builder
+                            .push_pre_stmt(PreStmt::DropLocal { local: old_val }, None);
+                        // Keep `raw_place` live until AFTER the overwritten `old_val` drops so
+                        // NLL `DropIfOwned(raw_place)` never drops the new value before `old_val`!
+                        let keep_sr = self.temp(RuntimeTy::Unknown);
+                        self.builder.local_decl_mut(keep_sr).meta.may_drop = false;
+                        self.builder.assign(
+                            Place::local(keep_sr),
+                            Rvalue::Use(PreOperand::borrow(raw_place)),
+                        );
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        // 2. Normal / field / element assignment: Stage 3 handles overwrite drops automatically!
+        // For pure compound targets (`a.field = rhs`, `a[i].field = rhs`), evaluate `rhs` before
+        // taking the mutable borrow on the target so `rhs` may read it (e.g. `st.free = st.free + 1`,
+        // `self.defs[i].status = if (self.defs[i].inhabited) ...`).
+        let is_single_segment_path =
+            matches!(&self.body.exprs[target], AstExpr::Path(segs) if segs.len() == 1);
+        if !is_single_segment_path && self.is_pure_assign_target(target) {
+            let rhs_ty = self.expr_ty(value)?;
+            let rhs_tir = self
+                .tir_expr_type(value)
+                .cloned()
+                .unwrap_or_else(|_| Tir2Ty::from(&rhs_ty));
+            let rhs_tmp = self.checked_temp(rhs_ty.clone());
+            self.meta.set_local_tir_ty(rhs_tmp, Some(rhs_tir.clone()));
+            self.builder.local_decl_mut(rhs_tmp).meta.is_copy = is_copy_tir_type(self.db, &rhs_tir);
+            self.lower_expr_with_mode(value, Place::local(rhs_tmp), AccessMode::Own)?;
+            if !self.builder.is_current_terminated() {
+                let place = self.lower_lvalue(target)?;
+                let mode = self.effective_access_mode(AccessMode::Own, &rhs_tir);
+                if let Place::Index {
+                    base,
+                    index,
+                    kind: IndexKind::Map,
+                } = place
+                {
+                    let key_op = self.own_or_copy_place(Place::local(index));
+                    self.emit_map_call(
+                        PreOperand::borrow_mut(*base),
+                        key_op,
+                        IndexAccess::Store(PreOperand::place_with_mode(
+                            mode,
+                            Place::Local(rhs_tmp),
+                        )),
+                    )?;
+                } else {
+                    self.assign_value(
+                        place,
+                        PreOperand::place_with_mode(mode, Place::Local(rhs_tmp)),
+                        &rhs_ty,
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let place = self.lower_lvalue(target)?;
+        if let Place::Index {
+            base,
+            index,
+            kind: IndexKind::Map,
+        } = place
+        {
+            let rhs_ty = self.expr_ty(value)?;
+            let rhs_tir = self
+                .tir_expr_type(value)
+                .cloned()
+                .unwrap_or_else(|_| Tir2Ty::from(&rhs_ty));
+            let rhs_tmp = self.checked_temp(rhs_ty);
+            self.meta.set_local_tir_ty(rhs_tmp, Some(rhs_tir.clone()));
+            self.builder.local_decl_mut(rhs_tmp).meta.is_copy = is_copy_tir_type(self.db, &rhs_tir);
+            self.lower_expr_with_mode(value, Place::local(rhs_tmp), AccessMode::Own)?;
+            if !self.builder.is_current_terminated() {
+                let mode = self.effective_access_mode(AccessMode::Own, &rhs_tir);
+                let key_op = self.own_or_copy_place(Place::local(index));
+                self.emit_map_call(
+                    PreOperand::borrow_mut(*base),
+                    key_op,
+                    IndexAccess::Store(PreOperand::place_with_mode(mode, Place::Local(rhs_tmp))),
+                )?;
+            }
+            return Ok(());
+        }
+        self.lower_expr_with_mode(value, place, AccessMode::Own)?;
+        Ok(())
+    }
+
+    fn is_pure_assign_target(&self, expr_id: AstExprId) -> bool {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Path(_) | AstExpr::Literal(_) => true,
+            AstExpr::MemberAccess { base, .. } => self.is_pure_assign_target(*base),
+            AstExpr::Index { base, index } => {
+                self.is_pure_assign_target(*base) && self.is_pure_assign_target(*index)
+            }
+            _ => false,
+        }
+    }
+
+    fn lower_call_arg_operands_with_callee(
+        &mut self,
+        expr_id: AstExprId,
+        callee: Option<AstExprId>,
+        args: &[AstExprId],
+        direct_callee: Option<FunctionRef<'db>>,
+        has_bound_receiver: bool,
+    ) -> Lowered<Vec<PreOperand>> {
+        let indirect_param_ownerships: Vec<baml_type::ParamOwnership> = if direct_callee.is_none()
+            && let Some(callee) = callee
+        {
+            if let Ok(callee_ty) = self.tir_expr_type(callee)
+                && let Tir2Ty::Function { params, .. } = self.resolve_ty_projections(callee_ty)
+            {
+                params.iter().map(|p| p.ownership).collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let param_ownership_of = |this: &Self, p_idx: usize| -> baml_type::ParamOwnership {
+            if let Some(func_ref) = direct_callee {
+                baml_compiler2_hir_ty::callable::callable_signature(this.db, func_ref)
+                    .params
+                    .get(p_idx + usize::from(has_bound_receiver))
+                    .map_or(baml_type::ParamOwnership::Look, |p| p.ownership)
+            } else {
+                indirect_param_ownerships
+                    .get(p_idx)
+                    .copied()
+                    .unwrap_or(baml_type::ParamOwnership::Look)
+            }
+        };
+        let param_needs_slot_ref = |this: &Self, p_idx: usize| -> bool {
+            if let Some(func_ref) = direct_callee {
+                this.func_ref_param_needs_slot_ref(
+                    func_ref,
+                    p_idx + usize::from(has_bound_receiver),
+                )
+            } else {
+                indirect_param_ownerships
+                    .get(p_idx)
+                    .is_some_and(|&o| o == baml_type::ParamOwnership::Mut)
+            }
+        };
+
+        let param_is_non_escaping_once = |this: &Self, p_idx: usize| -> bool {
+            if let Some(func_ref) = direct_callee {
+                baml_compiler2_hir_ty::callable::callable_signature(this.db, func_ref)
+                    .params
+                    .get(p_idx + usize::from(has_bound_receiver))
+                    .is_some_and(|p| {
+                        p.ownership == baml_type::ParamOwnership::Look
+                            && matches!(
+                                unfold_alias_head_tir(this.db, &this.resolve_ty_projections(&p.ty)),
+                                Tir2Ty::Function {
+                                    kind: baml_type::ClosureKind::Once,
+                                    ..
+                                }
+                            )
+                    })
+            } else if let Some(callee) = callee
+                && let Ok(callee_ty) = this.tir_expr_type(callee)
+                && let Tir2Ty::Function { params, .. } =
+                    unfold_alias_head_tir(this.db, &this.resolve_ty_projections(callee_ty))
+            {
+                params.get(p_idx).is_some_and(|p| {
+                    p.ownership == baml_type::ParamOwnership::Look
+                        && matches!(
+                            unfold_alias_head_tir(this.db, &this.resolve_ty_projections(&p.ty)),
+                            Tir2Ty::Function {
+                                kind: baml_type::ClosureKind::Once,
+                                ..
+                            }
+                        )
+                })
+            } else {
+                false
+            }
+        };
+
+        let param_expected_ty = |this: &Self, p_idx: usize| -> Option<Tir2Ty> {
+            if let Some(func_ref) = direct_callee {
+                baml_compiler2_hir_ty::callable::callable_signature(this.db, func_ref)
+                    .params
+                    .get(p_idx + usize::from(has_bound_receiver))
+                    .map(|p| p.ty.clone())
+            } else if let Some(callee) = callee
+                && let Ok(callee_ty) = this.tir_expr_type(callee)
+                && let Tir2Ty::Function { params, .. } = this.resolve_ty_projections(callee_ty)
+            {
+                params.get(p_idx).map(|p| p.ty.clone())
+            } else {
+                None
+            }
+        };
+
+        let mut pending_slot_borrows: Vec<(Local, Place, AstExprId)> = Vec::new();
+        let mut lower_one_arg = |this: &mut Self,
+                                 arg: AstExprId,
+                                 use_slot: bool,
+                                 param_own: baml_type::ParamOwnership,
+                                 is_once_param: bool,
+                                 expected_ty: Option<Tir2Ty>|
+         -> Lowered<PreOperand> {
+            if matches!(this.body.exprs[arg], AstExpr::Lambda(_))
+                && let Some(exp_ty) = expected_ty
+                && let Ok(arg_ty) = this.tir_expr_type(arg)
+                && let Tir2Ty::Function {
+                    kind: actual_kind, ..
+                } = unfold_alias_head_tir(this.db, &this.resolve_ty_projections(arg_ty))
+                && actual_kind != baml_type::ClosureKind::Shared
+            {
+                let unfolded_exp =
+                    unfold_alias_head_tir(this.db, &this.resolve_ty_projections(&exp_ty));
+                let expects_shared = match &unfolded_exp {
+                    Tir2Ty::Function {
+                        kind: baml_type::ClosureKind::Shared,
+                        ..
+                    } => true,
+                    Tir2Ty::Interface(head, _, _) => {
+                        let lang = baml_compiler2_hir::package::lang_roots(this.db);
+                        baml_type::normalize::function_interface_kind_decl(lang, head)
+                            == Some(baml_type::normalize::FunctionInterfaceKind::Exact(
+                                baml_type::ClosureKind::Shared,
+                            ))
+                    }
+                    _ => false,
+                };
+                if expects_shared {
+                    this.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::ClosureKindMismatch,
+                            message: "closure kind does not fit expected shared function type"
+                                .to_string(),
+                        },
+                        Some(BorrowLocation::Expr(arg)),
+                    );
+                }
+            }
+            let pass_mode = this.call_arg_pass_mode(expr_id, arg);
+            // Compiler-synthesized ` __tt_parts.push(...)` / ` __tt_values.push(...)` calls
+            // inside desugared tagged templates cannot carry source-written `own` marks.
+            let is_synthetic_tt_push = matches!(
+                &this.body.exprs[expr_id],
+                AstExpr::Call { callee, .. }
+                    if matches!(
+                        &this.body.exprs[*callee],
+                        AstExpr::MemberAccess { base, member }
+                            if member.as_str() == "push"
+                                && matches!(
+                                    &this.body.exprs[*base],
+                                    AstExpr::Path(p)
+                                        if p.segments()
+                                            .first()
+                                            .is_some_and(|s| s.as_str().starts_with(" __tt_"))
+                                )
+                    )
+            );
+            // Check call-site ownership mark rules (`MissingOwnershipMark` / `InvalidOwnershipMark`).
+            let arg_is_place = this.expr_resolves_to_place(arg);
+            let arg_is_copy = this
+                .tir_expr_type(arg)
+                .is_ok_and(|t| is_copy_tir_type(this.db, t));
+            match (param_own, pass_mode) {
+                (
+                    baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last,
+                    baml_compiler2_ast::PassMode::None,
+                ) if arg_is_place && !arg_is_copy && !is_synthetic_tt_push => {
+                    this.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::MissingOwnershipMark,
+                            message: format!(
+                                "callee takes ownership; write `{}` at the call site",
+                                baml_words::OWN,
+                            ),
+                        },
+                        Some(BorrowLocation::Expr(arg)),
+                    );
+                }
+                (baml_type::ParamOwnership::Mut, baml_compiler2_ast::PassMode::None)
+                    if arg_is_place =>
+                {
+                    this.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::MissingOwnershipMark,
+                            message: format!(
+                                "callee takes `{}`; write `{}` at the call site",
+                                baml_words::MUT,
+                                baml_words::MUT,
+                            ),
+                        },
+                        Some(BorrowLocation::Expr(arg)),
+                    );
+                }
+                (
+                    baml_type::ParamOwnership::Look | baml_type::ParamOwnership::Mut,
+                    baml_compiler2_ast::PassMode::Own,
+                ) => {
+                    this.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::InvalidOwnershipMark,
+                            message: format!(
+                                "unexpected `{}` mark for parameter that does not take `{}`",
+                                baml_words::OWN,
+                                baml_words::OWN,
+                            ),
+                        },
+                        Some(BorrowLocation::Expr(arg)),
+                    );
+                }
+                (
+                    baml_type::ParamOwnership::Look
+                    | baml_type::ParamOwnership::Own
+                    | baml_type::ParamOwnership::Last,
+                    baml_compiler2_ast::PassMode::Mut,
+                ) => {
+                    this.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::InvalidOwnershipMark,
+                            message: format!(
+                                "unexpected `{}` mark for parameter that does not take `{}`",
+                                baml_words::MUT,
+                                baml_words::MUT,
+                            ),
+                        },
+                        Some(BorrowLocation::Expr(arg)),
+                    );
+                }
+                _ => {}
+            }
+            if use_slot {
+                let borrow_place = this.try_place_for_lend(arg)?;
+                let sr_op = this.emit_slot_ref_for_place_inner(arg, false, false)?;
+                if let Some(sr_l) = sr_op.base_local()
+                    && this.builder.local_decl(sr_l).meta.is_synthetic_temp
+                    && let Some(bp) = borrow_place
+                    && bp.base_local() != Some(sr_l)
+                {
+                    pending_slot_borrows.push((sr_l, bp, arg));
+                }
+                return Ok(sr_op);
+            }
+            let desired_mode = if is_once_param {
+                if arg_is_place {
+                    let arg_fn_kind = this.tir_expr_type(arg).ok().and_then(|ty| {
+                        match unfold_alias_head_tir(this.db, &this.resolve_ty_projections(ty)) {
+                            Tir2Ty::Function { kind, .. } => Some(kind),
+                            _ => None,
+                        }
+                    });
+                    match arg_fn_kind {
+                        Some(baml_type::ClosureKind::Shared) => AccessMode::Borrow,
+                        Some(baml_type::ClosureKind::Mut) => AccessMode::BorrowMut,
+                        _ => AccessMode::Own,
+                    }
+                } else {
+                    AccessMode::Borrow
+                }
+            } else {
+                match (pass_mode, param_own) {
+                    (baml_compiler2_ast::PassMode::Own, _)
+                    | (_, baml_type::ParamOwnership::Own | baml_type::ParamOwnership::Last) => {
+                        AccessMode::Own
+                    }
+                    (baml_compiler2_ast::PassMode::Mut, _)
+                    | (_, baml_type::ParamOwnership::Mut) => AccessMode::BorrowMut,
+                    _ => AccessMode::Borrow,
+                }
+            };
+            let in_view = desired_mode == AccessMode::Borrow;
+            let prev_non_esc = this.state.in_non_escaping_once_arg;
+            if is_once_param && matches!(this.body.exprs[arg], AstExpr::Lambda(_)) {
+                this.state.in_non_escaping_once_arg = true;
+            }
+            let res = this.with_view_context(in_view, |this| {
+                this.lower_to_operand_with_mode(arg, desired_mode)
+            });
+            this.state.in_non_escaping_once_arg = prev_non_esc;
+            res
+        };
+
+        let Some(plan) = self.tir_call_plan(expr_id).cloned() else {
+            let param_info: Vec<(bool, baml_type::ParamOwnership, bool, Option<Tir2Ty>)> = (0
+                ..args.len())
+                .map(|i| {
+                    (
+                        param_needs_slot_ref(self, i),
+                        param_ownership_of(self, i),
+                        param_is_non_escaping_once(self, i),
+                        param_expected_ty(self, i),
+                    )
+                })
+                .collect();
+            let res = args
+                .iter()
+                .zip(param_info)
+                .map(|(&a, (use_slot, param_own, is_once, exp_ty))| {
+                    lower_one_arg(self, a, use_slot, param_own, is_once, exp_ty)
+                })
+                .collect::<Lowered<Vec<_>>>()?;
+            for (sr_l, bp, arg) in pending_slot_borrows {
+                self.builder.push_pre_stmt(
+                    PreStmt::BeginBorrow {
+                        dest: sr_l,
+                        sources: vec![PreOperand::borrow_mut(bp)],
+                        is_mut: true,
+                        is_lends_result: false,
+                    },
+                    Some(BorrowLocation::Expr(arg)),
+                );
+            }
+            return Ok(res);
+        };
+
+        let provided_args: Vec<_> = plan.provided_args().collect();
+        let trace_arg = self.call_trace_arg(expr_id);
+        let mut arg_param_info: FxHashMap<
+            AstExprId,
+            (bool, baml_type::ParamOwnership, bool, Option<Tir2Ty>),
+        > = FxHashMap::default();
+        for (p_idx, binding) in plan.bindings.iter().enumerate() {
+            if let crate::inference_provider::ParamBinding::Provided { arg, .. } = binding {
+                arg_param_info.insert(
+                    *arg,
+                    (
+                        param_needs_slot_ref(self, p_idx),
+                        param_ownership_of(self, p_idx),
+                        param_is_non_escaping_once(self, p_idx),
+                        param_expected_ty(self, p_idx),
+                    ),
+                );
+            }
+        }
+
+        let mut lowered_args: FxHashMap<AstExprId, PreOperand> = FxHashMap::default();
+        for &arg in args {
+            if provided_args.contains(&arg) || trace_arg == Some(arg) {
+                let (use_slot, param_own, is_once, exp_ty) = arg_param_info
+                    .get(&arg)
+                    .cloned()
+                    .unwrap_or((false, baml_type::ParamOwnership::Look, false, None));
+                let op = lower_one_arg(self, arg, use_slot, param_own, is_once, exp_ty)?;
+                lowered_args.insert(arg, op);
+            }
+        }
+        for (sr_l, bp, arg) in pending_slot_borrows {
+            self.builder.push_pre_stmt(
+                PreStmt::BeginBorrow {
+                    dest: sr_l,
+                    sources: vec![PreOperand::borrow_mut(bp)],
+                    is_mut: true,
+                    is_lends_result: false,
+                },
+                Some(BorrowLocation::Expr(arg)),
+            );
+        }
+
+        let mut operands = plan
+            .bindings
+            .into_iter()
+            .map(|binding| match binding {
+                crate::inference_provider::ParamBinding::Provided { arg, .. } => {
+                    lowered_args.remove(&arg).ok_or_else(|| {
+                        self.internal_error(
+                            "the call plan binds an argument the call expression does not have",
+                            expr_id,
+                        )
+                    })
+                }
+                crate::inference_provider::ParamBinding::OmittedDefault { .. } => {
+                    Ok(PreOperand::Constant(Constant::OmittedArg))
+                }
+            })
+            .collect::<Lowered<Vec<_>>>()?;
+        if let Some(trace_arg) = trace_arg {
+            operands.push(
+                lowered_args.remove(&trace_arg).ok_or_else(|| {
+                    self.internal_error("trace attachment was not lowered", expr_id)
+                })?,
+            );
+        }
+        Ok(operands)
+    }
+
+    fn expr_is_lends_value(&self, expr_id: AstExprId) -> bool {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Call { .. } | AstExpr::OptionalCall { .. } => self.call_expr_is_lends(expr_id),
+            AstExpr::Block {
+                tail_expr: Some(t), ..
+            } => self.expr_is_lends_value(*t),
+            AstExpr::If {
+                then_branch,
+                else_branch: Some(eb),
+                ..
+            } => self.expr_is_lends_value(*then_branch) && self.expr_is_lends_value(*eb),
+            AstExpr::IfLet {
+                then_branch,
+                else_branch: Some(eb),
+                ..
+            } => self.expr_is_lends_value(*then_branch) && self.expr_is_lends_value(*eb),
+            AstExpr::Match { arms, .. } => {
+                !arms.is_empty()
+                    && arms
+                        .iter()
+                        .all(|a| self.expr_is_lends_value(self.body.match_arms[*a].body))
+            }
+            AstExpr::OptionalChain { expr } | AstExpr::Upcast { base: expr, .. } => {
+                self.expr_is_lends_value(*expr)
+            }
+            AstExpr::Binary {
+                op: AstBinaryOp::NullCoalesce,
+                lhs,
+                rhs,
+            } => self.expr_is_lends_value(*lhs) && self.expr_is_lends_value(*rhs),
+            _ => false,
+        }
+    }
+
+    fn check_borrow_init_surface_rules(&mut self, expr_id: AstExprId, loc: Option<BorrowLocation>) {
+        match self.body.exprs[expr_id].clone() {
+            AstExpr::Block {
+                tail_expr: Some(t), ..
+            } => self.check_borrow_init_surface_rules(t, loc),
+            AstExpr::If {
+                then_branch,
+                else_branch,
+                ..
+            }
+            | AstExpr::IfLet {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.check_borrow_init_surface_rules(then_branch, loc);
+                if let Some(eb) = else_branch {
+                    self.check_borrow_init_surface_rules(eb, loc);
+                }
+            }
+            AstExpr::Match { arms, .. } => {
+                for a in arms {
+                    let body = self.body.match_arms[a].body;
+                    self.check_borrow_init_surface_rules(body, loc);
+                }
+            }
+            AstExpr::Call { .. } | AstExpr::OptionalCall { .. } => {
+                if !self.call_expr_is_lends(expr_id)
+                    && let Ok(init_tir) = self.tir_expr_type(expr_id)
+                    && crate::borrow_ctx::tir_type_is_drop_class(self.db, init_tir)
+                {
+                    self.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::DropClassWithBorrow,
+                            message: format!(
+                                "binding an owned `baml.{}` value requires `{}`, not `{}`",
+                                baml_words::DROP_INTERFACE,
+                                baml_words::OWN,
+                                baml_words::BORROW,
+                            ),
+                        },
+                        loc,
+                    );
+                }
+            }
+            AstExpr::MemberAccess { .. }
+            | AstExpr::Index { .. }
+            | AstExpr::OptionalMemberAccess { .. }
+            | AstExpr::OptionalIndex { .. }
+                if !self.expr_resolves_to_place(expr_id) =>
+            {
+                let mut root_base = expr_id;
+                while let AstExpr::MemberAccess { base, .. }
+                | AstExpr::Index { base, .. }
+                | AstExpr::OptionalMemberAccess { base, .. }
+                | AstExpr::OptionalIndex { base, .. }
+                | AstExpr::OptionalChain { expr: base } = &self.body.exprs[root_base]
+                {
+                    root_base = *base;
+                }
+                if !self.expr_resolves_to_place(root_base)
+                    && !self.expr_is_lends_value(root_base)
+                    && let Ok(root_tir) = self.tir_expr_type(root_base)
+                    && crate::borrow_ctx::tir_type_may_drop(self.db, root_tir)
+                {
+                    self.builder.push_pre_stmt(
+                        PreStmt::SurfaceError {
+                            id: baml_compiler2_borrowck::DiagnosticId::BorrowOfTemporary,
+                            message: "name what this came from first".to_string(),
+                        },
+                        loc,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn call_expr_is_lends(&self, expr_id: AstExprId) -> bool {
+        if let Some((c, direct)) = self.call_expr_direct_callee(expr_id) {
+            if let Some(func_ref) = direct
+                && baml_compiler2_hir_ty::callable::callable_signature(self.db, func_ref)
+                    .lends
+                    .is_some()
+            {
+                return true;
+            }
+            if let Ok(Tir2Ty::Function { lends: Some(_), .. }) = self.tir_expr_type(c) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn call_expr_direct_callee(
+        &self,
+        expr_id: AstExprId,
+    ) -> Option<(AstExprId, Option<FunctionRef<'db>>)> {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Call { callee, .. } | AstExpr::OptionalCall { callee, .. } => {
+                let direct = match self.tir_resolution(*callee) {
+                    Some(crate::inference_provider::MemberResolution::Method {
+                        callee: mc,
+                        ..
+                    }) => mc.callable(self.db),
+                    Some(crate::inference_provider::MemberResolution::Free { .. }) => self
+                        .tir_resolution(*callee)
+                        .and_then(|r| r.callable(self.db)),
+                    _ => self.path_callee_func_loc(*callee).map(DeclRef::Source),
+                };
+                Some((*callee, direct))
+            }
+            AstExpr::Upcast { base, .. } | AstExpr::OptionalChain { expr: base } => {
+                self.call_expr_direct_callee(*base)
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_is_lends_mut_call(&self, expr_id: AstExprId) -> bool {
+        self.call_expr_direct_callee(expr_id)
+            .is_some_and(|(callee, direct)| self.call_lends_ret_mut(callee, direct) == Some(true))
+    }
+
+    fn func_ref_lends_ret_mut(&self, func_ref: FunctionRef<'db>) -> Option<bool> {
+        let sig = baml_compiler2_hir_ty::callable::callable_signature(self.db, func_ref);
+        let lends = sig.lends.as_ref()?;
+        let is_rust_direct = match func_ref {
+            DeclRef::Source(fl) => matches!(
+                baml_compiler2_hir::body::function_body(self.db, fl),
+                FunctionBody::Builtin(
+                    baml_compiler2_ast::BuiltinKind::Vm | baml_compiler2_ast::BuiltinKind::Io
+                )
+            ),
+            DeclRef::External(ext) => {
+                let row = extern_function_row(self.db, ext);
+                matches!(
+                    row.builtin_kind,
+                    Some(baml_compiler2_ast::BuiltinKind::Vm | baml_compiler2_ast::BuiltinKind::Io)
+                )
+            }
+        };
+        if is_rust_direct {
+            return None;
+        }
+        Some(lends.ret_mut)
+    }
+
+    fn call_lends_ret_mut(
+        &self,
+        callee: AstExprId,
+        direct: Option<FunctionRef<'db>>,
+    ) -> Option<bool> {
+        if let Some(func_ref) = direct {
+            return self.func_ref_lends_ret_mut(func_ref);
+        }
+        if let Ok(Tir2Ty::Function { lends: Some(l), .. }) = self.tir_expr_type(callee) {
+            return Some(l.ret_mut);
+        }
+        None
+    }
+
+    fn expr_borrows_in_dynamic_arg(&self, expr_id: AstExprId) -> bool {
+        match &self.body.exprs[expr_id] {
+            AstExpr::Upcast { base: inner, .. } => self.expr_borrows_in_dynamic_arg(*inner),
+            AstExpr::Block { stmts, tail_expr } if stmts.is_empty() => {
+                tail_expr.is_some_and(|t| self.expr_borrows_in_dynamic_arg(t))
+            }
+            AstExpr::Path(_) | AstExpr::MemberAccess { .. } | AstExpr::Index { .. } => {
+                self.expr_resolves_to_place(expr_id)
+            }
+            AstExpr::Call { callee, .. } | AstExpr::OptionalCall { callee, .. } => {
+                self.call_has_lends(*callee)
+            }
+            AstExpr::Object { members, .. } => members.iter().any(|m| match m {
+                AstObjectMember::Field(f) => {
+                    f.mode != baml_compiler2_ast::PassMode::Own
+                        && self.expr_borrows_in_dynamic_arg(f.value)
+                }
+                AstObjectMember::Spread(s) => self.expr_borrows_in_dynamic_arg(*s),
+            }),
+            AstExpr::Array { elements } => elements.iter().any(|e| match e {
+                AstArrayElement::Item { expr, mode } => {
+                    *mode != baml_compiler2_ast::PassMode::Own
+                        && self.expr_borrows_in_dynamic_arg(*expr)
+                }
+                AstArrayElement::Spread(s) => self.expr_borrows_in_dynamic_arg(*s),
+            }),
+            AstExpr::Tuple { elements } => elements
+                .iter()
+                .any(|e| self.expr_borrows_in_dynamic_arg(*e)),
+            AstExpr::Map { members } => members.iter().any(|e| match e {
+                AstMapMember::Entry(entry) => {
+                    entry.mode != baml_compiler2_ast::PassMode::Own
+                        && self.expr_borrows_in_dynamic_arg(entry.value)
+                }
+                AstMapMember::Spread(s) => self.expr_borrows_in_dynamic_arg(*s),
+            }),
+            AstExpr::Lambda(lambda) => {
+                let has_explicit_own_captures = !lambda.captures.is_empty()
+                    && lambda
+                        .captures
+                        .iter()
+                        .all(|c| c.mode == baml_compiler2_ast::CaptureMode::Own);
+                if has_explicit_own_captures {
+                    return false;
+                }
+                let index = file_semantic_index(self.db, self.file);
+                let Some(lambda_scope) = self.lambda_scope_for_expr(expr_id) else {
+                    return false;
+                };
+                self.scope_captures_outer_binding(index, lambda_scope)
+            }
+            _ => false,
+        }
+    }
+
+    fn call_has_lends(&self, callee: AstExprId) -> bool {
+        if let Some(res) = self.tir_resolution(callee)
+            && let Some(func) = res.callable(self.db)
+        {
+            return baml_compiler2_hir_ty::callable::callable_signature(self.db, func)
+                .lends
+                .is_some();
+        }
+        if let Ok(ty) = self.tir_expr_type(callee) {
+            let unfolded = unfold_alias_head_tir(self.db, ty);
+            if let Tir2Ty::Function { lends, .. } = unfolded {
+                return lends.is_some();
+            }
+        }
+        false
+    }
+
+    fn lambda_scope_for_expr(&self, expr_id: AstExprId) -> Option<FileScopeId> {
+        let index = file_semantic_index(self.db, self.file);
+        let key = self.expr_metadata_key(expr_id);
+        index.expression_scope(key)
+    }
+
+    fn scope_captures_outer_binding(
+        &self,
+        index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'db>,
+        lambda_scope: FileScopeId,
+    ) -> bool {
+        let scope = &index.scopes[lambda_scope.index() as usize];
+        let start = lambda_scope.index();
+        let end = scope.descendants.end.index();
+        index.expr_scopes.iter().any(|(key, es)| {
+            let idx = es.index();
+            if idx < start || idx >= end {
+                return false;
+            }
+            let eid = key.expr;
+            if let AstExpr::Path(segs) = &self.body.exprs[eid]
+                && let Some(first) = segs.first()
+                && let Some(bid) = self.binding_id_for_path(eid, first)
+            {
+                let b_scope = bid.scope.index();
+                return b_scope < start || b_scope >= end;
+            }
+            false
+        })
+    }
+
+    fn try_place_for_lend(&mut self, value: AstExprId) -> Lowered<Option<Place>> {
+        if let Some(p) = self.try_direct_place(value) {
+            return Ok(Some(p));
+        }
+        match self.body.exprs[value].clone() {
+            AstExpr::Upcast { base: inner, .. } => self.try_place_for_lend(inner),
+            AstExpr::Block { stmts, tail_expr } if stmts.is_empty() => {
+                if let Some(tail) = tail_expr {
+                    self.try_place_for_lend(tail)
+                } else {
+                    Ok(None)
+                }
+            }
+            AstExpr::Path(segments) if !segments.is_empty() => {
+                if let Some(global_local) = self.load_value_base(value)? {
+                    return Ok(Some(Place::Local(global_local)));
+                }
+                let Some(bid) = self.binding_id_for_path(value, &segments[0]) else {
+                    return Ok(None);
+                };
+                let Some(mut cur_place) = self.binding_place(bid) else {
+                    return Ok(None);
+                };
+                let Some(mut cur_ty) = self.binding_tir_types.get(&bid).cloned() else {
+                    return Ok(Some(cur_place));
+                };
+                for seg in segments.iter().skip(1) {
+                    let unfolded = unfold_alias_head_tir(self.db, &cur_ty);
+                    match unfolded {
+                        Tir2Ty::Class(decl, args) => {
+                            let Some(cls) = layout::class_ref_of(self.db, &decl) else {
+                                return Ok(None);
+                            };
+                            let Some(slot) = layout::class_field_index(self.db, cls, seg) else {
+                                return Ok(None);
+                            };
+                            let slot_usize = usize::try_from(slot).unwrap_or(0);
+                            cur_place = Place::Field {
+                                base: Box::new(cur_place),
+                                field: slot_usize,
+                            };
+                            let fields = layout::class_fields(self.db, cls);
+                            let Some((_, raw_fty)) = fields.get(slot_usize) else {
+                                return Ok(None);
+                            };
+                            let params = layout::class_generic_params(self.db, cls);
+                            let bindings = baml_type_runtime::bind_type_vars(&params, &args);
+                            cur_ty = if bindings.is_empty() {
+                                raw_fty.clone()
+                            } else {
+                                baml_type_runtime::substitute_ty(raw_fty, &bindings)
+                            };
+                        }
+                        Tir2Ty::Tuple(elems) => {
+                            let Ok(idx) = seg.as_str().parse::<usize>() else {
+                                return Ok(None);
+                            };
+                            cur_place = Place::Field {
+                                base: Box::new(cur_place),
+                                field: idx,
+                            };
+                            cur_ty = elems.get(idx).cloned().unwrap_or(Tir2Ty::Unknown);
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+                Ok(Some(cur_place))
+            }
+            AstExpr::MemberAccess { base, member } => {
+                let Some(base_place) = self.try_place_for_lend(base)? else {
+                    return Ok(None);
+                };
+                let base_tir = self.resolve_ty_projections(self.tir_expr_type(base)?);
+                let unfolded = unfold_alias_head_tir(self.db, &base_tir);
+                if let Tir2Ty::Class(decl, _) = unfolded
+                    && let Some(cls) = layout::class_ref_of(self.db, &decl)
+                    && let Some(slot) = layout::class_field_index(self.db, cls, &member)
+                {
+                    return Ok(Some(Place::Field {
+                        base: Box::new(base_place),
+                        field: usize::try_from(slot).unwrap_or(0),
+                    }));
+                }
+                Ok(None)
+            }
+            AstExpr::Index { base, index } => {
+                let Some(base_place) = self.try_place_for_lend(base)? else {
+                    return Ok(None);
+                };
+                let base_ty = self.expr_ty(base)?;
+                let kind = self.index_kind_of(&base_ty);
+                let idx_ty = self.expr_ty(index)?;
+                let idx_op = self.lower_index_operand(index)?;
+                let idx_local = self.operand_to_local(idx_op, idx_ty);
+                Ok(Some(Place::Index {
+                    base: Box::new(base_place),
+                    index: idx_local,
+                    kind,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn lower_lend_stmt(&mut self, value: AstExprId) -> Lowered<()> {
+        let is_mut = self.state.lends_ret_mut == Some(true);
+        let is_fresh = !self.expr_resolves_to_place(value);
+        // Check if `value` is a single-segment binding whose `LocalKind` is `Exclusive` (view / lends result):
+        let exclusive_local: Option<Local> = if let AstExpr::Path(segs) = &self.body.exprs[value]
+            && segs.len() == 1
+            && let Some(bid) = self.binding_id_for_path(value, &segs[0])
+            && let Some(&local) = self.state.binding_locals.get(&bid)
+            && self.builder.local_decl(local).meta.kind == LocalKind::Exclusive
+        {
+            Some(local)
+        } else {
+            None
+        };
+
+        if is_mut {
+            let (kind, lent_op) = if let Some(excl) = exclusive_local {
+                (
+                    LendKind::MoveExclusive(excl),
+                    PreOperand::exclusive(self.value_place(excl)),
+                )
+            } else if self.expr_is_lends_mut_call(value)
+                && let ty = self.expr_ty(value)?
+                && let Some(sr_local) = self.lower_lends_mut_raw_slot_ref(value, ty)?
+            {
+                (
+                    LendKind::MoveExclusive(sr_local),
+                    PreOperand::exclusive(Place::Local(sr_local)),
+                )
+            } else if is_fresh {
+                let sr_op = self.emit_slot_ref_for_place_inner(value, false, true)?;
+                if let Some(sr_local) = sr_op.base_local() {
+                    self.builder.local_decl_mut(sr_local).meta.kind = LocalKind::Exclusive;
+                    self.builder.local_decl_mut(sr_local).meta.is_mut_binding = true;
+                    self.builder.local_decl_mut(sr_local).meta.owns_fresh = true;
+                    (
+                        LendKind::MoveExclusive(sr_local),
+                        PreOperand::exclusive(Place::Local(sr_local)),
+                    )
+                } else {
+                    (LendKind::Borrow(Place::Local(Local(0))), sr_op)
+                }
+            } else {
+                let place = self
+                    .try_place_for_lend(value)?
+                    .unwrap_or(Place::Local(Local(0)));
+                let sr_op = self.emit_slot_ref_for_place_inner(value, false, true)?;
+                (LendKind::Borrow(place), sr_op)
+            };
+            self.emit_pre_defer_and_scope_exits_to_depth(0);
+            self.builder.lend(kind, lent_op);
+            self.enter_dead_block();
+            return Ok(());
+        }
+
+        // Non-mut `lend`:
+        let (kind, val_op) = if let Some(excl) = exclusive_local {
+            (
+                LendKind::MoveExclusive(excl),
+                PreOperand::exclusive(self.value_place(excl)),
+            )
+        } else if let Some(place) = self.try_place_for_lend(value)? {
+            let op = self.with_view_context(true, |this| {
+                this.lower_to_operand_with_mode(value, AccessMode::Borrow)
+            })?;
+            (LendKind::Borrow(place), op)
+        } else if is_fresh {
+            let ty = self.expr_ty(value)?;
+            let tmp = self.checked_temp(ty);
+            self.builder.local_decl_mut(tmp).meta.kind = LocalKind::Exclusive;
+            self.builder.local_decl_mut(tmp).meta.owns_fresh = true;
+            self.with_view_context(true, |this| this.lower_expr(value, Place::local(tmp)))?;
+            (
+                LendKind::MoveExclusive(tmp),
+                PreOperand::exclusive(Place::Local(tmp)),
+            )
+        } else {
+            let op = self.with_view_context(true, |this| {
+                this.lower_to_operand_with_mode(value, AccessMode::Borrow)
+            })?;
+            let lend_place = op.place().cloned().unwrap_or(Place::Local(Local(0)));
+            (LendKind::Borrow(lend_place), op)
+        };
+        self.emit_pre_defer_and_scope_exits_to_depth(0);
+        self.builder.lend(kind, val_op);
+        self.enter_dead_block();
+        Ok(())
+    }
+
+    fn lower_drop_stmt(&mut self, target: AstExprId) {
+        let AstExpr::Path(segments) = &self.body.exprs[target] else {
+            return;
+        };
+        if segments.len() != 1 {
+            return;
+        }
+        let name = segments[0].clone();
+        let Some(binding_id) = self.binding_id_for_path(target, &name) else {
+            return;
+        };
+        if let Some(&local) = self.state.binding_locals.get(&binding_id) {
+            self.builder.push_pre_stmt(
+                PreStmt::DropLocal { local },
+                Some(BorrowLocation::Expr(target)),
+            );
+        }
+    }
+
+    fn try_lower_reflect_is_owned_call(
+        &mut self,
+        _expr_id: AstExprId,
+        callee: AstExprId,
+        args: &[AstExprId],
+        dest: &Place,
+    ) -> Lowered<bool> {
+        if args.len() != 1 {
+            return Ok(false);
+        }
+        let direct = match self.inference().callee_resolution(callee) {
+            Some(crate::inference_provider::MemberResolution::Free { func }) => Some(*func),
+            _ => self.path_callee_func_loc(callee).map(DeclRef::Source),
+        };
+        let Some(func) = direct else {
+            return Ok(false);
+        };
+        if lang_function(self.db, baml_base::LangPackage::Reflect, &[], "is_owned") != Some(func) {
+            return Ok(false);
+        }
+
+        let arg = args[0];
+        let mut unwrapped = arg;
+        while let AstExpr::Upcast { base, .. } = self.body.exprs[unwrapped] {
+            unwrapped = base;
+        }
+        if let AstExpr::Path(segments) = &self.body.exprs[unwrapped]
+            && segments.len() == 1
+            && let Some(bid) = self.binding_id_for_path(unwrapped, &segments[0])
+        {
+            if let Some(&local) = self.state.binding_locals.get(&bid)
+                && self.meta.place_alias_locals.contains_key(&local)
+            {
+                let arg_ty = self.expr_ty(arg)?;
+                self.assign_constant(
+                    dest.clone(),
+                    Constant::Bool(runtime_ty_is_always_copy(&arg_ty)),
+                );
+                return Ok(true);
+            }
+            if self.state.borrowed_params.contains(&bid) {
+                let arg_ty = self.expr_ty(arg)?;
+                self.assign_constant(
+                    dest.clone(),
+                    Constant::Bool(runtime_ty_is_always_copy(&arg_ty)),
+                );
+                return Ok(true);
+            }
+            if self.binding_slot_ref_ty(bid).is_some()
+                && let Some(raw_place) = self.binding_place(bid)
+            {
+                let arg_ty = self.expr_ty(arg)?;
+                if runtime_ty_is_always_copy(&arg_ty) {
+                    self.assign_constant(dest.clone(), Constant::Bool(true));
+                    return Ok(true);
+                }
+                let res_tmp = self.temp(RuntimeTy::Bool);
+                self.builder.assign(
+                    Place::local(res_tmp),
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Pure(PureHeapOp::IsOwned),
+                        args: vec![PreOperand::borrow(raw_place)],
+                    },
+                );
+                self.assign_value(
+                    dest.clone(),
+                    PreOperand::copy(Place::Local(res_tmp)),
+                    &RuntimeTy::Bool,
+                );
+                return Ok(true);
+            }
+        }
+
+        let arg_op = self.with_view_context(true, |this| {
+            this.lower_to_operand_with_mode(arg, AccessMode::Borrow)
+        })?;
+        let res_tmp = self.temp(RuntimeTy::Bool);
+        self.builder.assign(
+            Place::local(res_tmp),
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::IsOwned),
+                args: vec![arg_op],
+            },
+        );
+        self.assign_value(
+            dest.clone(),
+            PreOperand::copy(Place::Local(res_tmp)),
+            &RuntimeTy::Bool,
+        );
+        Ok(true)
+    }
+
+    fn try_lower_explicit_drop_call(
+        &mut self,
+        expr_id: AstExprId,
+        callee: AstExprId,
+        callee_expr: &AstExpr,
+        args: &[AstExprId],
+        dest: &Place,
+    ) -> Lowered<bool> {
+        if !args.is_empty() {
+            return Ok(false);
+        }
+        let is_drop_call = match self.tir_resolution(callee) {
+            Some(crate::inference_provider::MemberResolution::Method {
+                callee:
+                    MethodCallee::Concrete {
+                        impl_block, func, ..
+                    },
+                receiver: Receiver::Bound,
+            }) => {
+                layout::impl_is_drop(self.db, *impl_block)
+                    && match func {
+                        DeclRef::Source(fl) => {
+                            baml_compiler2_hir::item_data::function_data(self.db, *fl)
+                                .name
+                                .as_str()
+                                == baml_words::DROP_METHOD
+                        }
+                        DeclRef::External(ext) => {
+                            extern_function_row(self.db, *ext).name.as_str()
+                                == baml_words::DROP_METHOD
+                        }
+                    }
+            }
+            Some(crate::inference_provider::MemberResolution::Method {
+                callee:
+                    MethodCallee::Virtual {
+                        interface, method, ..
+                    },
+                receiver: Receiver::Bound,
+            }) => {
+                layout::interface_is_drop(self.db, *interface)
+                    && method.as_str() == baml_words::DROP_METHOD
+            }
+            _ => false,
+        };
+        if !is_drop_call {
+            return Ok(false);
+        }
+
+        let target_local = match callee_expr {
+            AstExpr::MemberAccess { base, .. } => {
+                if let AstExpr::Path(segs) = &self.body.exprs[*base]
+                    && segs.len() == 1
+                    && let Some(bid) = self.binding_id_for_path(*base, &segs[0])
+                    && let Some(&local) = self.state.binding_locals.get(&bid)
+                {
+                    local
+                } else {
+                    let recv_ty = self.expr_ty(*base)?;
+                    let tmp = self.checked_temp(recv_ty);
+                    self.lower_expr_with_mode(*base, Place::local(tmp), AccessMode::Own)?;
+                    tmp
+                }
+            }
+            AstExpr::Path(segments) if segments.len() >= 2 => {
+                if segments.len() == 2
+                    && let Some(bid) = self.binding_id_for_path(callee, &segments[0])
+                    && let Some(&local) = self.state.binding_locals.get(&bid)
+                {
+                    local
+                } else {
+                    let recv_segs = &segments[..segments.len() - 1];
+                    let op = self.path_receiver_operand(callee, recv_segs)?;
+                    let ty = if recv_segs.len() == 1 {
+                        self.path_base_ty(callee).ok_or_else(|| {
+                            self.internal_error(
+                                "no type recorded for the destructor receiver",
+                                callee,
+                            )
+                        })?
+                    } else {
+                        self.path_receiver_ty(callee, recv_segs)?
+                    };
+                    self.operand_to_local(op, ty)
+                }
+            }
+            _ => return Ok(false),
+        };
+
+        self.builder.push_pre_stmt(
+            PreStmt::DropLocal {
+                local: target_local,
+            },
+            Some(BorrowLocation::Expr(expr_id)),
+        );
+        if !self.builder.is_current_terminated() {
+            self.assign_constant(dest.clone(), Constant::Null);
+        }
+        Ok(true)
     }
 }

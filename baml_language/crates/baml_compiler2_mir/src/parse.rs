@@ -2,37 +2,141 @@
 //! [`crate::pretty`] 1-to-1.
 //!
 //! Used for:
-//! 1. `//baml:trust_me_bro` inline MIR function bodies ([`parse_mir_body_text`]).
+//! 1. `//baml:trust_me_bro` inline MIR function bodies ([`parse_pre_mir_body_text`]).
 //! 2. Round-trip parsing of `pretty.rs` (`baml mir` stdout) output
 //!    (`parse_pretty_function`, test-only).
 
 use baml_base::Name;
 use baml_bcu::mir::{
-    AggregateKind, BasicBlock, BlockId, CallHeapOp, CellId, Constant, IndexKind, InlineHeapOp,
-    IntrinsicOp, Landing, Local, LocalDecl, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
-    Statement, StatementKind, SwitchKey, Terminator, TyTemplate, TypeTest,
+    AccessMode, AggregateKind, BasicBlock, BlockId, CallHeapOp, CellId, Constant, IndexKind,
+    InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl, LocalKind, MirBody, MirPhase, Place,
+    RuntimeTy, Rvalue, Statement, StatementKind, SwitchKey, Terminator, TyTemplate, TypeTest,
     text::{
         binop_from_typed_name, convert_from_name, intrinsic_from_name, trace_hook_from_name,
         type_tag_from_name, unary_op_from_name,
     },
 };
+#[cfg(test)]
+use baml_bcu::mir::{MirFunctionBody, Operand, RuntimeMir};
+use baml_compiler2_borrowck::{LendKind, PreLocalMeta, PreMir, PreOperand, PreTerm};
 use baml_type::Literal;
 
-/// Parse an inline MIR body for a `//baml:trust_me_bro` function.
+trait ParsePhase: MirPhase
+where
+    Self::Loc: Default,
+{
+    /// Only `RuntimeMir` pretty-printer round-trip tests accept the legacy `move` keyword.
+    /// `//baml:trust_me_bro` (`PreMir`) strictly requires BEP-110 `own` / `exclusive` / `copy` / `borrow` / `borrow mut`.
+    const ALLOW_LEGACY_MOVE: bool;
+    fn make_operand(mode: AccessMode, place: Place) -> Self::Operand;
+    fn make_constant(constant: Constant) -> Self::Operand;
+    fn default_local_meta(idx: usize) -> Self::LocalMeta;
+    fn default_loc() -> Self::Loc;
+    fn make_lend_term(mode: Option<AccessMode>, place: Place) -> Result<Terminator<Self>, String>
+    where
+        Self: Sized;
+}
+
+#[cfg(test)]
+impl ParsePhase for RuntimeMir {
+    const ALLOW_LEGACY_MOVE: bool = true;
+
+    fn make_operand(mode: AccessMode, place: Place) -> Operand {
+        match mode {
+            AccessMode::Own | AccessMode::Exclusive => Operand::Move(place),
+            AccessMode::Copy | AccessMode::Borrow | AccessMode::BorrowMut => Operand::Copy(place),
+        }
+    }
+
+    fn make_constant(constant: Constant) -> Operand {
+        Operand::Constant(constant)
+    }
+
+    fn default_local_meta(_idx: usize) {}
+
+    fn default_loc() -> Self::Loc {
+        None
+    }
+
+    fn make_lend_term(
+        _mode: Option<AccessMode>,
+        _place: Place,
+    ) -> Result<Terminator<Self>, String> {
+        Err(format!(
+            "`{}` terminator is only valid in PreMir (`//baml:trust_me_bro`)",
+            baml_words::LEND
+        ))
+    }
+}
+
+impl ParsePhase for PreMir {
+    const ALLOW_LEGACY_MOVE: bool = false;
+
+    fn make_operand(mode: AccessMode, place: Place) -> PreOperand {
+        PreOperand::Place { mode, place }
+    }
+
+    fn make_constant(constant: Constant) -> PreOperand {
+        PreOperand::Constant(constant)
+    }
+
+    fn default_local_meta(idx: usize) -> PreLocalMeta {
+        PreLocalMeta::temp(
+            LocalKind::Own,
+            u32::try_from(idx).unwrap_or(u32::MAX),
+            false,
+            false,
+        )
+    }
+
+    fn default_loc() -> Self::Loc {
+        None
+    }
+
+    fn make_lend_term(mode: Option<AccessMode>, place: Place) -> Result<Terminator<Self>, String> {
+        match mode {
+            Some(AccessMode::Exclusive) => {
+                let Place::Local(local) = place else {
+                    return Err(format!(
+                        "`{} exclusive` requires a local `_N`",
+                        baml_words::LEND
+                    ));
+                };
+                Ok(Terminator::Phase(PreTerm::Lend {
+                    kind: LendKind::MoveExclusive(local),
+                    value: PreOperand::exclusive(Place::Local(local)),
+                }))
+            }
+            Some(AccessMode::BorrowMut) => Ok(Terminator::Phase(PreTerm::Lend {
+                kind: LendKind::Borrow(place.clone()),
+                value: PreOperand::borrow_mut(place),
+            })),
+            Some(AccessMode::Borrow) | None => Ok(Terminator::Phase(PreTerm::Lend {
+                kind: LendKind::Borrow(place.clone()),
+                value: PreOperand::borrow(place),
+            })),
+            Some(other) => Err(format!(
+                "invalid access mode `{other:?}` in `{}` terminator",
+                baml_words::LEND
+            )),
+        }
+    }
+}
+
+/// Parse an inline MIR body for a `//baml:trust_me_bro` function directly into
+/// [`MirBody<PreMir>`] with mandatory [`AccessMode`] on every operand.
 ///
 /// Pre-seeds `_0` and `_1..=_arity` from `locals` (derived from the function's
-/// declared signature). Additional locals may be declared explicitly with
-/// `let _N: <ty>;` or referenced directly (auto-creating `RuntimeTy::Unknown`
-/// temp slots). Generic type parameters named in `type_param_names` resolve
-/// inside `load_type(...)` to `TyTemplate::TypeArgRef(idx)`.
-pub fn parse_mir_body_text(
+/// declared signature). Strictly accepts ONLY `own`, `exclusive`, `copy`, `borrow`,
+/// `borrow mut`, `const`, `<omitted>` operands and `lend [borrow [mut] | exclusive] <place>;`
+/// terminators (rejecting legacy `move`).
+pub fn parse_pre_mir_body_text(
     src: &str,
-    locals: Vec<LocalDecl>,
+    locals: Vec<LocalDecl<PreMir>>,
     type_param_names: &[String],
-) -> Result<MirFunctionBody, String> {
-    let mut parser = MirParser::new(src, locals, type_param_names);
-    let body = parser.parse_body(false)?;
-    Ok(body)
+) -> Result<MirBody<PreMir>, String> {
+    let mut parser = MirParser::<PreMir>::new(src, locals, type_param_names);
+    parser.parse_body(false)
 }
 
 /// Bidirectionally validate that a parsed `//baml:trust_me_bro` body matches its
@@ -41,8 +145,8 @@ pub fn parse_mir_body_text(
 ///   (`CallHeapOp::Suspend`, `Terminator::Await`, or `Terminator::Spawn`).
 /// - `Suspend` (`//baml:trust_me_bro(suspend)`): MUST contain at least one
 ///   suspending operation.
-pub fn validate_trust_me_bro_kind(
-    body: &MirFunctionBody,
+pub fn validate_trust_me_bro_kind<P: MirPhase>(
+    body: &MirBody<P>,
     kind: baml_compiler2_ast::TrustMeBroKind,
 ) -> Result<(), String> {
     let first_suspend = body.blocks.iter().find_map(|bb| match &bb.terminator {
@@ -68,7 +172,7 @@ pub fn validate_trust_me_bro_kind(
 
 #[cfg(test)]
 pub(crate) fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String> {
-    let mut parser = MirParser::new(src, Vec::new(), &[]);
+    let mut parser = MirParser::<RuntimeMir>::new(src, Vec::new(), &[]);
     parser.skip_ws_and_comments();
     parser.expect_keyword("fn")?;
     parser.skip_ws_and_comments();
@@ -113,16 +217,22 @@ pub(crate) fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String
     Ok(body)
 }
 
-struct MirParser<'a> {
+struct MirParser<'a, P: ParsePhase>
+where
+    P::Loc: Default,
+{
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
-    locals: Vec<LocalDecl>,
+    locals: Vec<LocalDecl<P>>,
     type_param_names: &'a [String],
 }
 
-impl<'a> MirParser<'a> {
-    fn new(src: &'a str, locals: Vec<LocalDecl>, type_param_names: &'a [String]) -> Self {
+impl<'a, P: ParsePhase> MirParser<'a, P>
+where
+    P::Loc: Default,
+{
+    fn new(src: &'a str, locals: Vec<LocalDecl<P>>, type_param_names: &'a [String]) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
@@ -346,12 +456,14 @@ impl<'a> MirParser<'a> {
 
     fn ensure_local(&mut self, idx: usize) {
         while self.locals.len() <= idx {
+            let next = self.locals.len();
             self.locals.push(LocalDecl {
                 name: None,
                 ty: RuntimeTy::Unknown,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
+                meta: P::default_local_meta(next),
             });
         }
     }
@@ -370,17 +482,17 @@ impl<'a> MirParser<'a> {
         Ok(BlockId(idx))
     }
 
-    fn parse_body(&mut self, until_rbrace: bool) -> Result<MirFunctionBody, String> {
+    fn parse_body(&mut self, until_rbrace: bool) -> Result<MirBody<P>, String> {
         let blocks = self.parse_locals_and_blocks(until_rbrace)?;
         self.finish_body(blocks)
     }
 
-    fn finish_body(&mut self, parsed_blocks: Vec<BasicBlock>) -> Result<MirFunctionBody, String> {
+    fn finish_body(&mut self, parsed_blocks: Vec<BasicBlock<P>>) -> Result<MirBody<P>, String> {
         if parsed_blocks.is_empty() {
             return Err(self.err("MIR body must contain at least one basic block (`bb0: { ... }`)"));
         }
         let max_id = parsed_blocks.iter().map(|b| b.id.0).max().unwrap_or(0);
-        let mut ordered: Vec<Option<BasicBlock>> = vec![None; max_id + 1];
+        let mut ordered: Vec<Option<BasicBlock<P>>> = (0..=max_id).map(|_| None).collect();
         for block in parsed_blocks {
             let idx = block.id.0;
             if ordered[idx].is_some() {
@@ -402,7 +514,7 @@ impl<'a> MirParser<'a> {
         if self.locals.is_empty() {
             self.ensure_local(0);
         }
-        Ok(MirFunctionBody {
+        Ok(MirBody {
             blocks,
             entry: BlockId(0),
             locals: std::mem::take(&mut self.locals),
@@ -410,7 +522,10 @@ impl<'a> MirParser<'a> {
         })
     }
 
-    fn parse_locals_and_blocks(&mut self, stop_at_rbrace: bool) -> Result<Vec<BasicBlock>, String> {
+    fn parse_locals_and_blocks(
+        &mut self,
+        stop_at_rbrace: bool,
+    ) -> Result<Vec<BasicBlock<P>>, String> {
         loop {
             self.skip_ws_and_comments();
             if self.at_eof() || (stop_at_rbrace && self.peek_byte() == Some(b'}')) {
@@ -501,7 +616,7 @@ impl<'a> MirParser<'a> {
         Ok(())
     }
 
-    fn parse_basic_block(&mut self) -> Result<BasicBlock, String> {
+    fn parse_basic_block(&mut self) -> Result<BasicBlock<P>, String> {
         let id = self.parse_block_id()?;
         let mut bb = BasicBlock::new(id);
 
@@ -582,6 +697,21 @@ impl<'a> MirParser<'a> {
             } else if self.eat_keyword("return") {
                 self.expect_char(';')?;
                 bb.terminator = Some(Terminator::Return);
+            } else if self.eat_keyword(baml_words::LEND) {
+                let mode = if self.eat_keyword(baml_words::BORROW) {
+                    if self.eat_keyword(baml_words::MUT) {
+                        Some(AccessMode::BorrowMut)
+                    } else {
+                        Some(AccessMode::Borrow)
+                    }
+                } else if self.eat_keyword("exclusive") {
+                    Some(AccessMode::Exclusive)
+                } else {
+                    None
+                };
+                let place = self.parse_place()?;
+                self.expect_char(';')?;
+                bb.terminator = Some(P::make_lend_term(mode, place)?);
             } else if self.eat_keyword("unreachable") {
                 self.expect_char(';')?;
                 bb.terminator = Some(Terminator::Unreachable);
@@ -599,7 +729,7 @@ impl<'a> MirParser<'a> {
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
                     kind: StatementKind::Nop,
-                    span: None,
+                    span: P::default_loc(),
                 });
             } else if self.eat_keyword("fresh_cell") {
                 self.expect_char('(')?;
@@ -614,7 +744,7 @@ impl<'a> MirParser<'a> {
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
                     kind: StatementKind::FreshCell { local, carry_value },
-                    span: None,
+                    span: P::default_loc(),
                 });
             } else if self.eat_keyword("bind_type") {
                 self.expect_char('(')?;
@@ -632,7 +762,7 @@ impl<'a> MirParser<'a> {
                         op: IntrinsicOp::BindType { slot, param },
                         args,
                     },
-                    span: None,
+                    span: P::default_loc(),
                 });
             } else if self.eat_keyword("builtin_trace_hook") {
                 self.expect_char('(')?;
@@ -646,7 +776,7 @@ impl<'a> MirParser<'a> {
                         op: IntrinsicOp::BuiltinTraceHook(mode),
                         args: Vec::new(),
                     },
-                    span: None,
+                    span: P::default_loc(),
                 });
             } else if self.eat_keyword("intrinsic") {
                 let op_name = self.parse_ident()?;
@@ -656,7 +786,7 @@ impl<'a> MirParser<'a> {
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
                     kind: StatementKind::Intrinsic { op, args },
-                    span: None,
+                    span: P::default_loc(),
                 });
             } else {
                 let destination = self.parse_place()?;
@@ -679,6 +809,18 @@ impl<'a> MirParser<'a> {
                         plan,
                         future: destination,
                         resume,
+                        is_global: false,
+                    });
+                } else if self.eat_keyword(baml_words::GLOBAL_SPAWN) {
+                    let plan = self.parse_operand()?;
+                    self.expect_str("->")?;
+                    let resume = self.parse_block_id()?;
+                    self.expect_char(';')?;
+                    bb.terminator = Some(Terminator::Spawn {
+                        plan,
+                        future: destination,
+                        resume,
+                        is_global: true,
                     });
                 } else if self.eat_keyword("await") {
                     let future = self.parse_place()?;
@@ -716,7 +858,7 @@ impl<'a> MirParser<'a> {
                     self.expect_char(';')?;
                     bb.statements.push(Statement {
                         kind: StatementKind::Assign { destination, value },
-                        span: None,
+                        span: P::default_loc(),
                     });
                 }
             }
@@ -725,7 +867,7 @@ impl<'a> MirParser<'a> {
         Ok(bb)
     }
 
-    fn parse_switch_terminator(&mut self) -> Result<Terminator, String> {
+    fn parse_switch_terminator(&mut self) -> Result<Terminator<P>, String> {
         let discriminant = self.parse_operand()?;
         self.expect_char('[')?;
         let mut arms = Vec::new();
@@ -788,7 +930,7 @@ impl<'a> MirParser<'a> {
         Ok((target, unwind))
     }
 
-    fn parse_heap_call_terminator(&mut self, destination: Place) -> Result<Terminator, String> {
+    fn parse_heap_call_terminator(&mut self, destination: Place) -> Result<Terminator<P>, String> {
         let op_name = self.parse_ident()?;
         let op = match CallHeapOp::from_name(op_name) {
             Some(op) => op,
@@ -838,7 +980,7 @@ impl<'a> MirParser<'a> {
         })
     }
 
-    fn parse_call_terminator(&mut self, destination: Place) -> Result<Terminator, String> {
+    fn parse_call_terminator(&mut self, destination: Place) -> Result<Terminator<P>, String> {
         let callee = self.parse_operand()?;
         let mut args = Vec::new();
         let ntypeargs = if self.eat_char('<') {
@@ -864,7 +1006,7 @@ impl<'a> MirParser<'a> {
         })
     }
 
-    fn parse_call_value_terminator(&mut self, destination: Place) -> Result<Terminator, String> {
+    fn parse_call_value_terminator(&mut self, destination: Place) -> Result<Terminator<P>, String> {
         let callee = self.parse_operand()?;
         let args = self.parse_paren_call_args()?;
         let layout = baml_type::CallLayout(vec![None; args.len()]);
@@ -881,12 +1023,12 @@ impl<'a> MirParser<'a> {
         })
     }
 
-    fn parse_paren_operands(&mut self) -> Result<Vec<Operand>, String> {
+    fn parse_paren_operands(&mut self) -> Result<Vec<P::Operand>, String> {
         self.expect_char('(')?;
         self.parse_operand_list_until(')')
     }
 
-    fn parse_paren_call_args(&mut self) -> Result<Vec<Operand>, String> {
+    fn parse_paren_call_args(&mut self) -> Result<Vec<P::Operand>, String> {
         self.expect_char('(')?;
         self.comma_list(')', |p| {
             p.skip_ws_and_comments();
@@ -898,7 +1040,7 @@ impl<'a> MirParser<'a> {
         })
     }
 
-    fn parse_operand_list_until(&mut self, close: char) -> Result<Vec<Operand>, String> {
+    fn parse_operand_list_until(&mut self, close: char) -> Result<Vec<P::Operand>, String> {
         self.comma_list(close, Self::parse_operand)
     }
 
@@ -927,7 +1069,7 @@ impl<'a> MirParser<'a> {
         Ok(out)
     }
 
-    fn parse_rvalue(&mut self) -> Result<Rvalue, String> {
+    fn parse_rvalue(&mut self) -> Result<Rvalue<P>, String> {
         self.skip_ws_and_comments();
 
         if self.eat_char('[') {
@@ -1163,18 +1305,35 @@ impl<'a> MirParser<'a> {
         type_tag_from_name(name).ok_or_else(|| self.err(format!("unknown type tag `{name}`")))
     }
 
-    fn parse_operand(&mut self) -> Result<Operand, String> {
+    fn parse_operand(&mut self) -> Result<P::Operand, String> {
         self.skip_ws_and_comments();
         if self.eat_keyword("copy") {
-            Ok(Operand::Copy(self.parse_place()?))
-        } else if self.eat_keyword("move") {
-            Ok(Operand::Move(self.parse_place()?))
+            Ok(P::make_operand(AccessMode::Copy, self.parse_place()?))
+        } else if self.eat_keyword(baml_words::OWN)
+            || (P::ALLOW_LEGACY_MOVE && self.eat_keyword("move"))
+        {
+            Ok(P::make_operand(AccessMode::Own, self.parse_place()?))
+        } else if self.eat_keyword("exclusive") {
+            Ok(P::make_operand(AccessMode::Exclusive, self.parse_place()?))
+        } else if self.eat_keyword(baml_words::BORROW) {
+            let mode = if self.eat_keyword(baml_words::MUT) {
+                AccessMode::BorrowMut
+            } else {
+                AccessMode::Borrow
+            };
+            Ok(P::make_operand(mode, self.parse_place()?))
         } else if self.eat_keyword("const") {
-            Ok(Operand::Constant(self.parse_constant()?))
+            Ok(P::make_constant(self.parse_constant()?))
         } else if self.eat_str("<omitted>") {
-            Ok(Operand::Constant(Constant::OmittedArg))
+            Ok(P::make_constant(Constant::OmittedArg))
         } else {
-            Err(self.err("expected operand (`copy`, `move`, `const`, or `<omitted>`)"))
+            Err(self.err(format!(
+                "expected operand (`{}`, `exclusive`, `copy`, `{}`, `{} {}`, `const`, or `<omitted>`)",
+                baml_words::OWN,
+                baml_words::BORROW,
+                baml_words::BORROW,
+                baml_words::MUT,
+            )))
         }
     }
 
@@ -1434,16 +1593,19 @@ impl<'a> MirParser<'a> {
                     RuntimeTy::Never
                 };
                 RuntimeTy::Function {
+                    kind: baml_type::ClosureKind::Shared,
                     params: elems
                         .into_iter()
                         .map(|ty| baml_type::RuntimeFunctionParamTy {
                             name: None,
                             ty,
                             mode: baml_type::FunctionParamMode::Required,
+                            ownership: baml_type::ParamOwnership::Look,
                         })
                         .collect(),
                     ret: Box::new(ret),
                     throws: Box::new(throws),
+                    lends: None,
                 }
             } else {
                 self.pos = saved;
@@ -1503,7 +1665,11 @@ impl<'a> MirParser<'a> {
                 }
                 _ => {
                     self.skip_balanced_angles_inline();
-                    RuntimeTy::Unknown
+                    if let Some(param_ty) = self.find_type_var(&name) {
+                        RuntimeTy::TypeVar(param_ty)
+                    } else {
+                        RuntimeTy::Unknown
+                    }
                 }
             }
         };
@@ -1520,6 +1686,40 @@ impl<'a> MirParser<'a> {
             }
         }
         Ok(ty)
+    }
+
+    fn find_type_var(&self, name: &str) -> Option<baml_type::ParamTy> {
+        fn find_in_ty(ty: &RuntimeTy, name: &str) -> Option<baml_type::ParamTy> {
+            match ty {
+                RuntimeTy::TypeVar(p) if p.name().as_str() == name => Some(p.clone()),
+                RuntimeTy::List(inner) => find_in_ty(inner, name),
+                RuntimeTy::Map { key, value } => {
+                    find_in_ty(key, name).or_else(|| find_in_ty(value, name))
+                }
+                RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => {
+                    elems.iter().find_map(|e| find_in_ty(e, name))
+                }
+                RuntimeTy::Class(_, args) => args.iter().find_map(|a| find_in_ty(a, name)),
+                RuntimeTy::Interface(_, args, assoc) => args
+                    .iter()
+                    .find_map(|a| find_in_ty(a, name))
+                    .or_else(|| assoc.iter().find_map(|(_, a)| find_in_ty(a, name))),
+                RuntimeTy::Function {
+                    params,
+                    ret,
+                    throws,
+                    ..
+                } => params
+                    .iter()
+                    .find_map(|p| find_in_ty(&p.ty, name))
+                    .or_else(|| find_in_ty(ret, name))
+                    .or_else(|| find_in_ty(throws, name)),
+                _ => None,
+            }
+        }
+        self.locals
+            .iter()
+            .find_map(|decl| find_in_ty(&decl.ty, name))
     }
 
     fn parse_ty_template(&mut self) -> Result<TyTemplate, String> {
@@ -1677,13 +1877,14 @@ mod tests {
 
     use super::*;
 
-    fn decl(name: Option<&str>, ty: RuntimeTy) -> LocalDecl {
+    fn decl(name: Option<&str>, ty: RuntimeTy) -> LocalDecl<PreMir> {
         LocalDecl {
             name: name.map(Name::new),
             ty,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
+            meta: PreLocalMeta::temp(LocalKind::Own, 0, false, false),
         }
     }
 
@@ -1691,7 +1892,7 @@ mod tests {
     fn parse_vaibhav_string_len_snippet() {
         let src = r"
             bb0: {
-                _0 = heap.string_len(copy _1);
+                _0 = heap.string_len(borrow _1);
                 return;
             }
         ";
@@ -1699,7 +1900,7 @@ mod tests {
             decl(Some("_0"), RuntimeTy::Int),
             decl(Some("s"), RuntimeTy::String),
         ];
-        let body = parse_mir_body_text(src, locals, &[]).expect("parse string_len snippet");
+        let body = parse_pre_mir_body_text(src, locals, &[]).expect("parse string_len snippet");
         assert_eq!(body.blocks.len(), 1);
         assert_eq!(body.blocks[0].statements.len(), 1);
         assert_eq!(
@@ -1708,7 +1909,7 @@ mod tests {
                 destination: Place::Local(Local(0)),
                 value: Rvalue::Heap {
                     op: InlineHeapOp::Pure(PureHeapOp::StringLen),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
+                    args: vec![PreOperand::borrow(Place::Local(Local(1)))],
                 },
             }
         );
@@ -1719,7 +1920,7 @@ mod tests {
     fn parse_inline_array_push() {
         let src = r"
             bb0: {
-                _0 = heap.array_push(copy _1, const 42_i64);
+                _0 = heap.array_push(borrow mut _1, const 42_i64);
                 return;
             }
         ";
@@ -1727,7 +1928,7 @@ mod tests {
             decl(Some("_0"), RuntimeTy::Int),
             decl(Some("arr"), RuntimeTy::List(Box::new(RuntimeTy::Int))),
         ];
-        let body = parse_mir_body_text(src, locals, &[]).expect("parse array_push");
+        let body = parse_pre_mir_body_text(src, locals, &[]).expect("parse array_push");
         assert_eq!(body.blocks.len(), 1);
         assert_eq!(body.blocks[0].statements.len(), 1);
         assert_eq!(
@@ -1737,8 +1938,8 @@ mod tests {
                 value: Rvalue::Heap {
                     op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
                     args: vec![
-                        Operand::Copy(Place::Local(Local(1))),
-                        Operand::Constant(Constant::Int(42)),
+                        PreOperand::borrow_mut(Place::Local(Local(1))),
+                        PreOperand::Constant(Constant::Int(42)),
                     ],
                 },
             }
@@ -1751,7 +1952,7 @@ mod tests {
         let src = r"
             bb0: {
                 _3 = load_type(T);
-                _0 = do_not_use_heap_call json_decode<copy _3>(copy _1, copy _2) -> [bb1];
+                _0 = do_not_use_heap_call json_decode<copy _3>(borrow _1, copy _2) -> [bb1];
             }
             bb1: {
                 return;
@@ -1762,7 +1963,7 @@ mod tests {
             decl(Some("s"), RuntimeTy::String),
             decl(Some("aliased"), RuntimeTy::Bool),
         ];
-        let body = parse_mir_body_text(src, locals, &["T".to_string()])
+        let body = parse_pre_mir_body_text(src, locals, &["T".to_string()])
             .expect("parse generic json_decode");
         assert_eq!(body.locals.len(), 4);
         assert_eq!(body.locals[3].ty, RuntimeTy::Unknown);
@@ -1780,10 +1981,10 @@ mod tests {
             body.blocks[0].terminator,
             Some(Terminator::HeapCall {
                 op: CallHeapOp::Fallible(FallibleHeapOp::JsonDecode),
-                type_args: vec![Operand::Copy(Place::Local(Local(3)))],
+                type_args: vec![PreOperand::copy(Place::Local(Local(3)))],
                 args: vec![
-                    Operand::Copy(Place::Local(Local(1))),
-                    Operand::Copy(Place::Local(Local(2))),
+                    PreOperand::borrow(Place::Local(Local(1))),
+                    PreOperand::copy(Place::Local(Local(2))),
                 ],
                 destination: Place::Local(Local(0)),
                 target: BlockId(1),
@@ -1797,20 +1998,20 @@ mod tests {
         let src = r"
             bb0 [unwind bb2]: {
                 _2 = type_arg 0;
-                _0 = do_not_use_heap_call from_json_structural_default<copy _2>(copy _1) -> [bb1, unwind: bb2];
+                _0 = do_not_use_heap_call from_json_structural_default<copy _2>(borrow _1) -> [bb1, unwind: bb2];
             }
             bb1: {
                 return;
             }
             bb2 [landing _3, _4] [handling bb2]: {
-                rethrow copy _3 with copy _4;
+                rethrow own _3 with own _4;
             }
         ";
         let locals = vec![
             decl(Some("_0"), RuntimeTy::Unknown),
             decl(Some("val"), RuntimeTy::Unknown),
         ];
-        let body = parse_mir_body_text(src, locals, &["T".to_string()]).expect("parse unwind");
+        let body = parse_pre_mir_body_text(src, locals, &["T".to_string()]).expect("parse unwind");
         assert_eq!(body.blocks.len(), 3);
         assert_eq!(body.blocks[0].unwind, Some(BlockId(2)));
         assert_eq!(
@@ -1827,8 +2028,8 @@ mod tests {
             body.blocks[0].terminator,
             Some(Terminator::HeapCall {
                 op: CallHeapOp::Fallible(FallibleHeapOp::FromJsonStructuralDefault),
-                type_args: vec![Operand::Copy(Place::Local(Local(2)))],
-                args: vec![Operand::Copy(Place::Local(Local(1)))],
+                type_args: vec![PreOperand::copy(Place::Local(Local(2)))],
+                args: vec![PreOperand::borrow(Place::Local(Local(1)))],
                 destination: Place::Local(Local(0)),
                 target: BlockId(1),
                 unwind: Some(BlockId(2)),
@@ -1848,7 +2049,7 @@ mod tests {
     fn reject_wrong_tier_heap_ops() {
         let inline_in_call = r"
             bb0: {
-                _0 = do_not_use_heap_call array_push(copy _1, const 42_i64) -> [bb1];
+                _0 = do_not_use_heap_call array_push(borrow mut _1, const 42_i64) -> [bb1];
             }
             bb1: {
                 return;
@@ -1858,7 +2059,7 @@ mod tests {
             decl(Some("_0"), RuntimeTy::Int),
             decl(Some("arr"), RuntimeTy::List(Box::new(RuntimeTy::Int))),
         ];
-        let err = parse_mir_body_text(inline_in_call, locals.clone(), &[])
+        let err = parse_pre_mir_body_text(inline_in_call, locals.clone(), &[])
             .expect_err("infallible op should fail in do_not_use_heap_call");
         assert!(
             err.contains("infallible heap operation `array_push` cannot use `do_not_use_heap_call`; use `heap.array_push(...)`"),
@@ -1867,11 +2068,11 @@ mod tests {
 
         let fallible_in_inline = r"
             bb0: {
-                _0 = heap.string_from_utf8(copy _1);
+                _0 = heap.string_from_utf8(borrow _1);
                 return;
             }
         ";
-        let err = parse_mir_body_text(fallible_in_inline, locals.clone(), &[])
+        let err = parse_pre_mir_body_text(fallible_in_inline, locals.clone(), &[])
             .expect_err("fallible op should fail in heap.<op>");
         assert!(
             err.contains("fallible/suspending heap operation `string_from_utf8` cannot be used in `heap.string_from_utf8`; use `do_not_use_heap_call string_from_utf8(...) -> [bbN]`"),
@@ -1884,7 +2085,7 @@ mod tests {
                 return;
             }
         ";
-        let err = parse_mir_body_text(suspend_in_inline, locals, &[])
+        let err = parse_pre_mir_body_text(suspend_in_inline, locals, &[])
             .expect_err("suspending op should fail in heap.<op>");
         assert!(
             err.contains("fallible/suspending heap operation `sys_sleep` cannot be used in `heap.sys_sleep`; use `do_not_use_heap_call sys_sleep(...) -> [bbN]`"),
@@ -1900,8 +2101,8 @@ mod tests {
             decl(Some("y"), RuntimeTy::Unknown),
         ];
 
-        let err = parse_mir_body_text(
-            "bb0: { _0 = heap.string_len(copy _1, copy _2); return; }",
+        let err = parse_pre_mir_body_text(
+            "bb0: { _0 = heap.string_len(borrow _1, borrow _2); return; }",
             locals.clone(),
             &[],
         )
@@ -1911,8 +2112,8 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        let err = parse_mir_body_text(
-            "bb0: { _0 = heap.string_len<copy _2>(copy _1); return; }",
+        let err = parse_pre_mir_body_text(
+            "bb0: { _0 = heap.string_len<copy _2>(borrow _1); return; }",
             locals.clone(),
             &[],
         )
@@ -1922,8 +2123,8 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        let err = parse_mir_body_text(
-            "bb0: { _0 = do_not_use_heap_call json_decode(copy _1, copy _2) -> [bb1]; } bb1: { return; }",
+        let err = parse_pre_mir_body_text(
+            "bb0: { _0 = do_not_use_heap_call json_decode(borrow _1, copy _2) -> [bb1]; } bb1: { return; }",
             locals.clone(),
             &[],
         )
@@ -1935,7 +2136,7 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        let err = parse_mir_body_text(
+        let err = parse_pre_mir_body_text(
             "bb0: { _0 = do_not_use_heap_call string_from_utf8() -> [bb1]; } bb1: { return; }",
             locals,
             &[],
@@ -1946,6 +2147,49 @@ mod tests {
                 "`do_not_use_heap_call string_from_utf8` expects 1 argument(s) (bytes), got 0"
             ),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn reject_legacy_move_keyword_in_pre_mir() {
+        let locals = vec![
+            decl(Some("_0"), RuntimeTy::Unknown),
+            decl(Some("x"), RuntimeTy::Unknown),
+        ];
+        let err = parse_pre_mir_body_text("bb0: { _0 = move _1; return; }", locals, &[])
+            .expect_err("legacy `move` keyword must be rejected in PreMir");
+        assert!(
+            err.contains("expected operand"),
+            "unexpected error for legacy `move`: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_strict_lend_variants() {
+        let locals = vec![
+            decl(Some("_0"), RuntimeTy::Unknown),
+            decl(Some("x"), RuntimeTy::Unknown),
+        ];
+        let b1 =
+            parse_pre_mir_body_text("bb0: { lend _0; }", locals.clone(), &[]).expect("lend _0");
+        assert_eq!(
+            b1.blocks[0].terminator,
+            Some(Terminator::Phase(PreTerm::Lend {
+                kind: LendKind::Borrow(Place::Local(Local(0))),
+                value: PreOperand::borrow(Place::Local(Local(0))),
+            }))
+        );
+        let b2 = parse_pre_mir_body_text("bb0: { lend borrow _0; }", locals.clone(), &[])
+            .expect("lend borrow _0");
+        assert_eq!(b2.blocks[0].terminator, b1.blocks[0].terminator);
+        let b3 = parse_pre_mir_body_text("bb0: { lend exclusive _1; }", locals, &[])
+            .expect("lend exclusive _1");
+        assert_eq!(
+            b3.blocks[0].terminator,
+            Some(Terminator::Phase(PreTerm::Lend {
+                kind: LendKind::MoveExclusive(Local(1)),
+                value: PreOperand::exclusive(Place::Local(Local(1))),
+            }))
         );
     }
 
@@ -1961,7 +2205,7 @@ mod tests {
 
         let source = r#"
             function arith(a: int, b: int) -> int throws never {
-                let c = (a + b) * 2 - 1;
+                own c = (a + b) * 2 - 1;
                 c
             }
 
@@ -1982,8 +2226,8 @@ mod tests {
             }
 
             function loop_sum(n: int) -> int throws never {
-                let i = 0;
-                let acc = 0;
+                own i = 0;
+                own acc = 0;
                 while (i < n) {
                     acc = acc + i;
                     i = i + 1;
@@ -2002,7 +2246,7 @@ mod tests {
             function inline_str_len(s: string) -> int throws never {
                 `
                 bb0: {
-                    _0 = heap.string_len(copy _1);
+                    _0 = heap.string_len(borrow _1);
                     return;
                 }
                 `
@@ -2012,7 +2256,7 @@ mod tests {
             function inline_from_utf8(b: uint8array) -> string throws string {
                 `
                 bb0: {
-                    _0 = do_not_use_heap_call string_from_utf8(copy _1) -> [bb1];
+                    _0 = do_not_use_heap_call string_from_utf8(borrow _1) -> [bb1];
                 }
                 bb1: {
                     return;
@@ -2054,6 +2298,54 @@ mod tests {
         assert!(
             checked >= 7,
             "expected at least 7 lowered functions, got {checked}"
+        );
+    }
+
+    #[test]
+    fn parse_clean_c1_borrowed_and_drop_heap_ops() {
+        let src = r#"
+            bb0: {
+                _2 = heap.mark_borrowed(borrow _1);
+                _3 = heap.clear_borrowed(borrow _2);
+                _4 = heap.is_owned(borrow _3);
+                _5 = heap.field_is_owned(borrow _1, const "x");
+                _6 = heap.drop_finish(borrow mut _1);
+                _0 = copy _4;
+                return;
+            }
+        "#;
+        let locals = vec![
+            decl(Some("_0"), RuntimeTy::Bool),
+            LocalDecl {
+                name: Some(Name::new("x")),
+                ty: RuntimeTy::Unknown,
+                is_captured: false,
+                maybe_omitted: false,
+                checked_unknown: true,
+                meta: PreLocalMeta::temp(LocalKind::Own, 1, false, false),
+            },
+        ];
+        let body = parse_pre_mir_body_text(src, locals, &[]).expect("parse clean C1 heap ops");
+        let ops: Vec<InlineHeapOp> = body.blocks[0]
+            .statements
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StatementKind::Assign {
+                    value: Rvalue::Heap { op, .. },
+                    ..
+                } => Some(*op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            vec![
+                InlineHeapOp::Pure(PureHeapOp::MarkBorrowed),
+                InlineHeapOp::Pure(PureHeapOp::ClearBorrowed),
+                InlineHeapOp::Pure(PureHeapOp::IsOwned),
+                InlineHeapOp::Pure(PureHeapOp::FieldIsOwned),
+                InlineHeapOp::InPlaceMut(baml_bcu::mir::InPlaceMutHeapOp::DropFinish),
+            ]
         );
     }
 }

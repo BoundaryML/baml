@@ -330,7 +330,7 @@ fn initializer_makes_type_obvious(body: &ExprBody, expr: ExprId) -> bool {
         Expr::Array { elements } => elements
             .iter()
             .map(|element| match element {
-                ArrayExprElement::Item(item) => Some(*item),
+                ArrayExprElement::Item { expr: item, .. } => Some(*item),
                 ArrayExprElement::Spread(_) => None,
             })
             .collect::<Option<Vec<ExprId>>>()

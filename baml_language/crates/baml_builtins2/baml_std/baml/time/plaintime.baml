@@ -60,7 +60,7 @@ class PlainTime {
     /// - `baml.errors.ParseError` if the string is not a valid ISO 8601
     ///   time-of-day, or names a component out of range.
     function parse(s: string) -> PlainTime throws root.errors.ParseError {
-        let time_ns: int = _parse_time_nanos(s) else {
+        own time_ns: int = _parse_time_nanos(s) else {
             throw root.errors.ParseError {
                 message: `PlainTime.parse: cannot parse "${s}" as an ISO 8601 time-of-day`,
             };
@@ -233,8 +233,8 @@ implement root.ops.Subtract<PlainTime> for PlainTime {
 }
 
 function _wrap_into_day(total_ns: bigint) -> int throws never {
-    let day_ns = 86400000000000n;
-    let wrapped = ((total_ns % day_ns) + day_ns) % day_ns;
+    own day_ns = 86400000000000n;
+    own wrapped = ((total_ns % day_ns) + day_ns) % day_ns;
     { wrapped.to_int() } catch (e) {
         root.errors.InvalidArgument => {
             root.sys.panic(
@@ -291,17 +291,17 @@ function _clock_nanos(
 }
 
 function _format_clock(time_ns: int) -> string throws never {
-    let h = time_ns / 3600000000000;
-    let m = time_ns / 60000000000 % 60;
-    let s = time_ns / 1000000000 % 60;
-    let sub = time_ns % 1000000000;
-    let base = `${_pad2(h)}:${_pad2(m)}:${_pad2(s)}`;
+    own h = time_ns / 3600000000000;
+    own m = time_ns / 60000000000 % 60;
+    own s = time_ns / 1000000000 % 60;
+    own sub = time_ns % 1000000000;
+    own base = `${_pad2(h)}:${_pad2(m)}:${_pad2(s)}`;
     if (sub == 0) {
         return base;
     }
-    let raw = `${sub}`;
-    let padded = "0".repeat(9 - raw.length()) + raw;
-    let end = 9;
+    own raw = `${sub}`;
+    own padded = "0".repeat(9 - raw.length()) + raw;
+    own end = 9;
     while (end > 0 && padded.at(end - 1) == "0") {
         end -= 1;
     }
@@ -309,27 +309,27 @@ function _format_clock(time_ns: int) -> string throws never {
 }
 
 function _parse_time_nanos(s: string) -> int? throws never {
-    let len = s.length();
+    own len = s.length();
     if (len < 8 || s.at(2) != ":" || s.at(5) != ":") {
         return null;
     }
-    let h_str = s.slice(0, 2);
-    let m_str = s.slice(3, 5);
-    let sec_str = s.slice(6, 8);
+    own h_str = s.slice(0, 2);
+    own m_str = s.slice(3, 5);
+    own sec_str = s.slice(6, 8);
     if (!h_str.is_ascii_numeric() || !m_str.is_ascii_numeric() || !sec_str.is_ascii_numeric()) {
         return null;
     }
-    let hour = int.parse(h_str) catch (_) {
+    own hour = int.parse(h_str) catch (_) {
         root.errors.ParseError => {
             return null;
         },
     };
-    let minute = int.parse(m_str) catch (_) {
+    own minute = int.parse(m_str) catch (_) {
         root.errors.ParseError => {
             return null;
         },
     };
-    let second = int.parse(sec_str) catch (_) {
+    own second = int.parse(sec_str) catch (_) {
         root.errors.ParseError => {
             return null;
         },
@@ -337,17 +337,17 @@ function _parse_time_nanos(s: string) -> int? throws never {
     if (hour > 23 || minute > 59 || second > 59) {
         return null;
     }
-    let subsec_ns = 0;
+    own subsec_ns = 0;
     if (len > 8) {
         if (s.at(8) != "." || len == 9) {
             return null;
         }
-        let frac = s.slice(9, len);
+        own frac = s.slice(9, len);
         if (!frac.is_ascii_numeric()) {
             return null;
         }
-        let frac_len = frac.length();
-        let padded = if (frac_len >= 9) {
+        own frac_len = frac.length();
+        own padded = if (frac_len >= 9) {
             frac.slice(0, 9)
         } else {
             frac + "0".repeat(9 - frac_len)

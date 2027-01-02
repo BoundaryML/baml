@@ -30,6 +30,7 @@ fn empty_local(name: Option<&str>, ty: RuntimeTy) -> LocalDecl {
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
+        meta: (),
     }
 }
 
@@ -283,6 +284,9 @@ fn sample_module() -> crate::BcuModuleTables {
             param_names: vec!["delta".to_owned()],
             param_types: vec![TyTemplate::Int],
             param_has_default: vec![false],
+            param_ownership: vec![baml_type::ParamOwnership::Look],
+            closure_kind: baml_type::ClosureKind::Shared,
+            has_lends: false,
             return_type: TyTemplate::Int,
             throws_type: TyTemplate::Never,
             docstring: None,
@@ -370,13 +374,6 @@ fn sample_module() -> crate::BcuModuleTables {
                             kind: StatementKind::Intrinsic {
                                 op: IntrinsicOp::BuiltinTraceHook(BuiltinTraceHook::Span),
                                 args: Vec::new(),
-                            },
-                            span: None,
-                        },
-                        Statement {
-                            kind: StatementKind::Intrinsic {
-                                op: IntrinsicOp::KeepAlive,
-                                args: vec![Operand::Copy(Place::Local(Local(6)))],
                             },
                             span: None,
                         },
@@ -506,6 +503,9 @@ fn sample_module() -> crate::BcuModuleTables {
             param_names: vec!["x".to_owned()],
             param_types: vec![TyTemplate::Int],
             param_has_default: vec![false],
+            param_ownership: vec![baml_type::ParamOwnership::Look],
+            closure_kind: baml_type::ClosureKind::Shared,
+            has_lends: false,
             return_type: TyTemplate::Int,
             throws_type: TyTemplate::Never,
             docstring: Some("Entrypoint".to_owned()),

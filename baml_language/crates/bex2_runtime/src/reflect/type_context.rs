@@ -29,6 +29,21 @@ type Obligation = (
 );
 
 #[derive(Clone, Copy)]
+enum CallableIfaceKind {
+    Any,
+    Exact(baml_type::ClosureKind),
+}
+
+impl CallableIfaceKind {
+    fn matches(self, kind: baml_type::ClosureKind) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(expected) => expected == kind,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct RuntimeTypeContext<'a> {
     program: Option<&'a MaterializedProgram>,
 }
@@ -58,6 +73,32 @@ impl<'a> RuntimeTypeContext<'a> {
             .iter()
             .position(|n| n == name)
             .and_then(|pos| u32::try_from(pos).ok())
+    }
+
+    fn expected_callable_iface_kind(self, iface: TypeHead) -> Option<CallableIfaceKind> {
+        if self
+            .well_known(WellKnownHead::AnyFunction)
+            .is_some_and(|head| head == iface)
+        {
+            Some(CallableIfaceKind::Any)
+        } else if self
+            .well_known(WellKnownHead::SharedFunction)
+            .is_some_and(|head| head == iface)
+        {
+            Some(CallableIfaceKind::Exact(baml_type::ClosureKind::Shared))
+        } else if self
+            .well_known(WellKnownHead::MutFunction)
+            .is_some_and(|head| head == iface)
+        {
+            Some(CallableIfaceKind::Exact(baml_type::ClosureKind::Mut))
+        } else if self
+            .well_known(WellKnownHead::OnceFunction)
+            .is_some_and(|head| head == iface)
+        {
+            Some(CallableIfaceKind::Exact(baml_type::ClosureKind::Once))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn type_implements(
@@ -96,13 +137,16 @@ impl<'a> RuntimeTypeContext<'a> {
             return matches!(concrete_ty, RealizedTy::Class(..));
         }
 
-        if self
-            .well_known(WellKnownHead::AnyFunction)
-            .is_some_and(|head| head == iface)
-        {
-            let RealizedTy::Function { ret, throws, .. } = concrete_ty else {
+        if let Some(expected_kind) = self.expected_callable_iface_kind(iface) {
+            let RealizedTy::Function {
+                kind, ret, throws, ..
+            } = concrete_ty
+            else {
                 return false;
             };
+            if !expected_kind.matches(*kind) {
+                return false;
+            }
             return requested_args.is_empty()
                 && requested_assoc.iter().all(|(name, pin_ty)| {
                     if name.as_str() == "Returns" {
@@ -115,13 +159,65 @@ impl<'a> RuntimeTypeContext<'a> {
                 });
         }
 
+        let is_clone = requested_args.is_empty()
+            && requested_assoc.is_empty()
+            && self.well_known(WellKnownHead::Clone) == Some(iface);
+        if is_clone && Self::is_enum_ty(concrete_ty) {
+            return true;
+        }
+        if is_clone && let Some(tuple_elems) = Self::unfold_tuple_elements(concrete_ty) {
+            let goal: Obligation = (
+                concrete_base(concrete_ty).into_owned(),
+                iface,
+                Vec::new(),
+                Vec::new(),
+            );
+            // Coinductive assumption for recursive types through tuples.
+            if stack.contains(&goal) {
+                return true;
+            }
+            if stack.len() >= MAX_OBLIGATION_DEPTH {
+                return false;
+            }
+            stack.push(goal);
+            let proven = tuple_elems
+                .iter()
+                .all(|elem| self.prove(elem, iface, &[], &[], stack));
+            stack.pop();
+            return proven;
+        }
+        if is_clone && let Some(union_parts) = Self::unfold_union_members(concrete_ty) {
+            let goal: Obligation = (
+                concrete_base(concrete_ty).into_owned(),
+                iface,
+                Vec::new(),
+                Vec::new(),
+            );
+            // Coinductive assumption for recursive unions (e.g. `baml.json.json`).
+            if stack.contains(&goal) {
+                return true;
+            }
+            if stack.len() >= MAX_OBLIGATION_DEPTH {
+                return false;
+            }
+            stack.push(goal);
+            let proven = union_parts
+                .iter()
+                .all(|arm| self.prove(arm, iface, &[], &[], stack));
+            stack.pop();
+            return proven;
+        }
+
         let goal: Obligation = (
             concrete_base(concrete_ty).into_owned(),
             iface,
             requested_args.to_vec(),
             requested_assoc.to_vec(),
         );
-        if stack.contains(&goal) || stack.len() >= MAX_OBLIGATION_DEPTH {
+        if stack.contains(&goal) {
+            return is_clone;
+        }
+        if stack.len() >= MAX_OBLIGATION_DEPTH {
             return false;
         }
         stack.push(goal);
@@ -258,7 +354,68 @@ impl<'a> RuntimeTypeContext<'a> {
             return Some((default_fn, frame));
         }
 
+        if let Some(resolved) =
+            self.resolve_derived_clone_method(self_ty, iface_ptr, iface_args, method_idx)
+        {
+            return Some(resolved);
+        }
+
         None
+    }
+
+    /// Resolves synthesized `baml.Clone.clone` for derived types that have no
+    /// per-type `ImplRuleObject` (enums and tuples whose elements all satisfy
+    /// `Clone`).
+    pub(crate) fn resolve_derived_clone_method(
+        self,
+        self_ty: &RealizedTy<TypeHead>,
+        iface_ptr: ThinPtr<InterfaceObject>,
+        iface_args: &[RealizedTy<TypeHead>],
+        method_idx: u32,
+    ) -> Option<(
+        ThinPtr<bex2_heap_types::RawFunctionObject>,
+        Vec<RealizedTy<TypeHead>>,
+    )> {
+        if !iface_args.is_empty() {
+            return None;
+        }
+        let iface_ref = unsafe { iface_ptr.as_ref() };
+        let iface_head =
+            unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
+        if self.well_known(WellKnownHead::Clone) != Some(iface_head) {
+            return None;
+        }
+        let method_meta = iface_ref.methods().get(method_idx as usize)?;
+        if &*method_meta.name != baml_words::CLONE_METHOD {
+            return None;
+        }
+        if Self::is_enum_ty(self_ty) {
+            let func = self.find_baml_free_function("_clone_copy")?;
+            return Some((func, vec![self_ty.clone()]));
+        }
+        if Self::unfold_tuple_elements(self_ty).is_some()
+            && self.type_implements(self_ty, iface_head, &[], &[])
+        {
+            let func = self.find_baml_free_function("_clone_tuple")?;
+            return Some((func, vec![self_ty.clone()]));
+        }
+        None
+    }
+
+    fn find_baml_free_function(
+        self,
+        name: &str,
+    ) -> Option<ThinPtr<bex2_heap_types::RawFunctionObject>> {
+        let pkg = unsafe {
+            self.program?
+                .lang_package(bex2_heap_types::LangPackage::Baml)?
+                .as_ref()
+        };
+        let entries = unsafe { pkg.free_functions.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|entry| entry.key.namespace.is_empty() && &*entry.key.name == name)
+            .map(|entry| entry.value)
     }
 
     pub(crate) fn associated_type(
@@ -271,16 +428,19 @@ impl<'a> RuntimeTypeContext<'a> {
         if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
             return None;
         }
-        if self
-            .well_known(WellKnownHead::AnyFunction)
-            .is_some_and(|head| head == iface)
-        {
+        if let Some(expected_kind) = self.expected_callable_iface_kind(iface) {
             if !iface_args.is_empty() {
                 return None;
             }
-            let RealizedTy::Function { ret, throws, .. } = concrete_ty else {
+            let RealizedTy::Function {
+                kind, ret, throws, ..
+            } = concrete_ty
+            else {
                 return None;
             };
+            if !expected_kind.matches(*kind) {
+                return None;
+            }
             return match member_name {
                 "Returns" => Some((**ret).clone()),
                 "Throws" => Some((**throws).clone()),
@@ -582,14 +742,18 @@ impl<'a> RuntimeTypeContext<'a> {
             }
             (
                 TyTemplate::Function {
+                    kind,
                     params,
                     ret,
                     throws,
+                    lends,
                 },
                 RealizedTy::Function {
+                    kind: ckind,
                     params: cparams,
                     ret: cret,
                     throws: cthrows,
+                    lends: clends,
                 },
             ) => {
                 // As in `normalize`: a required parameter is its position, whatever
@@ -597,16 +761,21 @@ impl<'a> RuntimeTypeContext<'a> {
                 let required = |mode: &FunctionParamMode| *mode == FunctionParamMode::Required;
                 let positional = params.iter().filter(|p| required(&p.mode));
                 let concrete_positional = cparams.iter().filter(|p| required(&p.mode));
-                params.len() == cparams.len()
+                kind == ckind
+                    && lends == clends
+                    && params.len() == cparams.len()
                     && positional.clone().count() == concrete_positional.clone().count()
-                    && positional
-                        .zip(concrete_positional)
-                        .all(|(p, cp)| self.match_template(&p.ty, &cp.ty, bindings))
+                    && positional.zip(concrete_positional).all(|(p, cp)| {
+                        p.ownership == cp.ownership && self.match_template(&p.ty, &cp.ty, bindings)
+                    })
                     && params.iter().filter(|p| !required(&p.mode)).all(|p| {
                         cparams
                             .iter()
                             .find(|cp| !required(&cp.mode) && cp.name == p.name)
-                            .is_some_and(|cp| self.match_template(&p.ty, &cp.ty, bindings))
+                            .is_some_and(|cp| {
+                                p.ownership == cp.ownership
+                                    && self.match_template(&p.ty, &cp.ty, bindings)
+                            })
                     })
                     && self.match_template(ret, cret, bindings)
                     && self.match_template(throws, cthrows, bindings)
@@ -783,17 +952,75 @@ impl<'a> RuntimeTypeContext<'a> {
             _ => false,
         }
     }
+
+    fn unfold_alias_head(ty: &RealizedTy<TypeHead>) -> Option<RealizedTy<TypeHead>> {
+        let mut cur = concrete_base(ty).into_owned();
+        let mut seen = Vec::new();
+        while let RealizedTy::TypeAlias(head) = cur {
+            if seen.contains(&head) {
+                return None;
+            }
+            seen.push(head);
+            let alias = as_type_alias_ref(head)?;
+            cur = concrete_base(&alias.definition).into_owned();
+        }
+        Some(cur)
+    }
+
+    fn is_enum_ty(ty: &RealizedTy<TypeHead>) -> bool {
+        matches!(
+            Self::unfold_alias_head(ty),
+            Some(RealizedTy::Enum(_) | RealizedTy::EnumVariant(..))
+        )
+    }
+
+    fn unfold_tuple_elements(ty: &RealizedTy<TypeHead>) -> Option<Vec<RealizedTy<TypeHead>>> {
+        match Self::unfold_alias_head(ty)? {
+            RealizedTy::Tuple(parts) => Some(parts.into_vec()),
+            _ => None,
+        }
+    }
+
+    fn unfold_union_members(ty: &RealizedTy<TypeHead>) -> Option<Vec<RealizedTy<TypeHead>>> {
+        match Self::unfold_alias_head(ty)? {
+            RealizedTy::Union(parts) => Some(parts.into_vec()),
+            _ => None,
+        }
+    }
 }
 
 impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
     fn well_known(&self, head: WellKnownHead) -> Option<TypeHead> {
-        let name = match head {
-            WellKnownHead::AnyFunction => "AnyFunction",
-            WellKnownHead::AnyClass => "AnyClass",
+        let item = head.item();
+        let prog = self.program?;
+        let lang_pkg = prog.lang_package_by_manifest_name(item.package().manifest_name())?;
+        let ns_owned: String;
+        let ns: &str = match item.namespace() {
+            [] => "",
+            [single] => single.as_str(),
+            many => {
+                ns_owned = many
+                    .iter()
+                    .map(baml_type::Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                &ns_owned
+            }
         };
-        let iface_ptr = self.program?.find_reflect_interface("", name)?;
-        let iface = unsafe { iface_ptr.as_ref() };
-        Some(unsafe { TypeHead::new(*iface.type_tag(), iface_ptr.cast::<Object>()) })
+        let name = item.name().as_str();
+        if let Some(iface_ptr) = prog.find_lang_interface(lang_pkg, ns, name) {
+            let iface = unsafe { iface_ptr.as_ref() };
+            return Some(unsafe { TypeHead::new(*iface.type_tag(), iface_ptr.cast::<Object>()) });
+        }
+        if let Some(cls_ptr) = prog.find_lang_class(lang_pkg, ns, name) {
+            let cls = unsafe { cls_ptr.as_ref() };
+            return Some(unsafe { TypeHead::new(*cls.type_tag(), cls_ptr.cast::<Object>()) });
+        }
+        if let Some(enum_ptr) = prog.find_lang_enum(lang_pkg, ns, name) {
+            let en = unsafe { enum_ptr.as_ref() };
+            return Some(unsafe { TypeHead::new(*en.type_tag(), enum_ptr.cast::<Object>()) });
+        }
+        None
     }
 
     fn alias_def(&self, head: &TypeHead) -> Option<Ty<TypeHead>> {
@@ -1118,6 +1345,7 @@ pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {
             params,
             ret,
             throws,
+            ..
         } => params
             .iter()
             .map(|p| max_slot_in_template(&p.ty))

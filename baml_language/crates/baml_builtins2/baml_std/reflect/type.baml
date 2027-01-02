@@ -27,8 +27,14 @@ class Type {
     rust function of_value(value: unknown) -> root.Type throws never
 
     implements root.TypeView {
+        //baml:trust_me_bro
         function as_type(self) -> root.Type throws never {
-            self
+            `
+                bb0: {
+                    _0 = copy _1;
+                    return;
+                }
+            `
         }
     }
 
@@ -53,110 +59,110 @@ class Type {
     /// The class view of this type, or `null` when it does not describe
     /// a concrete class.
     function as_class(self) -> root.Class? throws never {
-        match (self.kind()) {
-            let view: root.Class => view,
+        match (own self.kind()) {
+            own view: root.Class => view,
             _ => null,
         }
     }
     /// The generic-class view of this type, or `null` when it does not
     /// describe an uninstantiated generic class declaration.
     function as_generic_class(self) -> root.GenericClass? throws never {
-        match (self.kind()) {
-            let view: root.GenericClass => view,
+        match (own self.kind()) {
+            own view: root.GenericClass => view,
             _ => null,
         }
     }
     /// The enum view of this type, or `null` when it does not describe
     /// an enum.
     function as_enum(self) -> root.Enum? throws never {
-        match (self.kind()) {
-            let view: root.Enum => view,
+        match (own self.kind()) {
+            own view: root.Enum => view,
             _ => null,
         }
     }
     /// The enum-variant view of this type, or `null` when it does not
     /// describe a single enum variant type (such as `Color.Red`).
     function as_enum_variant(self) -> root.EnumVariant? throws never {
-        match (self.kind()) {
-            let view: root.EnumVariant => view,
+        match (own self.kind()) {
+            own view: root.EnumVariant => view,
             _ => null,
         }
     }
     /// The union view of this type, or `null` when it does not describe
     /// a union.
     function as_union(self) -> root.Union? throws never {
-        match (self.kind()) {
-            let view: root.Union => view,
+        match (own self.kind()) {
+            own view: root.Union => view,
             _ => null,
         }
     }
     /// The literal view of this type, or `null` when it does not describe
     /// a literal.
     function as_literal(self) -> root.Literal? throws never {
-        match (self.kind()) {
-            let view: root.Literal => view,
+        match (own self.kind()) {
+            own view: root.Literal => view,
             _ => null,
         }
     }
     /// The array view of this type, or `null` when it does not describe
     /// an array.
     function as_array(self) -> root.Array? throws never {
-        match (self.kind()) {
-            let view: root.Array => view,
+        match (own self.kind()) {
+            own view: root.Array => view,
             _ => null,
         }
     }
     /// The map view of this type, or `null` when it does not describe
     /// a map.
     function as_map(self) -> root.Map? throws never {
-        match (self.kind()) {
-            let view: root.Map => view,
+        match (own self.kind()) {
+            own view: root.Map => view,
             _ => null,
         }
     }
     /// The interface view of this type, or `null` when it does not describe
     /// a concrete interface.
     function as_interface(self) -> root.Interface? throws never {
-        match (self.kind()) {
-            let view: root.Interface => view,
+        match (own self.kind()) {
+            own view: root.Interface => view,
             _ => null,
         }
     }
     /// The generic-interface view of this type, or `null` when it does not
     /// describe an uninstantiated or unpinned generic interface declaration.
     function as_generic_interface(self) -> root.GenericInterface? throws never {
-        match (self.kind()) {
-            let view: root.GenericInterface => view,
+        match (own self.kind()) {
+            own view: root.GenericInterface => view,
             _ => null,
         }
     }
     /// The primitive view of this type, or `null` when it does not describe
     /// a primitive.
     function as_primitive(self) -> root.Primitive? throws never {
-        match (self.kind()) {
-            let view: root.Primitive => view,
+        match (own self.kind()) {
+            own view: root.Primitive => view,
             _ => null,
         }
     }
     /// The function view of this type, or `null` when it does not describe
     /// a function.
     function as_function(self) -> root.Function? throws never {
-        match (self.kind()) {
-            let view: root.Function => view,
+        match (own self.kind()) {
+            own view: root.Function => view,
             _ => null,
         }
     }
     function as_tuple(self) -> root.Tuple? throws never {
-        match (self.kind()) {
-            let view: root.Tuple => view,
+        match (own self.kind()) {
+            own view: root.Tuple => view,
             _ => null,
         }
     }
     /// The type-alias view of this type, or `null` when it does not describe
     /// a type alias.
     function as_type_alias(self) -> root.TypeAlias? throws never {
-        match (self.kind()) {
-            let view: root.TypeAlias => view,
+        match (own self.kind()) {
+            own view: root.TypeAlias => view,
             _ => null,
         }
     }

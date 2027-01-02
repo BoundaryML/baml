@@ -21,69 +21,69 @@
 // bug in test blocks; move into functions.
 
 function byte_strings_literal_basic() -> uint8array {
-    let x = b"hello";
+    own x = b"hello";
     x
 }
 
 function byte_strings_literal_empty() -> uint8array {
-    let x = b"";
+    own x = b"";
     x
 }
 
 function byte_strings_literal_hex_escapes() -> uint8array {
-    let x = b"\x00\x7f\xff";
+    own x = b"\x00\x7f\xff";
     x
 }
 
 function byte_strings_literal_standard_escapes() -> uint8array {
-    let x = b"\n\t\r\0\\\"";
+    own x = b"\n\t\r\0\\\"";
     x
 }
 
 function byte_strings_literal_mixed() -> uint8array {
-    let x = b"A\x42C";
+    own x = b"A\x42C";
     x
 }
 
 // B3. zeroes
 function byte_strings_zeroes_basic() -> uint8array {
-    let x = b"\x00\x00\x00";
+    own x = b"\x00\x00\x00";
     x
 }
 
 // B4. Index read via []
 function byte_strings_index_read() -> int {
-    let data = b"\x41\x42";
+    own data = b"\x41\x42";
     data[0]
 }
 
 function byte_strings_index_write() -> int? {
-    let data = b"\x00\x00";
+    own data = b"\x00\x00";
     data[0] = 255;
     data.at(0)
 }
 
 function byte_strings_index_write_out_of_range() -> int {
-    let data = b"\x00";
+    own data = b"\x00";
     data[0] = 256;
     data[0]
 }
 
 // B5. return uint8array
 function byte_strings_return_uint8array() -> uint8array {
-    let x = b"abc";
+    own x = b"abc";
     x
 }
 
 // B7. `b` used as an identifier (not a byte-string prefix)
 function byte_strings_b_as_identifier() -> int {
-    let b = 42;
+    own b = 42;
     b
 }
 
 // B9. Direct index read
 function byte_strings_index_read_direct() -> int {
-    let data = b"\x41\x42\x43";
+    own data = b"\x41\x42\x43";
     data[0]
 }
 
@@ -268,7 +268,7 @@ test "index_read_direct" {
 // `\u` escapes are errors.
 
 function byte_strings_extended_escapes() -> uint8array {
-    let x = b"\'\b\f\/\`\$";
+    own x = b"\'\b\f\/\`\$";
     x
 }
 

@@ -1034,3 +1034,429 @@ fn a_type_needs_its_colon() {
     }
     assert_eq!(errors("const f = (x) -> { x };"), "");
 }
+
+#[test]
+fn ownership_syntax_cst_structure() {
+    use baml_syntax::{
+        complete::CompleteTree,
+        nodes::{
+            AnyArrayElement, AnyExpr, AnyForStep, AnyItem, AnyPattern, AnyStmt, AnyType,
+            BindingLifetimeExpr, CaptureList, ClassDef, DropStmt, FunctionDef, FunctionType,
+            GlobalDef, GlobalSpawnExpr, IfExpr, IfLetExpr, LambdaExpr, LendStmt, LendsClause,
+            LetStmt, SpawnExpr,
+        },
+    };
+
+    // 1. Re-attaching `lends` to FunctionDef rather than return FunctionType.
+    let renamer = "function renamer(mut cart: Cart) -> mut (string) -> void lends mut { mut cart } {\n  borrow mut f = (name: string) -> |mut cart| { cart.rename(0, name); };\n  lend f\n}\n";
+    let parsed = parse(renamer);
+    assert_eq!(parsed.errors, [], "{renamer}");
+    assert!(CompleteTree::try_from(&parsed.tree).is_ok());
+    let fns: Vec<_> = parsed.tree.arenas().ids::<FunctionDef>().collect();
+    assert_eq!(fns.len(), 1);
+    let f = parsed.tree.get(fns[0]);
+    assert!(f.lends.is_some(), "lends must attach to FunctionDef");
+    let ret = parsed.tree.get(f.ret.unwrap());
+    let Ok(AnyType::Function(fn_ty_id)) = ret.ty else {
+        panic!("expected FunctionType return");
+    };
+    let fn_ty = parsed.tree.get(fn_ty_id);
+    assert!(fn_ty.modifier.is_some(), "expected `mut` on FunctionType");
+    assert!(
+        fn_ty.lends.is_none(),
+        "lends must NOT attach to return FunctionType"
+    );
+    assert_eq!(parsed.tree.arenas().ids::<LendStmt>().count(), 1);
+    assert_eq!(parsed.tree.arenas().ids::<CaptureList>().count(), 1);
+
+    // 2. Function types with modifiers, param modifiers, lends, and throws.
+    let fn_types = "\
+type F1 = mut (int) -> void;
+type F2 = once () -> void;
+type F3 = (mut r: Cart, int) -> Item lends mut { mut r.items };
+type F4 = (mut Cart, own Item) -> void throws Err;
+type F5 = (mut (int) -> void)[];
+type F6 = (mut (int) -> void) -> void;
+type F7 = (mut f: mut (int) -> void) -> void;
+type F8 = (mut: int, own?: string) -> void;
+function f() -> ((mut r: Cart, int) -> Item lends mut { mut r.items }) { g }
+";
+    let parsed = parse(fn_types);
+    assert_eq!(parsed.errors, [], "{fn_types}");
+    assert!(CompleteTree::try_from(&parsed.tree).is_ok());
+    let fn_ty_with_lends = parsed
+        .tree
+        .arenas()
+        .ids::<FunctionType>()
+        .filter(|&id| parsed.tree.get(id).lends.is_some())
+        .count();
+    assert_eq!(fn_ty_with_lends, 2);
+
+    // 3. Globals, mut fields, param modifiers, lends clauses, drop/lend, captures, spawns, binding_lifetime.
+    let comprehensive = r#"
+global MAX_ITEMS = 7;
+global CURRENCIES: string[] = ["USD", "EUR"];
+global sold = Mutex.new(0);
+
+class Item {
+  mut name: string
+  customer: string
+  mut: int
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print(self.name);
+    }
+  }
+}
+
+interface Store {
+  mut count: int
+  function item(mut self, index: int) -> Item lends mut { mut self.items } throws Err;
+}
+
+function demo(own item: Item, mut cart: Cart, own: int, mut: int, last: int) -> void {
+  own prices = [1, 2, 3];
+  borrow items = cart.items;
+  borrow mut first = cart.items[0];
+  borrow mut = 1;
+  drop first;
+  drop items;
+
+  own Cart { items } = cart;
+  borrow Zip { first, second, mut curr } = z;
+  borrow Zip { mut, own } = z;
+
+  if (borrow [mut a, .., mut b] = cart.items) {
+    a.name = "Lamp";
+    b.name = "Mug";
+  } else if (borrow c: Circle = shape) {
+    print(c);
+  }
+
+  while borrow x = iter.next() {
+    print(x);
+  }
+  while borrow mut x = iter.next() {
+    print(x);
+  }
+
+  for (borrow x in cart.items) { print(x); }
+  for (borrow mut x in cart.items) { x.name = "A"; }
+  for (own x in new_items) { cart.items.push(own x); }
+  for (borrow (a, b) in z) { print(a, b); }
+  for (borrow node = list; node != null; borrow node = node.next) { print(node); }
+  for (borrow mut node = list; node != null; borrow mut node = node.next) { print(node); }
+
+  match (new_items) {
+    own [head, ..rest] => { print(head, rest); },
+    borrow (p, q) => { print(p, q); },
+    borrow mut c: Circle => { c.points.push(1); },
+    own g: OnceFunction => { g(); },
+    _ => {}
+  }
+
+  own f1 = () -> |own prices, mut total| { total += prices.length(); };
+  own f2 = (x: int) -> int |mut total| { total += x; total };
+  own f3 = (x: int) -> int | string |mut total| { total += x; total };
+  own f4 = (x: int) -> int throws E |mut total| { total += x; total };
+
+  scope {
+    own j1 = spawn |mut prices| { prices.push(1); };
+    own j2 = spawn |mut warehouse.mugs| { warehouse.mugs.push(2); };
+    print(await j1, await j2);
+  }
+  global_spawn |own prices, own tx| { tx.send(own prices); };
+  global_spawn { print(MAX_ITEMS); };
+  global_spawn "bg" with ctx { print(MAX_ITEMS); };
+
+  print(binding_lifetime cart);
+  print((binding_lifetime cart.items).level);
+
+  own c = Cart.new(own Item { name: "Mug" });
+  add_freebie(mut prices);
+  labeled(x = own item, y = mut prices);
+  borrow lists = [own prices, mut sale, ...rest];
+  borrow mut writer = Writer { list: mut prices, at: 0 };
+  borrow shorthand = Holder { own x, mut y };
+  borrow m = { "a": own prices, "b": mut sale };
+}
+"#;
+    let parsed = parse(comprehensive);
+    assert_eq!(parsed.errors, [], "{comprehensive}");
+    assert!(CompleteTree::try_from(&parsed.tree).is_ok());
+    assert_eq!(parsed.tree.arenas().ids::<GlobalDef>().count(), 3);
+    assert_eq!(parsed.tree.arenas().ids::<ClassDef>().count(), 1);
+    assert_eq!(parsed.tree.arenas().ids::<DropStmt>().count(), 2);
+    assert_eq!(parsed.tree.arenas().ids::<IfLetExpr>().count(), 2);
+    assert_eq!(parsed.tree.arenas().ids::<LambdaExpr>().count(), 4);
+    assert_eq!(parsed.tree.arenas().ids::<SpawnExpr>().count(), 2);
+    assert_eq!(parsed.tree.arenas().ids::<GlobalSpawnExpr>().count(), 3);
+    assert_eq!(parsed.tree.arenas().ids::<BindingLifetimeExpr>().count(), 2);
+    assert_eq!(parsed.tree.arenas().ids::<LendsClause>().count(), 1);
+    assert!(
+        parsed.tree.arenas().ids::<LetStmt>().any(|id| parsed
+            .tree
+            .get(id)
+            .introducer
+            .mut_kw
+            .is_some())
+    );
+    assert!(
+        parsed
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::CForHeader>()
+            .all(|id| matches!(parsed.tree.get(id).step, Some(AnyForStep::Let(_))))
+    );
+    assert!(
+        parsed
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::ArrayLiteral>()
+            .any(|id| parsed
+                .tree
+                .list(parsed.tree.get(id).elements)
+                .iter()
+                .any(|e| matches!(e.value, AnyArrayElement::Pass(_))))
+    );
+    assert!(
+        parsed
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::ArrayPattern>()
+            .any(|id| parsed.tree.get(id).introducer.is_some())
+    );
+    assert!(
+        parsed
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::TuplePattern>()
+            .any(|id| parsed.tree.get(id).introducer.is_some())
+    );
+    assert!(
+        parsed
+            .tree
+            .arenas()
+            .ids::<baml_syntax::nodes::FieldPattern>()
+            .any(|id| parsed.tree.get(id).mut_kw.is_some())
+    );
+
+    // 4. Contextual disambiguations: ownership keywords remain valid expressions/identifiers.
+    let disambig = r#"
+function f(own: int, borrow: int[], mut: int, drop: int, lend: int[], global_spawn: int, binding_lifetime: int) -> int {
+  own = 1;
+  borrow(own);
+  borrow[0] = 2;
+  own.foo;
+  borrow + 1;
+  drop(own);
+  x.drop();
+  drop = 1;
+  drop + 1;
+  drop.foo;
+  lend(own);
+  lend[0];
+  lend = 1;
+  lend + 1;
+  lend.foo;
+  global_spawn = 1;
+  global_spawn(own);
+  global_spawn.foo;
+  binding_lifetime = 1;
+  binding_lifetime(own);
+  binding_lifetime.foo;
+  if (borrow(own)) { 1 }
+  g(own, mut, own = 1, mut = 2, own(1), mut[0], own + 1, mut.foo);
+  let xs = [own, mut];
+  let obj1 = Foo { own: 1, mut: 2 };
+  let obj2 = Foo { own, mut };
+  drop
+  own
+}
+"#;
+    let parsed = parse(disambig);
+    assert_eq!(parsed.errors, [], "{disambig}");
+    assert!(CompleteTree::try_from(&parsed.tree).is_ok());
+    assert_eq!(parsed.tree.arenas().ids::<DropStmt>().count(), 0);
+    assert_eq!(parsed.tree.arenas().ids::<LendStmt>().count(), 0);
+    assert_eq!(parsed.tree.arenas().ids::<GlobalSpawnExpr>().count(), 0);
+    assert_eq!(parsed.tree.arenas().ids::<BindingLifetimeExpr>().count(), 0);
+    assert_eq!(parsed.tree.arenas().ids::<IfLetExpr>().count(), 0);
+    assert_eq!(parsed.tree.arenas().ids::<IfExpr>().count(), 1);
+    // Verify no LetStmt used own/borrow/mut as introducer here.
+    for id in parsed.tree.arenas().ids::<LetStmt>() {
+        assert_eq!(
+            parsed
+                .tree
+                .tokens()
+                .kind(parsed.tree.get(id).introducer.kw.idx),
+            TokenKind::Let
+        );
+    }
+    let _ = (
+        AnyItem::Global,
+        AnyStmt::Drop,
+        AnyExpr::BindingLifetime,
+        AnyPattern::Array,
+    );
+}
+
+/// Every fenced `baml` code block in `docs/ownership/ownership.md` parses with zero errors.
+#[test]
+fn all_ownership_doc_snippets_parse_cleanly() {
+    use baml_syntax::complete::CompleteTree;
+
+    let doc_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ownership/ownership.md");
+    let content = std::fs::read_to_string(&doc_path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", doc_path.display()));
+
+    let mut snippets = Vec::new();
+    let mut rest = content.as_str();
+    while let Some(start) = rest.find("```baml\n") {
+        let after = &rest[start + "```baml\n".len()..];
+        let end = after
+            .find("\n```")
+            .unwrap_or_else(|| panic!("unclosed ```baml block"));
+        snippets.push(&after[..end]);
+        rest = &after[end + "\n```".len()..];
+    }
+    assert!(
+        snippets.len() >= 160,
+        "expected ~161 snippets in ownership.md, found {}",
+        snippets.len()
+    );
+
+    let mut failures = Vec::new();
+    for (i, snippet) in snippets.iter().enumerate() {
+        // Split top-level declarations (`class`, `function`, `global`, `enum`, `interface`, `type`)
+        // from top-level example statements (wrapped in a helper function).
+        let (items, stmts) = split_doc_snippet(snippet);
+        let source = if stmts.trim().is_empty() {
+            items
+        } else {
+            format!("{items}\nfunction _doc_snippet_{i}() -> void {{\n{stmts}\n}}\n")
+        };
+        let parsed = parse(&source);
+        if !parsed.errors.is_empty() || CompleteTree::try_from(&parsed.tree).is_err() {
+            failures.push(format!(
+                "snippet #{i}:\n{snippet}\nwrapped:\n{source}\nerrors: {:?}\n",
+                parsed.errors
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} ownership.md snippets failed to parse:\n{}",
+        failures.len(),
+        snippets.len(),
+        failures.join("\n---\n")
+    );
+}
+
+fn split_doc_snippet(snippet: &str) -> (String, String) {
+    let mut items = String::new();
+    let mut stmts = String::new();
+    let mut in_item = false;
+    let mut saw_open = false;
+    let mut brace_depth: i32 = 0;
+
+    for line in snippet.lines() {
+        let trimmed = line.trim();
+        if !in_item
+            && brace_depth == 0
+            && (trimmed.starts_with("class ")
+                || trimmed.starts_with("function ")
+                || trimmed.starts_with("global ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("interface ")
+                || trimmed.starts_with("type ")
+                || trimmed.starts_with("implements "))
+        {
+            in_item = true;
+            saw_open = false;
+        }
+        let code_part = line.split("//").next().unwrap_or(line);
+        let opens = i32::try_from(code_part.bytes().filter(|&b| b == b'{').count()).unwrap();
+        let closes = i32::try_from(code_part.bytes().filter(|&b| b == b'}').count()).unwrap();
+        if opens > 0 {
+            saw_open = true;
+        }
+        brace_depth += opens - closes;
+
+        if in_item {
+            items.push_str(line);
+            items.push('\n');
+            if brace_depth <= 0
+                && (saw_open || trimmed.starts_with("global ") || trimmed.starts_with("type "))
+            {
+                in_item = false;
+                saw_open = false;
+                brace_depth = 0;
+            }
+        } else {
+            stmts.push_str(line);
+            stmts.push('\n');
+        }
+    }
+    (items, stmts)
+}
+
+#[test]
+fn match_scrutinee_ownership_modes_and_contextual_own_parse() {
+    use baml_syntax::{
+        nodes::{AnyMatchScrutinee, MatchExpr},
+        token::TokenKind,
+    };
+
+    let source = r#"
+function f(x: int, a: int, b: int, own: int) -> void {
+    match (x) { _ => {} }
+    match (borrow x) { _ => {} }
+    match (borrow mut x) { _ => {} }
+    match (own x) { _ => {} }
+    match (own) { _ => {} }
+    match (own.x) { _ => {} }
+    match (own()) { _ => {} }
+    match (own (a, b)) { _ => {} }
+}
+"#;
+    let parsed = parse(source);
+    assert_eq!(parsed.errors, [], "expected zero parse errors");
+
+    let matches: Vec<_> = parsed
+        .tree
+        .arenas()
+        .ids::<MatchExpr>()
+        .map(|id| {
+            let m = parsed.tree.get(id);
+            match m.scrutinee.expect("scrutinee") {
+                AnyMatchScrutinee::Paren(paren_id) => {
+                    let paren = parsed.tree.get(paren_id);
+                    paren.introducer.map(|intro| {
+                        (
+                            parsed.tree.tokens().kind(intro.kw.idx),
+                            intro.mut_kw.is_some(),
+                        )
+                    })
+                }
+                other => panic!("expected Paren scrutinee, got {other:?}"),
+            }
+        })
+        .collect();
+
+    assert_eq!(
+        matches,
+        vec![
+            None,                             // match (x)
+            Some((TokenKind::Borrow, false)), // match (borrow x)
+            Some((TokenKind::Borrow, true)),  // match (borrow mut x)
+            Some((TokenKind::Own, false)),    // match (own x)
+            None,                             // match (own)
+            None,                             // match (own.x)
+            None,                             // match (own())
+            Some((TokenKind::Own, false)),    // match (own (a, b))
+        ]
+    );
+}

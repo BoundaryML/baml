@@ -3,7 +3,7 @@ function associated(value: int) -> int {
 }
 
 test "manual span first terminal call wins and target is not invoked" {
-    let span = trace.start_span(associated, inputs = { "value": 4 });
+    own span = trace.start_span(associated, inputs = { "value": 4 });
     assert.equal(span.is_closed(), false);
     assert.equal(
         span.run(() -> {
@@ -19,13 +19,13 @@ test "manual span first terminal call wins and target is not invoked" {
 }
 
 test "manual span run restores context on return and throw" {
-    let original = trace.current_context().metadata;
-    let span = trace.start_span("operation", metadata = { "phase": "stream" });
+    own original = trace.current_context().metadata;
+    own span = trace.start_span("operation", metadata = { "phase": "stream" });
     span.run(() -> {
         assert.equal(trace.current_context().metadata["phase"], "stream");
     });
     assert.equal(trace.current_context().metadata, original);
-    let caught = false;
+    own caught = false;
     span.run(() -> {
         throw "expected";
     }) catch_all (e) {
@@ -40,20 +40,24 @@ test "manual span run restores context on return and throw" {
 }
 
 test "manual span rejects closed activation" {
-    let span = trace.start_span("operation");
+    own span = trace.start_span("operation");
     span.close();
-    let called = false;
+    own called = baml.sync.Mutex.new(false);
     span.run(() -> {
-        called = true;
+        called.with((g) -> {
+        g = true;
+        })
     }) catch_all (e) {
         _ => {}
     };
-    assert.equal(called, false);
+    called.with((g) -> {
+    assert.equal(g, false);
+    })
 }
 
 test "manual span explicit parent and nested scopes retain independent lifetimes" {
-    let parent = trace.start_span("parent", metadata = { "key": "parent" });
-    let child = trace.start_span("child", parent = parent, metadata = { "key": "child" });
+    own parent = trace.start_span("parent", metadata = { "key": "parent" });
+    own child = trace.start_span("child", parent = parent, metadata = { "key": "child" });
     parent.run(() -> {
         assert.equal(trace.current_context().metadata["key"], "parent");
         child.run(() -> { assert.equal(trace.current_context().metadata["key"], "child"); });
@@ -66,7 +70,7 @@ test "manual span explicit parent and nested scopes retain independent lifetimes
 }
 
 test "pass-through internals reject ordinary and lambda invocations" {
-    let rejected = 0;
+    own rejected = 0;
     trace._passthrough() catch_all_panics (e) { _ => { rejected += 1; } };
     (() -> { trace._passthrough() })() catch_all_panics (e) { _ => { rejected += 1; } };
     trace._create_span(associated, inputs = {}, config = trace.span()) catch_all (e) {
@@ -76,7 +80,7 @@ test "pass-through internals reject ordinary and lambda invocations" {
 }
 
 test "manual failure accepts an existing context" {
-    let span = trace.start_span("context_failure");
+    own span = trace.start_span("context_failure");
     assert.equal(span.is_closed(), false);
     (() -> { throw "original"; })() catch_all (e, context) {
         _ => { span.fail_with_context("replacement", context); },

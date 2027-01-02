@@ -19,7 +19,7 @@ class MyClass {
 }
 
 class CInner {
-    value: int
+    mut value: int
 }
 
 class CInnerXY {
@@ -28,7 +28,7 @@ class CInnerXY {
 }
 
 class COuter {
-    inner: CInner
+    mut inner: CInner
 }
 
 class COuterXY {
@@ -46,11 +46,11 @@ class COuterXI {
 }
 
 class Data {
-    value: int
+    mut value: int
 }
 
 class Counter {
-    value: int
+    mut value: int
 }
 
 class PointXYZW {
@@ -69,9 +69,9 @@ class Number {
 }
 
 class MutableNumber {
-    value: int
+    mut value: int
 
-    function add(self, other: MutableNumber) -> bool {
+    function add(mut self, other: MutableNumber) -> bool {
         self.value += other.value;
         true
     }
@@ -80,7 +80,7 @@ class MutableNumber {
 // ─── Construction ─────────────────────────────────────────────────────────────
 
 function class_constructor_fn() -> Point {
-    let p = Point { x: 1, y: 2 };
+    own p = Point { x: 1, y: 2 };
     p
 }
 
@@ -97,10 +97,10 @@ test "class_constructor_return_directly" {
 }
 
 function constructor_with_preceding_variables_fn() -> int {
-    let a = 10;
-    let b = 20;
-    let c = 30;
-    let obj = MyClass { x: 100, y: 200 };
+    own a = 10;
+    own b = 20;
+    own c = 30;
+    own obj = MyClass { x: 100, y: 200 };
     obj.x + obj.y + a + b + c
 }
 
@@ -111,7 +111,7 @@ test "constructor_with_preceding_variables" {
 // ─── Nested construction ──────────────────────────────────────────────────────
 
 function nested_construction_dead_store_fn() -> int {
-    let o = COuter { inner: CInner { value: 42 } };
+    own o = COuter { inner: CInner { value: 42 } };
     42
 }
 
@@ -120,7 +120,7 @@ test "nested_construction_dead_store" {
 }
 
 function nested_construction_field_access_fn() -> int {
-    let o = COuterXY {
+    own o = COuterXY {
         inner: CInnerXY { x: 10, y: 20 },
         value: 30
     };
@@ -132,7 +132,7 @@ test "nested_construction_field_access" {
 }
 
 function nested_construction_inner_field_access_fn() -> int {
-    let o = COuterXY {
+    own o = COuterXY {
         inner: CInnerXY { x: 10, y: 20 },
         value: 30
     };
@@ -144,7 +144,7 @@ test "nested_construction_inner_field_access" {
 }
 
 function nested_field_read_fn() -> int {
-    let o = COuter { inner: CInner { value: 42 } };
+    own o = COuter { inner: CInner { value: 42 } };
     o.inner.value
 }
 
@@ -153,8 +153,8 @@ test "nested_field_read" {
 }
 
 function nested_field_read_separate_construction_fn() -> int {
-    let i = CInner { value: 42 };
-    let o = COuter { inner: i };
+    own i = CInner { value: 42 };
+    own o = COuter { inner: i };
     o.inner.value
 }
 
@@ -163,9 +163,9 @@ test "nested_field_read_separate_construction" {
 }
 
 function nested_constructor_with_preceding_variables_fn() -> int {
-    let a = 5;
-    let b = 10;
-    let obj = COuterXI {
+    own a = 5;
+    own b = 10;
+    own obj = COuterXI {
         inner: CInnerVal { val: 100 },
         x: 50
     };
@@ -191,7 +191,7 @@ function xy_one() -> PointXYZW {
 }
 
 function spread_before_named_fields_fn() -> PointXYZW {
-    let p = PointXYZW { ...default_point(), x: 1, y: 2 };
+    own p = PointXYZW { ...default_point(), x: 1, y: 2 };
     p
 }
 
@@ -200,7 +200,7 @@ test "spread_before_named_fields" {
 }
 
 function spread_after_named_fields_fn() -> PointXYZW {
-    let p = PointXYZW { x: 1, y: 2, ...default_point() };
+    own p = PointXYZW { x: 1, y: 2, ...default_point() };
     p
 }
 
@@ -209,7 +209,7 @@ test "spread_after_named_fields" {
 }
 
 function multiple_spreads_fn() -> PointXYZW {
-    let p = PointXYZW { ...x_one(), ...xy_one() };
+    own p = PointXYZW { ...x_one(), ...xy_one() };
     p
 }
 
@@ -218,8 +218,8 @@ test "multiple_spreads" {
 }
 
 function spread_does_not_break_locals_fn() -> int {
-    let p = PointXYZW { x: 1, y: 2, ...default_point() };
-    let x = 0;
+    own p = PointXYZW { x: 1, y: 2, ...default_point() };
+    own x = 0;
     x
 }
 
@@ -233,7 +233,7 @@ test "spread_does_not_break_locals" {
 // local-boxing VM bug.
 
 function field_assignment_fn() -> int {
-    let d = Data { value: 0 };
+    own d = Data { value: 0 };
     d.value = 42;
     d.value
 }
@@ -243,7 +243,7 @@ test "field_assignment" {
 }
 
 function field_compound_assignment_fn() -> int {
-    let c = Counter { value: 5 };
+    own c = Counter { value: 5 };
     c.value += 10;
     c.value
 }
@@ -253,7 +253,7 @@ test "field_compound_assignment" {
 }
 
 function nested_field_assignment_fn() -> int {
-    let o = COuter { inner: CInner { value: 0 } };
+    own o = COuter { inner: CInner { value: 0 } };
     o.inner.value = 99;
     o.inner.value
 }
@@ -263,7 +263,7 @@ test "nested_field_assignment" {
 }
 
 function nested_field_compound_assignment_fn() -> int {
-    let o = COuter { inner: CInner { value: 5 } };
+    own o = COuter { inner: CInner { value: 5 } };
     o.inner.value += 10;
     o.inner.value
 }
@@ -275,9 +275,9 @@ test "nested_field_compound_assignment" {
 // ─── Methods ──────────────────────────────────────────────────────────────────
 
 function method_call_fn() -> int {
-    let a = Number { value: 1 };
-    let b = Number { value: 2 };
-    let n = a.add(b);
+    own a = Number { value: 1 };
+    own b = Number { value: 2 };
+    own n = a.add(b);
     n.value
 }
 
@@ -286,8 +286,8 @@ test "method_call" {
 }
 
 function mutable_self_method_fn() -> int {
-    let a = MutableNumber { value: 1 };
-    let b = MutableNumber { value: 2 };
+    own a = MutableNumber { value: 1 };
+    own b = MutableNumber { value: 2 };
     a.add(b);
     a.value
 }

@@ -95,7 +95,7 @@ test "unresolved statement-only interpolation name reports" {
 }
 
 test "nullable interpolation keeps original diagnostic and suppresses synthetic call noise" {
-    let files = {
+    own files = {
         "main.baml": `
             function G(a: string?) -> string {
               let s = \`\${a}\`;
@@ -116,7 +116,7 @@ test "prompt empty interpolation reports a successful warning" {
 }
 
 test "const for binding reaches the ordinary const-to-let advisory" {
-    let files = { "prompt.baml": prompt("${for (const x in [1, 2])}${x}${endfor}") };
+    own files = { "prompt.baml": prompt("${for (const x in [1, 2])}${x}${endfor}") };
     root.compiler.AssertSuccessHasMessage(files, "treated like `let`");
     root.compiler.AssertSuccessLacksMessage(files, "unexpected");
     root.compiler.AssertSuccessLacksMessage(files, "unclosed");

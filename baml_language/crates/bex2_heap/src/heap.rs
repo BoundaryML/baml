@@ -1040,7 +1040,10 @@ impl Heap {
             for inst in guard.drain(..) {
                 if unsafe { inst.cast::<Object>().as_ref() }
                     .flags()
-                    .contains(bex2_heap_types::ObjectHeaderFlags::DROP_HOOK_STARTED)
+                    .intersects(
+                        bex2_heap_types::ObjectHeaderFlags::DROPPED
+                            | bex2_heap_types::ObjectHeaderFlags::DROP_HOOK_STARTED,
+                    )
                 {
                     continue;
                 }

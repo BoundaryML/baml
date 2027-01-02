@@ -1,7 +1,7 @@
 // Native ports of Phase-1 Rust integration tests.
 
 test "requires_and_bounded_impl_membership_agree_for_real_classes" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class Record { label: string }
             class Box<T> { value: T }
@@ -38,7 +38,7 @@ test "requires_and_bounded_impl_membership_agree_for_real_classes" {
 }
 
 test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class Point { x: int }
             enum Color { Red }
@@ -90,7 +90,7 @@ test "membership_is_class_only_and_kind_views_are_ordinary_classes" {
 }
 
 test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             /// Point docs
             @sap.Alias(name = "point")
@@ -135,7 +135,7 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
 }
 
 test "concrete_members_keep_precedence_until_explicitly_narrowed" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class ExistingFields {
                 name: string

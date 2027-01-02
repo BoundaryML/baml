@@ -24,13 +24,16 @@ use text_size::{TextRange, TextSize};
 use super::{
     View,
     body::{
-        block_body, expr_or_missing, expression, let_stmt, pattern, step_stmt,
-        warn_const_introducer,
+        binding_ownership, block_body, expr_or_missing, expression, let_stmt,
+        pattern_with_ownership, step_stmt, warn_const_introducer,
     },
 };
 use crate::{
     LoweringDiagnostic,
-    ast::{Expr, ExprId, Pattern, Stmt, TemplateIfBranch, TemplateSegment, TemplateTag},
+    ast::{
+        BindingOwnership, Expr, ExprId, Pattern, Stmt, TemplateIfBranch, TemplateSegment,
+        TemplateTag,
+    },
     lower_expr_body::LoweringContext,
 };
 
@@ -200,6 +203,9 @@ fn iterator_for(
     open_span: TextRange,
     texts: &mut Texts,
 ) -> TemplateSegment {
+    let ownership = header.map_or(BindingOwnership::Let, |header| {
+        binding_ownership(v, header.introducer)
+    });
     let collection = header
         .and_then(|header| header.iter.ok())
         .map(|iter| expression(ctx, v, iter));
@@ -208,12 +214,13 @@ fn iterator_for(
         header
             .pattern
             .ok()
-            .map(|pattern| self::pattern(ctx, v, pattern))
+            .map(|pattern| pattern_with_ownership(ctx, v, pattern, Some(ownership)))
     });
     let collection = collection.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, open_span));
-    let binding = binding.unwrap_or_else(|| ctx.alloc_pattern(Pattern::Wildcard, open_span));
+    let binding = binding.unwrap_or_else(|| ctx.alloc_pattern(Pattern::wildcard(), open_span));
     let body = tag_body(ctx, v, node.body, texts);
     TemplateSegment::For {
+        ownership,
         binding,
         collection,
         body,

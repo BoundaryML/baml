@@ -19,7 +19,7 @@ test "float_mean_single" {
 
 // The mean of no elements is undefined → InvalidArgument.
 test "float_mean_empty_throws" {
-  let xs: float[] = [];
+  own xs: float[] = [];
   {
     xs.mean();
     baml.sys.panic("expected [].mean() to throw")
@@ -46,13 +46,13 @@ test "float_median_unsorted_input" {
 
 // `median` sorts a copy, so the caller's array is observably untouched.
 test "float_median_does_not_mutate_input" {
-  let xs = [3.0, 1.0, 2.0];
+  own xs = [3.0, 1.0, 2.0];
   xs.median();
   assert.equal(xs, [3.0, 1.0, 2.0])
 }
 
 test "float_median_empty_throws" {
-  let xs: float[] = [];
+  own xs: float[] = [];
   {
     xs.median();
     baml.sys.panic("expected [].median() to throw")

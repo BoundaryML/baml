@@ -9,7 +9,7 @@
 // ─── len ─────────────────────────────────────────────────────────────────────
 
 function map_len_helper() -> int {
-    let map = {
+    own map = {
         "hi": 123,
         "it_works": 456
     };
@@ -23,7 +23,7 @@ test "len" {
 // ─── set returns displaced value ──────────────────────────────────────────────
 
 function map_set_first_insert_main() -> int? {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m.set("a", 1)
 }
 
@@ -32,8 +32,8 @@ test "map_set_first_insert_returns_null" {
 }
 
 function map_set_replace_returns_previous_main() -> int? {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
     m.set("a", 2)
 }
 
@@ -42,9 +42,9 @@ test "map_set_replace_returns_previous" {
 }
 
 function map_set_then_get_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.set("a", 2);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.set("a", 2);
     m.get("a") ?? -1
 }
 
@@ -53,10 +53,10 @@ test "map_set_then_get_reads_latest" {
 }
 
 function map_set_grows_length_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.set("b", 2);
-    let _ = m.set("c", 3);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.set("b", 2);
+    own _ = m.set("c", 3);
     m.length()
 }
 
@@ -65,10 +65,10 @@ test "map_set_grows_length" {
 }
 
 function map_set_replace_preserves_length_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.set("a", 2);
-    let _ = m.set("a", 3);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.set("a", 2);
+    own _ = m.set("a", 3);
     m.length()
 }
 
@@ -79,8 +79,8 @@ test "map_set_replace_preserves_length" {
 // ─── delete ───────────────────────────────────────────────────────────────────
 
 function map_delete_returns_previous_main() -> int? {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 42);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 42);
     m.delete("a")
 }
 
@@ -89,7 +89,7 @@ test "map_delete_returns_previous" {
 }
 
 function map_delete_absent_main() -> int? {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m.delete("missing")
 }
 
@@ -98,9 +98,9 @@ test "map_delete_absent_returns_null" {
 }
 
 function map_delete_already_deleted_main() -> int? {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.delete("a");
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.delete("a");
     m.delete("a")
 }
 
@@ -109,10 +109,10 @@ test "map_delete_already_deleted_returns_null" {
 }
 
 function map_delete_shrinks_length_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.set("b", 2);
-    let _ = m.delete("a");
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.set("b", 2);
+    own _ = m.delete("a");
     m.length()
 }
 
@@ -121,10 +121,10 @@ test "map_delete_shrinks_length" {
 }
 
 function map_delete_does_not_affect_other_keys_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.set("b", 2);
-    let _ = m.delete("a");
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.set("b", 2);
+    own _ = m.delete("a");
     m.get("b") ?? -1
 }
 
@@ -135,7 +135,7 @@ test "map_delete_does_not_affect_other_keys" {
 // ─── get_or_insert ────────────────────────────────────────────────────────────
 
 function map_get_or_insert_inserts_when_absent_main() -> int {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m.get_or_insert("k", 10)
 }
 
@@ -144,8 +144,8 @@ test "map_get_or_insert_inserts_when_absent" {
 }
 
 function map_get_or_insert_returns_existing_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("k", 1);
+    own m: map<string, int> = {};
+    own _ = m.set("k", 1);
     m.get_or_insert("k", 99)
 }
 
@@ -154,9 +154,9 @@ test "map_get_or_insert_returns_existing_when_present" {
 }
 
 function map_get_or_insert_does_not_overwrite_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("k", 1);
-    let _ = m.get_or_insert("k", 99);
+    own m: map<string, int> = {};
+    own _ = m.set("k", 1);
+    own _ = m.get_or_insert("k", 99);
     m.get("k") ?? -1
 }
 
@@ -165,8 +165,8 @@ test "map_get_or_insert_does_not_overwrite" {
 }
 
 function map_get_or_insert_persists_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.get_or_insert("k", 7);
+    own m: map<string, int> = {};
+    own _ = m.get_or_insert("k", 7);
     m.get("k") ?? -1
 }
 
@@ -175,9 +175,9 @@ test "map_get_or_insert_persists_inserted_value" {
 }
 
 function map_get_or_insert_grows_length_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.get_or_insert("a", 1);
-    let _ = m.get_or_insert("a", 2);
+    own m: map<string, int> = {};
+    own _ = m.get_or_insert("a", 1);
+    own _ = m.get_or_insert("a", 2);
     m.length()
 }
 
@@ -188,9 +188,9 @@ test "map_get_or_insert_grows_length_only_when_absent" {
 // ─── clear ────────────────────────────────────────────────────────────────────
 
 function map_clear_removes_all_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.set("b", 2);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.set("b", 2);
     m.clear();
     m.length()
 }
@@ -200,7 +200,7 @@ test "map_clear_removes_all" {
 }
 
 function map_clear_already_empty_main() -> int {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m.clear();
     m.length()
 }
@@ -210,10 +210,10 @@ test "map_clear_already_empty_is_noop" {
 }
 
 function map_clear_then_reuse_main() -> int {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
     m.clear();
-    let _ = m.set("b", 99);
+    own _ = m.set("b", 99);
     m.get("b") ?? -1
 }
 
@@ -222,8 +222,8 @@ test "map_clear_then_reuse" {
 }
 
 function map_clear_makes_get_return_null_main() -> int? {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
     m.clear();
     m.get("a")
 }
@@ -235,15 +235,23 @@ test "map_clear_makes_get_return_null" {
 // ─── take_all ─────────────────────────────────────────────────────────────────
 
 class MapTakeAllStore {
-    stock: map<string, int>
+    mut stock: map<string, int>
     name: string
 }
 
 function map_take_all_empties_every_reference() -> bool {
-    let m = { "a": 1, "b": 2 };
-    let alias = m;
-    let taken = m.take_all();
-    taken == { "a": 1, "b": 2 } && m.length() == 0 && alias.length() == 0 && !m.has("a")
+    own m = baml.sync.Mutex.new({ "a": 1, "b": 2 });
+    own alias = m.clone();
+    own taken = m.with((g) -> {
+        g.take_all()
+    });
+    own m_empty = m.with((g) -> {
+        g.length() == 0 && !g.has("a")
+    });
+    own alias_empty = alias.with((g) -> {
+        g.length() == 0
+    });
+    taken == { "a": 1, "b": 2 } && m_empty && alias_empty
 }
 
 test "map_take_all_returns_contents_and_empties_every_reference" {
@@ -251,10 +259,10 @@ test "map_take_all_returns_contents_and_empties_every_reference" {
 }
 
 function map_take_all_keeps_order() -> string[] {
-    let m = { "z": 1, "a": 2, "m": 3 };
+    own m = { "z": 1, "a": 2, "m": 3 };
     // Replacing a value keeps the key's position; re-adding a key moves it last.
     m["z"] = 10;
-    let _ = m.delete("a");
+    own _ = m.delete("a");
     m["a"] = 20;
     m.take_all().keys().collect()
 }
@@ -264,10 +272,10 @@ test "map_take_all_keeps_insertion_order" {
 }
 
 function map_take_all_is_independent() -> bool {
-    let m = { "a": 1 };
-    let taken = m.take_all();
+    own m = { "a": 1 };
+    own taken = m.take_all();
     m["b"] = 2;
-    let original_insert_stays = taken == { "a": 1 } && m == { "b": 2 };
+    own original_insert_stays = taken == { "a": 1 } && m == { "b": 2 };
     taken["c"] = 3;
     original_insert_stays && taken == { "a": 1, "c": 3 } && m == { "b": 2 }
 }
@@ -277,8 +285,8 @@ test "map_take_all_is_independent_both_ways" {
 }
 
 function map_take_all_empty() -> bool {
-    let m: map<string, int> = {};
-    let taken = m.take_all();
+    own m: map<string, int> = {};
+    own taken = m.take_all();
     m["a"] = 1;
     taken.length() == 0 && m.length() == 1
 }
@@ -288,8 +296,8 @@ test "map_take_all_empty" {
 }
 
 function map_take_all_class_field() -> bool {
-    let store = MapTakeAllStore { stock: { "lamp": 4 }, name: "main" };
-    let old = store.stock.take_all();
+    own store = MapTakeAllStore { stock: { "lamp": 4 }, name: "main" };
+    own old = store.stock.take_all();
     old == { "lamp": 4 } && store.stock.length() == 0 && store.name == "main"
 }
 
@@ -298,7 +306,7 @@ test "map_take_all_class_field" {
 }
 
 test "map_take_all_keeps_runtime_key_and_value_types" {
-    let m: map<int, string?> = { 1: "one" };
+    own m: map<int, string?> = { 1: "one" };
     assert.is_true(reflect.Type.of_value(m.take_all()) == reflect.Type.of<map<int, string?>>());
     // `m` is now empty; both it and what it hands over keep the types.
     assert.is_true(reflect.Type.of_value(m) == reflect.Type.of<map<int, string?>>());
@@ -308,9 +316,9 @@ test "map_take_all_keeps_runtime_key_and_value_types" {
 // ─── has integrates with new methods ──────────────────────────────────────────
 
 function map_has_after_delete_main() -> bool {
-    let m: map<string, int> = {};
-    let _ = m.set("a", 1);
-    let _ = m.delete("a");
+    own m: map<string, int> = {};
+    own _ = m.set("a", 1);
+    own _ = m.delete("a");
     m.has("a")
 }
 
@@ -319,8 +327,8 @@ test "map_has_after_delete_is_false" {
 }
 
 function map_has_after_get_or_insert_main() -> bool {
-    let m: map<string, int> = {};
-    let _ = m.get_or_insert("k", 7);
+    own m: map<string, int> = {};
+    own _ = m.get_or_insert("k", 7);
     m.has("k")
 }
 
@@ -335,7 +343,7 @@ function create_map_helper() -> map<string, string> {
 }
 
 function use_map_helper() -> string {
-    let map = create_map_helper();
+    own map = create_map_helper();
     map["hello"]
 }
 
@@ -346,7 +354,7 @@ test "create_and_access" {
 // access_no_key: accessing a missing key should throw MapKeyNotFound.
 
 function use_map_no_key_helper() -> string {
-    let map = create_map_helper();
+    own map = create_map_helper();
     map["world"]
 }
 
@@ -362,7 +370,7 @@ test "access_no_key" {
 // contains: use map.has() before subscript access.
 
 function use_map_contains_helper() -> string {
-    let map = { "hello": "world" };
+    own map = { "hello": "world" };
     if (map.has("hello")) {
         map["hello"]
     } else {
@@ -377,7 +385,7 @@ test "contains" {
 // modify: assign and compound-assign via subscript, then read back.
 
 function edit_map_key_helper() -> int {
-    let map = { "hi": 123 };
+    own map = { "hi": 123 };
     map["hi"] = 42 - 4;
     map["hi"] += 4;
     map["hi"]

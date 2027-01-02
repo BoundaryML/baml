@@ -13,9 +13,9 @@ function _is_unreserved_byte(byte: int) -> bool {
 /// path segment. Also used for query-parameter keys and values, whose SigV4
 /// canonical form re-encodes with the same unreserved set.
 function encode_path_label(value: string) -> string {
-    let hex = "0123456789ABCDEF";
-    let out: string[] = [];
-    for (let byte in value.to_utf8().to_array()) {
+    own hex = "0123456789ABCDEF";
+    own out: string[] = [];
+    for (own byte in value.to_utf8().to_array()) {
         if (_is_unreserved_byte(byte)) {
             out.push(baml.String.from_code_points([byte]));
         } else {
@@ -26,7 +26,7 @@ function encode_path_label(value: string) -> string {
 }
 
 function converse_model_path(model_id: string, stream: bool = false) -> string {
-    let action = if (stream) {
+    own action = if (stream) {
         "converse-stream"
     } else {
         "converse"
@@ -37,40 +37,51 @@ function converse_model_path(model_id: string, stream: bool = false) -> string {
 class S3Location {
     uri: string,
     bucketOwner: string?,
+    implements baml.Clone {}
 }
 
 class MediaSource {
     bytes: string?,
     s3Location: S3Location?,
+    implements baml.Clone {}
 }
 
 class ImageBlock {
     format: string,
     source: MediaSource,
+    implements baml.Clone {}
 }
 
 class VideoBlock {
     format: string,
     source: MediaSource,
+    implements baml.Clone {}
 }
 
 class DocumentBlock {
     format: string,
     name: string,
     source: MediaSource,
+    implements baml.Clone {}
 }
 
 class AudioBlock {
     format: string,
     source: MediaSource,
+    implements baml.Clone {}
 }
 
 class CachePointBlock {
     type: string,
+    implements baml.Clone {}
+}
+
+function _clone_unknown_map(m: map<string, unknown>) -> map<string, unknown> throws never {
+    baml.internal.clone_unknown_map(m)
 }
 
 function _default_cache_point() -> baml.json.json {
-    let point: baml.json.json = { "type": "default" };
+    own point: baml.json.json = { "type": "default" };
     point
 }
 
@@ -78,12 +89,30 @@ class ToolUseBlock {
     toolUseId: string,
     name: string,
     input: map<string, unknown>,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            ToolUseBlock {
+                toolUseId: self.toolUseId,
+                name: self.name,
+                input: _clone_unknown_map(self.input),
+            }
+        }
+    }
 }
 
 class ToolResultBlock {
     toolUseId: string,
     content: ContentBlock[],
     status: string?,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            ToolResultBlock {
+                toolUseId: self.toolUseId,
+                content: self.content.clone(),
+                status: self.status,
+            }
+        }
+    }
 }
 
 class ContentBlock {
@@ -98,6 +127,21 @@ class ContentBlock {
     // prompt supplies this value and it goes on the wire as written.
     cachePoint: baml.json.json?,
 
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            ContentBlock {
+                text: self.text,
+                image: self.image.clone(),
+                video: self.video.clone(),
+                document: self.document.clone(),
+                audio: self.audio.clone(),
+                toolUse: self.toolUse.clone(),
+                toolResult: self.toolResult.clone(),
+                cachePoint: self.cachePoint.clone(),
+            }
+        }
+    }
+
     function of_text(text: string) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
@@ -105,52 +149,52 @@ class ContentBlock {
         }
     }
 
-    function of_image(image: ImageBlock) -> ContentBlock {
+    function of_image(own image: ImageBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            image: image,
+            image: own image,
         }
     }
 
-    function of_video(video: VideoBlock) -> ContentBlock {
+    function of_video(own video: VideoBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            video: video,
+            video: own video,
         }
     }
 
-    function of_document(document: DocumentBlock) -> ContentBlock {
+    function of_document(own document: DocumentBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            document: document,
+            document: own document,
         }
     }
 
-    function of_audio(audio: AudioBlock) -> ContentBlock {
+    function of_audio(own audio: AudioBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            audio: audio,
+            audio: own audio,
         }
     }
 
-    function of_tool_use(tool_use: ToolUseBlock) -> ContentBlock {
+    function of_tool_use(own tool_use: ToolUseBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            toolUse: tool_use,
+            toolUse: own tool_use,
         }
     }
 
-    function of_tool_result(tool_result: ToolResultBlock) -> ContentBlock {
+    function of_tool_result(own tool_result: ToolResultBlock) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            toolResult: tool_result,
+            toolResult: own tool_result,
         }
     }
 
-    function of_cache_delimiter(args: baml.json.json) -> ContentBlock {
+    function of_cache_delimiter(own args: baml.json.json) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
-            cachePoint: args,
+            cachePoint: own args,
         }
     }
 }
@@ -172,6 +216,8 @@ class SystemContentBlock {
     text: string?,
     cachePoint: baml.json.json?,
 
+    implements baml.Clone {}
+
     function of_text(text: string) -> SystemContentBlock {
         SystemContentBlock {
             text: text,
@@ -183,17 +229,18 @@ class SystemContentBlock {
         SystemContentBlock.of_cache_delimiter(_default_cache_point())
     }
 
-    function of_cache_delimiter(args: baml.json.json) -> SystemContentBlock {
+    function of_cache_delimiter(own args: baml.json.json) -> SystemContentBlock {
         SystemContentBlock {
             text: null,
-            cachePoint: args,
+            cachePoint: own args,
         }
     }
 }
 
 class Message {
     role: string,
-    content: ContentBlock[],
+    mut content: ContentBlock[],
+    implements baml.Clone {}
 }
 
 class InferenceConfig {
@@ -208,8 +255,8 @@ class ToolInputSchema {
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
-            let out: map<string, baml.json.json> = {};
-            let _ = out.set("json", self.json_schema);
+            own out: map<string, baml.json.json> = {};
+            own _ = out.set("json", self.json_schema.clone());
             out
         }
     }
@@ -225,9 +272,9 @@ class ToolEntry {
     toolSpec: ToolSpec?,
     cachePoint: CachePointBlock?,
 
-    function of_spec(spec: ToolSpec) -> ToolEntry {
+    function of_spec(own spec: ToolSpec) -> ToolEntry {
         ToolEntry {
-            toolSpec: spec,
+            toolSpec: own spec,
             cachePoint: null,
         }
     }
@@ -298,19 +345,19 @@ function _is_opaque_key(key: string) -> bool {
     key == "additionalModelRequestFields" || key == "json" || key == "input" || key == "cachePoint"
 }
 
-function _prune_nulls(value: baml.json.json) -> baml.json.json {
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let member) in object.entries()) {
+function _prune_nulls(own value: baml.json.json) -> baml.json.json {
+    match (own value) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, member) in object.entries()) {
                 match (member) {
                     null => null,
                     _ => {
                         if (_is_opaque_key(key)) {
-                            let _ = out.set(key, member);
+                            own _ = out.set(key, own member);
                             null
                         } else {
-                            let _ = out.set(key, _prune_nulls(member));
+                            own _ = out.set(key, _prune_nulls(own member));
                             null
                         }
                     },
@@ -318,14 +365,14 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
             }
             out
         },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
-                out.push(_prune_nulls(item));
+        own items: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (own item in items) {
+                out.push(_prune_nulls(own item));
             }
             out
         },
-        _ => value,
+        own other => other,
     }
 }
 
@@ -400,13 +447,13 @@ function _media_source(
     kind: string,
     preview: bool = false,
 ) -> MediaSource {
-    if let data: string = resolved.base64 {
+    if own data: string = resolved.base64 {
         return MediaSource {
             bytes: data,
             s3Location: null,
         };
     }
-    if let url: string = resolved.url {
+    if own url: string = resolved.url {
         if (url.starts_with("s3://")) {
             return MediaSource {
                 bytes: null,
@@ -428,7 +475,7 @@ function _media_source(
 }
 
 function _image_block(image: baml.media.Media, preview: bool = false) -> ContentBlock {
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(image)
     } else {
         ai.wire.resolve_media(image, !_is_s3_url(image.url()))
@@ -440,7 +487,7 @@ function _image_block(image: baml.media.Media, preview: bool = false) -> Content
 }
 
 function _video_block(video: baml.media.Media, preview: bool = false) -> ContentBlock {
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(video)
     } else {
         ai.wire.resolve_media(video, false)
@@ -452,7 +499,7 @@ function _video_block(video: baml.media.Media, preview: bool = false) -> Content
 }
 
 function _document_block(pdf: baml.media.Media, preview: bool = false) -> ContentBlock {
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(pdf)
     } else {
         ai.wire.resolve_media(pdf, !_is_s3_url(pdf.url()))
@@ -470,7 +517,7 @@ function _document_block(pdf: baml.media.Media, preview: bool = false) -> Conten
 }
 
 function _audio_block(audio: baml.media.Media, preview: bool = false) -> ContentBlock {
-    let resolved = if (preview) {
+    own resolved = if (preview) {
         ai.wire.resolve_media_preview(audio)
     } else {
         ai.wire.resolve_media(audio, !_is_s3_url(audio.url()))
@@ -499,7 +546,7 @@ class BedrockPrompt {
 ///   tool_result | Accept | Accept | Accept | Degrade | Accept
 function _lower_block(block: ai.content.Block, preview: bool = false) -> ContentBlock? {
     match (block) {
-        let text: ai.content.Text => {
+        borrow text: ai.content.Text => {
             // Converse rejects empty and whitespace-only text blocks, and a
             // rendered prompt routinely produces them around media parts —
             // the same filter the Anthropic client applies.
@@ -509,7 +556,7 @@ function _lower_block(block: ai.content.Block, preview: bool = false) -> Content
                 ContentBlock.of_text(text.text)
             }
         },
-        let media: ai.content.Media => {
+        borrow media: ai.content.Media => {
             match (media.kind()) {
                 "image" => _image_block(media.media, preview = preview),
                 "audio" => _audio_block(media.media, preview = preview),
@@ -524,10 +571,10 @@ function _lower_block(block: ai.content.Block, preview: bool = false) -> Content
 }
 
 function _lower_blocks(blocks: ai.content.Block[], preview: bool = false) -> ContentBlock[] {
-    let out: ContentBlock[] = [];
-    for (let block in blocks) {
-        if let lowered: ContentBlock = _lower_block(block, preview = preview) {
-            out.push(lowered);
+    own out: ContentBlock[] = [];
+    for (borrow block in blocks) {
+        if own lowered: ContentBlock = _lower_block(block, preview = preview) {
+            out.push(own lowered);
         }
     }
     out
@@ -537,16 +584,16 @@ function _prompt_system(
     message: ai.PromptMessage,
     default_cache_args: baml.json.json,
 ) -> SystemContentBlock[] {
-    let blocks: SystemContentBlock[] = [];
-    for (let part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
-        match (part) {
-            let text: string => {
+    own blocks: SystemContentBlock[] = [];
+    for (own part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
+        match (own part) {
+            own text: string => {
                 if (text.trim() != "") {
                     blocks.push(SystemContentBlock.of_text(text));
                 }
                 null
             },
-            let delimiter: ai.CacheDelimiter => {
+            own delimiter: ai.CacheDelimiter => {
                 if (
                     _takes_cache_point(
                         blocks.at(blocks.length() - 1)?.cachePoint,
@@ -554,11 +601,11 @@ function _prompt_system(
                         delimiter,
                     )
                 ) {
-                    blocks.push(SystemContentBlock.of_cache_delimiter(delimiter.args));
+                    blocks.push(SystemContentBlock.of_cache_delimiter(delimiter.args.clone()));
                 }
                 null
             },
-            let media: ai.MediaPart => {
+            own media: ai.MediaPart => {
                 throw _reject("Bedrock system messages do not support media content");
             },
         };
@@ -594,17 +641,17 @@ function _prompt_content(
     default_cache_args: baml.json.json,
     preview: bool = false,
 ) -> ContentBlock[] {
-    let content: ContentBlock[] = [];
-    for (let part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
-        match (part) {
-            let text: string => {
-                let block = ai.content.Text { text: text };
-                if let lowered: ContentBlock = _lower_block(block, preview = preview) {
-                    content.push(lowered);
+    own content: ContentBlock[] = [];
+    for (own part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
+        match (own part) {
+            own text: string => {
+                own block = ai.content.Text { text: text };
+                if own lowered: ContentBlock = _lower_block(block, preview = preview) {
+                    content.push(own lowered);
                 }
                 null
             },
-            let delimiter: ai.CacheDelimiter => {
+            own delimiter: ai.CacheDelimiter => {
                 if (
                     _takes_cache_point(
                         content.at(content.length() - 1)?.cachePoint,
@@ -612,18 +659,18 @@ function _prompt_content(
                         delimiter,
                     )
                 ) {
-                    content.push(ContentBlock.of_cache_delimiter(delimiter.args));
+                    content.push(ContentBlock.of_cache_delimiter(delimiter.args.clone()));
                 }
                 null
             },
-            let media: ai.MediaPart => {
-                let block = ai.content.Media {
-                    media: media,
+            own media: ai.MediaPart => {
+                own block = ai.content.Media {
+                    media: own media,
                     provider_id: null,
                     revised_prompt: null,
                 };
-                if let lowered: ContentBlock = _lower_block(block, preview = preview) {
-                    content.push(lowered);
+                if own lowered: ContentBlock = _lower_block(block, preview = preview) {
+                    content.push(own lowered);
                 }
                 null
             },
@@ -645,35 +692,38 @@ function _lower_prompt(
     default_cache_args: baml.json.json,
     preview: bool = false,
 ) -> BedrockPrompt {
-    let system: SystemContentBlock[] = [];
-    let messages: Message[] = [];
-    for (let message in prompt.messages()) {
+    own system: SystemContentBlock[] = [];
+    own messages: Message[] = [];
+    for (borrow message in prompt.messages()) {
         if (message.role == "system") {
-            for (let block in _prompt_system(message, default_cache_args)) {
-                system.push(block);
+            for (own block in _prompt_system(message, default_cache_args)) {
+                system.push(own block);
             }
             null
         } else {
-            let content = _prompt_content(message, default_cache_args, preview = preview);
+            own content = _prompt_content(message, default_cache_args, preview = preview);
             // A message that lowered to nothing (all-whitespace text) is
             // dropped: `content: []` is a ValidationException, and a lone
             // `cachePoint` with nothing to cache is no better.
             if (content.length() > 0) {
                 messages.push(Message {
                     role: _conversation_role(message.role),
-                    content: content,
+                    content: own content,
                 });
             }
             null
         };
     }
     BedrockPrompt {
-        system: system,
-        messages: messages,
+        system: own system,
+        messages: own messages,
     }
 }
 
-type PendingMessage = (Message, bool);
+class PendingMessage {
+    mut message: Message,
+    is_tool_results: bool,
+}
 
 /// (internal) `ToolResultBlock.status` "is only supported by Amazon Nova and Anthropic
 /// Claude 3 and 4 models" (API_runtime_ToolResultBlock). Sending it to any
@@ -686,7 +736,7 @@ type PendingMessage = (Message, bool);
 /// omits the field; the result's text still carries the error message, so only
 /// the flag is lost.
 function _supports_tool_result_status(model: string) -> bool {
-    let id = model.to_lower_case();
+    own id = model.to_lower_case();
     id.includes("anthropic.claude") || id.includes("amazon.nova")
 }
 
@@ -700,44 +750,40 @@ function _supports_tool_result_status(model: string) -> bool {
 /// gets none; its author writes `${cache({ "type": "default" })}`, which is
 /// always sent.
 function _supports_cache_point(model: string) -> bool {
-    let id = model.to_lower_case();
+    own id = model.to_lower_case();
     id.includes("anthropic.claude") || id.includes("amazon.nova")
 }
 
 function _push_tool_result(
-    pending: PendingMessage[],
+    mut pending: PendingMessage[],
     id: string,
-    content: ContentBlock[],
+    own content: ContentBlock[],
     is_error: bool,
     with_status: bool,
 ) -> void {
-    let status: string? = if (!with_status) {
+    own status: string? = if (!with_status) {
         null
     } else if (is_error) {
         "error"
     } else {
         "success"
     };
-    let block = ContentBlock.of_tool_result(ToolResultBlock {
+    own block = ContentBlock.of_tool_result(ToolResultBlock {
         toolUseId: id,
-        content: content,
+        content: own content,
         status: status,
     });
-    if let last: PendingMessage = pending.at(pending.length() - 1) {
-        if (last.1) {
-            last.0.content.push(block);
-            return;
-        }
+    if (pending.length() > 0 && pending[pending.length() - 1].is_tool_results) {
+        pending[pending.length() - 1].message.content.push(own block);
+        return;
     }
-    pending.push(
-        (
-            Message {
-                role: "user",
-                content: [block],
-            },
-            true,
-        ),
-    );
+    pending.push(PendingMessage {
+        message: Message {
+            role: "user",
+            content: [own block],
+        },
+        is_tool_results: true,
+    });
 }
 
 /// (internal) `ai.RunStarted` / `ai.ToolRequested` / `ai.Usage` / `ai.FinalProduced` are
@@ -747,39 +793,37 @@ function _lower_journal(
     with_status: bool,
     preview: bool = false,
 ) -> Message[] {
-    let pending: PendingMessage[] = [];
-    for (let event in journal.entries()) {
+    own pending: PendingMessage[] = [];
+    for (borrow event in journal.entries()) {
         match (event) {
-            let user: ai.events.UserMessage => {
-                let content = _lower_blocks(user.content, preview = preview);
+            borrow user: ai.events.UserMessage => {
+                own content = _lower_blocks(user.content, preview = preview);
                 if (content.length() > 0) {
-                    pending.push(
-                        (
-                            Message {
-                                role: "user",
-                                content: content,
-                            },
-                            false,
-                        ),
-                    );
+                    pending.push(PendingMessage {
+                        message: Message {
+                            role: "user",
+                            content: own content,
+                        },
+                        is_tool_results: false,
+                    });
                 }
                 null
             },
-            let assistant: ai.events.AssistantMessage => {
-                let content: ContentBlock[] = [];
-                for (let block in assistant.content) {
+            borrow assistant: ai.events.AssistantMessage => {
+                own content: ContentBlock[] = [];
+                for (borrow block in assistant.content) {
                     match (block) {
-                        let inner: ai.content.Block => {
-                            if let lowered: ContentBlock = _lower_block(inner, preview = preview) {
-                                content.push(lowered);
+                        borrow inner: ai.content.Block => {
+                            if own lowered: ContentBlock = _lower_block(inner, preview = preview) {
+                                content.push(own lowered);
                             }
                             null
                         },
-                        let use: ai.content.ToolUse => {
+                        borrow use: ai.content.ToolUse => {
                             content.push(ContentBlock.of_tool_use(ToolUseBlock {
                                 toolUseId: use.id,
                                 name: use.name,
-                                input: use.args,
+                                input: _clone_unknown_map(use.args),
                             }));
                             null
                         },
@@ -788,7 +832,7 @@ function _lower_journal(
                         // `signature`, which `ai.content.Reasoning` (a readable
                         // summary) cannot reproduce; replaying it unsigned is
                         // rejected.
-                        let reasoning: ai.content.Reasoning => null,
+                        borrow reasoning: ai.content.Reasoning => null,
                     };
                 }
                 // An assistant turn that lowers to nothing is dropped rather
@@ -798,24 +842,22 @@ function _lower_journal(
                 // reasoning, so nothing upstream removes it. Mirrors the
                 // Anthropic client's guard in `_lower_journal`.
                 if (content.length() > 0) {
-                    pending.push(
-                        (
-                            Message {
-                                role: "assistant",
-                                content: content,
-                            },
-                            false,
-                        ),
-                    );
+                    pending.push(PendingMessage {
+                        message: Message {
+                            role: "assistant",
+                            content: own content,
+                        },
+                        is_tool_results: false,
+                    });
                 }
                 null
             },
-            let completed: ai.events.ToolCompleted => {
+            borrow completed: ai.events.ToolCompleted => {
                 // A toolResult carries text, image, document and video inline;
                 // `ai.wire.degrade_tool_media` has already moved audio out of
                 // the result and behind the run of results it belongs to.
                 _push_tool_result(
-                    pending,
+                    mut pending,
                     completed.id,
                     _lower_blocks(completed.content, preview = preview),
                     false,
@@ -823,9 +865,9 @@ function _lower_journal(
                 );
                 null
             },
-            let failed: ai.events.ToolFailed => {
+            borrow failed: ai.events.ToolFailed => {
                 _push_tool_result(
-                    pending,
+                    mut pending,
                     failed.id,
                     [ContentBlock.of_text(failed.message)],
                     true,
@@ -835,24 +877,24 @@ function _lower_journal(
             _ => null,
         };
     }
-    let out: Message[] = [];
-    for (let (let message, _) in pending) {
-        out.push(message);
+    own out: Message[] = [];
+    for (borrow entry in pending) {
+        out.push(entry.message.clone());
     }
     out
 }
 
 function _tool_choice(choice: string) -> ToolChoice {
-    let empty: map<string, unknown> = {};
+    own empty: map<string, unknown> = {};
     match (choice) {
         "auto" => ToolChoice {
-            auto: empty,
+            auto: own empty,
             any: null,
             tool: null,
         },
         "any" | "required" => ToolChoice {
             auto: null,
-            any: empty,
+            any: own empty,
             tool: null,
         },
         _ => ToolChoice {
@@ -871,8 +913,8 @@ function _tool_config(
     if (toolbox.is_empty()) {
         return null;
     }
-    let entries: ToolEntry[] = [];
-    for (let tool in toolbox.list()) {
+    own entries: ToolEntry[] = [];
+    for (borrow tool in toolbox.list()) {
         entries.push(ToolEntry.of_spec(ToolSpec {
             name: tool.name,
             description: tool.description,
@@ -887,31 +929,31 @@ function _tool_config(
     // `toolChoice` is omitted unless the caller asked for one: it is optional
     // in the API, `auto` is the default, and several Bedrock model families
     // reject the field outright.
-    let selection: ToolChoice? = match (tool_choice) {
+    own selection: ToolChoice? = match (tool_choice) {
         null => null,
-        let choice: string => _tool_choice(choice),
+        borrow choice: string => _tool_choice(choice),
     };
     ToolConfig {
-        tools: entries,
-        toolChoice: selection,
+        tools: own entries,
+        toolChoice: own selection,
     }
 }
 
 function _inference_config(client: root.BedrockClient) -> InferenceConfig? {
-    if let limit: int = client.max_tokens {
+    if own limit: int = client.max_tokens {
         if (limit > 2147483647 || limit < 0) {
             throw _reject(
                 `max_tokens value ${limit} is out of the supported range (0..=2147483647)`,
             );
         }
     }
-    let stops: string[]? = match (client.stop_sequences) {
+    own stops: string[]? = match (client.stop_sequences) {
         null => null,
-        let sequences: string[] => {
+        borrow sequences: string[] => {
             if (sequences.length() == 0) {
                 null
             } else {
-                sequences
+                sequences.clone()
             }
         },
     };
@@ -927,27 +969,27 @@ function _inference_config(client: root.BedrockClient) -> InferenceConfig? {
         maxTokens: client.max_tokens,
         temperature: client.temperature,
         topP: client.top_p,
-        stopSequences: stops,
+        stopSequences: own stops,
     }
 }
 
 function _system_as_user(system: SystemContentBlock[]) -> Message {
-    let content: ContentBlock[] = [];
-    for (let block in system) {
-        if let text: string = block.text {
+    own content: ContentBlock[] = [];
+    for (borrow block in system) {
+        if own text: string = block.text {
             content.push(ContentBlock.of_text(text));
             null
         } else {
             content.push(ContentBlock {
                 ..._empty_content_block(),
-                cachePoint: block.cachePoint,
+                cachePoint: block.cachePoint.clone(),
             });
             null
         };
     }
     Message {
         role: "user",
-        content: content,
+        content: own content,
     }
 }
 
@@ -964,19 +1006,17 @@ function _system_as_user(system: SystemContentBlock[]) -> Message {
 /// after exactly the blocks it was marking. `_push_tool_result`'s grouping
 /// becomes a special case of this.
 function _merge_adjacent_roles(messages: Message[]) -> Message[] {
-    let out: Message[] = [];
-    for (let message in messages) {
-        if let last: Message = out.at(out.length() - 1) {
-            if (last.role == message.role) {
-                for (let block in message.content) {
-                    last.content.push(block);
-                }
-                continue;
+    own out: Message[] = [];
+    for (borrow message in messages) {
+        if (out.length() > 0 && out[out.length() - 1].role == message.role) {
+            for (borrow block in message.content) {
+                out[out.length() - 1].content.push(block.clone());
             }
+            continue;
         }
         out.push(Message {
             role: message.role,
-            content: message.content.concat([]),
+            content: message.content.clone(),
         });
     }
     out
@@ -987,17 +1027,17 @@ function converse_request(
     input: ai.ModelTurnInput,
     preview: bool = false,
 ) -> ConverseRequest {
-    let prompt = _lower_prompt(
+    own prompt = _lower_prompt(
         (input.prompt)(ai.internal.build_output_format(input.output_type)),
         client.default_cache_args(),
         preview = preview,
     );
-    let system = prompt.system;
+    own system = prompt.system.clone();
     if (client.cache_system_prompt && system.length() > 0) {
         system.push(SystemContentBlock.of_cache_point());
     }
-    let messages = prompt.messages;
-    let journal_messages = _lower_journal(
+    own messages = prompt.messages.clone();
+    own journal_messages = _lower_journal(
         ai.wire.degrade_tool_media(
             ai.wire.sanitize_for_client(input.journal, "aws-bedrock", client.model),
             ["image", "pdf", "video"],
@@ -1005,32 +1045,33 @@ function converse_request(
         _supports_tool_result_status(client.model),
         preview = preview,
     );
-    for (let message in journal_messages) {
-        messages.push(message);
+    for (own message in journal_messages) {
+        messages.push(own message);
     }
 
     // Converse requires a non-empty message list whose first message is a
     // `user` one. Two shapes miss that; both mirror the Anthropic client
     // (`messages.baml:556-577`).
-    let leading_role = messages.at(0)?.role ?? "";
+    own leading_role = messages.at(0)?.role ?? "";
     // (a) System-only, or assistant-first WITH system content: promote the
     //     system blocks into the leading user message rather than flattening
     //     an otherwise well-formed prompt.
-    let folded = leading_role != "user" && system.length() > 0;
+    own folded = leading_role != "user" && system.length() > 0;
     // (b) Assistant-first with NO system content: nothing to promote, so
     //     synthesize the leading user turn the API insists on. Without this
     //     the request is a guaranteed ValidationException.
-    let synthesized = messages.length() > 0 && leading_role != "user" && system.length() == 0;
-    let wire_messages = _merge_adjacent_roles(if (folded) {
-        [_system_as_user(system)].concat(messages)
+    own synthesized = messages.length() > 0 && leading_role != "user" && system.length() == 0;
+    own wire_messages = _merge_adjacent_roles(if (folded) {
+        own prefix: Message[] = [_system_as_user(system)];
+        prefix.concat(messages)
     } else if (synthesized) {
-        [
+        own prefix: Message[] = [
             Message {
                 role: "user",
                 content: [ContentBlock.of_text("(continue)")],
             },
-        ]
-        .concat(messages)
+        ];
+        prefix.concat(messages)
     } else {
         messages
     });
@@ -1039,18 +1080,18 @@ function converse_request(
             "the rendered prompt and journal produced no message content",
         );
     }
-    let wire_system: SystemContentBlock[]? = if (folded || system.length() == 0) {
+    own wire_system: SystemContentBlock[]? = if (folded || system.length() == 0) {
         null
     } else {
         system
     };
 
     ConverseRequest {
-        messages: wire_messages,
-        system: wire_system,
+        messages: own wire_messages,
+        system: own wire_system,
         inferenceConfig: _inference_config(client),
         toolConfig: _tool_config(input.toolbox, client.tool_choice, client.cache_tools),
-        additionalModelRequestFields: client.additional_model_request_fields,
+        additionalModelRequestFields: client.additional_model_request_fields.clone(),
     }
 }
 
@@ -1059,24 +1100,24 @@ function converse_url(
     preview: bool = false,
     stream: bool = false,
 ) -> string {
-    let path = converse_model_path(client.model, stream = stream);
-    if let endpoint: string = client.resolved_endpoint_url() {
-        let base = if (endpoint.ends_with("/")) {
+    own path = converse_model_path(client.model, stream = stream);
+    if own endpoint: string = client.resolved_endpoint_url() {
+        own base = if (endpoint.ends_with("/")) {
             endpoint.slice(0, endpoint.length() - 1)
         } else {
             endpoint
         };
         return `${base}${path}`;
     }
-    if let region: string = ai.wire.resolve_credential(client.region, null) {
+    if own region: string = ai.wire.resolve_credential(client.region, null) {
         return `https://bedrock-runtime.${region}.amazonaws.com${path}`;
     }
     if (preview) {
         return `https://bedrock-runtime.preview-region.amazonaws.com${path}`;
     }
-    let profile = ai.wire.resolve_credential(client.profile, null);
-    let region = root.internal.resolve_region(null, profile);
-    if let resolved: string = region {
+    own profile = ai.wire.resolve_credential(client.profile, null);
+    own region = root.internal.resolve_region(null, profile);
+    if own resolved: string = region {
         return `https://bedrock-runtime.${resolved}.amazonaws.com${path}`;
     }
     throw ai.errors.InvalidRequest {
@@ -1094,15 +1135,15 @@ function _merge_headers(
     base: map<string, string>,
     extra: map<string, string>?,
 ) -> map<string, string> {
-    let out: map<string, string> = {};
-    for (let (let name, let entry_value) in base.entries()) {
-        let _ = out.set(name.to_lower_case(), entry_value);
+    own out: map<string, string> = {};
+    for (own (name, entry_value) in base.entries()) {
+        own _ = out.set(name.to_lower_case(), entry_value);
     }
     match (extra) {
         null => null,
-        let overrides: map<string, string> => {
-            for (let (let name, let entry_value) in overrides.entries()) {
-                let _ = out.set(name.to_lower_case(), entry_value);
+        borrow overrides: map<string, string> => {
+            for (own (name, entry_value) in overrides.entries()) {
+                own _ = out.set(name.to_lower_case(), entry_value);
             }
             null
         },
@@ -1115,9 +1156,9 @@ function _merge_headers(
 function _apply_query(url: string, params: map<string, string>?) -> string {
     match (params) {
         null => url,
-        let query: map<string, string> => {
-            let pairs: string[] = [];
-            for (let (let name, let entry_value) in query.entries()) {
+        borrow query: map<string, string> => {
+            own pairs: string[] = [];
+            for (own (name, entry_value) in query.entries()) {
                 pairs.push(
                     `${encode_path_label(name)}=${encode_path_label(entry_value)}`,
                 );
@@ -1139,11 +1180,11 @@ function build_request(
     preview: bool = false,
     stream: bool = false,
 ) -> baml.http.Request {
-    let body = _prune_nulls(
+    own body = _prune_nulls(
         baml.json.from(converse_request(client, input, preview = preview)),
     );
-    let merged = ai.wire.merge_request_body(body, client.request_body);
-    let accept = if (stream) {
+    own merged = ai.wire.merge_request_body(body, client.request_body);
+    own accept = if (stream) {
         "application/vnd.amazon.eventstream"
     } else {
         "application/json"
@@ -1163,7 +1204,10 @@ function build_request(
 }
 
 function _unset_location_note(client: root.BedrockClient) -> string {
-    ai.wire.unset_credentials_note({ "region": client.region, "profile": client.profile })
+    ai.wire.unset_credentials_note({
+        "region": client.region.clone(),
+        "profile": client.profile.clone(),
+    })
 }
 
 class StaticKeys {
@@ -1183,17 +1227,17 @@ class StaticKeys {
 /// runs, so `env.AWS_ACCESS_KEY_ID`-style options also work where the chain
 /// supplies credentials.
 function _static_keys(client: root.BedrockClient) -> StaticKeys {
-    let keys = StaticKeys {
+    own keys = StaticKeys {
         access_key_id: ai.wire.resolve_credential(client.access_key_id, null),
         secret_access_key: ai.wire.resolve_credential(client.secret_access_key, null),
         session_token: ai.wire.resolve_credential(client.session_token, null),
     };
-    let has_key = keys.access_key_id != null;
-    let has_secret = keys.secret_access_key != null;
+    own has_key = keys.access_key_id != null;
+    own has_secret = keys.secret_access_key != null;
     if (has_key == has_secret && (has_key || keys.session_token == null)) {
         return keys;
     }
-    let missing: string[] = [];
+    own missing: string[] = [];
     if (!has_key) {
         missing.push(_missing_option("access_key_id", client.access_key_id));
     }
@@ -1212,14 +1256,14 @@ function _static_keys(client: root.BedrockClient) -> StaticKeys {
 
 function _missing_option(name: string, option: ai.Credential?) -> string {
     match (option) {
-        let named: baml.env.Ref => `${name} (env.${named.name} is unset or blank)`,
+        borrow named: baml.env.Ref => `${name} (env.${named.name} is unset or blank)`,
         string => `${name} (blank)`,
         null => `${name} (not set)`,
     }
 }
 
 function sign(client: root.BedrockClient, request: baml.http.Request) -> baml.http.Request {
-    let keys = _static_keys(client);
+    own keys = _static_keys(client);
     root.internal.sign_request(request, root.internal.SignOptions {
         region: ai.wire.resolve_credential(client.region, null),
         profile: ai.wire.resolve_credential(client.profile, null),
@@ -1233,10 +1277,10 @@ function sign(client: root.BedrockClient, request: baml.http.Request) -> baml.ht
         // — but it is emphatically not a NetworkFailure, and a blanket
         // `UnknownError` would lose that.
         _ => {
-            let message = match (e) {
-                let io: baml.errors.Io => io.message,
-                let access: baml.errors.AccessError => access.message,
-                let parse: baml.errors.ParseError => parse.message,
+            own message = match (e) {
+                borrow io: baml.errors.Io => io.message,
+                borrow access: baml.errors.AccessError => access.message,
+                borrow parse: baml.errors.ParseError => parse.message,
             };
             throw ai.errors.InvalidRequest {
                 provider: "aws-bedrock",
@@ -1321,13 +1365,13 @@ function stop_reason(raw: string) -> ai.content.StopReason {
         // Unreachable from `parse_response`, which throws first. Kept
         // non-Complete so a direct caller of this mapper never reads a
         // malformed turn as a finished one.
-        let r if _is_malformed_stop(r) => ai.content.StopReason.Refused,
+        borrow r if _is_malformed_stop(r) => ai.content.StopReason.Refused,
         _ => ai.content.StopReason.Complete,
     }
 }
 
 function parse_response(response: ConverseResponse) -> ai.ModelTurn {
-    if let raw: string = response.stopReason {
+    if own raw: string = response.stopReason {
         if (_is_malformed_stop(raw)) {
             throw ai.errors.ProviderError {
                 provider: "aws-bedrock",
@@ -1339,8 +1383,40 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
             };
         }
     }
-    let message = response.output?.message;
-    if (message == null) {
+    own content: ai.content.ModelBlock[] = [];
+    if borrow message: ResponseMessage = response.output?.message {
+        if borrow blocks: ResponseContentBlock[] = message.content {
+            for (borrow block in blocks) {
+                if own text: string = block.text {
+                    content.push(ai.content.Text { text: text });
+                    null
+                } else if borrow use: ResponseToolUse = block.toolUse {
+                    own args: map<string, unknown> =
+                        if borrow input: map<string, unknown> = use.input {
+                            _clone_unknown_map(input)
+                        } else {
+                            {}
+                        };
+                    content.push(ai.content.ToolUse {
+                        id: use.toolUseId ?? "",
+                        name: use.name ?? "",
+                        args: own args,
+                    });
+                    null
+                } else if borrow reasoning: ReasoningContent = block.reasoningContent {
+                    if own summary: string = reasoning.reasoningText?.text {
+                        content.push(ai.content.Reasoning { summary: summary });
+                        null
+                    } else {
+                        null
+                    };
+                    null
+                } else {
+                    null
+                };
+            }
+        }
+    } else {
         throw ai.errors.InvalidResponse {
             provider: "aws-bedrock",
             message: "the Converse response is missing output.message",
@@ -1348,42 +1424,16 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
             status_code: null,
         };
     }
-    let content: ai.content.ModelBlock[] = [];
-    let blocks: ResponseContentBlock[] = message.content ?? [];
-    for (let block in blocks) {
-        if let text: string = block.text {
-            content.push(ai.content.Text { text: text });
-            null
-        } else if let use: ResponseToolUse = block.toolUse {
-            let empty: map<string, unknown> = {};
-            content.push(ai.content.ToolUse {
-                id: use.toolUseId ?? "",
-                name: use.name ?? "",
-                args: use.input ?? empty,
-            });
-            null
-        } else if let reasoning: ReasoningContent = block.reasoningContent {
-            if let summary: string = reasoning.reasoningText?.text {
-                content.push(ai.content.Reasoning { summary: summary });
-                null
-            } else {
-                null
-            };
-            null
-        } else {
-            null
-        };
-    }
 
-    let stop = match (response.stopReason) {
+    own stop = match (response.stopReason) {
         null => ai.content.StopReason.Complete,
-        let raw: string => stop_reason(raw),
+        borrow raw: string => stop_reason(raw),
     };
 
     ai.ModelTurn {
         calls: [],
         child_turns: [],
-        content: content,
+        content: own content,
         stop_reason: stop,
     }
 }
@@ -1391,7 +1441,7 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
 function converse_usage(usage: ConverseUsage?) -> ai.events.Usage? {
     match (usage) {
         null => null,
-        let reported: ConverseUsage => {
+        borrow reported: ConverseUsage => {
             ai.events.Usage {
                 // inputTokens excludes both cache counts.
                 input_tokens: ai.internal.total_input_tokens(
@@ -1412,10 +1462,10 @@ function converse_usage(usage: ConverseUsage?) -> ai.events.Usage? {
 }
 
 function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let request = ai.LlmTimeoutOptions._resolve(client.timeout)._apply(
+    own request = ai.LlmTimeoutOptions._resolve(client.timeout)._apply(
         sign(client, build_request(client, input, preview = false)),
     );
-    let sent = ai.wire.send_as_with_wire<ConverseResponse>(
+    own sent = ai.wire.send_as_with_wire<ConverseResponse>(
         request,
         ai.events.ModelKey {
             provider: client.provider(),
@@ -1425,7 +1475,7 @@ function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.Mode
     );
     ai.internal.with_own_call(
         parse_response(sent.value),
-        sent.call,
+        sent.call.clone(),
         converse_usage(sent.value.usage),
         client.model,
         null,
@@ -1572,8 +1622,8 @@ class ServiceUnavailableException {
 }
 
 function _stream_provider_error(kind: string, data: string) -> ai.errors.Failure {
-    let body = baml.json.parse(data) catch_all (e) {
-        let parse => {
+    own body = baml.json.parse(data) catch_all (e) {
+        borrow parse => {
             return ai.errors.InvalidResponse {
                 provider: "aws-bedrock",
                 message: parse.to_string(),
@@ -1593,12 +1643,12 @@ function _stream_provider_error(kind: string, data: string) -> ai.errors.Failure
 }
 
 function decode_stream_batch(batch: string) -> ai.stream.Event[] {
-    let out: ai.stream.Event[] = [];
-    for (let raw in ai.stream.decode_sse_batch(batch)) {
-        let name = raw.event ?? "";
-        let data = raw.data ?? "";
+    own out: ai.stream.Event[] = [];
+    for (borrow raw in ai.stream.decode_sse_batch(batch)) {
+        own name = raw.event ?? "";
+        own data = raw.data ?? "";
         if (name.starts_with("exception:")) {
-            let exception_type = name.slice(10, name.length());
+            own exception_type = name.slice(10, name.length());
             throw _stream_provider_error(exception_type, data);
         }
         if (name.starts_with("error:")) {
@@ -1613,8 +1663,8 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
                 status_code: null,
             };
         }
-        let decoded = decode_stream_event(name, data) catch_all (e) {
-            let parse => {
+        own decoded = decode_stream_event(name, data) catch_all (e) {
+            borrow parse => {
                 throw ai.errors.InvalidResponse {
                     provider: "aws-bedrock",
                     message: parse.to_string(),
@@ -1624,8 +1674,8 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
             },
         };
         match (decoded) {
-            let event: ContentBlockDeltaEvent => {
-                if let text: string = event.delta?.text {
+            borrow event: ContentBlockDeltaEvent => {
+                if own text: string = event.delta?.text {
                     out.push(ai.stream.TextDelta { text: text });
                 } else if (
                     (event.delta?.toolUse?.input ?? "") != ""
@@ -1636,8 +1686,8 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
                 }
                 null
             },
-            let event: MessageStopEvent => {
-                if let raw_stop: string = event.stopReason {
+            borrow event: MessageStopEvent => {
+                if own raw_stop: string = event.stopReason {
                     if (_is_malformed_stop(raw_stop)) {
                         throw ai.errors.ProviderError {
                             provider: "aws-bedrock",
@@ -1655,7 +1705,7 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
                 }
                 null
             },
-            let event: ConverseStreamMetadataEvent => {
+            borrow event: ConverseStreamMetadataEvent => {
                 out.push(ai.stream.TurnMeta {
                     stop_reason: null,
                     usage: converse_usage(event.usage),
@@ -1672,10 +1722,10 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
 /// (internal) `send_sse` fails a non-2xx status itself ("SSE request failed
 /// with status 403: …"). Route the status through the classifier the
 /// non-streaming path uses, so a 4xx is never a retry-safe NetworkFailure.
-function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> never {
-    match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let io: baml.errors.Io => throw ai.wire.sse_failure("aws-bedrock", io),
+function _stream_open_failure(own error: baml.errors.Io | baml.errors.Timeout) -> never {
+    match (own error) {
+        own timeout: baml.errors.Timeout => throw timeout,
+        borrow io: baml.errors.Io => throw ai.wire.sse_failure("aws-bedrock", io),
     }
 }
 
@@ -1683,38 +1733,40 @@ function invoke_stream(
     client: root.BedrockClient,
     input: ai.ModelTurnInput,
 ) -> ai.stream.TurnStream {
-    let limits = ai.LlmTimeoutOptions._resolve(client.timeout);
-    let request = limits._apply(sign(
+    own limits = ai.LlmTimeoutOptions._resolve(client.timeout);
+    own request = limits._apply(sign(
         client,
         build_request(client, input, preview = false, stream = true),
     ));
-    let started = baml.time.Instant.now();
-    let sse = baml.http.send_sse(request) catch (e) {
-        baml.errors.Io => _stream_open_failure(e),
-        baml.errors.Timeout => _stream_open_failure(e),
+    own started = baml.time.Instant.now();
+    own sse = baml.http.send_sse(request) catch (e) {
+        baml.errors.Io => _stream_open_failure(own e),
+        baml.errors.Timeout => _stream_open_failure(own e),
     };
+    own sse_status = sse.status_code;
+    own sse_headers = sse.headers.clone();
     // `metadata` is ConverseStream's explicit last event, decoded as TurnDone:
     // a connection that closes before it is a truncated turn, not a complete
     // one.
-    let stream = ai.stream.TurnStream.from_sse(
-        sse,
-        (batch: string) -> {
+    own stream = ai.stream.TurnStream.from_sse(
+        own sse,
+        (batch: string) -> ai.stream.Event[] {
             decode_stream_batch(batch) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         },
         require_terminal = "aws-bedrock",
         timeout_options = limits,
         dispatched = started,
     );
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: client.provider(),
             model: client.model,
         },
         usage: null,
         timing: ai.events.Timing {
-            start_time: started,
+            start_time: started.clone(),
             duration: null,
             ttft: null,
         },
@@ -1729,8 +1781,8 @@ function invoke_stream(
             null
         },
         http_response: ai.events.HttpResponse {
-            status: sse.status_code,
-            headers: sse.headers,
+            status: sse_status,
+            headers: own sse_headers,
             body: null,
         },
         sse_responses: if (client.capture_wire) { [] } else { null },

@@ -45,7 +45,7 @@ function decode_user_static(j: baml.json.json) -> User throws baml.json.DecodeEr
 }
 
 test "static_from_json_charges_only_json_decode_error" {
-    let user = decode_user_static({ "name": "Ada", "age": 30 });
+    own user = decode_user_static({ "name": "Ada", "age": 30 });
     assert.equal(user.name, "Ada")
 }
 
@@ -54,8 +54,8 @@ test "static_from_json_charges_only_json_decode_error" {
 // reads the `"c"` field rather than a structural `celsius` field.
 
 function to_dispatches_fromjson_override_fn() -> float throws baml.json.DecodeError {
-    let j: baml.json.json = { "c": 20.5 };
-    let t: Temp = baml.json.to<Temp>(j);
+    own j: baml.json.json = { "c": 20.5 };
+    own t: Temp = baml.json.to<Temp>(j);
     t.celsius
 }
 
@@ -67,8 +67,8 @@ test "to_dispatches_fromjson_override" {
 // A plain class (no FromJson impl) decodes structurally via `baml.json.to`.
 
 function to_decodes_non_implementor_structurally_fn() -> string throws baml.json.DecodeError {
-    let j: baml.json.json = { "name": "Ada", "age": 30 };
-    let u: User = baml.json.to<User>(j);
+    own j: baml.json.json = { "name": "Ada", "age": 30 };
+    own u: User = baml.json.to<User>(j);
     u.name
 }
 
@@ -98,9 +98,9 @@ class TempCelsius {
 
 function from_to_roundtrip_with_override_fn(
 ) -> bool throws baml.json.SerializationError | baml.json.DecodeError {
-    let original: TempCelsius = TempCelsius { celsius: 36.6 };
-    let j: baml.json.json = baml.json.from(original);
-    let decoded: TempCelsius = baml.json.to<TempCelsius>(j);
+    own original: TempCelsius = TempCelsius { celsius: 36.6 };
+    own j: baml.json.json = baml.json.from(original);
+    own decoded: TempCelsius = baml.json.to<TempCelsius>(j);
     decoded.celsius == 36.6
 }
 
@@ -128,8 +128,8 @@ class Outer {
 }
 
 function nested_field_override_is_honored_fn() -> int throws baml.json.DecodeError {
-    let j: baml.json.json = { "inner": { "wrapped": 7 }, "tag": "x" };
-    let o: Outer = baml.json.to<Outer>(j);
+    own j: baml.json.json = { "inner": { "wrapped": 7 }, "tag": "x" };
+    own o: Outer = baml.json.to<Outer>(j);
     o.inner.v
 }
 
@@ -146,8 +146,8 @@ test "nested_field_override_is_honored" {
 // and decodes structurally.
 
 function static_from_json_decodes_non_implementor_fn() -> string throws baml.json.DecodeError {
-    let j: baml.json.json = { "name": "Ada", "age": 30 };
-    let u: User = User.from_json(j);
+    own j: baml.json.json = { "name": "Ada", "age": 30 };
+    own u: User = User.from_json(j);
     u.name
 }
 
@@ -160,8 +160,8 @@ test "static_from_json_decodes_non_implementor" {
 // override (not the sugar) — it reads "c", not a structural "celsius".
 
 function static_from_json_dispatches_override_fn() -> float throws baml.json.DecodeError {
-    let j: baml.json.json = { "c": 20.5 };
-    let t: Temp = Temp.from_json(j);
+    own j: baml.json.json = { "c": 20.5 };
+    own t: Temp = Temp.from_json(j);
     t.celsius
 }
 
@@ -179,8 +179,8 @@ class Box<T> {
 }
 
 function static_from_json_threads_generic_type_arg_fn() -> int throws baml.json.DecodeError {
-    let j: baml.json.json = { "value": 42 };
-    let b: Box<int> = Box<int>.from_json(j);
+    own j: baml.json.json = { "value": 42 };
+    own b: Box<int> = Box<int>.from_json(j);
     b.value
 }
 
@@ -214,9 +214,9 @@ class DeepLink {
 }
 
 function deep_link_document(depth: int) -> string {
-    let open = "";
-    let close = "";
-    let i = 0;
+    own open = "";
+    own close = "";
+    own i = 0;
     while (i < depth) {
         open = open + "{\"next\":";
         close = close + "}";
@@ -228,12 +228,15 @@ function deep_link_document(depth: int) -> string {
 function decode_nests_as_deep_as_the_document_fn(
     depth: int
 ) -> int throws baml.json.ParseError | baml.json.DecodeError {
-    let link = baml.json.to<DeepLink>(baml.json.parse(deep_link_document(depth)));
-    let links = 1;
-    let next = link.next;
-    while (next != null) {
+    own link = baml.json.to<DeepLink>(baml.json.parse(deep_link_document(depth)));
+    own links = 0;
+    own stack: DeepLink[] = [link];
+    while own cur: DeepLink = stack.pop() {
         links = links + 1;
-        next = next.next;
+        own DeepLink { next } = cur;
+        if own n: DeepLink = next {
+            stack.push(own n);
+        }
     }
     links
 }
@@ -299,7 +302,7 @@ test "enum_override_in_generic_field" {
 }
 
 function enum_override_in_containers_fn() -> string throws baml.json.DecodeError {
-    let palette = baml.json.to<Palette>({
+    own palette = baml.json.to<Palette>({
         "main": "Light",
         "all": ["Light"],
         "named": { "k": "Light" },
@@ -325,9 +328,9 @@ test "enum_override_absent_optional" {
 // Every override-honoring entry is the same walk: `from_json<T>`,
 // `deserialize<T>`, and the `T.from_json(j)` sugar.
 function enum_override_through_every_entry_fn() -> string throws baml.json.DecodeError | baml.json.ParseError {
-    let a = baml.json.to<Paint>({ "shade": "Light" }).shade;
-    let b = baml.json.decode<Paint>("{\"shade\": \"Light\"}").shade;
-    let c = Paint.from_json({ "shade": "Light" }).shade;
+    own a = baml.json.to<Paint>({ "shade": "Light" }).shade;
+    own b = baml.json.decode<Paint>("{\"shade\": \"Light\"}").shade;
+    own c = Paint.from_json({ "shade": "Light" }).shade;
     string.from(a) + string.from(b) + string.from(c)
 }
 
@@ -354,7 +357,7 @@ test "union_member_then_override" {
 // union the override's reading does not make `Temp` the member.
 function union_membership_is_structural_fn() -> string {
     {
-        let t = baml.json.to<Temp | int>({ "c": 20.5 });
+        own t = baml.json.to<Temp | int>({ "c": 20.5 });
         "decoded"
     } catch (e) {
         baml.json.DecodeError => "no member: " + e.message,
@@ -382,10 +385,10 @@ class Ring {
 }
 
 function cyclic_object_is_refused_fn() -> string {
-    let m: map<string, baml.json.json> = { "name": "a" };
+    own m: map<string, baml.json.json> = { "name": "a" };
     m["next"] = m;
     {
-        let link = baml.json.to<Link>(m);
+        own link = baml.json.to<Link>(m);
         "decoded " + link.name
     } catch (e) {
         baml.json.DecodeError => e.message,
@@ -397,11 +400,11 @@ test "cyclic_object_is_refused" {
 }
 
 function cyclic_array_is_refused_fn() -> string {
-    let items: baml.json.json[] = [];
-    let m: map<string, baml.json.json> = { "items": items };
+    own items: baml.json.json[] = [];
+    own m: map<string, baml.json.json> = { "items": items };
     items.push(m);
     {
-        let ring = baml.json.to<Ring>(m);
+        own ring = baml.json.to<Ring>(m);
         "decoded " + string.from(ring.items.length())
     } catch (e) {
         baml.json.DecodeError => e.message,
@@ -416,10 +419,10 @@ test "cyclic_array_is_refused" {
 // candidate and a `json`-typed leaf are converted whole, and the conversion
 // refuses a container it is already inside, at that place.
 function cyclic_union_candidate_is_refused_fn() -> string {
-    let m: map<string, baml.json.json> = { "name": "a" };
+    own m: map<string, baml.json.json> = { "name": "a" };
     m["next"] = m;
     {
-        let value = baml.json.to<Link | int>(m);
+        own value = baml.json.to<Link | int>(m);
         "decoded"
     } catch (e) {
         baml.json.DecodeError => e.message,
@@ -435,11 +438,11 @@ class JsonHolder {
 }
 
 function cyclic_json_leaf_is_refused_fn() -> string {
-    let m: map<string, baml.json.json> = { "name": "a" };
+    own m: map<string, baml.json.json> = { "name": "a" };
     m["next"] = m;
-    let doc: map<string, baml.json.json> = { "data": m };
+    own doc: map<string, baml.json.json> = { "data": m };
     {
-        let holder = baml.json.to<JsonHolder>(doc);
+        own holder = baml.json.to<JsonHolder>(doc);
         "decoded"
     } catch (e) {
         baml.json.DecodeError => e.message + " at " + e.path,
@@ -467,7 +470,7 @@ class PathOuter {
 
 function nested_decode_error_path(doc: map<string, baml.json.json>) -> string {
     {
-        let outer = baml.json.to<PathOuter>(doc);
+        own outer = baml.json.to<PathOuter>(doc);
         "decoded"
     } catch (e) {
         baml.json.DecodeError => e.message + " at " + e.path,
@@ -475,14 +478,14 @@ function nested_decode_error_path(doc: map<string, baml.json.json>) -> string {
 }
 
 test "missing_field_error_names_the_class_path" {
-    let doc: map<string, baml.json.json> = {
+    own doc: map<string, baml.json.json> = {
         "inner": { "items": [{ "name": "a", "next": null }, { "next": null }] },
     };
     assert.equal(nested_decode_error_path(doc), "missing required field `name` at .inner.items[1]")
 }
 
 test "wrong_leaf_error_names_the_leaf_path" {
-    let doc: map<string, baml.json.json> = {
+    own doc: map<string, baml.json.json> = {
         "inner": { "items": [{ "name": "a", "next": null }, { "name": 5, "next": null }] },
     };
     assert.is_true(nested_decode_error_path(doc).ends_with(" at .inner.items[1].name"))
@@ -490,8 +493,8 @@ test "wrong_leaf_error_names_the_leaf_path" {
 
 // A document that merely repeats one object (a DAG, not a cycle) decodes.
 function shared_object_is_not_a_cycle_fn() -> int throws baml.json.DecodeError {
-    let leaf: map<string, baml.json.json> = { "next": null, "name": "leaf" };
-    let m: map<string, baml.json.json> = { "items": [leaf, leaf] };
+    own leaf: map<string, baml.json.json> = { "next": null, "name": "leaf" };
+    own m: map<string, baml.json.json> = { "items": [leaf.clone(), leaf] };
     baml.json.to<map<string, Link[]>>(m)["items"].length()
 }
 

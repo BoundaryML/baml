@@ -6,15 +6,15 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyArrayPatternElement, AnyPattern, ArrayPattern, BindingPattern, DestructurePattern,
-        FieldPattern, ParenPattern, PatternArm, PatternAscription, RestPattern, TuplePattern,
-        TypeAscription, TypePattern, UnionPattern, WildcardPattern,
+        AnyArrayPatternElement, AnyPattern, ArrayPattern, BindingIntroducer, BindingPattern,
+        DestructurePattern, FieldPattern, ParenPattern, PatternArm, PatternAscription, RestPattern,
+        TuplePattern, TypeAscription, TypePattern, UnionPattern, WildcardPattern,
     },
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, punct,
-        sets::{LetIntroducer, LiteralExprToken, NameToken, StringToken},
+        sets::{LiteralExprToken, NameToken, StringToken},
     },
-    tree::{AnyNodeId, Id, Missing, SepItem},
+    tree::{Id, Missing, SepItem},
 };
 
 use crate::{
@@ -25,6 +25,7 @@ use crate::{
         looks_like_paren_type_suffix, looks_like_qualified_projection,
     },
     parser::Parser,
+    stmts::eat_binding_introducer,
     types::{any_type, path_type, reject_unmatched_greater, type_operand},
 };
 
@@ -114,22 +115,46 @@ fn atom(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> 
             }
             let elements = p.out.alloc_list(elements);
             let r = p.expect::<punct::RParen>();
-            return Ok(AnyPattern::Tuple(
-                p.alloc(mark, TuplePattern { l, elements, r }),
-            ));
+            return Ok(AnyPattern::Tuple(p.alloc(
+                mark,
+                TuplePattern {
+                    introducer: None,
+                    l,
+                    elements,
+                    r,
+                },
+            )));
         }
         let r = p.expect::<punct::RParen>();
         return Ok(AnyPattern::Paren(
             p.alloc(mark, ParenPattern { l, inner, r }),
         ));
     }
-    if at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
-    {
+    if let Some(introducer) = eat_binding_introducer(p) {
         return introduced(p, Some(introducer), r);
     }
+    if p.cur.at(TokenKind::Mut)
+        && p.cur.nth_is_ident(1)
+        && let Some(mut_kw) = p.cur.eat::<ctx::Mut>()
+        && let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS)
+    {
+        let name = p.name(head);
+        let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
+            let pattern = pattern(p, r);
+            PatternAscription { colon, pattern }
+        });
+        return Ok(AnyPattern::Binding(p.alloc(
+            mark,
+            BindingPattern {
+                introducer: None,
+                mut_kw: Some(mut_kw),
+                name,
+                ascription,
+            },
+        )));
+    }
     if let Some(l) = p.cur.eat::<punct::LBracket>() {
-        return Ok(AnyPattern::Array(array_pattern(p, l)));
+        return Ok(AnyPattern::Array(array_pattern(p, mark, None, l)));
     }
     if let Some(underscore) = p.cur.eat::<ctx::Underscore>() {
         return Ok(AnyPattern::Wildcard(p.alloc(
@@ -166,12 +191,29 @@ fn brace_allowed(cur: Cursor<'_>, open: usize, r: Restrictions) -> bool {
 
 fn introduced(
     p: &mut Parser<'_, '_>,
-    introducer: Option<Token![LetIntroducer]>,
+    introducer: Option<BindingIntroducer>,
     r: Restrictions,
 ) -> Result<AnyPattern, Missing> {
-    let mark = introducer.map_or_else(|| p.cur.mark(), Mark::of);
-    if introducer.is_none() && p.cur.at(TokenKind::LParen) {
-        return atom(p, r);
+    let mark = introducer.map_or_else(|| p.cur.mark(), |intro| Mark::of(intro.kw));
+    if p.cur.at(TokenKind::LParen) {
+        if introducer.is_none() {
+            return atom(p, r);
+        }
+        if let Some(l) = p.cur.eat::<punct::LParen>() {
+            let elements = p.sep_list(TokenKind::RParen, |p| {
+                pattern(p, Restrictions::empty()).ok()
+            });
+            let r = p.expect::<punct::RParen>();
+            return Ok(AnyPattern::Tuple(p.alloc(
+                mark,
+                TuplePattern {
+                    introducer,
+                    l,
+                    elements,
+                    r,
+                },
+            )));
+        }
     }
     if let Some(underscore) = p.cur.eat::<ctx::Underscore>() {
         let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
@@ -187,10 +229,8 @@ fn introduced(
             },
         )));
     }
-    if introducer.is_none()
-        && let Some(l) = p.cur.eat::<punct::LBracket>()
-    {
-        return Ok(AnyPattern::Array(array_pattern(p, l)));
+    if let Some(l) = p.cur.eat::<punct::LBracket>() {
+        return Ok(AnyPattern::Array(array_pattern(p, mark, introducer, l)));
     }
     let destructures = p.cur.at_ident()
         && destructure_brace(p.cur).is_some_and(|open| brace_allowed(p.cur, open, r));
@@ -212,6 +252,7 @@ fn introduced(
         mark,
         BindingPattern {
             introducer,
+            mut_kw: None,
             name,
             ascription,
         },
@@ -221,7 +262,7 @@ fn introduced(
 fn destructure(
     p: &mut Parser<'_, '_>,
     mark: Mark,
-    introducer: Option<Token![LetIntroducer]>,
+    introducer: Option<BindingIntroducer>,
     head: Token![NameToken],
 ) -> AnyPattern {
     let path = path_type(p, head);
@@ -230,6 +271,12 @@ fn destructure(
         return AnyPattern::Type(p.alloc(mark, TypePattern { ty }));
     };
     let fields = p.members(TokenKind::RBrace, STATEMENT_KEYWORD, Ident::KINDS, |p| {
+        let field_mark = p.cur.mark();
+        let mut_kw = if p.cur.at(TokenKind::Mut) && p.cur.nth_is_ident(1) {
+            p.cur.eat::<ctx::Mut>()
+        } else {
+            None
+        };
         let Some(name) = p.eat_name(Ident::KINDS) else {
             p.unexpected("field name");
             return None;
@@ -238,7 +285,7 @@ fn destructure(
             let pattern = pattern(p, Restrictions::empty());
             PatternAscription { colon, pattern }
         });
-        let item = p.alloc(p.mark_of(AnyNodeId::of(name)), FieldPattern { name, sub });
+        let item = p.alloc(field_mark, FieldPattern { mut_kw, name, sub });
         let sep = p.cur.eat::<punct::Comma>();
         let missing_sep = sep.is_none().then_some("',' or '}' after field pattern");
         Some((SepItem { item, sep }, missing_sep))
@@ -257,7 +304,12 @@ fn destructure(
     ))
 }
 
-fn array_pattern(p: &mut Parser<'_, '_>, l: Token!["["]) -> Id<ArrayPattern> {
+fn array_pattern(
+    p: &mut Parser<'_, '_>,
+    mark: Mark,
+    introducer: Option<BindingIntroducer>,
+    l: Token!["["],
+) -> Id<ArrayPattern> {
     let mut seen_rest = false;
     let elements = p.members(TokenKind::RBracket, KindSet::EMPTY, KindSet::EMPTY, |p| {
         let element = if let Some(dots) = p.cur.eat::<punct::DotDot>() {
@@ -296,8 +348,9 @@ fn array_pattern(p: &mut Parser<'_, '_>, l: Token!["["]) -> Id<ArrayPattern> {
         )
     });
     p.alloc(
-        Mark::of(l),
+        mark,
         ArrayPattern {
+            introducer,
             l,
             elements,
             r,

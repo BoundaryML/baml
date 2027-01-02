@@ -185,8 +185,8 @@ class Bigint {
                     + ")",
             };
         }
-        let width = bigint._random_byte_count(lower, upper);
-        let r = bigint._random_in_range(rng.random(width), lower, upper);
+        own width = bigint._random_byte_count(lower, upper);
+        own r = bigint._random_in_range(rng.random(width), lower, upper);
         while (r == upper) {
             r = bigint._random_in_range(rng.random(width), lower, upper);
         }

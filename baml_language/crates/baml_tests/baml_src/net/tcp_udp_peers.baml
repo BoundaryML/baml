@@ -9,18 +9,21 @@
 
 // A peer that accepts one connection, writes `payload`, and closes it.
 function net_peer_write_once(listener: baml.net.TcpListener, payload: string) -> null {
-    let conn = listener.accept();
+    own conn = listener.accept();
     conn.write(payload);
     conn.close()
 }
 
 // A client reads, through EOF, what the peer wrote before closing.
 function net_connect_and_read_fn() -> uint8array {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_write_once(listener, "Hello from server!") };
-    let sock = baml.net.TcpStream.connect(listener.local_addr());
-    let data = sock.bytes();
-    await peer;
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own data = scope {
+        own peer = spawn { net_peer_write_once(listener, "Hello from server!") };
+        own sock = baml.net.TcpStream.connect(listener.local_addr());
+        own data = sock.bytes();
+        await peer;
+        data
+    };
     listener.close();
     data
 }
@@ -32,14 +35,17 @@ test "net_connect_and_read" {
 // The `timeout` argument of `connect` is a deadline for connecting only: a
 // generous one against a live listener connects and reads normally.
 function net_connect_timeout_param_accepted_fn() -> uint8array {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_write_once(listener, "connected") };
-    let sock = baml.net.TcpStream.connect(
-        listener.local_addr(),
-        timeout = baml.time.Duration.from_seconds(5n),
-    );
-    let data = sock.bytes();
-    await peer;
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own data = scope {
+        own peer = spawn { net_peer_write_once(listener, "connected") };
+        own sock = baml.net.TcpStream.connect(
+            listener.local_addr(),
+            timeout = baml.time.Duration.from_seconds(5n),
+        );
+        own data = sock.bytes();
+        await peer;
+        data
+    };
     listener.close();
     data
 }
@@ -51,8 +57,8 @@ test "net_connect_timeout_param_accepted" {
 // The address of a listener that has been closed: nothing listens there, so a
 // connection to it is refused.
 function net_closed_listener_addr() -> string {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let addr = listener.local_addr();
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own addr = listener.local_addr();
     listener.close();
     addr
 }
@@ -60,7 +66,7 @@ function net_closed_listener_addr() -> string {
 // Connecting to an address nothing listens on is refused. The OS error code in
 // the message differs across platforms, so only the error class is asserted.
 function net_connect_failure_fn() -> uint8array? {
-    let sock = baml.net.TcpStream.connect(net_closed_listener_addr());
+    own sock = baml.net.TcpStream.connect(net_closed_listener_addr());
     sock.read(1024)
 }
 
@@ -78,8 +84,8 @@ test "net_connect_failure" {
 // A peer that accepts one connection and returns everything it receives
 // before the client closes.
 function net_peer_read_to_end(listener: baml.net.TcpListener) -> string {
-    let conn = listener.accept();
-    let received = conn.text();
+    own conn = listener.accept();
+    own received = conn.text();
     conn.close();
     received
 }
@@ -92,14 +98,17 @@ class NetWriteOutcome {
 // `write` accepts a string and reports every one of its bytes as written; the
 // peer sees exactly those bytes.
 function net_write_text_fn() -> NetWriteOutcome {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_read_to_end(listener) };
-    let sock = baml.net.TcpStream.connect(listener.local_addr());
-    let written = sock.write("hello");
-    sock.close();
-    let received = await peer;
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own outcome = scope {
+        own peer = spawn { net_peer_read_to_end(listener) };
+        own sock = baml.net.TcpStream.connect(listener.local_addr());
+        own written = sock.write("hello");
+        sock.close();
+        own received = await peer;
+        NetWriteOutcome { written: written, received: received }
+    };
     listener.close();
-    NetWriteOutcome { written: written, received: received }
+    outcome
 }
 
 test "net_write_reports_every_byte_written" {
@@ -116,9 +125,9 @@ test "net_write_text_reaches_the_peer" {
 // writes "chunk2" and closes. The acknowledgement guarantees "chunk2" cannot
 // arrive before the client has read all of "chunk1".
 function net_peer_write_two_chunks(listener: baml.net.TcpListener) -> null {
-    let conn = listener.accept();
+    own conn = listener.accept();
     conn.write("chunk1");
-    let _ = conn.read(1);
+    own _ = conn.read(1);
     conn.write("chunk2");
     conn.close()
 }
@@ -126,12 +135,12 @@ function net_peer_write_two_chunks(listener: baml.net.TcpListener) -> null {
 // Reads ASCII text from `sock` until exactly `count` bytes have arrived. A
 // single read may return fewer bytes than were sent.
 function net_read_exactly(sock: baml.net.TcpStream, count: int) -> string {
-    let got = "";
+    own got = "";
     while (got.length() < count) {
-        let chunk = sock.read(count - got.length());
+        own chunk = sock.read(count - got.length());
         match (chunk) {
             null => baml.sys.panic("EOF before the expected bytes arrived"),
-            let bytes: uint8array => { got = got + bytes.to_string(); },
+            borrow bytes: uint8array => { got = got + bytes.to_string(); },
         }
     }
     got
@@ -145,15 +154,18 @@ class NetTwoReads {
 // A read returns what has arrived so far rather than waiting to fill its limit,
 // and a second read on the same stream is allowed.
 function net_multiple_reads_fn() -> NetTwoReads {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_write_two_chunks(listener) };
-    let sock = baml.net.TcpStream.connect(listener.local_addr());
-    let first = net_read_exactly(sock, 6);
-    sock.write("k");
-    let second = sock.text();
-    await peer;
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own out = scope {
+        own peer = spawn { net_peer_write_two_chunks(listener) };
+        own sock = baml.net.TcpStream.connect(listener.local_addr());
+        own first = net_read_exactly(sock, 6);
+        sock.write("k");
+        own second = sock.text();
+        await peer;
+        NetTwoReads { first: first, second: second }
+    };
     listener.close();
-    NetTwoReads { first: first, second: second }
+    out
 }
 
 test "net_multiple_reads_first_chunk" {
@@ -168,33 +180,38 @@ test "net_multiple_reads_second_chunk" {
 
 // A peer that accepts one connection and holds it open, silent, for 500 ms.
 function net_peer_hold_silent(listener: baml.net.TcpListener) -> null {
-    let conn = listener.accept();
+    own conn = listener.accept();
     baml.sys.sleep(baml.time.Duration.from_milliseconds(500n));
     conn.close()
 }
 
 // A read with no data in sight is cancelled through its task's token.
 function net_read_is_cancellable_fn() -> string {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_hold_silent(listener) };
-    let sock = baml.net.TcpStream.connect(listener.local_addr());
-    let tok = baml.spawn.CancelToken.new();
-    let read = spawn with tok {
-        sock.read(1024)
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own outcome = scope {
+        own peer = spawn { net_peer_hold_silent(listener) };
+        own sock = baml.net.TcpStream.connect(listener.local_addr());
+        own tok = baml.spawn.CancelToken.new();
+        own outcome = scope {
+            own read = spawn with tok {
+                sock.read(1024)
+            };
+            own deadline = spawn {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
+                tok.cancel()
+            };
+            (await read) catch (e) {
+                baml.panics.Cancelled => "cancelled"
+            }
+        };
+        await peer;
+        outcome
     };
-    let deadline = spawn {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
-        tok.cancel()
-    };
-    let outcome = (await read) catch (e) {
-        baml.panics.Cancelled => "cancelled"
-    };
-    await peer;
     listener.close();
     match (outcome) {
-        let reason: string => reason,
+        borrow reason: string => reason,
         null => "eof",
-        let chunk: uint8array => "read",
+        borrow chunk: uint8array => "read",
     }
 }
 
@@ -205,21 +222,26 @@ test "net_read_is_cancellable" {
 // Closing the stream while another task is blocked reading it fails that read
 // with `Io` instead of leaving it waiting for the peer.
 function net_close_cancels_pending_read_fn() -> string {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_hold_silent(listener) };
-    let sock = baml.net.TcpStream.connect(listener.local_addr());
-    let read = spawn { sock.read(1024) };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(25n));
-    sock.close();
-    let outcome = (await read) catch (e) {
-        baml.errors.Io => "closed"
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own outcome = scope {
+        own peer = spawn { net_peer_hold_silent(listener) };
+        own sock = baml.net.TcpStream.connect(listener.local_addr());
+        own outcome = scope {
+            own read = spawn { sock.read(1024) };
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(25n));
+            sock.close();
+            (await read) catch (e) {
+                baml.errors.Io => "closed"
+            }
+        };
+        await peer;
+        outcome
     };
-    await peer;
     listener.close();
     match (outcome) {
-        let reason: string => reason,
+        borrow reason: string => reason,
         null => "eof",
-        let chunk: uint8array => "read",
+        borrow chunk: uint8array => "read",
     }
 }
 
@@ -229,20 +251,26 @@ test "net_close_cancels_pending_read" {
 
 // A read that completes before its token is cancelled keeps its data.
 function net_read_completes_before_cancellation_fn() -> uint8array {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let peer = spawn { net_peer_write_once(listener, "prompt") };
-    let sock = baml.net.TcpStream.connect(listener.local_addr());
-    let tok = baml.spawn.CancelToken.new();
-    let read = spawn with tok {
-        sock.bytes()
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own chunk = scope {
+        own peer = spawn { net_peer_write_once(listener, "prompt") };
+        own sock = baml.net.TcpStream.connect(listener.local_addr());
+        own tok = baml.spawn.CancelToken.new();
+        own chunk = scope {
+            own read = spawn with tok {
+                sock.bytes()
+            };
+            own deadline = spawn {
+                baml.sys.sleep(baml.time.Duration.from_seconds(5n));
+                tok.cancel()
+            };
+            own chunk = await read;
+            deadline.cancel();
+            chunk
+        };
+        await peer;
+        chunk
     };
-    let deadline = spawn {
-        baml.sys.sleep(baml.time.Duration.from_seconds(5n));
-        tok.cancel()
-    };
-    let chunk = await read;
-    deadline.cancel();
-    await peer;
     listener.close();
     chunk
 }
@@ -256,23 +284,27 @@ test "net_read_completes_before_cancellation" {
 // A peer that receives one datagram and answers its sender with "pong", or
 // with "unexpected" if the datagram was not "ping".
 function net_udp_pong_once(peer: baml.net.UdpSocket) -> null {
-    let dgram = peer.recv_from(timeout = baml.time.Duration.from_seconds(5n));
-    let reply = if (dgram.data == b"ping") { "pong" } else { "unexpected" };
+    own dgram = peer.recv_from(timeout = baml.time.Duration.from_seconds(5n));
+    own reply = if (dgram.data == b"ping") { "pong" } else { "unexpected" };
     peer.send_to(reply.to_utf8(), dgram.addr);
     null
 }
 
 // A datagram sent to a peer is answered to the sending socket's address.
 function net_udp_send_recv_fn() -> uint8array {
-    let peer = baml.net.UdpSocket.bind("127.0.0.1:0");
-    let responder = spawn { net_udp_pong_once(peer) };
-    let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
-    sock.send_to("ping".to_utf8(), peer.local_addr());
-    let dgram = sock.recv_from();
-    await responder;
+    own peer = baml.net.UdpSocket.bind("127.0.0.1:0");
+    own dgram = scope {
+        own responder = spawn { net_udp_pong_once(peer) };
+        own sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+        sock.send_to("ping".to_utf8(), peer.local_addr());
+        own dgram = sock.recv_from();
+        await responder;
+        sock.close();
+        dgram
+    };
     peer.close();
-    sock.close();
-    dgram.data
+    own baml.net.Datagram { data } = dgram;
+    data
 }
 
 test "net_udp_send_recv" {
@@ -281,15 +313,19 @@ test "net_udp_send_recv" {
 
 // A generous send and receive timeout does not interfere with a prompt reply.
 function net_udp_recv_succeeds_within_timeout_fn() -> uint8array {
-    let peer = baml.net.UdpSocket.bind("127.0.0.1:0");
-    let responder = spawn { net_udp_pong_once(peer) };
-    let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
-    sock.send_to("ping".to_utf8(), peer.local_addr(), timeout = baml.time.Duration.from_seconds(5n));
-    let dgram = sock.recv_from(timeout = baml.time.Duration.from_seconds(5n));
-    await responder;
+    own peer = baml.net.UdpSocket.bind("127.0.0.1:0");
+    own dgram = scope {
+        own responder = spawn { net_udp_pong_once(peer) };
+        own sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+        sock.send_to("ping".to_utf8(), peer.local_addr(), timeout = baml.time.Duration.from_seconds(5n));
+        own dgram = sock.recv_from(timeout = baml.time.Duration.from_seconds(5n));
+        await responder;
+        sock.close();
+        dgram
+    };
     peer.close();
-    sock.close();
-    dgram.data
+    own baml.net.Datagram { data } = dgram;
+    data
 }
 
 test "net_udp_recv_succeeds_within_timeout" {
@@ -298,11 +334,12 @@ test "net_udp_recv_succeeds_within_timeout" {
 
 // A socket can send a datagram to its own address and receive it.
 function net_udp_socket_receives_from_its_own_address_fn() -> uint8array {
-    let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+    own sock = baml.net.UdpSocket.bind("127.0.0.1:0");
     sock.send_to("ping".to_utf8(), sock.local_addr());
-    let datagram = sock.recv_from(timeout = baml.time.Duration.from_seconds(5n));
+    own datagram = sock.recv_from(timeout = baml.time.Duration.from_seconds(5n));
     sock.close();
-    datagram.data
+    own baml.net.Datagram { data } = datagram;
+    data
 }
 
 test "net_udp_socket_receives_from_its_own_address" {
@@ -314,17 +351,20 @@ test "net_udp_socket_receives_from_its_own_address" {
 // The listener accepts the connection a spawned client makes and reads what
 // that client wrote.
 function net_listener_accepts_a_connection_fn() -> uint8array {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
-    let addr = listener.local_addr();
-    let client = spawn {
-        let sock = baml.net.TcpStream.connect(addr);
-        sock.write("accepted");
-        sock.close()
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own addr = listener.local_addr();
+    own data = scope {
+        own client = spawn {
+            own sock = baml.net.TcpStream.connect(addr);
+            sock.write("accepted");
+            sock.close()
+        };
+        own conn = listener.accept();
+        own data = conn.bytes();
+        await client;
+        conn.close();
+        data
     };
-    let conn = listener.accept();
-    let data = conn.bytes();
-    await client;
-    conn.close();
     listener.close();
     data
 }

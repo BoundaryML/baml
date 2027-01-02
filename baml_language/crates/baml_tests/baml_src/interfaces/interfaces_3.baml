@@ -20,8 +20,8 @@ class W301IntThing {
     implements W301Sub<int> {}
 }
 function w301_main() -> int {
-    let t = W301IntThing { value: 77 }
-    let s: W301Sub<int> = t
+    own t = W301IntThing { value: 77 }
+    own s: W301Sub<int> = t
     return s.sub_get()
 }
 test "wf3_generic_requires_chain_default_delegation_runtime" {
@@ -40,7 +40,7 @@ implements<T extends W302Printable> W302Loud for T {
     function shout(self) -> string { return "loud" }
 }
 function w302_main() -> string {
-    let p: W302Loud = W302Person { name: "Ada" }
+    own p: W302Loud = W302Person { name: "Ada" }
     return p.shout()
 }
 test "wf3_blanket_on_blanket_chain_runtime" {
@@ -61,7 +61,7 @@ class W304P {
     }
 }
 function w304_main() -> string {
-    let p = W304P { name: "Bob" }
+    own p = W304P { name: "Bob" }
     return p.describe()
 }
 test "wf3_default_field_access_does_not_crash" {
@@ -73,8 +73,8 @@ interface W306Box<T> {
     function get(self) -> T throws never
 }
 function w306_names<U>() -> string {
-    let naked = reflect.Type.of<U>().to_string()
-    let wrapped = reflect.Type.of<W306Box<U>>().to_string()
+    own naked = reflect.Type.of<U>().to_string()
+    own wrapped = reflect.Type.of<W306Box<U>>().to_string()
     return "naked=" + naked + " wrapped=" + wrapped
 }
 function w306_main() -> string {
@@ -124,7 +124,7 @@ class W311D {
     implements W311Right {}
 }
 function w311_main() -> string {
-    let d = W311D {}
+    own d = W311D {}
     return d.id()
 }
 test "wf3_pure_diamond_single_method_dispatches_runtime" {
@@ -145,12 +145,12 @@ class W312Cat {
         function speak(self) -> string { return "Meow." }
     }
 }
-function w312_as_animal(x: W312Dog | W312Cat) -> W312Animal {
+function w312_as_animal(own x: W312Dog | W312Cat) -> W312Animal {
     return x
 }
 function w312_main() -> string {
-    let c: W312Cat = W312Cat {}
-    let a = w312_as_animal(c)
+    own c: W312Cat = W312Cat {}
+    own a = w312_as_animal(own c)
     return a.speak()
 }
 test "wf3_union_of_implementors_assignable_to_interface_runtime" {
@@ -166,8 +166,8 @@ implements W315Debuggable for int {
     function debugW315(self) -> string { return "int" }
 }
 function w315_main() -> int {
-    let a = int.type().implements(reflect.Type.of<W315Debuggable>())
-    let b = reflect.Type.of<W315Debuggable>().implemented_by(int.type())
+    own a = int.type().implements(reflect.Type.of<W315Debuggable>())
+    own b = reflect.Type.of<W315Debuggable>().implemented_by(int.type())
     if a && b { return 1001 }
     return 0
 }
@@ -190,8 +190,8 @@ class W3spPerson {
     }
 }
 function w3sp_main() -> string {
-    let p = W3spPerson { title: "Ada" }
-    let n: W3spNamed = p
+    own p = W3spPerson { title: "Ada" }
+    own n: W3spNamed = p
     return n.greet()
 }
 test "wf3_self_interface_field_access_via_projection_runtime" {
@@ -206,7 +206,7 @@ implements W3ooDebuggable for int {
     function debugW3oo(self) -> string { return "int" }
 }
 function w3oo_main() -> string {
-    let x: int = 5
+    own x: int = 5
     return x.debugW3oo()
 }
 test "wf3_out_of_body_method_callable_directly_runtime" {
@@ -220,7 +220,7 @@ implements<T> W3bmPrintable for W3bmBox<T> {
     function display(self) -> string { return "box" }
 }
 function w3bm_main() -> string {
-    let b = W3bmBox<int> { value: 42 }
+    own b = W3bmBox<int> { value: 42 }
     return b.display()
 }
 test "wf3_blanket_method_callable_directly_runtime" {
@@ -245,7 +245,7 @@ function w3um_describe(x: W3umDog | W3umCat) -> string {
     return x.speak()
 }
 function w3um_main() -> string {
-    let c: W3umCat = W3umCat {}
+    own c: W3umCat = W3umCat {}
     return w3um_describe(c)
 }
 test "wf3_union_member_method_call_works_pins" {
@@ -262,7 +262,7 @@ class W3cfItem {
     implements W3cfLabeled { name as other }
 }
 function w3cf_main() -> string {
-    let i = W3cfItem { name: "N", other: "O" }
+    own i = W3cfItem { name: "N", other: "O" }
     return i.name
 }
 test "wf3_concrete_field_shadows_interface_views_pins" {
@@ -287,7 +287,7 @@ class W3bgStringBox {
     }
 }
 function w3bg_main() -> bool {
-    let int_box = reflect.Type.of<W3bgBox<int>>()
+    own int_box = reflect.Type.of<W3bgBox<int>>()
     return int_box.implemented_by(W3bgIntBox.type())
         && !int_box.implemented_by(W3bgStringBox.type())
 }
@@ -318,10 +318,10 @@ class Ufp2UBox {
     }
 }
 function ufp2_main() -> int {
-    let ub = Ufp2UBox.type()
-    let fwd = reflect.Type.of<Ufp2Box<(int | string)?>>()
-    let rev = reflect.Type.of<Ufp2Box<(string | int)?>>()
-    let a = 0
+    own ub = Ufp2UBox.type()
+    own fwd = reflect.Type.of<Ufp2Box<(int | string)?>>()
+    own rev = reflect.Type.of<Ufp2Box<(string | int)?>>()
+    own a = 0
     if ub.implements(fwd) { a = a + 1 }
     if ub.implements(rev) { a = a + 10 }
     return a
@@ -337,11 +337,13 @@ class Ufp3A {
     label: string
     implements Ufp3HasHandler {}
 }
-function ufp3_getHandler(x: Ufp3HasHandler | Ufp3A) -> (int) -> string throws never { return x.handler }
+function ufp3_callHandler(x: Ufp3HasHandler | Ufp3A, n: int) -> string throws never {
+    borrow h: (int) -> string throws never = x.handler
+    return h(n)
+}
 function ufp3_main() -> string {
-    let a: Ufp3HasHandler = Ufp3A { handler: (n: int) -> string { return "handled" }, label: "a" }
-    let h = ufp3_getHandler(a)
-    return h(5)
+    own a: Ufp3HasHandler = Ufp3A { handler: (n: int) -> string { return "handled" }, label: "a" }
+    return ufp3_callHandler(a, 5)
 }
 test "union_fuzz_pr_function_typed_interface_field_in_union" {
     assert.equal(ufp3_main(), "handled")
@@ -363,8 +365,8 @@ class Ufp5UBox {
     implements Ufp5Box<int | int> { function get(self) -> int | int { return self.value } }
 }
 function ufp5_main() -> int {
-    let ub = Ufp5UBox.type()
-    let a = 0
+    own ub = Ufp5UBox.type()
+    own a = 0
     // UBox implements Box<int | int>, NOT Box<int | string>.
     if ub.implements(reflect.Type.of<Ufp5Box<int | int>>()) { a = a + 1 }
     if ub.implements(reflect.Type.of<Ufp5Box<int | string>>()) { a = a + 10 }
@@ -404,12 +406,12 @@ class Uf02StrSlot {
 }
 function uf02_addOne(x: Uf02Slot<int> | Uf02Slot<string>) -> int {
     return match (x) {
-        let a: Uf02Slot<int> => a.value + 1,
-        let b: Uf02Slot<string> => 0,
+        borrow a: Uf02Slot<int> => a.value + 1,
+        borrow b: Uf02Slot<string> => 0,
     }
 }
 function uf02_main() -> int {
-    let b: Uf02Slot<int> | Uf02Slot<string> = Uf02StrSlot { s: "not a number" }
+    own b: Uf02Slot<int> | Uf02Slot<string> = Uf02StrSlot { s: "not a number" }
     return uf02_addOne(b)
 }
 test "union_fuzz_f02_generic_match_narrowing_ignores_type_arg_crash" {
@@ -422,12 +424,12 @@ class Uf05IntSlot { n: int  implements Uf05Slot<int> { value as n } }
 class Uf05StrSlot { s: string  implements Uf05Slot<string> { value as s } }
 function uf05_go(x: Uf05Slot<int> | Uf05Slot<string>) -> string {
     return match (x) {
-        let a: Uf05Slot<int> => "int",
+        borrow a: Uf05Slot<int> => "int",
         _ => "other",
     }
 }
 function uf05_main() -> string {
-    let b: Uf05Slot<int> | Uf05Slot<string> = Uf05StrSlot { s: "z" }
+    own b: Uf05Slot<int> | Uf05Slot<string> = Uf05StrSlot { s: "z" }
     return uf05_go(b)
 }
 test "union_fuzz_f05_generic_match_narrowing_wrong_result" {
@@ -445,16 +447,16 @@ class Uf06UBox {
     }
 }
 function uf06_main() -> int {
-    let ub = Uf06UBox.type()
-    let fwd = reflect.Type.of<Uf06Box<int | string>>()
-    let rev = reflect.Type.of<Uf06Box<string | int>>()
-    let d1 = 0
+    own ub = Uf06UBox.type()
+    own fwd = reflect.Type.of<Uf06Box<int | string>>()
+    own rev = reflect.Type.of<Uf06Box<string | int>>()
+    own d1 = 0
     if ub.implements(fwd) { d1 = 1 }
-    let d2 = 0
+    own d2 = 0
     if fwd.implemented_by(ub) { d2 = 1 }
-    let d4 = 0
+    own d4 = 0
     if ub.implements(rev) { d4 = 1 }
-    let d5 = 0
+    own d5 = 0
     if rev.implemented_by(ub) { d5 = 1 }
     return d1*1000 + d2*100 + d4*10 + d5
 }
@@ -472,11 +474,11 @@ class Uf08Dog {
     }
     function fetch(self) -> string { return "fetched" }
 }
-function uf08_identity<T extends Uf08Animal>(a: T) -> T {
+function uf08_identity<T extends Uf08Animal>(own a: T) -> T {
     return a
 }
 function uf08_main() -> string {
-    let d = uf08_identity<Uf08Dog>(Uf08Dog {})
+    own d = uf08_identity<Uf08Dog>(Uf08Dog {})
     return d.fetch() + "/" + d.speak()
 }
 test "union_fuzz_f08_interface_bounded_generic_identity_compiles" {
@@ -499,9 +501,9 @@ class Uf09Cat {
     }
 }
 function uf09_main() -> string {
-    let v: (Uf09Dog | Uf09Cat)? = Uf09Cat {}
+    own v: (Uf09Dog | Uf09Cat)? = Uf09Cat {}
     match (v) {
-        let a: Uf09Animal => a.speak()
+        borrow a: Uf09Animal => a.speak()
         null => "none"
     }
 }
@@ -514,7 +516,7 @@ test "union_fuzz_f09_interface_arm_over_optional_union_compiles" {
 interface Uf10Debuggable { function debugUf10(self) -> string throws never }
 implements Uf10Debuggable for string { function debugUf10(self) -> string { return "str" } }
 function uf10_main() -> string {
-    let s: string = "hi"
+    own s: string = "hi"
     return s.debugUf10()
 }
 test "union_fuzz_f10_out_of_body_primitive_string_direct_call" {
@@ -536,7 +538,7 @@ class PtuMulti<E, E2> {
     }
 }
 function ptu_main() -> string {
-    let p: PtuPipe<PtuErrA | PtuErrB> = PtuMulti<PtuErrA, PtuErrB> { tag: "x" };
+    own p: PtuPipe<PtuErrA | PtuErrB> = PtuMulti<PtuErrA, PtuErrB> { tag: "x" };
     p.run()
 }
 test "positional_typevar_union_interface_args_dispatch" {
@@ -573,7 +575,7 @@ function vdc_read_tag<T>(value: VdcTagged<T>) -> string {
 }
 
 function vdc_dispatch_distinguishes_instantiations() -> string {
-    let value = VdcBoth {};
+    own value = VdcBoth {};
     return vdc_read_tag<VdcAnimal>(value) + "|" + vdc_read_tag<VdcAnimal | VdcDog>(value)
 }
 
@@ -582,26 +584,27 @@ test "virtual_dispatch_cache_distinguishes_generic_interface_instantiations" {
 }
 
 interface UfwNamed {
-    name: string
+    mut name: string
 }
 
 class UfwA {
-    name: string
+    mut name: string
     implements UfwNamed {}
 }
 
 class UfwB {
-    name: string
+    mut name: string
     implements UfwNamed {}
 }
 
-function ufw_rename(value: UfwA | UfwB) -> string {
+function ufw_rename(mut value: UfwA | UfwB) -> string {
     value.name = "renamed";
     value.name
 }
 
 test "union_field_write_uses_shared_interface" {
-    assert.equal(ufw_rename(UfwA { name: "original" }), "renamed")
+    own a: UfwA | UfwB = UfwA { name: "original" };
+    assert.equal(ufw_rename(mut a), "renamed")
 }
 
 // A rigid var proves a goal from the bounds it carries. Two bounds whose

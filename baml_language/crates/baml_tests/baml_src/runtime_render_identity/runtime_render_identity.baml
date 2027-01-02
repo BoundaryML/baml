@@ -5,25 +5,33 @@
 // host-boundary test (an uncatchable `baml.errors.RenderPrompt` escaping
 // `output_format`, which declares `throws never`) remains in Rust.
 
-const IdentityClient = openai.ResponsesClient.new(
+global IdentityClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
+
+function make_identity_client() -> ai.Client {
+    openai.ResponsesClient.new(
+        model = "gpt-4o-mini",
+        api_key = "test-key",
+        base_url = "http://localhost:1234",
+    )
+}
 
 function Render_spec<T>() -> ai.FunctionSpec<T> {
     ai.FunctionSpec<T> {
         spec_name: "Render",
         target_function: Render<T>,
         args: {},
-        default_client: ai.clients.resolve(IdentityClient),
+        default_client: make_identity_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function Render<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
-    Render_spec<T>().call(client = client, on_event = on_event)
+function Render<T>(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Render_spec<T>().call(client = own client, on_event = own on_event)
 }
 
 function Render_render_prompt<T>() -> ai.Prompt {
@@ -31,9 +39,9 @@ function Render_render_prompt<T>() -> ai.Prompt {
 }
 
 test "non-equivalent same-name runtime classes fail before render" {
-    let left = reflect.Class.new("Collision", { "left": int.type() });
-    let right = reflect.Class.new("Collision", { "right": string.type() });
-    let combined = reflect.Union.new([left, right]);
+    own left = reflect.Class.new("Collision", { "left": int.type() });
+    own right = reflect.Class.new("Collision", { "right": string.type() });
+    own combined = reflect.Union.new([left, right]);
     let type Combined = combined;
     assert.equal(
         Render_render_prompt<Combined>().text() catch (e) {
@@ -47,19 +55,19 @@ test "non-equivalent same-name runtime classes fail before render" {
 }
 
 test "recursive and equivalent same-name runtime classes still render" {
-    let node = reflect.Class.builder("Node");
+    own node = reflect.Class.builder("Node");
     node.field("value", int.type());
     node.field("next", node.type().optional());
-    let node_t = node.build();
+    own node_t = node.build();
     let type Node = node_t;
-    let recursive_prompt = Render_render_prompt<Node>().text();
+    own recursive_prompt = Render_render_prompt<Node>().text();
     assert.is_true(recursive_prompt.includes("Node"));
 
-    let left = reflect.Class.new("Collision", { "value": int.type() });
-    let right = reflect.Class.new("Collision", { "value": int.type() });
-    let equivalent = reflect.Union.new([left, right]);
+    own left = reflect.Class.new("Collision", { "value": int.type() });
+    own right = reflect.Class.new("Collision", { "value": int.type() });
+    own equivalent = reflect.Union.new([left, right]);
     let type Equivalent = equivalent;
-    let equivalent_prompt = Render_render_prompt<Equivalent>().text();
+    own equivalent_prompt = Render_render_prompt<Equivalent>().text();
     assert.is_true(equivalent_prompt.includes("value"))
 }
 
@@ -116,7 +124,7 @@ class Both {
 }
 
 test "colliding non-hoisted generic aliases render inline" {
-    let rendered = Render_render_prompt<Both>().text();
+    own rendered = Render_render_prompt<Both>().text();
     assert.is_true(rendered.includes("boxed:"));
     assert.is_true(rendered.includes("crated:"));
     assert.is_true(!rendered.includes("Container<int>"))
@@ -127,7 +135,7 @@ class Step<A, B> {
 }
 
 test "finite transformed recursion reaches an exact cycle" {
-    let rendered = Render_render_prompt<Step<string, bool>>().text();
+    own rendered = Render_render_prompt<Step<string, bool>>().text();
     assert.is_true(rendered.includes("Step<int[], int>"))
 }
 
@@ -166,14 +174,14 @@ function RenderPair_spec<T, U>() -> ai.FunctionSpec<BoxRec<T> | BoxRec<U>> {
         spec_name: "RenderPair",
         target_function: RenderPair<T, U>,
         args: {},
-        default_client: ai.clients.resolve(IdentityClient),
+        default_client: make_identity_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function RenderPair<T, U>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> BoxRec<T> | BoxRec<U> {
-    RenderPair_spec<T, U>().call(client = client, on_event = on_event)
+function RenderPair<T, U>(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> BoxRec<T> | BoxRec<U> {
+    RenderPair_spec<T, U>().call(client = own client, on_event = own on_event)
 }
 
 function RenderPair_render_prompt<T, U>() -> ai.Prompt {
@@ -181,8 +189,8 @@ function RenderPair_render_prompt<T, U>() -> ai.Prompt {
 }
 
 test "runtime type arguments with the same display name remain distinct" {
-    let left = reflect.Class.new("Arg", { "value": int.type() });
-    let right = reflect.Class.new("Arg", { "value": int.type() });
+    own left = reflect.Class.new("Arg", { "value": int.type() });
+    own right = reflect.Class.new("Arg", { "value": int.type() });
     let type Left = left;
     let type Right = right;
     assert.equal(

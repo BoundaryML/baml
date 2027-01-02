@@ -37,9 +37,9 @@ function provider_call(mode: int) -> string throws Failure | baml.errors.Unknown
 // Concrete refinement arms before the interface arm: all reachable.
 function app(mode: int) -> string throws never {
   provider_call(mode) catch (e) {
-    let q: QuotaExceeded => "quota: " + q.quota_name,
-    let f: Failure => if (f.is_transient()) { "retry" } else { "fail" },
-    let u: baml.errors.UnknownError => "unknown",
+    own q: QuotaExceeded => "quota: " + q.quota_name,
+    own f: Failure => if (f.is_transient()) { "retry" } else { "fail" },
+    own u: baml.errors.UnknownError => "unknown",
   }
 }
 
@@ -47,8 +47,8 @@ function app(mode: int) -> string throws never {
 // wildcard arm — `let f: Failure` COVERS the only throw fact, so a wildcard
 // after it would correctly be unreachable.)
 function local_throw() -> string throws never {
-  let r: string = (throw Throttled { retry_after_ms: 1 }) catch (e) {
-    let f: Failure => "classified",
+  own r: string = (throw Throttled { retry_after_ms: 1 }) catch (e) {
+    own f: Failure => "classified",
   };
   r
 }

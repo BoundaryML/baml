@@ -9,8 +9,8 @@
 // ─── basic rest binding in match arms ────────────────────────────────────────
 
 function arb_rest_binds_middle_values() -> int {
-    match ([1, 2, 3, 4, 5]) {
-        [let a, ..let r, let z] => r[0] * 100 + r[1] * 10 + r[2] + a * 1000 + z * 10000,
+    match (own [1, 2, 3, 4, 5]) {
+        [own a, ..own r, own z] => r[0] * 100 + r[1] * 10 + r[2] + a * 1000 + z * 10000,
         _ => -1
     }
 }
@@ -21,8 +21,8 @@ test "rest_binds_middle_values" {
 }
 
 function arb_rest_with_no_suffix_takes_tail() -> int {
-    match ([7, 8, 9]) {
-        [let a, ..let r] => r.length() * 10 + r[0] - a,
+    match (own [7, 8, 9]) {
+        [own a, ..own r] => r.length() * 10 + r[0] - a,
         _ => -1
     }
 }
@@ -33,8 +33,8 @@ test "rest_with_no_suffix_takes_tail" {
 }
 
 function arb_rest_is_empty_when_nothing_remains() -> int {
-    match ([1]) {
-        [let a, ..let r] => r.length(),
+    match (own [1]) {
+        [own a, ..own r] => r.length(),
         _ => -1
     }
 }
@@ -44,8 +44,8 @@ test "rest_is_empty_when_nothing_remains" {
 }
 
 function arb_rest_is_empty_between_exact_prefix_and_suffix() -> int {
-    match ([1, 2]) {
-        [let a, ..let r, let z] => r.length() * 100 + a * 10 + z,
+    match (own [1, 2]) {
+        [own a, ..own r, own z] => r.length() * 100 + a * 10 + z,
         _ => -1
     }
 }
@@ -56,8 +56,8 @@ test "rest_is_empty_between_exact_prefix_and_suffix" {
 }
 
 function arb_too_short_array_falls_through_rest_arm() -> int {
-    match ([9]) {
-        [let a, ..let r, let z] => 1,
+    match (own [9]) {
+        [own a, ..own r, own z] => 1,
         _ => 2
     }
 }
@@ -67,7 +67,7 @@ test "too_short_array_falls_through_rest_arm" {
 }
 
 function arb_rest_only_copies_whole_array() -> int {
-    let [..let all] = [1, 2, 3]
+    own [..own all] = [1, 2, 3]
     return all.length() * 100 + all[0] * 10 + all[2]
 }
 
@@ -78,9 +78,9 @@ test "rest_only_copies_whole_array" {
 // ─── the rest binding is a copy, not a view ──────────────────────────────────
 
 function arb_pushing_to_rest_does_not_mutate_source() -> int {
-    let xs = [1, 2, 3];
-    match (xs) {
-        [let a, ..let r] => {
+    own xs = [1, 2, 3];
+    match (own xs.clone()) {
+        [own a, ..own r] => {
             r.push(99);
             xs.length() * 10 + r.length()
         },
@@ -94,9 +94,9 @@ test "pushing_to_rest_does_not_mutate_source" {
 }
 
 function arb_pushing_to_source_does_not_mutate_rest() -> int {
-    let xs = [1, 2, 3];
-    match (xs) {
-        [let a, ..let r] => {
+    own xs = [1, 2, 3];
+    match (own xs.clone()) {
+        [own a, ..own r] => {
             xs.push(7);
             r.length()
         },
@@ -109,16 +109,20 @@ test "pushing_to_source_does_not_mutate_rest" {
 }
 
 class ArbCell {
-    v: int
+    mut v: int
 }
 
 function arb_rest_copy_is_shallow_elements_are_shared() -> int {
-    let c = ArbCell { v: 1 };
-    let xs = [ArbCell { v: 2 }, c];
-    match (xs) {
-        [let first, ..let r] => {
-            c.v = 5;
-            r[0].v
+    own c = baml.sync.Mutex.new(ArbCell { v: 1 });
+    own xs = [baml.sync.Mutex.new(ArbCell { v: 2 }), c.clone()];
+    match (own xs) {
+        [own first, ..own r] => {
+            c.with((cg) -> {
+                cg.v = 5;
+            });
+            r[0].with((rg) -> {
+            rg.v
+            })
         },
         _ => -1
     }
@@ -135,9 +139,9 @@ class ArbNumberBag {
     field: int[]
 }
 
-function arb_pick(v: ArbNumberBag | int[][]) -> int {
-    match (v) {
-        ArbNumberBag { field } | [[..let field]: int[], .._] => field[0],
+function arb_pick(own v: ArbNumberBag | int[][]) -> int {
+    match (own v) {
+        ArbNumberBag { field } | [[..own field]: int[], .._] => field[0],
         _ => 0
     }
 }
@@ -151,8 +155,8 @@ function arb_array_branch() -> int {
 }
 
 function arb_empty_branch() -> int {
-    let empty: int[][] = []
-    arb_pick(empty)
+    own empty: int[][] = []
+    arb_pick(own empty)
 }
 
 test "or_arm_rest_binding_dispatches_class_branch" {
@@ -170,8 +174,8 @@ test "or_arm_rest_binding_falls_through_empty_array" {
 // ─── rest bindings in other binding positions ────────────────────────────────
 
 function arb_rest_binding_in_nested_element_pattern() -> int {
-    match ([[1, 2], [3]]) {
-        [[..let inner], .._] => inner.length() * 10 + inner[1],
+    match (own [[1, 2], [3]]) {
+        [[..own inner], .._] => inner.length() * 10 + inner[1],
         _ => -1
     }
 }
@@ -181,8 +185,8 @@ test "rest_binding_in_nested_element_pattern" {
     assert.equal(arb_rest_binding_in_nested_element_pattern(), 22)
 }
 
-function arb_grab(xs: int[]) -> int {
-    if let [let a, ..let r] = xs {
+function arb_grab(own xs: int[]) -> int {
+    if own [own a, ..own r] = xs {
         return a * 10 + r.length();
     }
     return -1;
@@ -198,10 +202,10 @@ test "rest_binding_in_if_let" {
 }
 
 function arb_rest_only_binding_in_for_loop() -> int {
-    let empty: int[] = [];
-    let rows = [[1, 2, 3], [4], empty];
-    let total = 0;
-    for (let [..let r] in rows) {
+    own empty: int[] = [];
+    own rows = [[1, 2, 3], [4], empty];
+    own total = 0;
+    for (own [..own r] in rows) {
         total += r.length();
     }
     total
@@ -211,9 +215,9 @@ test "rest_only_binding_in_for_loop" {
     assert.equal(arb_rest_only_binding_in_for_loop(), 4)
 }
 
-function arb_tail_len<T>(xs: T[]) -> int {
-    match (xs) {
-        [let first, ..let r] => r.length(),
+function arb_tail_len<T>(own xs: T[]) -> int {
+    match (own xs) {
+        [own first, ..own r] => r.length(),
         _ => -1
     }
 }
@@ -225,19 +229,4 @@ function arb_rest_binding_generic_element_type() -> int {
 test "rest_binding_generic_element_type" {
     // 2*10 + 0
     assert.equal(arb_rest_binding_generic_element_type(), 20)
-}
-
-function arb_rest_bind_chain_aliases_same_slice() -> int {
-    match ([1, 2, 3]) {
-        [..let r: let s] => {
-            r.push(4);
-            r.length() * 10 + s.length()
-        }
-    }
-}
-
-test "rest_bind_chain_aliases_same_slice" {
-    // Mutating one chained binding is observed through the other, proving `r`
-    // and `s` reference the same slice rather than two equal-length copies.
-    assert.equal(arb_rest_bind_chain_aliases_same_slice(), 44)
 }

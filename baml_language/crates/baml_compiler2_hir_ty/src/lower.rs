@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use baml_base::{LangPackage, LangRoots};
+use baml_base::LangRoots;
 use baml_compiler2_hir::{
     body::{FunctionBody, function_body},
     contributions::Definition,
@@ -577,11 +577,12 @@ impl<'db> LowerCtx<'db> {
         if let PathHead::Package(package) | PathHead::Lang(package) = head
             && let Some((item, namespace)) = segments[1..].split_last()
         {
-            let cross_package = package != self.package_items.root;
+            let can_access_internal = matches!(head, PathHead::Lang(_))
+                || internal_item_visible(self.db, self.package_items.root, package);
             if is_served_from_interface(self.db, package) {
                 if let Some(function) =
                     crate::extern_loc::extern_function_named(self.db, package, namespace, item)
-                    && (!cross_package
+                    && (can_access_internal
                         || !crate::extern_loc::extern_function_row(self.db, function)
                             .is_language_internal)
                 {
@@ -593,7 +594,7 @@ impl<'db> LowerCtx<'db> {
                     return Some(ResolvedValue::ExternalLet(binding));
                 }
             } else if let Some(def) = self.source_items(package).lookup_value(namespace, item)
-                && (!cross_package || !def.is_language_internal(self.db))
+                && (can_access_internal || !def.is_language_internal(self.db))
             {
                 return Some(ResolvedValue::Source(def));
             }
@@ -606,6 +607,21 @@ impl<'db> LowerCtx<'db> {
         }
         None
     }
+}
+
+/// Whether code in `viewer` may resolve a `//baml:internal` item declared in `owner`.
+///
+/// Allowed within the same package or between stdlib (`SourceRootKind::Stdlib`)
+/// packages; rejected for user / dependency / dynamic packages accessing
+/// another package's internal items.
+pub(crate) fn internal_item_visible(
+    db: &dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    owner: baml_base::SourceRoot,
+) -> bool {
+    viewer == owner
+        || (viewer.kind(db) == baml_base::SourceRootKind::Stdlib
+            && owner.kind(db) == baml_base::SourceRootKind::Stdlib)
 }
 
 impl<'db> ResolvedTypeDefinition<'db> {
@@ -759,23 +775,34 @@ impl Lowering<'_, '_> {
                 LoweringTy::Literal(value.clone(), Freshness::Regular)
             }
             TypeRefKind::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => LoweringTy::Function {
+                kind: lower_closure_kind(*kind),
                 params: params
                     .iter()
-                    .map(|param| LoweringFunctionParamTy {
-                        name: param.name.clone(),
-                        ty: self.lower(store, param.ty),
-                        mode: if param.optional {
-                            baml_type::FunctionParamMode::Optional
-                        } else {
-                            baml_type::FunctionParamMode::Required
-                        },
+                    .map(|param| {
+                        let ownership = lower_param_ownership(param.ownership);
+                        if ownership == baml_type::ParamOwnership::Last {
+                            self.report(TirTypeError::InvalidLastModifier);
+                        }
+                        LoweringFunctionParamTy {
+                            name: param.name.clone(),
+                            ty: self.lower(store, param.ty),
+                            mode: if param.optional {
+                                baml_type::FunctionParamMode::Optional
+                            } else {
+                                baml_type::FunctionParamMode::Required
+                            },
+                            ownership,
+                        }
                     })
                     .collect(),
                 ret: self.lower_boxed(store, *ret),
+                lends: lends.as_ref().map(lower_lends_clause),
                 throws: match throws {
                     Some(throws) => self.lower_boxed(store, *throws),
                     None if position == TypePosition::ExtractionContract => {
@@ -1930,6 +1957,62 @@ pub fn owner_impl_target<'db>(
     function_scope(db, function).impl_target.clone()
 }
 
+pub(crate) fn lower_param_ownership(
+    o: baml_compiler2_ast::ParamOwnership,
+) -> baml_type::ParamOwnership {
+    match o {
+        baml_compiler2_ast::ParamOwnership::Look => baml_type::ParamOwnership::Look,
+        baml_compiler2_ast::ParamOwnership::Mut => baml_type::ParamOwnership::Mut,
+        baml_compiler2_ast::ParamOwnership::Own => baml_type::ParamOwnership::Own,
+        baml_compiler2_ast::ParamOwnership::Last => baml_type::ParamOwnership::Last,
+    }
+}
+
+pub(crate) fn lower_closure_kind(k: baml_compiler2_ast::ClosureKind) -> baml_type::ClosureKind {
+    match k {
+        baml_compiler2_ast::ClosureKind::Shared => baml_type::ClosureKind::Shared,
+        baml_compiler2_ast::ClosureKind::Mut => baml_type::ClosureKind::Mut,
+        baml_compiler2_ast::ClosureKind::Once => baml_type::ClosureKind::Once,
+    }
+}
+
+pub(crate) fn lower_lends_clause(
+    clause: &baml_compiler2_ast::LendsClause,
+) -> baml_type::LendsClauseTy {
+    baml_type::LendsClauseTy {
+        ret_mut: clause.ret_mut,
+        places: clause
+            .places
+            .iter()
+            .map(|p| baml_type::LendsPlaceTy {
+                is_mut: p.is_mut,
+                param: p.root.clone(),
+                fields: p.fields.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Whether `function` is `baml.Drop.drop` (the interface method declaration or
+/// an `implements baml.Drop` block's `drop` method).
+pub(crate) fn is_drop_method_decl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> bool {
+    if function_data(db, function).name.as_str() != baml_words::DROP_METHOD {
+        return false;
+    }
+    match method_owner(db, function) {
+        Some(MethodOwner::Interface(iface)) => {
+            crate::layout::interface_is_drop(db, baml_compiler2_hir::loc::DeclRef::Source(iface))
+        }
+        Some(MethodOwner::Impl(block)) => {
+            crate::layout::impl_is_drop(db, baml_compiler2_hir::loc::DeclRef::Source(block))
+        }
+        _ => false,
+    }
+}
+
 // -- Signatures ---------------------------------------------------------------
 
 /// A function's signature, lowered.
@@ -1938,6 +2021,7 @@ pub struct FunctionSignature {
     pub generic_params: Vec<ParamTy>,
     pub params: Vec<SignatureParam>,
     pub ret: baml_type::Ty,
+    pub lends: Option<baml_type::LendsClauseTy>,
     /// The effective error type - total, whatever its provenance: the
     /// written clause when closed; the body-inferred effect when the clause
     /// is open (omitted `throws` means `throws _`, spec Functions rule 3);
@@ -1952,6 +2036,7 @@ pub struct SignatureParam {
     pub name: Name,
     pub ty: baml_type::Ty,
     pub has_default: bool,
+    pub ownership: baml_type::ParamOwnership,
 }
 
 /// Whether `function`'s signature is an interface's dispatch contract - the
@@ -2153,9 +2238,11 @@ fn lower_function_signature<'db>(
             }
             .unwrap_or_else(baml_type::Ty::error),
             has_default: param.has_default,
+            ownership: lower_param_ownership(param.ownership),
         })
         .collect();
     let ret = data.return_type.map_or_else(baml_type::Ty::error, &lower);
+    let lends = data.lends.as_ref().map(lower_lends_clause);
     // A contract's clause never reads the body, which is also what keeps an
     // interface signature out of the `callable_throws` fixpoint, whose seed
     // cannot represent its generic frame.
@@ -2171,6 +2258,7 @@ fn lower_function_signature<'db>(
         generic_params: scope.frame.clone(),
         params,
         ret,
+        lends,
         throws,
     }
 }
@@ -2485,11 +2573,8 @@ pub(crate) fn judge_lowered_constraint_head(
     let plain = reject_holes(lowered);
     match plain.as_interface() {
         Some(bound)
-            if bound.name.is_lang_root_type(
-                lang_roots(db),
-                LangPackage::Reflect,
-                "AnyFunction",
-            ) =>
+            if baml_type::normalize::function_interface_kind_decl(lang_roots(db), &bound.name)
+                .is_some() =>
         {
             let error = TirTypeError::BuiltinInterfaceNotABound {
                 interface: bound.name,
@@ -2522,7 +2607,13 @@ pub fn signature_lowering_diagnostics<'db>(
         spans: &source_map.type_refs,
         out: &mut out,
     };
+    let allow_last_self = is_drop_method_decl(db, function);
     for (param, &span) in data.params.iter().zip(&source_map.param_spans) {
+        if param.ownership == baml_compiler2_ast::ParamOwnership::Last
+            && !(allow_last_self && param.name.as_str() == "self")
+        {
+            check.out.push((span, TirTypeError::InvalidLastModifier));
+        }
         if let Some(type_ref) = param.callable_type_ref() {
             check.annotation(type_ref);
         } else if param.name.as_str() == "self" && method_owner(db, function).is_none() {
@@ -3420,8 +3511,10 @@ mod reject_holes_tests {
                 },
                 $ty::Future(one(), one()),
                 $ty::Function {
+                    kind: baml_type::ClosureKind::Shared,
                     params: Box::new([$param::optional(Some(Name::new("x")), $leaf)]),
                     ret: one(),
+                    lends: None,
                     throws: one(),
                 },
                 $ty::AssociatedTypeProjection {

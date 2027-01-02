@@ -33,7 +33,7 @@ SourceFile@0..85
     r: RBrace "}" @42..43
   items: LetItem@44..56
     stmt: LetStmt@44..56
-      introducer: Const "const" @44..49
+      kw: Const "const" @44..49
       pattern: BindingPattern@50..51
         name: Name@50..51
           token: Word "X" @50..51

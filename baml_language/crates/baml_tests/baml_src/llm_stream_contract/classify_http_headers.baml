@@ -10,15 +10,15 @@
 // A classified failure rendered as a comparable label.
 function retry_label(error: unknown) -> string {
     match (error) {
-        let limited: ai.errors.RateLimited => {
+        borrow limited: ai.errors.RateLimited => {
             [
                 "RateLimited",
                 limited.provider,
                 `retry_after_ms=${limited.retry_after_ms ?? -1}`,
             ].join("|")
         },
-        let network: ai.errors.NetworkFailure => `NetworkFailure|${network.detail}`,
-        let invalid: ai.errors.InvalidRequest => `InvalidRequest|${invalid.detail}`,
+        borrow network: ai.errors.NetworkFailure => `NetworkFailure|${network.detail}`,
+        borrow invalid: ai.errors.InvalidRequest => `InvalidRequest|${invalid.detail}`,
         _ => `other:${error.to_string()}`,
     }
 }
@@ -73,7 +73,7 @@ test "classify_http_no_headers_argument" {
 }
 
 function classify_http_non_429_unchanged() -> string {
-    let headers: map<string, string> = { "retry-after": "3" };
+    own headers: map<string, string> = { "retry-after": "3" };
     [
         retry_label(ai.errors.classify_http("mockprovider", 503, "boom", headers = headers)),
         retry_label(ai.errors.classify_http("mockprovider", 400, "bad", headers = headers)),
@@ -94,13 +94,13 @@ class RetryEcho {
 }
 
 function send_as_429(base_url: string) -> string {
-    let req = baml.http.Request {
+    own req = baml.http.Request {
         method: "POST",
         url: base_url + "/v1/messages",
         headers: { "content-type": "application/json" },
         body: "{}",
     };
-    let decoded = ai.wire.send_as<RetryEcho>(req, "mockprovider");
+    own decoded = ai.wire.send_as<RetryEcho>(req, "mockprovider");
     `unexpected-success:${decoded.ok ?? false}`
 }
 

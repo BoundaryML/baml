@@ -2,7 +2,7 @@ use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{class_data, function_data, impl_block_data, impl_enclosing_class},
-    loc::{DeclRef, ImplLoc},
+    loc::{ClassLoc, DeclRef, ImplLoc},
     package::{located_head, owns_no_slot},
 };
 use baml_compiler2_hir_ty::{
@@ -57,7 +57,7 @@ struct SpelledBound {
 
 #[doc(hidden)]
 pub fn bound_sort_key_decl(
-    db: &dyn crate::Db,
+    db: &dyn baml_compiler2_hir::Db,
     body_root: SourceRoot,
     interface: &DeclName,
     args: &[baml_type::TyTemplate<DeclName>],
@@ -75,6 +75,38 @@ pub fn bound_sort_key_decl(
                 .collect(),
         }
     )
+}
+
+/// Returns `Some(class_loc)` when `impl_loc` is an auto-derived
+/// `implements baml.Clone {}` (in-body or out-of-body `implement ... for C {}`)
+/// on a non-rust class (empty method list).
+pub(crate) fn is_auto_clone_impl<'db>(
+    db: &'db dyn crate::Db,
+    impl_loc: ImplLoc<'db>,
+) -> Option<ClassLoc<'db>> {
+    let block = impl_block_data(db, impl_loc);
+    if !block.methods.is_empty() {
+        return None;
+    }
+    let header = impl_facts(db, impl_loc).resolved()?;
+    let iface_head = &header.interface.to_plain().name;
+    if layout::clone_interface_head(db).as_ref() != Some(iface_head) {
+        return None;
+    }
+    let class_loc = match impl_enclosing_class(db, impl_loc) {
+        Some(cls) => cls,
+        None => match header.for_ty_pattern.to_plain() {
+            baml_type::Ty::Class(head, _) => match layout::class_ref_of(db, &head)? {
+                DeclRef::Source(cls) => cls,
+                DeclRef::External(_) => return None,
+            },
+            _ => return None,
+        },
+    };
+    if class_data(db, class_loc).rust_type.is_some() {
+        return None;
+    }
+    Some(class_loc)
 }
 
 /// Build the [`ImplRule`] of one `implements` block, interning all type and
@@ -159,7 +191,7 @@ pub(crate) fn build_impl_rule<'db>(
             (name.clone(), interner.intern_template(&ty))
         })
         .collect();
-    let methods = block
+    let mut methods: Vec<(Name, crate::FuncId)> = block
         .methods
         .iter()
         .copied()
@@ -171,6 +203,11 @@ pub(crate) fn build_impl_rule<'db>(
             )
         })
         .collect();
+    if methods.is_empty()
+        && let Some(auto_clone_id) = interner.auto_clone_func_id(impl_loc)
+    {
+        methods.push((Name::new(baml_words::CLONE_METHOD), auto_clone_id));
+    }
 
     Some(ImplRule {
         interface,

@@ -18,16 +18,16 @@ function consumer_of(files: map<string, string>, app: reflect.Package) -> reflec
 }
 
 test "mounted alias merely declared is a spelling of its target" {
-    let consumer = consumer_of(
+    own consumer = consumer_of(
         { "main.baml": `function go(s: app.Score) -> app.Score throws never { app.bump(s) }` },
         scores(),
     );
-    let go = consumer.get_function<(int) -> int>("root.go");
+    own go = consumer.get_function<(int) -> int>("root.go");
     assert.equal(go(2), 3)
 }
 
 test "mounted alias used in exported shapes resolves in the consumer" {
-    let consumer = consumer_of(
+    own consumer = consumer_of(
         { "main.baml": `
             function go() -> int throws never {
                 let b: app.Board = app.board(app.bump(1));
@@ -36,7 +36,7 @@ test "mounted alias used in exported shapes resolves in the consumer" {
         ` },
         scores(),
     );
-    let go = consumer.get_function<() -> int>("root.go");
+    own go = consumer.get_function<() -> int>("root.go");
     assert.equal(go(), 5)
 }
 
@@ -61,7 +61,7 @@ function trees() -> reflect.Package {
 }
 
 test "recursive alias across the mount in parameter and return positions" {
-    let consumer = consumer_of(
+    own consumer = consumer_of(
         { "main.baml": `
             function go() -> int throws never {
                 let t: app.Tree = app.wrap([app.leaf(1), app.wrap(app.leaf(2))]);
@@ -70,7 +70,7 @@ test "recursive alias across the mount in parameter and return positions" {
         ` },
         trees(),
     );
-    let go = consumer.get_function<() -> int>("root.go");
+    own go = consumer.get_function<() -> int>("root.go");
     assert.equal(go(), 3)
 }
 
@@ -79,27 +79,27 @@ function empty_base() -> reflect.Package {
 }
 
 test "a mounted runtime class reachable only under its export alias constructs a real instance" {
-    let cls = reflect.Class.new("Hidden", { "n": int.type() });
-    let app = empty_base().with_types({ "Good": cls });
-    let consumer = consumer_of(
+    own cls = reflect.Class.new("Hidden", { "n": int.type() });
+    own app = empty_base().with_types({ "Good": cls });
+    own consumer = consumer_of(
         { "main.baml": `function go() -> int throws never { app.Good { n: 4 }.n }` },
         app,
     );
-    let go = consumer.get_function<() -> int>("root.go");
+    own go = consumer.get_function<() -> int>("root.go");
     assert.equal(go(), 4)
 }
 
 test "a mounted runtime class with an omitted optional field constructs a real instance" {
-    let cls = reflect.Class.new(
+    own cls = reflect.Class.new(
         "Opt",
         { "ok": bool.type(), "extra": reflect.Type.of<int?>() },
     );
-    let app = empty_base().with_types({ "Opt": cls });
-    let consumer = consumer_of(
+    own app = empty_base().with_types({ "Opt": cls });
+    own consumer = consumer_of(
         { "main.baml": `function go() -> bool throws never { app.Opt { ok: true }.ok }` },
         app,
     );
-    let go = consumer.get_function<() -> bool>("root.go");
+    own go = consumer.get_function<() -> bool>("root.go");
     assert.is_true(go())
 }
 
@@ -114,7 +114,7 @@ function widgets() -> reflect.Package {
 }
 
 test "a namespaced class's methods dispatch across the mount" {
-    let consumer = consumer_of(
+    own consumer = consumer_of(
         { "main.baml": `
             function go() -> int throws never {
                 app.models.W { n: 5 }.m() + app.models.W.make(3).m()
@@ -122,6 +122,6 @@ test "a namespaced class's methods dispatch across the mount" {
         ` },
         widgets(),
     );
-    let go = consumer.get_function<() -> int>("root.go");
+    own go = consumer.get_function<() -> int>("root.go");
     assert.equal(go(), 8)
 }

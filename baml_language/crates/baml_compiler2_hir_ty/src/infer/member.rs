@@ -457,7 +457,7 @@ impl<'db> InferenceContext<'db> {
         if !is_field && body.is_none() {
             return None;
         }
-        let mut found = member_on_interface(self.db, &target, &self_ty, member)?;
+        let mut found = member_on_interface(self.db, self.viewer(), &target, &self_ty, member)?;
         if found.method.is_some()
             && let Some(func) = body
         {

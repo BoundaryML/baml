@@ -22,12 +22,12 @@ function Greet_spec(name: string) -> ai.FunctionSpec<Greeting> {
     }
 }
 
-function Greet(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Greeting {
-    Greet_spec(name = name).call(client = client, on_event = on_event)
+function Greet(name: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Greeting {
+    Greet_spec(name = name).call(client = own client, on_event = own on_event)
 }
 
-function Greet_stream(name: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<Greeting> {
-    ai.stream.from_spec<Greeting>(Greet_spec(name = name), client = client, on_event = on_event)
+function Greet_stream(name: string, client: ai.stream.StreamingClient? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<Greeting> {
+    ai.stream.from_spec<Greeting>(Greet_spec(name = name), client = client, on_event = own on_event)
 }
 
 function Greet_render_prompt(name: string) -> ai.Prompt {
@@ -39,7 +39,25 @@ function Greet_build_request(name: string, client: ai.Client? = null) -> baml.ht
 }
 
 class Probe {
-    labels: string[],
+    labels: baml.sync.Mutex<string[]>,
+
+    implements baml.Clone {}
+
+    function new() -> Probe {
+        Probe { labels: baml.sync.Mutex.new<string[]>([]) }
+    }
+
+    function push(self, label: string) -> void {
+        self.labels.with((ls) -> {
+        ls.push(label);
+        })
+    }
+
+    function values(self) -> string[] {
+        self.labels.with((ls) -> {
+        ls.clone()
+        })
+    }
 }
 
 class ScriptedClient {
@@ -52,12 +70,12 @@ class ScriptedClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/x", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.internal.with_own_call(
                 ai.ModelTurn { calls: [],
                     child_turns: [],
@@ -87,45 +105,47 @@ function scripted_call() -> ai.events.ModelCall {
 
 function label_of(e: ai.events.Event) -> string {
     match (e) {
-        let x: ai.events.RunStarted => "RunStarted",
-        let x: ai.events.UserMessage => "UserMessage",
-        let x: ai.events.AssistantMessage => "AssistantMessage",
-        let x: ai.events.ToolRequested => "ToolRequested",
-        let x: ai.events.ToolCompleted => "ToolCompleted",
-        let x: ai.events.ToolFailed => "ToolFailed",
-        let x: ai.events.ModelCall => "ModelCall",
-        let x: ai.events.FinalProduced => "FinalProduced",
+        borrow x: ai.events.RunStarted => "RunStarted",
+        borrow x: ai.events.UserMessage => "UserMessage",
+        borrow x: ai.events.AssistantMessage => "AssistantMessage",
+        borrow x: ai.events.ToolRequested => "ToolRequested",
+        borrow x: ai.events.ToolCompleted => "ToolCompleted",
+        borrow x: ai.events.ToolFailed => "ToolFailed",
+        borrow x: ai.events.ModelCall => "ModelCall",
+        borrow x: ai.events.FinalProduced => "FinalProduced",
     }
 }
 
 test "direct call delivers events in journal order" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
-        probe.labels.push(label_of(e));
+    own probe = Probe.new();
+    own probe_hook = probe.clone();
+    own cb = (e: ai.events.Event) -> void |own probe_hook| {
+        probe_hook.push(label_of(e));
     };
-    let g = Greet("world", client = ScriptedClient {  }, on_event = cb);
+    own g = Greet("world", client = ScriptedClient {  }, on_event = own cb);
     assert.equal(g.message, "hi");
-    assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall", "FinalProduced"])
+    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall", "FinalProduced"])
 }
 
 test "throwing listener does not alter the direct-call result" {
-    let cb = (e: ai.events.Event) -> void {
+    own cb = (e: ai.events.Event) -> void {
         throw baml.errors.InvalidArgument { message: "listener boom" }
     };
-    let g = Greet("world", client = ScriptedClient {  }, on_event = cb);
+    own g = Greet("world", client = ScriptedClient {  }, on_event = own cb);
     assert.equal(g.message, "hi")
 }
 
 test "explicit Agent accepts and swallows a throwing listener" {
-    let probe = Probe { labels: [] };
-    let cb = (e: ai.events.Event) -> void {
-        probe.labels.push(label_of(e));
+    own probe = Probe.new();
+    own probe_hook = probe.clone();
+    own cb = (e: ai.events.Event) -> void |own probe_hook| {
+        probe_hook.push(label_of(e));
         throw baml.errors.InvalidArgument { message: "listener boom" }
     };
-    let agent = ai.Agent.new(client = ScriptedClient {  }, on_event = cb);
-    let out = agent.run(Greet_spec("world"));
+    own agent = ai.Agent.new(client = ScriptedClient {  }, on_event = own cb);
+    own out = agent.run(Greet_spec("world"));
     assert.equal(out.value.message, "hi");
-    assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall", "FinalProduced"])
+    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall", "FinalProduced"])
 }
 
 // ─── content blocks: constructors and the text projection ────────────────────
@@ -133,11 +153,11 @@ test "explicit Agent accepts and swallows a throwing listener" {
 // `new` wraps text in one block, `of` wraps bare values, `text()` joins the
 // text blocks with a `[kind]` placeholder per media block.
 function content_block_projections() -> string {
-    let png = root.llm_mock.media_png();
-    let user = ai.events.UserMessage.of(["look: ", png, " ok"]);
-    let plain = ai.events.UserMessage.new("hi");
-    let done = ai.events.ToolCompleted.new("t1", `{"k":1}`);
-    let shot = ai.events.ToolCompleted.of("t2", [png]);
+    own png = root.llm_mock.media_png();
+    own user = ai.events.UserMessage.of(["look: ", png.clone(), " ok"]);
+    own plain = ai.events.UserMessage.new("hi");
+    own done = ai.events.ToolCompleted.new("t1", `{"k":1}`);
+    own shot = ai.events.ToolCompleted.of("t2", [png]);
     [
         user.text(),
         user.content.length().to_string(),
@@ -159,19 +179,20 @@ test "content_block_projections" {
 // media-only result keeps a placeholder instead of becoming empty. A kind the
 // client carries stays where it was.
 function degraded_journal_shape(carries: string[]) -> string {
-    let j = root.llm_mock.parallel_media_journal("x", root.llm_mock.media_mp3());
-    let labels: string[] = [];
-    for (let e in ai.wire.degrade_tool_media(j, carries).entries()) {
+    own j = root.llm_mock.parallel_media_journal("x", root.llm_mock.media_mp3());
+    own labels: string[] = [];
+    own degraded = ai.wire.degrade_tool_media(j, carries);
+    for (borrow e in degraded.entries()) {
         match (e) {
-            let a: ai.events.AssistantMessage => {
+            borrow a: ai.events.AssistantMessage => {
                 labels.push("assistant");
                 null
             },
-            let c: ai.events.ToolCompleted => {
+            borrow c: ai.events.ToolCompleted => {
                 labels.push(`tool:${c.id}:${c.text()}:${c.content.length()}`);
                 null
             },
-            let u: ai.events.UserMessage => {
+            borrow u: ai.events.UserMessage => {
                 labels.push(`user:${u.text()}:${u.content.length()}`);
                 null
             },
@@ -205,7 +226,7 @@ function claude_code_transcript_with_media() -> string {
         .transcript(root.llm_mock.media_journal("claude-code/opus", root.llm_mock.media_png()))
         .map((part: ai.internal.HarnessPart) -> string {
             match (part) {
-                let text: string => text,
+                borrow text: string => text,
                 _ => "<media>",
             }
         })
@@ -226,26 +247,26 @@ function claude_code_tricky_echo(args: map<string, unknown>) -> string {
 }
 
 function claude_code_tool_catalog_json() -> json {
-    let schema: map<string, unknown> = {};
-    let _ = schema.set("type", "object");
-    let tb = ai.tools.Toolbox.new(
-        [ai.tools.raw_tool("echo", "say \"hi\"\nthen \\ stop", schema, claude_code_tricky_echo)],
+    own schema: map<string, unknown> = {};
+    own _ = schema.set("type", "object");
+    own tb = ai.tools.Toolbox.new(
+        [ai.tools.raw_tool("echo", "say \"hi\"\nthen \\ stop", own schema, claude_code_tricky_echo)],
     );
-    let protocol = claude_code.internal.tool_protocol(tb);
+    own protocol = claude_code.internal.tool_protocol(tb);
     baml.json.parse(protocol.split("(request via outcome.calls only):")[1].trim())
 }
 
 test "claude_code_tool_catalog_escapes_descriptions" {
-    let catalog = claude_code_tool_catalog_json();
+    own catalog = claude_code_tool_catalog_json();
     assert.equal(baml.json.path<string>(catalog, "[0].name"), "echo");
     assert.equal(baml.json.path<string>(catalog, "[0].description"), "say \"hi\"\nthen \\ stop");
     assert.equal(baml.json.path<string>(catalog, "[0].parameters.type"), "object");
 }
 
 function claude_code_tool_call_json() -> json {
-    let args: map<string, unknown> = {};
-    let _ = args.set("q", "a \"quoted\" arg");
-    let j = ai.Journal {
+    own args: map<string, unknown> = {};
+    own _ = args.set("q", "a \"quoted\" arg");
+    own j = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [ai.content.ToolUse { id: "call\"1", name: "look\nup", args: args }],
@@ -254,11 +275,11 @@ function claude_code_tool_call_json() -> json {
             },
         ],
     };
-    let text = ai.internal
+    own text = ai.internal
         .transcript(j)
         .map((part: ai.internal.HarnessPart) -> string {
             match (part) {
-                let text: string => text,
+                borrow text: string => text,
                 _ => "",
             }
         })
@@ -267,7 +288,7 @@ function claude_code_tool_call_json() -> json {
 }
 
 test "claude_code_transcript_escapes_tool_calls" {
-    let call = claude_code_tool_call_json();
+    own call = claude_code_tool_call_json();
     assert.equal(baml.json.path<string>(call, ".id"), "call\"1");
     assert.equal(baml.json.path<string>(call, ".name"), "look\nup");
     assert.equal(baml.json.path<string>(call, ".args.q"), "a \"quoted\" arg");

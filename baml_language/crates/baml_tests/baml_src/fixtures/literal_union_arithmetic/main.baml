@@ -19,8 +19,8 @@ function subtractUnion() -> int {
 }
 
 function loopMatchAccum() -> int {
-  let sum = 0;
-  let i = 0;
+  own sum = 0;
+  own i = 0;
   while (i < 3) {
     sum = sum + match (i) {
       0 => 10,

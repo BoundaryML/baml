@@ -15,7 +15,7 @@ use baml_syntax::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
         Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
+        FunctionDef, GenericParamList, GlobalDef, ImplementsBlock, ImplementsFor, InterfaceDef,
         InterfaceFieldLink, LetItem, MacroAttribute, MethodSig, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
@@ -97,6 +97,7 @@ pub fn lower_file_with_stdlib(
                 out.extend(items.implements_for(id).map(Item::ImplementsFor));
             }
             AnyItem::TypeAlias(id) => out.extend(items.type_alias(id).map(Item::TypeAlias)),
+            AnyItem::Global(id) => out.extend(items.global_def(id).map(Item::Let)),
             AnyItem::Let(id) => out.extend(items.top_level_let(id).map(Item::Let)),
             AnyItem::TypeBinding(id) => items.diags.push(LoweringDiagnostic::TopLevelLetType {
                 span: v.range_of(id),
@@ -448,6 +449,9 @@ impl<'t> Items<'t> {
             Err(_) => (Vec::new(), FunctionDefaults::empty()),
         };
         let return_type = self.return_type(func.ret, &name);
+        let lends = func
+            .lends
+            .map(|clause| types::lower_lends_clause(v, clause));
         let throws = func
             .throws
             .and_then(|throws| v.node(throws).ty.ok())
@@ -546,6 +550,7 @@ impl<'t> Items<'t> {
             params,
             defaults,
             return_type,
+            lends,
             throws,
             body,
             metadata: FunctionMetadata {
@@ -592,26 +597,20 @@ impl<'t> Items<'t> {
         let name_span = v.name_range(name_id);
         let generic_params = self.generic_params(sig.generics);
         let parameter_context = format!("method signature `{}`", name.as_str());
-        let mut no_env = Vec::new();
-        let mut params = match sig.params {
-            Ok(params) => {
-                body::lower_params(
-                    v,
-                    params,
-                    name.as_str(),
-                    &parameter_context,
-                    &mut self.diags,
-                    false,
-                    &mut no_env,
-                )
-                .0
-            }
-            Err(_) => Vec::new(),
+        let (params, defaults) = match sig.params {
+            Ok(params) => body::lower_params(
+                v,
+                params,
+                name.as_str(),
+                &parameter_context,
+                &mut self.diags,
+                true,
+                &mut self.env_var_refs,
+            ),
+            Err(_) => (Vec::new(), FunctionDefaults::empty()),
         };
-        for param in &mut params {
-            param.default = None;
-        }
         let return_type = self.return_type(sig.ret, &name);
+        let lends = sig.lends.map(|clause| types::lower_lends_clause(v, clause));
         let throws = sig
             .throws
             .and_then(|throws| v.node(throws).ty.ok())
@@ -635,8 +634,9 @@ impl<'t> Items<'t> {
             name,
             generic_params,
             params,
-            defaults: FunctionDefaults::empty(),
+            defaults,
             return_type,
+            lends,
             throws,
             body: None,
             attributes: Vec::new(),
@@ -732,8 +732,11 @@ impl<'t> Items<'t> {
         let v = self.v;
         let field = *v.node(id);
         let name = v.name(field.name);
+        let head_span = field
+            .mut_kw
+            .map_or_else(|| v.name_range(field.name), |kw| v.token_range(kw.idx));
         let span = self.member_span(
-            self.declaration_start(field.docs, v.name_range(field.name)),
+            self.declaration_start(field.docs, head_span),
             v.range_of(id),
             field.sep.map(|sep| sep.idx),
         );
@@ -744,6 +747,7 @@ impl<'t> Items<'t> {
             Err(_) => TypeExprKind::Error.at(span),
         };
         FieldDef {
+            is_mut: field.mut_kw.is_some(),
             attributes: self.attributes(field.docs, tag_ctx),
             docstring: self.docstring(field.docs),
             name,
@@ -1101,6 +1105,46 @@ impl<'t> Items<'t> {
         })
     }
 
+    /// A top-level `global NAME [: Type] = expr;` declaration.
+    fn global_def(&mut self, id: Id<GlobalDef>) -> Option<LetDef> {
+        let v = self.v;
+        let def = *v.node(id);
+        let span = span_from(v.token_range(def.kw.idx), v.range_of(id));
+        let Ok(name_id) = def.name else {
+            return None;
+        };
+        let name = v.name(name_id);
+        let name_span = v.name_range(name_id);
+        let type_annotation = def
+            .ascription
+            .and_then(|asc| v.node(asc).ty.ok())
+            .map(|ty| {
+                self.declared_type(
+                    ty,
+                    format!("type of `{name}`"),
+                    Some("a global variable's type"),
+                )
+            });
+
+        let mut ctx = LoweringContext::new();
+        let initializer = def
+            .init
+            .ok()
+            .map(|init| body::expression(&mut ctx, v, init));
+        let (body, source_map, ctx_diags, ctx_env_refs) = ctx.finish(initializer);
+        self.diags.extend(ctx_diags);
+        self.env_var_refs.extend(ctx_env_refs);
+        Some(LetDef {
+            name,
+            type_annotation,
+            initializer: Some((body, source_map)),
+            origin: LetOrigin::Global,
+            docstring: self.docstring(def.docs),
+            span,
+            name_span,
+        })
+    }
+
     /// A file-scope `let`/`const`: exactly one name, `const NAME = value;`
     /// or, in source, `const NAME: Type = value;`. Everything a local `let`
     /// admits beyond that — a destructure, a wildcard, an alias chain, `let …
@@ -1118,11 +1162,11 @@ impl<'t> Items<'t> {
         // also held the `NAME: Type` pattern would check that annotation a
         // second time as if a local declared it.
         let mut pattern_ctx = LoweringContext::new();
-        let introducer = v.token_range(stmt.introducer.idx);
-        // A `let` is refused, but the binding still lowers as the global
-        // it was meant to be, so its readers resolve instead of cascading
-        // errors.
-        if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
+        let introducer = v.token_range(stmt.introducer.kw.idx);
+        // A non-`const` introducer is refused, but the binding still lowers as
+        // the global it was meant to be, so its readers resolve instead of
+        // cascading errors.
+        if v.tree.tokens().kind(stmt.introducer.kw.idx) != TokenKind::Const {
             self.diags
                 .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
         }
@@ -1136,7 +1180,8 @@ impl<'t> Items<'t> {
         let (_, _, pattern_diags, _) = pattern_ctx.finish(None);
         self.diags.extend(pattern_diags);
 
-        let Some(Pattern::Bind { name, subpat }) = pattern.map(|pattern| patterns[pattern].clone())
+        let Some(Pattern::Bind { name, subpat, .. }) =
+            pattern.map(|pattern| patterns[pattern].clone())
         else {
             self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
                 reason: "a global variable binds a single name; destructuring and `_` are only \

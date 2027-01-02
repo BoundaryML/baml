@@ -30,7 +30,7 @@ test "shell_failing_command" {
 // Dynamic command string: the variable assignment happens inside BAML, then
 // the shell sees the expanded string.
 function shell_with_variable_fn() -> bool {
-    let cmd = "echo dynamic_value";
+    own cmd = "echo dynamic_value";
     baml.sys.shell(cmd, capture_output = true).stdout.to_string().includes("dynamic_value")
 }
 
@@ -114,9 +114,9 @@ function b251_payload() -> string {
 
 // Variant 1: a concat-built command, printed before it is run.
 function b251_concat_println_shell_fn() -> bool {
-    let cmd = "echo " + b251_payload();
+    own cmd = "echo " + b251_payload();
     baml.io.println("-> " + cmd);
-    let out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
+    own out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
     out.length() > 0 && out.includes("hello_world")
 }
 
@@ -126,10 +126,10 @@ test "b251_concat_println_then_shell" {
 
 // Variant 2: `println` called twice before the shell runs.
 function b251_println_twice_fn() -> bool {
-    let cmd = "echo " + b251_payload();
+    own cmd = "echo " + b251_payload();
     baml.io.println("-> " + cmd);
     baml.io.println("-> still " + cmd);
-    let out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
+    own out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
     out.length() > 0 && out.includes("hello_world")
 }
 
@@ -139,11 +139,11 @@ test "b251_println_twice_then_shell" {
 
 // Variant 3: multi-step concat built from two separate `let` bindings.
 function b251_multi_let_fn() -> bool {
-    let prefix = "echo ";
-    let payload = b251_payload();
-    let cmd = prefix + payload;
+    own prefix = "echo ";
+    own payload = b251_payload();
+    own cmd = prefix + payload;
     baml.io.println("-> " + cmd);
-    let out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
+    own out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
     out.length() > 0 && out.includes("hello_world")
 }
 
@@ -153,9 +153,9 @@ test "b251_multi_let_then_shell" {
 
 // Variant 4: the `println` result is bound to `_` before the shell runs.
 function b251_println_discarded_fn() -> bool {
-    let cmd = "echo " + b251_payload();
-    let _ = baml.io.println("-> " + cmd);
-    let out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
+    own cmd = "echo " + b251_payload();
+    own _ = baml.io.println("-> " + cmd);
+    own out = baml.sys.shell(cmd, capture_output = true).stdout.to_string();
     out.length() > 0 && out.includes("hello_world")
 }
 

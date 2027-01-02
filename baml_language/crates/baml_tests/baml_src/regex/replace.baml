@@ -53,7 +53,7 @@ test "replace_pattern_template_edge_cases" {
 }
 
 test "replace_pattern_first_only_vs_all" {
-    let digits = baml.regex.new("\\d");
+    own digits = baml.regex.new("\\d");
     assert.equal("a1b2".replace(digits, "#"), "a#b2");
     assert.equal("a1b2".replace_all(digits, "#"), "a#b#")
 }

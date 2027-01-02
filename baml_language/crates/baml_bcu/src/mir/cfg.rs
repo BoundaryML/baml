@@ -16,9 +16,9 @@
 //! reducible exactly when this holds (Hecht & Ullman 1974), so the test has no
 //! false alarms.
 
-use super::{BlockId, MirFunctionBody, Terminator};
+use super::{BlockId, MirBody, MirPhase, Terminator};
 
-pub fn successors(body: &MirFunctionBody) -> Vec<Vec<usize>> {
+pub fn successors<P: MirPhase>(body: &MirBody<P>) -> Vec<Vec<usize>> {
     body.blocks
         .iter()
         .map(|block| {
@@ -41,7 +41,7 @@ pub struct LoopCfg {
 }
 
 impl LoopCfg {
-    pub fn of(body: &MirFunctionBody) -> Option<Self> {
+    pub fn of<P: MirPhase>(body: &MirBody<P>) -> Option<Self> {
         let entry = body.entry.0;
         let succs = successors(body);
         let rpo = reverse_postorder(entry, &succs);
@@ -80,7 +80,7 @@ impl LoopCfg {
     }
 }
 
-pub fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
+pub fn loop_headers<P: MirPhase>(body: &MirBody<P>) -> Vec<bool> {
     let mut headers = vec![false; body.blocks.len()];
     let Some(cfg) = LoopCfg::of(body) else {
         return headers;
@@ -98,7 +98,7 @@ pub fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
 /// Check that `body`'s CFG is reducible. On failure, returns the blocks left
 /// once every acyclic part is peeled away: a cycle with more than one entry,
 /// and what only it reaches.
-pub fn check(body: &MirFunctionBody) -> Result<(), Vec<BlockId>> {
+pub fn check<P: MirPhase>(body: &MirBody<P>) -> Result<(), Vec<BlockId>> {
     check_graph(body.entry.0, &successors(body))
         .map_err(|blocks| blocks.into_iter().map(BlockId).collect())
 }

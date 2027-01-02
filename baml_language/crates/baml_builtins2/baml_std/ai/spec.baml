@@ -80,8 +80,8 @@ class Prompt {
 
     /// Render the prompt as readable text. Message roles are emitted as headers.
     function text(self) -> string throws never {
-        let blocks: string[] = [];
-        for (let msg in self._messages) {
+        own blocks: string[] = [];
+        for (borrow msg in self._messages) {
             if (msg.role == "") {
                 blocks.push(msg.content);
             } else {
@@ -93,8 +93,8 @@ class Prompt {
 
     /// Return the ordered chat messages used by provider request builders.
     function messages(self) -> PromptMessage[] throws never {
-        let out: PromptMessage[] = [];
-        for (let msg in self._messages) {
+        own out: PromptMessage[] = [];
+        for (borrow msg in self._messages) {
             out.push(root.internal._clone_prompt_message(msg));
         }
         out
@@ -113,17 +113,17 @@ class Prompt {
 function prompt(
     // No `throws` clause: the callback's effect is inferred per call site
     // (rule 5); whatever a template expression throws is wrapped below.
-    body: (
+    own body: (
         role: (name: string, metadata?: map<string, baml.json.json>) -> root.Role throws never,
         ctx: root.Context,
     ) -> baml.TaggedString,
 ) -> (root.Context) -> Prompt throws root.errors.PromptRenderError {
-    let render = (ctx: root.Context) -> {
-        let tagged = body(root.internal.make_role, ctx) catch_all (e) {
+    own render = (ctx: root.Context) -> |own body| {
+        own tagged = body(root.internal.make_role, ctx) catch_all (e) {
             _ => {
                 throw root.errors.PromptRenderError {
                     message: "prompt template rendering threw",
-                    cause: e,
+                    cause: own e,
                 };
             },
         };
@@ -148,10 +148,10 @@ class FunctionSpec<Out> {
     //baml:trace_passthrough
     function call(
         self,
-        client: Client? = null,
-        on_event: ((root.events.Event) -> void)? = null,
+        own client: Client? = null,
+        own on_event: ((root.events.Event) -> void)? = null,
     ) -> Out {
-        Agent.new(client = client, on_event = on_event)
+        Agent.new(client = own client, on_event = own on_event)
             .run(self, $trace = trace._passthrough())
             .value
     }
@@ -164,17 +164,21 @@ class FunctionSpec<Out> {
     /// Builds the provider HTTP request shape for this spec without invoking
     /// the model. `client` overrides the spec's default; null uses the default.
     function build_request(self, client: Client? = null) -> baml.http.Request {
-        let selected = client ?? self.default_client;
-        selected.render(ModelTurnInput {
+        own journal = Journal.new(self);
+        borrow input = ModelTurnInput {
             prompt: self.prompt_template,
-            journal: Journal.new(self),
-            toolbox: self.tools(),
+            journal: journal,
+            toolbox: self.toolbox,
             output_type: self.output_type(),
-        })
+        };
+        if (borrow selected: Client = client) {
+            return selected.render(input);
+        }
+        self.default_client.render(input)
     }
 
-    function target(self) -> reflect.AnyFunction {
-        self.target_function
+    function target(self) -> reflect.AnyFunction lends { self } {
+        lend self.target_function
     }
 
     function name(self) -> string {
@@ -182,11 +186,11 @@ class FunctionSpec<Out> {
     }
 
     function arguments(self) -> map<string, unknown> {
-        self.args
+        baml.internal.clone_unknown_map(self.args)
     }
 
     function output_type(self) -> reflect.Type throws reflect.errors.CompilationError {
-        let output_type = reflect.Type.of<Out>();
+        own output_type = reflect.Type.of<Out>();
         root.internal.validate_output_type(output_type);
         output_type
     }
@@ -196,7 +200,7 @@ class FunctionSpec<Out> {
     }
 
     function tools(self) -> root.tools.Toolbox {
-        self.toolbox
+        self.toolbox.clone()
     }
 
     function requested_model(self) -> string {

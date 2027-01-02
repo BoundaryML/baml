@@ -4,14 +4,19 @@
 // unspecialized generic reaching reflection is refused instead (see
 // `get_function_refuses_an_unspecialized_generic_*`).
 
-function ident<T>(x: T) -> T throws never {
+function ident<T>(own x: T) -> T throws never {
     return x;
 }
 
 function main() -> string throws never {
-    let f: reflect.AnyFunction<Returns = string, Throws = never> = ident;
-    reflect.call_any(f, { "x": "value" }) catch (e) {
-        _ => "unexpected error",
+    own f: reflect.AnyFunction<Returns = string, Throws = never> = ident;
+    match (f) {
+        borrow sf: reflect.SharedFunction<Returns = string, Throws = never> => {
+            sf.call_dynamic({ "x": "value" }) catch (e) {
+                _ => "unexpected error",
+            }
+        },
+        _ => "not shared",
     }
 }
 

@@ -22,7 +22,8 @@ test "reduce_folds_from_the_initial_value" {
 }
 
 test "sort_by_orders_with_an_ordering_comparator" {
-    let sorted = [4, 1, 3, 2].sort_by((a: int, b: int) -> baml.ops.Ordering {
+    own xs = [4, 1, 3, 2];
+    borrow sorted = xs.sort_by((a: int, b: int) -> baml.ops.Ordering {
         if (a < b) { baml.ops.Ordering.Less } else if (a > b) { baml.ops.Ordering.Greater } else { baml.ops.Ordering.Equal }
     });
     assert.equal(sorted, [1, 2, 3, 4])
@@ -34,7 +35,7 @@ test "flat_map_concatenates_the_returned_arrays" {
 
 function acb_find_big() -> int {
     match (acb_nums().find((x: int) -> bool { x > 3 })) {
-        let v: int => v,
+        borrow v: int => v,
         null => -1,
     }
 }

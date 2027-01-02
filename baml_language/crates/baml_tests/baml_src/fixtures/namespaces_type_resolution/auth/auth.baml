@@ -31,7 +31,7 @@ type TokenAlias = Token
 // ── Bare name usage (must resolve to auth.* NOT root.fixtures.namespaces_type_resolution.*) ─────────
 
 // Bare Config param: must be auth.Config (.provider), not root (.key) or llm (.model)
-function AuthIdentity(cfg: Config) -> Config {
+function AuthIdentity(own cfg: Config) -> Config {
     cfg
 }
 

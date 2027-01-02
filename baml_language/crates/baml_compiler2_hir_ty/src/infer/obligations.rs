@@ -586,6 +586,26 @@ impl<'db> InferenceContext<'db> {
                 return Ok(None);
             }
         }
+        if crate::impls::is_clone_interface(self.db, &interface.name)
+            && interface.generics.is_empty()
+            && interface.associated_types.is_empty()
+        {
+            match goal.kind() {
+                InferTy::Enum(_) | InferTy::EnumVariant(..) | InferTy::FreshEnumVariant(..) => {
+                    return Ok(None);
+                }
+                InferTy::Tuple(_) => {
+                    if goal.has_infer() || carried_types(interface).any(Ty::has_infer) {
+                        return Err(Unselected::Stalled(Stall::Unresolved));
+                    }
+                    if crate::impls::derived_tuple_clone(&self.facts, goal, interface) == Some(true)
+                    {
+                        return Ok(None);
+                    }
+                }
+                _ => {}
+            }
+        }
         Err(Unselected::NoCandidate)
     }
 
@@ -938,13 +958,25 @@ impl<'db> InferenceContext<'db> {
         // explicit impls so cross-interface collisions (e.g. explicit
         // `audit.MyCheck` + default `validate.Check`) are never silently
         // shadowed on partially-inferred receivers like `Box<?0>`.
-        // `Compare` has one for tuples alone.
+        // `Compare` has one for tuples alone; `Clone` has one for enums and
+        // tuples alone.
         let mut defaults: Vec<_> =
             crate::impls::visible_default_interface_candidates(self.db, self.viewer())
                 .into_iter()
                 .filter(|interface| {
-                    matches!(receiver.kind(), InferTy::Tuple(_))
-                        || !crate::impls::is_compare_interface(self.db, &interface.name)
+                    if crate::impls::is_compare_interface(self.db, &interface.name) {
+                        matches!(receiver.kind(), InferTy::Tuple(_))
+                    } else if crate::impls::is_clone_interface(self.db, &interface.name) {
+                        matches!(
+                            receiver.kind(),
+                            InferTy::Tuple(_)
+                                | InferTy::Enum(_)
+                                | InferTy::EnumVariant(..)
+                                | InferTy::FreshEnumVariant(..)
+                        )
+                    } else {
+                        true
+                    }
                 })
                 .filter(|interface| {
                     !explicit.as_ref().is_ok_and(|((_, facts), _)| {
@@ -959,7 +991,11 @@ impl<'db> InferenceContext<'db> {
                 })
                 .filter_map(|interface| {
                     crate::method_resolution::member_on_interface(
-                        self.db, &interface, receiver, name,
+                        self.db,
+                        self.viewer(),
+                        &interface,
+                        receiver,
+                        name,
                     )
                     .map(|member| (interface, member))
                 })
@@ -979,7 +1015,10 @@ impl<'db> InferenceContext<'db> {
             (Err(Unselected::NoCandidate), Some((interface, member))) if defaults.is_empty() => {
                 // Discovering a conditional default's signature does not prove
                 // conformance. Fulfillment checks it once the receiver resolves.
-                if crate::impls::is_compare_interface(self.db, &interface.name) {
+                if crate::impls::is_compare_interface(self.db, &interface.name)
+                    || (crate::impls::is_clone_interface(self.db, &interface.name)
+                        && matches!(receiver.kind(), InferTy::Tuple(_)))
+                {
                     self.register_obligation(Obligation::implements(
                         receiver.clone(),
                         interface,
@@ -1038,8 +1077,13 @@ impl<'db> InferenceContext<'db> {
                 .collect(),
             pins.into_boxed_slice(),
         );
-        let member =
-            crate::method_resolution::member_on_interface(self.db, &implemented, receiver, name)?;
+        let member = crate::method_resolution::member_on_interface(
+            self.db,
+            self.viewer(),
+            &implemented,
+            receiver,
+            name,
+        )?;
         Some((member, instantiation))
     }
 

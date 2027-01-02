@@ -288,6 +288,7 @@ pub(super) fn expand_package_inline_calls<'db>(
                 super::intern::TagOwnerDecl::Enum(e) => e.file(db),
             }),
             Some(LocalFuncSpec::FunctionTagThunk { function, .. }) => Some(function.file(db)),
+            Some(LocalFuncSpec::AutoClone { class_loc, .. }) => Some(class_loc.file(db)),
             Some(LocalFuncSpec::PackageInit) | None => continue,
         };
         let callee = InlineCallee::Func(fid);
@@ -723,6 +724,7 @@ fn splice_inline_call<'db>(
             is_captured: decl.is_captured,
             maybe_omitted: false,
             checked_unknown,
+            meta: (),
         });
         local_map.push(Some(fresh));
     }
@@ -1096,6 +1098,7 @@ fn rebase_terminator_blocks(
         }
         Terminator::Call { target, unwind, .. }
         | Terminator::CallValue { target, unwind, .. }
+        | Terminator::CallDynamic { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
         | Terminator::Await { target, unwind, .. }
         | Terminator::HeapCall { target, unwind, .. } => {
@@ -1107,6 +1110,7 @@ fn rebase_terminator_blocks(
         | Terminator::Unreachable
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => {}
+        Terminator::Phase(never) => match *never {},
     }
 }
 
@@ -1784,6 +1788,7 @@ fn pack_inline_mir_section(
                 function: Box::new(interner.source_func_key(function)),
                 index,
             },
+            LocalFuncSpec::AutoClone { impl_loc, .. } => interner.auto_clone_func_key(impl_loc),
         };
         all_func_keys.push(key);
     }

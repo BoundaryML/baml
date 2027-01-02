@@ -3,11 +3,11 @@ function _header(headers: map<string, string>, lower: string, canonical: string)
 }
 
 function _int_header(headers: map<string, string>, lower: string, canonical: string) -> int? {
-    if let raw: string = _header(headers, lower, canonical) {
-        let parsed: int? = baml.Int.parse(raw.trim()) catch (e) {
+    if borrow raw: string = _header(headers, lower, canonical) {
+        own parsed: int? = baml.Int.parse(raw.trim()) catch (e) {
             baml.errors.ParseError => null,
         };
-        if let value: int = parsed {
+        if own value: int = parsed {
             if (value >= 0) {
                 return value;
             }
@@ -22,11 +22,11 @@ function _int_header(headers: map<string, string>, lower: string, canonical: str
 /// missing header both yield null, which is the caller's cue to use its own
 /// backoff.
 function _retry_after_ms(headers: map<string, string>?) -> int? {
-    if let h: map<string, string> = headers {
-        if let ms: int = _int_header(h, "retry-after-ms", "Retry-After-Ms") {
+    if borrow h: map<string, string> = headers {
+        if own ms: int = _int_header(h, "retry-after-ms", "Retry-After-Ms") {
             return ms;
         }
-        if let seconds: int = _int_header(h, "retry-after", "Retry-After") {
+        if own seconds: int = _int_header(h, "retry-after", "Retry-After") {
             return seconds * 1000;
         }
     }

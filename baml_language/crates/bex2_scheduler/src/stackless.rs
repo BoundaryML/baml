@@ -15,8 +15,8 @@ use crate::{
     scheduler::BexScheduler,
     task::{
         BexTask, PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
-        PARK_OP_COLLECT_GARBAGE, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT,
-        PARK_OP_SLEEP, PARK_OP_YIELD,
+        PARK_OP_COLLECT_GARBAGE, PARK_OP_IO_WAIT, PARK_OP_MUTEX_WAIT, PARK_OP_NET_WAIT,
+        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
     },
 };
 
@@ -318,6 +318,14 @@ pub unsafe extern "C" fn baml_rt_channel_wait(
             ch_pay,
             flags,
         );
+    };
+    DUMMY
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_mutex_wait(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
+    unsafe {
+        park(PARK_OP_MUTEX_WAIT, value_from_parts(hdr, pay), shielded, 0);
     };
     DUMMY
 }

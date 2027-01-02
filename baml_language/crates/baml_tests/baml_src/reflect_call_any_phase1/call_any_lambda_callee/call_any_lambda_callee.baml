@@ -1,9 +1,9 @@
 function main() -> int throws never {
-    let double = (x: int) -> int throws never {
+    own double = (x: int) -> int throws never {
         x * 2
     };
-    let f: reflect.AnyFunction<Returns = int, Throws = never> = double;
-    return reflect.call_any(f, { "x": 21 }) catch (e) {
+    own f: reflect.SharedFunction<Returns = int, Throws = never> = double;
+    return f.call_dynamic({ "x": 21 }) catch (e) {
         _ => -1
     };
 }

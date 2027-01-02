@@ -1,17 +1,17 @@
 // Regression coverage for preserving mutable map/list/class identity across
 // calls and loop iterations.
 
-function put_map_with_key(m: map<string, int>, key: string) -> int {
+function put_map_with_key(mut m: map<string, int>, key: string) -> int {
     m.set(key, 1);
     return m.length();
 }
 
 function map_aliasing_without_caller_read() -> string {
-    let m: map<string, int> = {};
-    let out = "";
-    let i = 0;
+    own m: map<string, int> = {};
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_map_with_key(m, "k" + i.to_string()) catch (e) {
+        own n = put_map_with_key(mut m, "k" + i.to_string()) catch (e) {
             _ => -1
         };
         out = out + n.to_string() + ",";
@@ -21,11 +21,11 @@ function map_aliasing_without_caller_read() -> string {
 }
 
 function map_aliasing_with_caller_read() -> string {
-    let m: map<string, int> = {};
-    let out = "";
-    let i = 0;
+    own m: map<string, int> = {};
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_map_with_key(m, "k" + i.to_string()) catch (e) {
+        own n = put_map_with_key(mut m, "k" + i.to_string()) catch (e) {
             _ => -1
         };
         out = out + n.to_string() + ",";
@@ -34,85 +34,85 @@ function map_aliasing_with_caller_read() -> string {
     out + " caller=" + m.length().to_string()
 }
 
-function put_map_tail(m: map<string, int>, key: string) -> int {
+function put_map_tail(mut m: map<string, int>, key: string) -> int {
     m.set(key, 1);
     m.length()
 }
 
 function map_aliasing_return_phi() -> string {
-    let m: map<string, int> = {};
-    let out = "";
-    let i = 0;
+    own m: map<string, int> = {};
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_map_tail(m, "k" + i.to_string());
+        own n = put_map_tail(mut m, "k" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }
     out
 }
 
-function put_fresh_map(m: map<string, int>) -> int {
+function put_fresh_map(mut m: map<string, int>) -> int {
     m.set("k", 1);
     m.length()
 }
 
 function map_allocated_inside_loop() -> string {
-    let out = "";
-    let i = 0;
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let m: map<string, int> = {};
-        let n = put_fresh_map(m);
+        own m: map<string, int> = {};
+        own n = put_fresh_map(mut m);
         out = out + n.to_string() + ",";
         i += 1;
     }
     out
 }
 
-function put_int(xs: int[]) -> int {
+function put_int(mut xs: int[]) -> int {
     xs.push(1);
     xs.length()
 }
 
 function int_list_aliasing() -> string {
-    let xs: int[] = [];
-    let out = "";
-    let i = 0;
+    own xs: int[] = [];
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_int(xs);
+        own n = put_int(mut xs);
         out = out + n.to_string() + ",";
         i += 1;
     }
     out
 }
 
-function put_string(xs: string[], value: string) -> int {
+function put_string(mut xs: string[], value: string) -> int {
     xs.push(value);
     xs.length()
 }
 
 function string_list_aliasing() -> string {
-    let xs: string[] = [];
-    let out = "";
-    let i = 0;
+    own xs: string[] = [];
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_string(xs, "v" + i.to_string());
+        own n = put_string(mut xs, "v" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }
     out
 }
 
-function put_nested(xs: int[][], value: int) -> int {
+function put_nested(mut xs: int[][], value: int) -> int {
     xs.push([value]);
     xs.length()
 }
 
 function nested_list_aliasing() -> string {
-    let xs: int[][] = [];
-    let out = "";
-    let i = 0;
+    own xs: int[][] = [];
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_nested(xs, i);
+        own n = put_nested(mut xs, i);
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -120,20 +120,20 @@ function nested_list_aliasing() -> string {
 }
 
 class Counter {
-    n: int,
+    mut n: int,
 }
 
-function bump(counter: Counter) -> int {
+function bump(mut counter: Counter) -> int {
     counter.n = counter.n + 1;
     counter.n
 }
 
 function class_field_aliasing() -> string {
-    let counter = Counter { n: 0 };
-    let out = "";
-    let i = 0;
+    own counter = Counter { n: 0 };
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = bump(counter);
+        own n = bump(mut counter);
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -141,20 +141,20 @@ function class_field_aliasing() -> string {
 }
 
 class MapBox {
-    items: map<string, int>,
+    mut items: map<string, int>,
 }
 
-function put_box(box: MapBox, key: string) -> int {
+function put_box(mut box: MapBox, key: string) -> int {
     box.items.set(key, 1);
     box.items.length()
 }
 
 function class_map_aliasing() -> string {
-    let box = MapBox { items: {} };
-    let out = "";
-    let i = 0;
+    own box = MapBox { items: {} };
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_box(box, "k" + i.to_string());
+        own n = put_box(mut box, "k" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }
@@ -162,20 +162,20 @@ function class_map_aliasing() -> string {
 }
 
 class Acc {
-    items: string[],
+    mut items: string[],
 }
 
-function put_acc(acc: Acc, value: string) -> int {
+function put_acc(mut acc: Acc, value: string) -> int {
     acc.items.push(value);
     acc.items.length()
 }
 
 function class_list_aliasing() -> string {
-    let acc = Acc { items: [] };
-    let out = "";
-    let i = 0;
+    own acc = Acc { items: [] };
+    own out = "";
+    own i = 0;
     while (i < 3) {
-        let n = put_acc(acc, "v" + i.to_string());
+        own n = put_acc(mut acc, "v" + i.to_string());
         out = out + n.to_string() + ",";
         i += 1;
     }

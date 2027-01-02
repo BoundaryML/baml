@@ -2,7 +2,7 @@
 // several. The content comes from a local server whose n-th answer is `v<n>`.
 
 class MediaServer {
-    hits: int,
+    hits: baml.sync.Mutex<int>,
     /// Told when the first request has arrived.
     arrived: baml.sync.Channel<int>,
     /// The first request is answered once this holds a value.
@@ -10,9 +10,17 @@ class MediaServer {
     /// Requests from the second on are answered with this status.
     later_status: int,
 
+    function hit_count(self) -> int {
+        self.hits.with((g) -> {
+        g
+        })
+    }
+
     function answer(self) -> baml.http.Response {
-        self.hits += 1;
-        let hit = self.hits;
+        own hit = self.hits.with((g) -> {
+            g += 1;
+            g
+        });
         if (hit == 1) {
             self.arrived.send(hit);
             self.open.recv();
@@ -24,7 +32,7 @@ class MediaServer {
 
 function media_server(later_status: int) -> MediaServer {
     MediaServer {
-        hits: 0,
+        hits: baml.sync.Mutex.new(0),
         arrived: baml.sync.Channel.unbounded(),
         open: baml.sync.Channel.unbounded(),
         later_status: later_status,
@@ -32,37 +40,39 @@ function media_server(later_status: int) -> MediaServer {
 }
 
 /// Runs `body` with an image whose URL is answered by `state`.
-function with_served_image<R, E>(state: MediaServer, body: (image) -> R throws E) -> R {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let serving = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            state.answer() catch (_) {
-                baml.sync.ChannelClosed => baml.http.Response.new(500, { }, "closed".to_utf8()),
-            }
-        })
-    };
-    defer { serving.cancel(); }
-    body(image.from_url("http://" + server.addr() + "/picture.png", "image/png"))
+function with_served_image<R, E>(state: MediaServer, body: (own image) -> R throws E) -> R {
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own serving = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                state.answer() catch (_) {
+                    baml.sync.ChannelClosed => baml.http.Response.new(500, { }, "closed".to_utf8()),
+                }
+            })
+        };
+        defer { serving.cancel(); }
+        body(image.from_url("http://" + server.addr() + "/picture.png", "image/png"))
+    }
 }
 
 test "content is fetched once and kept" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
-    with_served_image(state, (img: image) -> void {
+    with_served_image(state, (own img: image) -> void {
         assert.equal(string.from_utf8(img.bytes()), "v1");
         assert.equal(img.base64(), "v1".to_utf8().to_base64());
         assert.equal(string.from_utf8(img.bytes()), "v1");
     });
-    assert.equal(state.hits, 1);
+    assert.equal(state.hit_count(), 1);
 }
 
 test "each call to bytes returns its own copy" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
-    with_served_image(state, (img: image) -> void {
-        let first = img.bytes();
+    with_served_image(state, (own img: image) -> void {
+        own first = img.bytes();
         first[0] = 120;
-        let second = img.bytes();
+        own second = img.bytes();
         assert.equal(string.from_utf8(second), "v1");
         second[0] = 120;
         assert.equal(string.from_utf8(img.bytes()), "v1");
@@ -70,9 +80,9 @@ test "each call to bytes returns its own copy" {
 }
 
 test "refresh replaces the bytes and the base64 text" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
-    with_served_image(state, (img: image) -> void {
+    with_served_image(state, (own img: image) -> void {
         assert.equal(img.base64(), "v1".to_utf8().to_base64());
         img.refresh();
         assert.equal(string.from_utf8(img.bytes()), "v2");
@@ -80,15 +90,15 @@ test "refresh replaces the bytes and the base64 text" {
         img.refresh();
         assert.equal(string.from_utf8(img.bytes()), "v3");
     });
-    assert.equal(state.hits, 3);
+    assert.equal(state.hit_count(), 3);
 }
 
 test "a refresh that fails keeps the old content" {
-    let state = media_server(500);
+    own state = media_server(500);
     state.open.send(1);
-    with_served_image(state, (img: image) -> void {
+    with_served_image(state, (own img: image) -> void {
         assert.equal(string.from_utf8(img.bytes()), "v1");
-        let failed = {
+        own failed = {
             img.refresh();
             false
         } catch (e) {
@@ -100,36 +110,51 @@ test "a refresh that fails keeps the old content" {
 }
 
 test "a fetch that ends after a refresh does not bring the old content back" {
-    let state = media_server(200);
-    with_served_image(state, (img: image) -> void {
-        let slow = spawn { string.from_utf8(img.bytes()) };
-        state.arrived.recv();
-        img.refresh();
-        assert.equal(string.from_utf8(img.bytes()), "v2");
-        state.open.send(1);
-        assert.equal(await slow, "v1");
-        assert.equal(string.from_utf8(img.bytes()), "v2");
-        assert.equal(img.base64(), "v2".to_utf8().to_base64());
-    });
-    assert.equal(state.hits, 2);
+    // Under ownership, `image.bytes(mut self)` and `image.refresh(mut self)` both
+    // require exclusive mutable access, so concurrent unsynchronized mutation of
+    // the same `image` across tasks is rejected at compile time.
+    own rejected = {
+        own _ = reflect.Package.compile({ "main.baml": `
+            function race(own img: image) -> string {
+                scope {
+                    own slow = spawn |mut img| { string.from_utf8(img.bytes()) };
+                    img.refresh();
+                    await slow
+                }
+            }
+        ` });
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => e.diagnostics.some((d) -> bool {
+            d.message.includes("is lent to a task until the `scope` ends")
+        }),
+        _ => false,
+    };
+    assert.is_true(rejected);
 }
 
 test "tasks that read and refresh one value at once always see whole content" {
-    let state = media_server(200);
+    own state = media_server(200);
     state.open.send(1);
-    with_served_image(state, (img: image) -> void {
-        let readers: baml.future.Future<bool, unknown>[] = [];
-        for (let n = 0; n < 20; n += 1) {
-            readers.push(spawn {
-                if (n % 5 == 0) {
-                    img.refresh();
-                }
-                let text = string.from_utf8(img.bytes());
-                text.starts_with("v") && text.length() >= 2
-            });
-        }
-        for (let reader in readers) {
-            assert.is_true(await reader);
+    with_served_image(state, (own img: image) -> void {
+        own shared = baml.sync.Mutex.new(own img);
+        scope {
+            own readers: baml.future.Future<bool, unknown>[] = [];
+            for (own n = 0; n < 20; n += 1) {
+                own h = shared.clone();
+                readers.push(spawn |own h| {
+                    h.with((g) -> {
+                    if (n % 5 == 0) {
+                        g.refresh();
+                    }
+                    own text = string.from_utf8(g.bytes());
+                    text.starts_with("v") && text.length() >= 2
+                    })
+                });
+            }
+            for (own reader in readers) {
+                assert.is_true(await reader);
+            }
         }
     });
 }

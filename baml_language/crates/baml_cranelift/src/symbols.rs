@@ -544,7 +544,58 @@ pub(crate) struct CompiledSymbols {
 
     pub nominal_cases_cache: FxHashMap<NominalCasesKey, Vec<(TypeDefId, FuncId)>>,
 
+    /// `true` iff any reachable function allocates a `SlotRef` (so class field
+    /// reads/writes need the cold `TAG_OBJ_SLOT_REF` indirection check).
+    pub has_slot_refs: bool,
     pub decls: SymbolDecls,
+}
+
+fn body_uses_slot_refs(body: &baml_bcu::mir::MirFunctionBody) -> bool {
+    use baml_bcu::mir::{
+        AllocHeapOp, CallHeapOp, FallibleHeapOp, InlineHeapOp, Rvalue, StatementKind,
+    };
+    body.blocks.iter().any(|bb| {
+        bb.statements.iter().any(|s| {
+            matches!(
+                s.kind,
+                StatementKind::Assign {
+                    value: Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(
+                            AllocHeapOp::SlotRefNewCell
+                                | AllocHeapOp::SlotRefNewField
+                                | AllocHeapOp::SlotRefNewMapEntry
+                                | AllocHeapOp::SlotRefNewMutex
+                        ),
+                        ..
+                    },
+                    ..
+                }
+            )
+        }) || matches!(
+            bb.terminator,
+            Some(Terminator::HeapCall {
+                op: CallHeapOp::Fallible(FallibleHeapOp::SlotRefNewArrayElem),
+                ..
+            })
+        )
+    })
+}
+
+fn func_uses_slot_refs(func: &baml_bcu::mir::MirFunction) -> bool {
+    let self_uses = match &func.kind {
+        MirFunctionKind::Bytecode(body) => body_uses_slot_refs(body),
+        MirFunctionKind::Builtin { .. } => false,
+    };
+    self_uses || func.lambdas.iter().any(func_uses_slot_refs)
+}
+
+fn program_uses_slot_refs(program: &LinkedMirProgram, reach: &ReachableSet) -> bool {
+    reach.funcs.iter().any(|spec| match spec.key {
+        crate::reach::CompiledFuncKey::TopLevel(fid) => {
+            func_uses_slot_refs(&program.func(fid).1.body)
+        }
+        _ => false,
+    })
 }
 
 /// Builds the internal BAML calling convention signature (`CallConv::Tail`):
@@ -928,6 +979,7 @@ impl CompiledSymbols {
             global_count_data: Some(global_count_data),
             scion: None,
             nominal_cases_cache,
+            has_slot_refs: program_uses_slot_refs(program, reach),
             decls: SymbolDecls {
                 funcs: funcs_snap,
                 data_colocated: data_snap,
@@ -1325,6 +1377,7 @@ impl CompiledSymbols {
                     .collect(),
             }),
             nominal_cases_cache: FxHashMap::default(),
+            has_slot_refs: true,
             decls: SymbolDecls {
                 funcs: funcs_snap,
                 data_colocated: data_snap,
@@ -1437,11 +1490,7 @@ impl MirVisitor<'_> for ScionRefCollector<'_> {
             if !self.plan.is_local_func(*fid)
                 && !matches!(
                     self.reach.builtins.get(fid),
-                    Some(
-                        BuiltinCallee::NativeIntrinsic
-                            | BuiltinCallee::ReflectRenderCause
-                            | BuiltinCallee::LogEmit,
-                    )
+                    Some(BuiltinCallee::ReflectRenderCause | BuiltinCallee::LogEmit)
                 )
             {
                 self.refs.call_funcs.insert(*fid);

@@ -1,24 +1,24 @@
-class Counter { value: int }
+class Counter { mut value: int }
 
 interface Source {
-    function next(self) -> int throws never
+    function next(mut self) -> int throws never
 }
 
 class Sequence {
-    counter: Counter
+    mut counter: Counter
     implements Source {
-        function next(self) -> int { tick(self.counter) }
+        function next(mut self) -> int { tick(mut self.counter) }
     }
 }
 
-function tick(counter: Counter) -> int {
+function tick(mut counter: Counter) -> int {
     counter.value = counter.value + 1
     counter.value
 }
 
 function number(value: int) -> int { value }
 function combine(a: int, b: int) -> int { a * 10 + b }
-function identity<T>(value: T) -> T { value }
+function identity<T>(own value: T) -> T { value }
 
 function and_value(a: bool, b: bool, c: bool) -> bool { a && b && c }
 function or_value(a: bool, b: bool, c: bool) -> bool { a || b || c }
@@ -30,17 +30,17 @@ function negated_truthiness(value: string?) -> int {
     if (!value) { 1 } else { 2 }
 }
 function mutable_value(a: bool, b: bool, c: bool) -> bool {
-    let value = false
+    own value = false
     if (c) { value = a && b }
     value
 }
 
 function truth_tables() -> bool {
-    let bits = 0
+    own bits = 0
     while (bits < 8) {
-        let a = (bits & 1) != 0
-        let b = (bits & 2) != 0
-        let c = (bits & 4) != 0
+        own a = (bits & 1) != 0
+        own b = (bits & 2) != 0
+        own c = (bits & 4) != 0
         if (and_value(a, b, c) != (bits == 7)) { return false }
         if (or_value(a, b, c) != (bits != 0)) { return false }
         if (mixed_value(a, b, c) != ((bits & 3) == 3 || c)) { return false }
@@ -52,99 +52,99 @@ function truth_tables() -> bool {
 }
 
 function condition_effects(a: bool, b: bool) -> int {
-    let counter = Counter { value: 0 }
-    if (a && { tick(counter); b } && { tick(counter); true }) { tick(counter) }
+    own counter = Counter { value: 0 }
+    if (a && { tick(mut counter); b } && { tick(mut counter); true }) { tick(mut counter) }
     counter.value
 }
 
 function coalesce(value: int?) -> int { value ?? 42 }
 function coalesce_effect(value: int?) -> int {
-    let counter = Counter { value: 0 }
-    let result = value ?? tick(counter)
+    own counter = Counter { value: 0 }
+    own result = value ?? tick(mut counter)
     result * 10 + counter.value
 }
 function coalesce_mutable(value: int?) -> int {
-    let result = 8
+    own result = 8
     result = value ?? 42
     result
 }
 
 function array_mixed() -> int[] { [number(1), 2, number(3)] }
 function array_effects() -> int[] {
-    let counter = Counter { value: 0 };
-    [tick(counter), 42, tick(counter), counter.value]
+    own counter = Counter { value: 0 };
+    [tick(mut counter), 42, tick(mut counter), counter.value]
 }
-function failing_operand(counter: Counter, divisor: int) -> int {
-    tick(counter)
+function failing_operand(mut counter: Counter, divisor: int) -> int {
+    tick(mut counter)
     1 / divisor
 }
 function prefix_unwind(divisor: int) -> int {
-    let counter = Counter { value: 0 }
+    own counter = Counter { value: 0 }
     {
-        let values = [tick(counter), 42, failing_operand(counter, divisor)]
+        own values = [tick(mut counter), 42, failing_operand(mut counter, divisor)]
         values[0] + values[1] + values[2]
     } catch (e) { baml.panics.DivisionByZero => counter.value }
 }
 function call_effects() -> int {
-    let counter = Counter { value: 0 }
-    combine(tick(counter), tick(counter))
+    own counter = Counter { value: 0 }
+    combine(tick(mut counter), tick(mut counter))
 }
 function indirect_effects() -> int {
-    let counter = Counter { value: 0 }
-    let call = (a: int, b: int) => { a * 10 + b }
-    call(tick(counter), tick(counter))
+    own counter = Counter { value: 0 }
+    own call = (a: int, b: int) => { a * 10 + b }
+    call(tick(mut counter), tick(mut counter))
 }
 function binary_effects() -> int {
-    let counter = Counter { value: 0 }
-    tick(counter) - tick(counter)
+    own counter = Counter { value: 0 }
+    tick(mut counter) - tick(mut counter)
 }
-function virtual_result(source: Source) -> int { source.next() }
+function virtual_result(mut source: Source) -> int { source.next() }
 function virtual_effects() -> int[] {
-    let source: Source = Sequence { counter: Counter { value: 0 } };
-    [virtual_result(source), 42, source.next()]
+    own source: Source = Sequence { counter: Counter { value: 0 } };
+    [virtual_result(mut source), 42, source.next()]
 }
 function generic_effects() -> int {
-    let counter = Counter { value: 0 }
-    combine(identity<int>(tick(counter)), identity<int>(tick(counter)))
+    own counter = Counter { value: 0 }
+    combine(identity<int>(tick(mut counter)), identity<int>(tick(mut counter)))
 }
 
-function constants() -> int { let a = 1 + 2; let b = a * 3; b + 4 }
+function constants() -> int { own a = 1 + 2; own b = a * 3; b + 4 }
 function overwritten(a: bool) -> int {
-    let result = 0
+    own result = 0
     if (a) { result = 1 } else { result = 2 }
     result
 }
 function overwritten_panic(divisor: int) -> int {
     {
-        let result = 1 / divisor
+        own result = 1 / divisor
         result = 42
         result
     } catch (e) { baml.panics.DivisionByZero => 7 }
 }
 function handler_observes_store(divisor: int) -> int {
-    let result = 1
+    own result = 1
     {
         result = 2
-        let unused = 1 / divisor
+        own unused = 1 / divisor
         result = 3
         result
     } catch (e) { baml.panics.DivisionByZero => result }
 }
 function constant_overflow() -> int {
-    let largest = 9223372036854775807
-    let one = 1
+    own largest = 9223372036854775807
+    own one = 1
     if (largest + one == -9223372036854775808) { 7 } else { 0 }
 }
-function parameter_copy(value: int) -> int {
-    let before = value
+function parameter_copy(own value: int) -> int {
+    own before = value
     value = 8
     before
 }
 function loop_values(count: int) -> int {
-    let index = 0
-    let total = 0
+    own index = 0
+    own total = 0
     while (index < count && total < 20000) {
-        let result = (index < 500 && index < 250) || index >= 750
+        own result = (index < 500 && index < 250) || index >= 750
         if (result) { total = total + 1 }
         index = index + 1
     }
@@ -152,8 +152,8 @@ function loop_values(count: int) -> int {
 }
 
 function iterator_sum(values: int[]) -> int {
-    let sum = 0
-    for (let value in values) { sum = sum + value }
+    own sum = 0
+    for (borrow value in values) { sum = sum + value }
     sum
 }
 

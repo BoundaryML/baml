@@ -73,38 +73,38 @@ class AzureClient {
         resource_name: string? = null,
         deployment_id: string? = null,
         api_version: string? = "2024-10-21",
-        base_url: ai.Credential? = null,
-        api_key: ai.Credential? = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own base_url: ai.Credential? = null,
+        own api_key: ai.Credential? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         temperature: float? = null,
         max_tokens: int? = null,
         max_completion_tokens: int? = null,
         top_p: float? = null,
-        stop: string[]? = null,
+        own stop: string[]? = null,
         seed: int? = null,
         capture_wire: bool = true,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
     ) -> AzureClient {
         AzureClient {
             model: model,
             resource_name: resource_name,
             deployment_id: deployment_id,
             api_version: api_version,
-            base_url: base_url,
-            api_key: api_key,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            base_url: own base_url,
+            api_key: own api_key,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             temperature: temperature,
             max_tokens: max_tokens,
             max_completion_tokens: max_completion_tokens,
             top_p: top_p,
-            stop: stop,
+            stop: own stop,
             seed: seed,
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: own timeout,
         }
     }
 
@@ -131,7 +131,7 @@ class AzureClient {
     /// per-key spans; a BAML constructor can only report at request time, so
     /// the error names every source that was checked.
     function resolved_base_url(self) -> string {
-        if let explicit: string = ai.wire.resolve_credential(self.base_url, null) {
+        if own explicit: string = ai.wire.resolve_credential(self.base_url, null) {
             if (self.resource_name != null || self.deployment_id != null) {
                 throw root.internal._azure_reject(
                     "openai.AzureClient takes base_url OR resource_name/deployment_id, not both",
@@ -139,18 +139,18 @@ class AzureClient {
             }
             return explicit;
         }
-        let deployment: string = self.deployment_id else {
+        own deployment: string = self.deployment_id else {
             throw root.internal._azure_reject(
                 "openai.AzureClient needs a deployment: set deployment_id to the deployment's name, or base_url to its full URL",
             );
         };
-        if let resource_name: string = self.resource_name {
+        if own resource_name: string = self.resource_name {
             return `https://${resource_name}.openai.azure.com/openai/deployments/${deployment}`;
         }
         // Azure prints the endpoint with a trailing slash in the portal, so
         // accept it either way rather than emitting a doubled separator.
-        if let endpoint: string = ai.wire.resolve_credential(null, "AZURE_OPENAI_ENDPOINT") {
-            let origin = if (endpoint.ends_with("/")) {
+        if own endpoint: string = ai.wire.resolve_credential(null, "AZURE_OPENAI_ENDPOINT") {
+            own origin = if (endpoint.ends_with("/")) {
                 endpoint.slice(0, endpoint.length() - 1)
             } else {
                 endpoint
@@ -165,9 +165,9 @@ class AzureClient {
     /// The provider record: everything the shared chat core needs to know
     /// about this endpoint.
     function compat(self) -> root.internal.ChatCompat {
-        let query: map<string, string> = {};
-        if let version: string = self.api_version {
-            let _ = query.set("api-version", version);
+        own query: map<string, string> = {};
+        if own version: string = self.api_version {
+            own _ = query.set("api-version", version);
         }
         root.internal.ChatCompat.new(
             provider = self.provider(),
@@ -176,7 +176,7 @@ class AzureClient {
             api_key_env = "AZURE_OPENAI_API_KEY",
             api_key_required = true,
             default_max_tokens = 4096,
-            compat_query = query,
+            compat_query = own query,
             cache_breakpoints = true,
             default_cache_args = self.default_cache_args(),
         )
@@ -200,11 +200,11 @@ class AzureClient {
             max_tokens = self.max_tokens,
             max_completion_tokens = self.max_completion_tokens,
             top_p = self.top_p,
-            stop = self.stop,
+            stop = self.stop.clone(),
             seed = self.seed,
-            headers = self.headers,
-            query_params = self.query_params,
-            request_body = self.request_body,
+            headers = self.headers.clone(),
+            query_params = self.query_params.clone(),
+            request_body = self.request_body.clone(),
         )
     }
 
@@ -235,7 +235,7 @@ class AzureClient {
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal
                 .chat_preview(self.compat(), self.params(preview = true), input) catch_all (e) {
-                    _ => throw ai.errors.normalize(e),
+                    _ => throw ai.errors.normalize(own e),
                 }
         }
 
@@ -247,7 +247,7 @@ class AzureClient {
                 capture_wire = self.capture_wire,
                 timeout_options = ai.LlmTimeoutOptions._resolve(self.timeout),
             ) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }
@@ -261,7 +261,7 @@ class AzureClient {
                 capture_wire = self.capture_wire,
                 timeout_options = ai.LlmTimeoutOptions._resolve(self.timeout),
             ) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

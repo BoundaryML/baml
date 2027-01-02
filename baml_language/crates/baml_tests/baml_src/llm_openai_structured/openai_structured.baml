@@ -43,8 +43,8 @@ function StructuredPick_spec(question: string) -> ai.FunctionSpec<StructuredAnsw
     }
 }
 
-function StructuredPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredAnswer {
-    StructuredPick_spec(question = question).call(client = client, on_event = on_event)
+function StructuredPick(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> StructuredAnswer {
+    StructuredPick_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function StructuredWords_spec(question: string) -> ai.FunctionSpec<string[]> {
@@ -58,8 +58,8 @@ function StructuredWords_spec(question: string) -> ai.FunctionSpec<string[]> {
     }
 }
 
-function StructuredWords(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string[] {
-    StructuredWords_spec(question = question).call(client = client, on_event = on_event)
+function StructuredWords(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string[] {
+    StructuredWords_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function StructuredCounts_spec(question: string) -> ai.FunctionSpec<map<string, int>> {
@@ -73,8 +73,8 @@ function StructuredCounts_spec(question: string) -> ai.FunctionSpec<map<string, 
     }
 }
 
-function StructuredCounts(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> map<string, int> {
-    StructuredCounts_spec(question = question).call(client = client, on_event = on_event)
+function StructuredCounts(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> map<string, int> {
+    StructuredCounts_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 class StructuredPhoto {
@@ -93,8 +93,8 @@ function StructuredPhotoPick_spec(question: string) -> ai.FunctionSpec<Structure
     }
 }
 
-function StructuredPhotoPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredPhoto {
-    StructuredPhotoPick_spec(question = question).call(client = client, on_event = on_event)
+function StructuredPhotoPick(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> StructuredPhoto {
+    StructuredPhotoPick_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function _structured_answer_json() -> string {
@@ -102,12 +102,12 @@ function _structured_answer_json() -> string {
 }
 
 function _structured_chat_body(content: string) -> string {
-    let text = baml.json.stringify(content);
+    own text = baml.json.stringify(content);
     `{"id":"chatcmpl-1","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":${text}},"finish_reason":"stop"}]}`
 }
 
 function _structured_responses_body(content: string) -> string {
-    let text = baml.json.stringify(content);
+    own text = baml.json.stringify(content);
     `{"id":"resp-1","model":"gpt-4o-mini","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":${text}}]}]}`
 }
 
@@ -122,9 +122,9 @@ function _structured_chat_client(mock: root.llm_mock.MockJsonServer, structured:
 
 function _structured_failure(error: unknown) -> string {
     match (error) {
-        let f: ai.errors.InvalidRequest => `InvalidRequest: ${f.detail}`,
-        let f: ai.errors.ParseFailed => `ParseFailed: ${f.message ?? "-"}`,
-        let f: ai.errors.Refused => "Refused",
+        borrow f: ai.errors.InvalidRequest => `InvalidRequest: ${f.detail}`,
+        borrow f: ai.errors.ParseFailed => `ParseFailed: ${f.message ?? "-"}`,
+        borrow f: ai.errors.Refused => "Refused",
         _ => "other",
     }
 }
@@ -135,10 +135,10 @@ function structured_chat_request() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let _ = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q"));
-            let body = mock.last_request().json();
-            let format = baml.json.path<json>(body, ".response_format");
-            let schema = baml.json.path<json>(format, ".json_schema.schema");
+            own _ = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q"));
+            own body = mock.last_request().json();
+            own format = baml.json.path<json>(body, ".response_format");
+            own schema = baml.json.path<json>(format, ".json_schema.schema");
             [
                 baml.json.path<string>(format, ".type"),
                 baml.json.path<string>(format, ".json_schema.name"),
@@ -168,7 +168,7 @@ function structured_chat_request_off() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let _ = ai.Agent.new(client = _structured_chat_client(mock, false)).run(StructuredPick_spec("q"));
+            own _ = ai.Agent.new(client = _structured_chat_client(mock, false)).run(StructuredPick_spec("q"));
             baml.json.path_or<string>(mock.last_request().json(), ".response_format.type", "absent")
         },
     )
@@ -184,7 +184,7 @@ function structured_chat_answer() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q")).value;
+            own answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q")).value;
             `${answer.title}|${answer.mood}|${answer.note ?? "null"}|${answer.place.city}`
         },
     )
@@ -203,7 +203,7 @@ function structured_chat_lenient_answer() -> string {
             root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json())),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let outcome = {
+            own outcome = {
                 ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPick_spec("q"));
                 "answered"
             } catch_all (e) {
@@ -219,7 +219,7 @@ test "a chat answer that is not the schema's JSON fails without a re-ask" {
 }
 
 function structured_chat_refusal() -> string {
-    let refusal = `{"id":"chatcmpl-1","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I can't help with that."},"finish_reason":"stop"}]}`;
+    own refusal = `{"id":"chatcmpl-1","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I can't help with that."},"finish_reason":"stop"}]}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(refusal)],
         (mock: root.llm_mock.MockJsonServer) -> {
@@ -243,8 +243,8 @@ function structured_chat_wrapped() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"value": ["a", "b"]}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let words = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredWords_spec("q")).value;
-            let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
+            own words = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredWords_spec("q")).value;
+            own schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
                 baml.json.path<string[]>(schema, ".required").join(","),
                 baml.json.path<string>(schema, ".properties.value.type"),
@@ -264,7 +264,7 @@ function structured_chat_rejects_map() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"value": {}}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let outcome = {
+            own outcome = {
                 ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredCounts_spec("q"));
                 "answered"
             } catch_all (e) {
@@ -286,7 +286,7 @@ function structured_chat_rejects_media() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let outcome = {
+            own outcome = {
                 ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredPhotoPick_spec("q"));
                 "answered"
             } catch_all (e) {
@@ -306,7 +306,7 @@ function structured_chat_rejects_stream() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let outcome = {
+            own outcome = {
                 ai.stream.from_spec<StructuredAnswer>(
                     StructuredPick_spec("q"),
                     client = _structured_chat_client(mock, true),
@@ -355,16 +355,16 @@ function StructuredSkipsPhotoPick_spec(question: string) -> ai.FunctionSpec<Stru
     }
 }
 
-function StructuredSkipsPhotoPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredSkipsPhoto {
-    StructuredSkipsPhotoPick_spec(question = question).call(client = client, on_event = on_event)
+function StructuredSkipsPhotoPick(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> StructuredSkipsPhoto {
+    StructuredSkipsPhotoPick_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function structured_chat_skipped_media() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"caption": "Sunset"}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredSkipsPhotoPick_spec("q")).value;
-            let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
+            own answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredSkipsPhotoPick_spec("q")).value;
+            own schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
                 baml.json.path<map<string, json>>(schema, ".properties").keys().collect().join(","),
                 answer.caption,
@@ -403,16 +403,16 @@ function StructuredMeetingPick_spec(question: string) -> ai.FunctionSpec<Structu
     }
 }
 
-function StructuredMeetingPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredMeeting {
-    StructuredMeetingPick_spec(question = question).call(client = client, on_event = on_event)
+function StructuredMeetingPick(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> StructuredMeeting {
+    StructuredMeetingPick_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function structured_chat_shaped_answer() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_chat_body(`{"topic": "Sync", "at": "2026-01-01T09:30:00+02:00"}`))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredMeetingPick_spec("q")).value;
-            let schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
+            own answer = ai.Agent.new(client = _structured_chat_client(mock, true)).run(StructuredMeetingPick_spec("q")).value;
+            own schema = baml.json.path<json>(mock.last_request().json(), ".response_format.json_schema.schema");
             [
                 baml.json.path<string>(schema, ".properties.at.type"),
                 answer.topic,
@@ -441,7 +441,7 @@ function structured_chat_refused_shape() -> string {
 }
 
 test "a string the type refuses is a parse failure with the refusal" {
-    let outcome = structured_chat_refused_shape();
+    own outcome = structured_chat_refused_shape();
     assert.is_true(outcome.starts_with("ParseFailed: the structured output does not fit"));
     assert.contains(outcome, "cannot parse \"next tuesday\"")
 }
@@ -465,8 +465,8 @@ function StructuredAgendaPick_spec(question: string) -> ai.FunctionSpec<Structur
     }
 }
 
-function StructuredAgendaPick(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> StructuredAgenda {
-    StructuredAgendaPick_spec(question = question).call(client = client, on_event = on_event)
+function StructuredAgendaPick(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> StructuredAgenda {
+    StructuredAgendaPick_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 /// How a structured answer of `pick`'s type fails when the model writes `answer`.
@@ -499,7 +499,7 @@ function structured_chat_misfit_mood() -> string {
 }
 
 test "a value that does not fit names where it is" {
-    let meeting = structured_chat_misfit_meeting();
+    own meeting = structured_chat_misfit_meeting();
     assert.is_true(meeting.starts_with("ParseFailed: the structured output does not fit"));
     assert.contains(meeting, "cannot parse \"next tuesday\"");
     assert.is_true(meeting.ends_with(" at .meeting.at"));
@@ -512,14 +512,14 @@ function structured_responses_round_trip() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_structured_responses_body(_structured_answer_json()))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 structured_output = true,
             );
-            let answer = ai.Agent.new(client = cl).run(StructuredPick_spec("q")).value;
-            let format = baml.json.path<json>(mock.last_request().json(), ".text.format");
+            own answer = ai.Agent.new(client = own cl).run(StructuredPick_spec("q")).value;
+            own format = baml.json.path<json>(mock.last_request().json(), ".text.format");
             [
                 baml.json.path<string>(format, ".type"),
                 baml.json.path<string>(format, ".name"),

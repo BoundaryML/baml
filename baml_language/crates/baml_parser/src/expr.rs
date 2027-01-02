@@ -14,21 +14,22 @@ use baml_syntax::{
     nodes::{
         AnyArrayElement, AnyElse, AnyExpr, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor,
         AnyObjectKey, AnyObjectMember, Arg, ArgList, ArrayElement, ArrayLiteral, AwaitExpr,
-        BacktickString, BinaryExpr, BreakExpr, CallExpr, CatchArm, CatchClause, CatchExpr,
-        ContinueExpr, ElseBranch, EnvAccessExpr, FieldAccessExpr, FieldValue, GenericApplyExpr,
-        GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
-        LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
-        ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, ScopeExpr, SiteTokenExpr,
-        SpawnExpr, SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding,
-        TupleExpr, TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        BacktickString, BinaryExpr, BindingLifetimeExpr, BreakExpr, CallExpr, CaptureItem,
+        CaptureList, CatchArm, CatchClause, CatchExpr, ContinueExpr, ElseBranch, EnvAccessExpr,
+        FieldAccessExpr, FieldValue, GenericApplyExpr, GenericArgs, GenericParamList,
+        GlobalSpawnExpr, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr, LiteralExpr, MapEntry,
+        MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen, ObjectField, ObjectLiteral,
+        OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr, ParenExpr, PassElement,
+        PathExpr, PathSegment, QuoteExpr, ReturnExpr, ScopeExpr, SiteTokenExpr, SpawnExpr,
+        SpreadElement, TaggedTemplateExpr, ThrowExpr, TraceBinding, TupleExpr, TupleFieldExpr,
+        TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
-            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
-            StringToken,
+            AnyArrow, CaptureModifier, CatchKw, LiteralExprToken, MemberDot, NameToken,
+            PassModifier, SiteToken, StringToken,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -39,15 +40,18 @@ use crate::{
     error::ParseError,
     items::{Annotation, StringSite, at_macro_attribute, dotted_name, param_list, string_lit},
     lookahead::{
-        PATH_SEGMENT, PLAIN_WORD, at_binding_intro, at_catch_clause_start, at_implements_head,
-        at_throws_clause, brace_literal_before_body, brace_looks_like_fields,
-        looks_like_generic_args, looks_like_generic_lambda, looks_like_lambda, looks_like_map,
-        looks_like_qualified_projection, looks_like_upcast,
+        PATH_SEGMENT, PLAIN_WORD, at_binding_lifetime, at_catch_clause_start, at_implements_head,
+        at_pass_modifier, at_sig, at_throws_clause, binding_intro_at, brace_literal_before_body,
+        brace_looks_like_fields, looks_like_generic_args, looks_like_generic_lambda,
+        looks_like_lambda, looks_like_map, looks_like_qualified_projection, looks_like_upcast,
     },
     parser::{Parse, Parser},
     patterns::{pattern, pattern_after_introducer},
-    stmts::{block, body_block},
-    types::{MEMBER_NAME, any_type, eat_throws, qualified_path_expr},
+    stmts::{block, body_block, eat_binding_introducer},
+    types::{
+        MEMBER_NAME, TypeOpts, any_type, any_type_with, eat_throws, qualified_path_expr,
+        throws_clause_with,
+    },
 };
 
 bitflags::bitflags! {
@@ -486,10 +490,44 @@ fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
             p.alloc(Mark::of(kw), AwaitExpr { kw, operand }),
         ));
     }
+    if at_binding_lifetime(p.cur)
+        && let Some(kw) = p.cur.eat::<ctx::BindingLifetime>()
+    {
+        p.enter_nesting("an expression")?;
+        let operand = expr_bp(p, PREFIX_BINDING_POWER, r);
+        p.leave_nesting();
+        return Ok(AnyExpr::BindingLifetime(
+            p.alloc(Mark::of(kw), BindingLifetimeExpr { kw, operand }),
+        ));
+    }
     if let Some(kw) = p.cur.eat::<kw::Spawn>() {
         return Ok(AnyExpr::Spawn(spawn_expr(p, kw, r)));
     }
+    if at_global_spawn(p.cur, r)
+        && let Some(kw) = p.cur.eat::<ctx::GlobalSpawn>()
+    {
+        return Ok(AnyExpr::GlobalSpawn(global_spawn_expr(p, kw, r)));
+    }
     primary(p, r)
+}
+
+fn at_global_spawn(cur: Cursor<'_>, r: Restrictions) -> bool {
+    if !cur.at(TokenKind::GlobalSpawn) || cur.newline_between_sig(cur.pos(), cur.pos() + 1) {
+        return false;
+    }
+    match cur.kind(1) {
+        Some(TokenKind::Pipe | TokenKind::With) => true,
+        Some(TokenKind::LBrace) => at_word_block(cur, TokenKind::GlobalSpawn, r),
+        Some(kind) if StringToken::KINDS.contains(kind) || kind == TokenKind::BacktickStart => true,
+        Some(_)
+            if cur.nth_is_ident(1)
+                && !at_catch_clause_start(at_sig(cur, cur.pos() + 1))
+                && matches!(cur.kind(2), Some(TokenKind::LBrace | TokenKind::With)) =>
+        {
+            true
+        }
+        _ => false,
+    }
 }
 
 fn at_statement_end(cur: Cursor<'_>) -> bool {
@@ -731,12 +769,17 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     } else {
         None
     };
-    if label.is_none() && !at_expression_start(p.cur) {
+    let pass = if at_pass_modifier(p.cur) {
+        p.cur.eat_in::<PassModifier>()
+    } else {
+        None
+    };
+    if label.is_none() && pass.is_none() && !at_expression_start(p.cur) {
         p.unexpected("expression");
         return None;
     }
     let value = operand(p, Restrictions::empty());
-    Some(p.alloc(mark, Arg { label, value }))
+    Some(p.alloc(mark, Arg { label, pass, value }))
 }
 
 impl Parse for GenericArgs {
@@ -764,6 +807,11 @@ impl Parse for ArrayLiteral {
                         comma: None,
                     },
                 ))
+            } else if at_pass_modifier(p.cur)
+                && let Some(pass) = p.cur.eat_in::<PassModifier>()
+            {
+                let value = operand(p, Restrictions::empty());
+                AnyArrayElement::Pass(p.alloc(mark, PassElement { pass, value }))
             } else {
                 let Ok(value) = operand(p, Restrictions::empty()) else {
                     p.cur.skip();
@@ -807,6 +855,11 @@ impl Parse for MapLiteral {
                 }
                 let key = expr(p, Restrictions::empty()).ok()?;
                 let colon = p.expect::<punct::Colon>();
+                let pass = if colon.is_ok() && at_pass_modifier(p.cur) {
+                    p.cur.eat_in::<PassModifier>()
+                } else {
+                    None
+                };
                 let value = match colon {
                     Ok(_) if p.cur.at_set(STATEMENT_KEYWORD) => Err(p.missing("map value")),
                     Ok(_) if at_expression_start(p.cur) => expr(p, Restrictions::empty()),
@@ -821,6 +874,7 @@ impl Parse for MapLiteral {
                         MapEntry {
                             key,
                             colon,
+                            pass,
                             value,
                             comma,
                         },
@@ -869,6 +923,14 @@ fn object_literal(
                     missing_sep,
                 ));
             }
+            let pass = if p.cur.at_in::<PassModifier>()
+                && p.cur.nth_is_ident(1)
+                && matches!(p.cur.kind(2), Some(TokenKind::Comma | TokenKind::RBrace))
+            {
+                p.cur.eat_in::<PassModifier>()
+            } else {
+                None
+            };
             let (key, shorthand) = if let Some(head) = p.cur.eat_set::<NameToken>(EXPR_NAME) {
                 let key = dotted_name(p, head, Ident::KINDS, "identifier");
                 let shorthand = p.out.get(key).segments.is_empty()
@@ -899,12 +961,17 @@ fn object_literal(
                 None
             } else {
                 p.cur.eat::<punct::Colon>().map(|colon| {
+                    let pass = if at_pass_modifier(p.cur) {
+                        p.cur.eat_in::<PassModifier>()
+                    } else {
+                        None
+                    };
                     let value = if p.cur.at_set(STATEMENT_KEYWORD) || !at_expression_start(p.cur) {
                         Err(p.missing("field value"))
                     } else {
                         expr(p, Restrictions::empty())
                     };
-                    FieldValue { colon, value }
+                    FieldValue { colon, pass, value }
                 })
             };
             if !shorthand && value.is_none() {
@@ -913,7 +980,15 @@ fn object_literal(
             let comma = p.cur.eat::<punct::Comma>();
             let missing_sep = comma.is_none().then_some("',' or '}' after object field");
             Some((
-                AnyObjectMember::Field(p.alloc(mark, ObjectField { key, value, comma })),
+                AnyObjectMember::Field(p.alloc(
+                    mark,
+                    ObjectField {
+                        pass,
+                        key,
+                        value,
+                        comma,
+                    },
+                )),
                 missing_sep,
             ))
         },
@@ -931,18 +1006,46 @@ fn object_literal(
     )
 }
 
+impl Parse for CaptureList {
+    type Head = Token!["|"];
+    fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
+        let items = p.sep_list(TokenKind::Pipe, capture_item);
+        let r = p.expect::<punct::Pipe>();
+        p.alloc(Mark::of(l), CaptureList { l, items, r })
+    }
+}
+
+fn capture_item(p: &mut Parser<'_, '_>) -> Option<Id<CaptureItem>> {
+    let mark = p.cur.mark();
+    let modifier = if p.cur.at_in::<CaptureModifier>() && p.cur.nth_is_ident(1) {
+        p.cur.eat_in::<CaptureModifier>()
+    } else {
+        None
+    };
+    let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) else {
+        p.unexpected("captured place");
+        return None;
+    };
+    let path = dotted_name(p, head, MEMBER_NAME, "field name after '.'");
+    Some(p.alloc(mark, CaptureItem { modifier, path }))
+}
+
 impl Parse for LambdaExpr {
     type Head = (Option<Id<Bogus>>, Token!["("]);
     fn parse(p: &mut Parser<'_, '_>, (rejected_generics, l): Self::Head) -> Id<Self> {
         let mark = rejected_generics.map_or(Mark::of(l), |bogus| p.mark_of(AnyNodeId::of(bogus)));
         let params = param_list(p, l, Annotation::Optional);
         let arrow = p.expect_in::<AnyArrow>("'->' after lambda parameters");
-        let ret = if p.cur.at(TokenKind::LBrace) || at_throws_clause(p.cur) {
+        let ret = if p.cur.at(TokenKind::LBrace)
+            || p.cur.at(TokenKind::Pipe)
+            || at_throws_clause(p.cur)
+        {
             None
         } else {
-            any_type(p).ok()
+            any_type_with(p, TypeOpts::STOP_AT_CAPTURE).ok()
         };
-        let throws = eat_throws(p).map(|kw| ThrowsClause::parse(p, kw));
+        let throws = eat_throws(p).map(|kw| throws_clause_with(p, kw, TypeOpts::STOP_AT_CAPTURE));
+        let captures = p.cur.eat::<punct::Pipe>().map(|l| CaptureList::parse(p, l));
         let body = body_block(p, "lambda body '{'");
         p.alloc(
             mark,
@@ -952,6 +1055,7 @@ impl Parse for LambdaExpr {
                 arrow,
                 ret,
                 throws,
+                captures,
                 body,
             },
         )
@@ -983,9 +1087,36 @@ impl From<IfLike> for AnyElse {
 
 fn if_expr(p: &mut Parser<'_, '_>, kw: Token!["if"], r: Restrictions) -> IfLike {
     let mark = Mark::of(kw);
-    if at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
+    if p.cur.at(TokenKind::LParen)
+        && binding_intro_at(p.cur, 1)
+        && let Some(l) = p.cur.eat::<punct::LParen>()
+        && let Some(introducer) = eat_binding_introducer(p)
     {
+        let pattern = pattern_after_introducer(p, Restrictions::empty());
+        let eq = p.expect_as::<punct::Equals>("'=' after if-let pattern");
+        let scrutinee = match eq {
+            Ok(_) => expr(p, Restrictions::empty()),
+            Err(missing) => Err(missing),
+        };
+        let r_paren = p.expect::<punct::RParen>();
+        let then_branch = body_block(p, "block after if-let scrutinee");
+        let else_branch = else_branch(p, r);
+        return IfLike::IfLet(p.alloc(
+            mark,
+            IfLetExpr {
+                kw,
+                l: Some(l),
+                introducer,
+                pattern,
+                eq,
+                scrutinee,
+                r: Some(r_paren),
+                then_branch,
+                else_branch,
+            },
+        ));
+    }
+    if let Some(introducer) = eat_binding_introducer(p) {
         let pattern = pattern_after_introducer(p, Restrictions::empty());
         let eq = p.expect_as::<punct::Equals>("'=' after if-let pattern");
         let scrutinee = match eq {
@@ -998,10 +1129,12 @@ fn if_expr(p: &mut Parser<'_, '_>, kw: Token!["if"], r: Restrictions) -> IfLike 
             mark,
             IfLetExpr {
                 kw,
+                l: None,
                 introducer,
                 pattern,
                 eq,
                 scrutinee,
+                r: None,
                 then_branch,
                 else_branch,
             },
@@ -1043,10 +1176,26 @@ fn else_branch(p: &mut Parser<'_, '_>, r: Restrictions) -> Option<ElseBranch> {
     Some(ElseBranch { kw, body })
 }
 
+fn eat_match_scrutinee_introducer(
+    p: &mut Parser<'_, '_>,
+) -> Option<baml_syntax::nodes::BindingIntroducer> {
+    let has_mut = crate::lookahead::match_scrutinee_intro(p.cur)?;
+    let kw = p.cur.eat_in::<baml_syntax::token::sets::LetIntroducer>()?;
+    let mut_kw = if has_mut {
+        p.cur.eat::<ctx::Mut>()
+    } else {
+        None
+    };
+    Some(baml_syntax::nodes::BindingIntroducer { kw, mut_kw })
+}
+
 fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> Id<MatchExpr> {
     let scrutinee = if let Some(l) = p.cur.eat::<punct::LParen>() {
+        let introducer = eat_match_scrutinee_introducer(p);
         let first = operand(p, Restrictions::empty());
-        let expr = if let Some(sep) = p.cur.eat::<punct::Comma>() {
+        let expr = if introducer.is_none()
+            && let Some(sep) = p.cur.eat::<punct::Comma>()
+        {
             let mut elements = Vec::new();
             if let Ok(item) = first {
                 elements.push(SepItem {
@@ -1087,6 +1236,7 @@ fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> I
             Mark::of(l),
             MatchParen {
                 l,
+                introducer,
                 expr,
                 ascription,
                 r,
@@ -1283,6 +1433,7 @@ fn catch_arm(p: &mut Parser<'_, '_>) -> Id<CatchArm> {
 }
 
 fn spawn_expr(p: &mut Parser<'_, '_>, kw: Token!["spawn"], r: Restrictions) -> Id<SpawnExpr> {
+    let captures = p.cur.eat::<punct::Pipe>().map(|l| CaptureList::parse(p, l));
     let name = if p.cur.at(TokenKind::LBrace)
         || p.cur.at(TokenKind::With)
         || !at_expression_start(p.cur)
@@ -1300,6 +1451,38 @@ fn spawn_expr(p: &mut Parser<'_, '_>, kw: Token!["spawn"], r: Restrictions) -> I
         Mark::of(kw),
         SpawnExpr {
             kw,
+            captures,
+            name,
+            with,
+            body,
+        },
+    )
+}
+
+fn global_spawn_expr(
+    p: &mut Parser<'_, '_>,
+    kw: Token![GlobalSpawn],
+    r: Restrictions,
+) -> Id<GlobalSpawnExpr> {
+    let captures = p.cur.eat::<punct::Pipe>().map(|l| CaptureList::parse(p, l));
+    let name = if p.cur.at(TokenKind::LBrace)
+        || p.cur.at(TokenKind::With)
+        || !at_expression_start(p.cur)
+    {
+        None
+    } else {
+        expr(p, r.before_body()).ok()
+    };
+    let with = p
+        .cur
+        .eat::<ctx::With>()
+        .map(|kw| with_clause(p, kw, r.before_body()));
+    let body = body_block(p, "'{' after spawn");
+    p.alloc(
+        Mark::of(kw),
+        GlobalSpawnExpr {
+            kw,
+            captures,
             name,
             with,
             body,

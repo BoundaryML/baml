@@ -513,6 +513,8 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
             capture_count: 0,
             body_required_type_args: 0,
             is_macro: false,
+            closure_kind: 0,
+            has_lends: false,
         },
         &mut arena,
     );
@@ -952,6 +954,8 @@ fn function_recipe(
         tags: Vec::new(),
         capture_count: 0,
         body_required_type_args: 0,
+        closure_kind: 0,
+        has_lends: false,
     }
 }
 

@@ -214,6 +214,7 @@ impl InferFunctionParamTy {
             name,
             ty,
             mode: FunctionParamMode::Required,
+            ownership: crate::ParamOwnership::Look,
         }
     }
 }
@@ -386,19 +387,24 @@ impl InferTy {
             InferTy::Union(members) => InferTy::Union(members.iter().map(&mut f).collect()),
             InferTy::Tuple(elements) => InferTy::Tuple(elements.iter().map(&mut f).collect()),
             InferTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => InferTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|param| InferFunctionParamTy {
                         name: param.name.clone(),
                         ty: f(&param.ty),
                         mode: param.mode,
+                        ownership: param.ownership,
                     })
                     .collect(),
                 ret: f(ret),
+                lends: lends.clone(),
                 throws: f(throws),
             },
             InferTy::Future(value, error) => InferTy::Future(f(value), f(error)),
@@ -474,19 +480,24 @@ impl Ty {
             crate::Ty::Union(members) => InferTy::Union(interned_all(members)),
             crate::Ty::Tuple(elements) => InferTy::Tuple(interned_all(elements)),
             crate::Ty::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => InferTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|param| InferFunctionParamTy {
                         name: param.name.clone(),
                         ty: Ty::from_plain(&param.ty),
                         mode: param.mode,
+                        ownership: param.ownership,
                     })
                     .collect(),
                 ret: Ty::from_plain(ret),
+                lends: lends.clone(),
                 throws: Ty::from_plain(throws),
             },
             crate::Ty::Future(value, error) => {
@@ -558,19 +569,24 @@ impl Ty {
             InferTy::Union(members) => crate::Ty::Union(plain_all(members)),
             InferTy::Tuple(elements) => crate::Ty::Tuple(plain_all(elements)),
             InferTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => crate::Ty::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|param| crate::FunctionParamTy {
                         name: param.name.clone(),
                         ty: param.ty.to_plain_closed(),
                         mode: param.mode,
+                        ownership: param.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.to_plain_closed()),
+                lends: lends.clone(),
                 throws: Box::new(throws.to_plain_closed()),
             },
             InferTy::Future(value, error) => crate::Ty::Future(
@@ -1014,11 +1030,13 @@ mod tests {
             },
             P::Union(Box::new([int(), P::Null])),
             P::Function {
+                kind: crate::ClosureKind::Shared,
                 params: Box::new([crate::FunctionParamTy::required(
                     Some(Name::new("x")),
                     int(),
                 )]),
                 ret: Box::new(int()),
+                lends: None,
                 throws: Box::new(P::Never),
             },
             P::Future(Box::new(int()), Box::new(P::Never)),

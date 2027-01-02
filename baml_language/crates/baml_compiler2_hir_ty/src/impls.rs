@@ -884,7 +884,9 @@ fn concrete_member_impls<'db>(
 /// narrowing, so its blanket default methods must stay out of both the ground
 /// registry and the inference-variable method probe.
 pub(crate) fn provides_concrete_members(lang: baml_base::LangRoots, interface: &DeclName) -> bool {
-    !interface.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "AnyClass")
+    baml_type::normalize::well_known_decl(lang, baml_type::normalize::WellKnownHead::AnyClass)
+        .as_ref()
+        != Some(interface)
 }
 
 /// Whether `member` of `interface` is `baml.Concrete`'s static `type()`.
@@ -911,7 +913,12 @@ fn derived_impl_allows(
     concrete: &Ty,
     interface: &DeclName,
 ) -> bool {
-    !interface.is_lang_root_type(lang_roots(db), baml_base::LangPackage::Reflect, "AnyClass")
+    baml_type::normalize::well_known_decl(
+        lang_roots(db),
+        baml_type::normalize::WellKnownHead::AnyClass,
+    )
+    .as_ref()
+        != Some(interface)
         || matches!(concrete.kind(), InferTy::Class(..))
 }
 
@@ -1517,6 +1524,11 @@ pub(crate) fn visible_default_interface_candidates(
     {
         roots.push(compare);
     }
+    if let Some(clone) = clone_goal(db)
+        && !roots.contains(&clone)
+    {
+        roots.push(clone);
+    }
     roots
 }
 
@@ -1528,6 +1540,8 @@ pub(crate) fn default_root_applies(
     let db = facts.db;
     if is_compare_interface(db, &interface.name) {
         derived_tuple_compare(facts, receiver, interface) == Some(true)
+    } else if is_clone_interface(db, &interface.name) {
+        derived_clone(facts, receiver, interface) == Some(true)
     } else {
         true
     }
@@ -1599,6 +1613,156 @@ fn tuple_elements_compare<'db>(
     })))
 }
 
+pub(crate) fn is_clone_interface(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
+    baml_type::normalize::well_known_decl(
+        lang_roots(db),
+        baml_type::normalize::WellKnownHead::Clone,
+    )
+    .as_ref()
+        == Some(name)
+}
+
+fn clone_goal(db: &dyn baml_compiler2_hir::Db) -> Option<InferInterface> {
+    let name = baml_type::normalize::well_known_decl(
+        lang_roots(db),
+        baml_type::normalize::WellKnownHead::Clone,
+    )?;
+    Some(InferInterface::new(name, Box::new([]), Box::new([])))
+}
+
+/// Whether `ty` is an enum (or enum variant) satisfying `baml.Clone`.
+/// Enums are immutable Copy values, so every enum implements `Clone`.
+fn enum_is_clone(db: &dyn baml_compiler2_hir::Db, ty: &Ty, clone_iface: &InferInterface) -> bool {
+    if ty.has_infer()
+        || ty.has_error()
+        || !clone_iface.generics.is_empty()
+        || !clone_iface.associated_types.is_empty()
+        || !is_clone_interface(db, &clone_iface.name)
+    {
+        return false;
+    }
+    let expanded = expand_alias_head(ty, &AliasOnlyFacts::new(db));
+    matches!(
+        expanded.kind(),
+        InferTy::Enum(_) | InferTy::EnumVariant(..) | InferTy::FreshEnumVariant(..)
+    )
+}
+
+/// Whether the tuple `ty` implements `baml.Clone`: holds coinductively when
+/// every element satisfies `Clone`. `None` for any other question.
+pub(crate) fn derived_tuple_clone(
+    facts: &crate::facts::Facts<'_>,
+    ty: &Ty,
+    clone_iface: &InferInterface,
+) -> Option<bool> {
+    tuple_elements_clone(
+        facts.db,
+        RigidBounds::Judge(facts),
+        ty,
+        clone_iface,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    )
+    .map(|check| check == Ok(true))
+}
+
+/// Whether `ty` satisfies `baml.Clone` through a structural derivation (an
+/// enum, or a tuple whose elements all satisfy `Clone`). `None` for any other
+/// question.
+pub(crate) fn derived_clone(
+    facts: &crate::facts::Facts<'_>,
+    ty: &Ty,
+    clone_iface: &InferInterface,
+) -> Option<bool> {
+    if enum_is_clone(facts.db, ty, clone_iface) {
+        return Some(true);
+    }
+    derived_tuple_clone(facts, ty, clone_iface)
+}
+
+/// [`derived_tuple_clone`], as one step of a longer proof.
+fn tuple_elements_clone<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
+    ty: &Ty,
+    clone_iface: &InferInterface,
+    depth: u32,
+    in_progress: &mut Vec<(Ty, InferInterface)>,
+) -> Option<Result<bool, Exhausted>> {
+    if ty.has_infer()
+        || ty.has_error()
+        || !clone_iface.generics.is_empty()
+        || !clone_iface.associated_types.is_empty()
+        || !is_clone_interface(db, &clone_iface.name)
+    {
+        return None;
+    }
+    let aliases = AliasOnlyFacts::new(db);
+    let expanded = expand_alias_head(ty, &aliases);
+    let InferTy::Tuple(elements) = expanded.kind() else {
+        return None;
+    };
+    if in_progress
+        .iter()
+        .any(|(active_ty, target)| active_ty == &expanded && target == clone_iface)
+    {
+        return Some(Ok(true));
+    }
+    if depth == 0 {
+        return Some(Err(Exhausted));
+    }
+    in_progress.push((expanded.clone(), clone_iface.clone()));
+    let res = all_hold(elements.iter().map(|element| {
+        let element = expand_alias_head(element, &aliases).widen_literal();
+        bound_holds(db, rigid, &element, clone_iface, depth - 1, in_progress)
+    }));
+    in_progress.pop();
+    Some(res)
+}
+
+/// Whether a union (including recursive union aliases like `baml.json.json`)
+/// satisfies `baml.Clone`: holds coinductively when every arm satisfies `Clone`.
+/// At runtime, every union value is one of its concrete arms, so virtual
+/// dispatch on `Clone.clone` resolves to that arm's implementation.
+fn union_elements_clone<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
+    ty: &Ty,
+    clone_iface: &InferInterface,
+    depth: u32,
+    in_progress: &mut Vec<(Ty, InferInterface)>,
+) -> Option<Result<bool, Exhausted>> {
+    if ty.has_infer()
+        || ty.has_error()
+        || !clone_iface.generics.is_empty()
+        || !clone_iface.associated_types.is_empty()
+        || !is_clone_interface(db, &clone_iface.name)
+    {
+        return None;
+    }
+    let aliases = AliasOnlyFacts::new(db);
+    let expanded = expand_alias_head(ty, &aliases);
+    let InferTy::Union(members) = expanded.kind() else {
+        return None;
+    };
+    if in_progress
+        .iter()
+        .any(|(active_ty, target)| active_ty == &expanded && target == clone_iface)
+    {
+        return Some(Ok(true));
+    }
+    if depth == 0 {
+        return Some(Err(Exhausted));
+    }
+    in_progress.push((expanded.clone(), clone_iface.clone()));
+    let res = all_hold(members.iter().map(|member| {
+        let member = expand_alias_head(member, &aliases).widen_literal();
+        bound_holds(db, rigid, &member, clone_iface, depth - 1, in_progress)
+    }));
+    in_progress.pop();
+    Some(res)
+}
+
 /// What to make of a bound on an `implements` block's own parameter when the
 /// match put a type parameter of the scope there: the `T` of `Box<T>` inside
 /// `function f<T>(x: Box<T>)`.
@@ -1616,6 +1780,9 @@ pub enum ResolvedImplementation<'db> {
     Explicit(ResolvedImpl<'db>),
     DefaultImpl(DefaultImplRef<'db>),
     DerivedTupleCompare,
+    DerivedEnumClone,
+    DerivedTupleClone,
+    DerivedUnionClone,
 }
 
 /// Select explicit implementations before `default implements` or conditional
@@ -1650,7 +1817,32 @@ pub fn resolve_implementation<'db>(
         BLANKET_IMPL_BOUND_DEPTH,
         &mut Vec::new(),
     );
-    (compares == Some(Ok(true))).then_some(ResolvedImplementation::DerivedTupleCompare)
+    if compares == Some(Ok(true)) {
+        return Some(ResolvedImplementation::DerivedTupleCompare);
+    }
+    if enum_is_clone(db, concrete, interface) {
+        return Some(ResolvedImplementation::DerivedEnumClone);
+    }
+    let tuple_clones = tuple_elements_clone(
+        db,
+        rigid,
+        concrete,
+        interface,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    );
+    if tuple_clones == Some(Ok(true)) {
+        return Some(ResolvedImplementation::DerivedTupleClone);
+    }
+    let clones = union_elements_clone(
+        db,
+        rigid,
+        concrete,
+        interface,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    );
+    (clones == Some(Ok(true))).then_some(ResolvedImplementation::DerivedUnionClone)
 }
 
 /// A search ran out of depth before it was decided. Not the same as an answer
@@ -2249,18 +2441,27 @@ impl<C: TypeContext> PatternMatcher<'_, C> {
             }
             (
                 InferTy::Function {
+                    kind: pk,
                     params: pp,
                     ret: pr,
+                    lends: pl,
                     throws: pt,
-                    ..
                 },
                 InferTy::Function {
+                    kind: tk,
                     params: tp,
                     ret: tr,
+                    lends: tl,
                     throws: tt,
-                    ..
                 },
-            ) if pp.len() == tp.len() && pp.iter().zip(tp).all(|(p, t)| p.mode == t.mode) => {
+            ) if pk == tk
+                && pl == tl
+                && pp.len() == tp.len()
+                && pp
+                    .iter()
+                    .zip(tp)
+                    .all(|(p, t)| p.mode == t.mode && p.ownership == t.ownership) =>
+            {
                 let params = pp.iter().zip(tp).map(|(p, t)| (&p.ty, &t.ty));
                 self.all(params.chain([(pr, tr), (pt, tt)]))
             }
@@ -2372,6 +2573,27 @@ fn bound_holds<'db>(
         }
     };
     if let Some(check) = tuple_elements_compare(db, rigid, actual, bound, depth, in_progress) {
+        return check;
+    }
+    if is_clone_interface(db, &bound.name)
+        && bound.generics.is_empty()
+        && bound.associated_types.is_empty()
+    {
+        let expanded = expand_alias_head(actual, &AliasOnlyFacts::new(db));
+        if in_progress
+            .iter()
+            .any(|(active_ty, target)| active_ty == &expanded && target == bound)
+        {
+            return Ok(true);
+        }
+    }
+    if enum_is_clone(db, actual, bound) {
+        return Ok(true);
+    }
+    if let Some(check) = tuple_elements_clone(db, rigid, actual, bound, depth, in_progress) {
+        return check;
+    }
+    if let Some(check) = union_elements_clone(db, rigid, actual, bound, depth, in_progress) {
         return check;
     }
     if has_unconditional_default(db, bound) {

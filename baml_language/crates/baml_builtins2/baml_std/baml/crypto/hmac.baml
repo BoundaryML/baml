@@ -40,7 +40,7 @@ rust "std_crypto" class HmacSha256 {
 
     /// Computes the 32-byte HMAC-SHA-256 tag of `data` under `key` in one shot.
     function mac(key: uint8array, data: uint8array) -> uint8array throws never {
-        let h = HmacSha256.new(key);
+        own h = HmacSha256.new(key);
         h._update(data);
         h._finish()
     }

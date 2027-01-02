@@ -24,7 +24,8 @@ use bex2_heap_types::{
     LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena, PackageKind,
     PackageObject, PackageSurface, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam,
     RustPayloadKind, SharedStr, SlotIndex, StringHash, StringObject, TagEntry, ThinPtr,
-    TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
+    TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, closure_kind_from_u8,
+    param_ownership_from_u8, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
@@ -71,6 +72,8 @@ pub struct MaterializedWellKnown {
     pub ordering_enum: Option<ThinPtr<EnumObject>>,
     pub json_alias_type: Option<ThinPtr<TypeObject>>,
     pub toml_item_alias_type: Option<ThinPtr<TypeObject>>,
+    /// Entry-point address (`TrampolineFn`) of `baml._drop_dynamic`, or `0` if absent.
+    pub drop_dynamic_fn: usize,
 }
 
 impl Default for MaterializedWellKnown {
@@ -80,6 +83,7 @@ impl Default for MaterializedWellKnown {
             ordering_enum: None,
             json_alias_type: None,
             toml_item_alias_type: None,
+            drop_dynamic_fn: 0,
         }
     }
 }
@@ -280,6 +284,16 @@ impl MaterializedProgram {
             .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(lang))
     }
 
+    pub fn lang_package_by_manifest_name(&self, manifest_name: &str) -> Option<LangPackage> {
+        self.packages
+            .iter()
+            .copied()
+            .find_map(|pkg| match unsafe { pkg.as_ref().kind } {
+                PackageKind::Language(lang) if lang.manifest_name() == manifest_name => Some(lang),
+                _ => None,
+            })
+    }
+
     pub fn find_lang_class(
         &self,
         lang: LangPackage,
@@ -310,6 +324,22 @@ impl MaterializedProgram {
                 &*local.namespace == namespace && &*local.name == name
             })
             .map(|MapEntry { value: enm, .. }| *enm)
+    }
+
+    pub fn find_lang_interface(
+        &self,
+        lang: LangPackage,
+        namespace: &str,
+        name: &str,
+    ) -> Option<ThinPtr<InterfaceObject>> {
+        let pkg = unsafe { self.lang_package(lang)?.as_ref() };
+        let entries = unsafe { pkg.interfaces.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: iface, .. }| *iface)
     }
 
     pub fn find_reflect_class(&self, namespace: &str, name: &str) -> Option<ThinPtr<ClassObject>> {
@@ -571,20 +601,28 @@ impl MaterializeCtx<'_> {
                     RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
                 }),
             StaticTypeDesc::Function {
+                kind,
                 params,
                 ret,
                 throws,
+                has_lends,
             } => RealizedTy::Function {
+                kind: closure_kind_from_u8(*kind),
                 params: params
                     .iter()
                     .map(|p| RealizedFunctionParamTy {
                         name: p.name.as_deref().map(Name::new),
                         ty: self.build_realized_ty(p.ty_idx),
                         mode: p.mode,
+                        ownership: param_ownership_from_u8(p.ownership),
                     })
                     .collect(),
                 ret: Box::new(self.build_realized_ty(*ret)),
                 throws: Box::new(self.build_realized_ty(*throws)),
+                lends: (*has_lends).then(|| baml_type::LendsClauseTy {
+                    ret_mut: false,
+                    places: Box::new([]),
+                }),
             },
             StaticTypeDesc::Future(ok, err) => RealizedTy::Future(
                 Box::new(self.build_realized_ty(*ok)),
@@ -675,20 +713,28 @@ impl MaterializeCtx<'_> {
                     TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
                 }),
             StaticTypeDesc::Function {
+                kind,
                 params,
                 ret,
                 throws,
+                has_lends,
             } => TyTemplate::Function {
+                kind: closure_kind_from_u8(*kind),
                 params: params
                     .iter()
                     .map(|p| TyTemplateFunctionParamTy {
                         name: p.name.as_deref().map(Name::new),
                         ty: self.build_ty_template_head(p.ty_idx),
                         mode: p.mode,
+                        ownership: param_ownership_from_u8(p.ownership),
                     })
                     .collect(),
                 ret: Box::new(self.build_ty_template_head(*ret)),
                 throws: Box::new(self.build_ty_template_head(*throws)),
+                lends: (*has_lends).then(|| baml_type::LendsClauseTy {
+                    ret_mut: false,
+                    places: Box::new([]),
+                }),
             },
             StaticTypeDesc::Future(ok, err) => TyTemplate::Future(
                 Box::new(self.build_ty_template_head(*ok)),
@@ -731,10 +777,9 @@ fn find_baml_alias_and_type(
     name: &str,
 ) -> (Option<usize>, Option<usize>) {
     let alias_idx = meta.type_aliases.iter().position(|a| {
-        meta.packages
-            .get(a.pkg_idx as usize)
-            .is_some_and(|p| p.name == "baml")
-            && a.namespace_path.as_deref() == Some(namespace)
+        meta.packages.get(a.pkg_idx as usize).is_some_and(|p| {
+            p.kind == bex2_abi::StaticPackageKind::Language(bex2_abi::StaticLangPackage::Baml)
+        }) && a.namespace_path.as_deref() == Some(namespace)
             && a.name == name
     });
     let existing_type_idx = alias_idx.and_then(|ai| {
@@ -1259,6 +1304,7 @@ unsafe fn materialize(
         let value_args = builder.write_slice(func.params.iter().map(|p| RawFunctionValueParam {
             name: SharedStr::from(p.name.as_str()),
             is_kwarg: p.is_kwarg,
+            ownership: p.ownership,
             ty: ctx.build_ty_template_head(p.ty_idx),
         }));
         let signature = match (func.ret_ty_idx, func.throws_ty_idx) {
@@ -1287,6 +1333,8 @@ unsafe fn materialize(
                 func.capture_count,
                 func.body_required_type_args,
                 func.is_macro,
+                func.closure_kind,
+                func.has_lends,
             ));
             if const { needs_drop::<RawFunctionObject>() } {
                 builder.register_object_drop(func_ptrs[idx].cast());
@@ -1763,6 +1811,17 @@ unsafe fn materialize(
         .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(LangPackage::Baml))
     {
         let baml_pkg_ref = unsafe { baml_pkg.as_ref() };
+        let fn_entries = unsafe { baml_pkg_ref.free_functions.as_slice_unchecked() };
+        if let Some(fn_ptr) = fn_entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                local.namespace.is_empty() && &*local.name == "_drop_dynamic"
+            })
+            .map(|MapEntry { value: f, .. }| *f)
+        {
+            well_known.drop_dynamic_fn =
+                unsafe { fn_ptr.as_ref() }.entry.as_ptr().as_ptr() as usize;
+        }
         let entries = unsafe { baml_pkg_ref.interfaces.as_slice_unchecked() };
         let find_iface_method = |ns: &str, iface_name: &str, method_name: &str| {
             let iface_ptr = entries
@@ -1828,6 +1887,7 @@ fn template_is_parametric(tmpl: &TyTemplate<TypeHead>) -> bool {
             params,
             ret,
             throws,
+            ..
         } => {
             params.iter().any(|p| template_is_parametric(&p.ty))
                 || template_is_parametric(ret)

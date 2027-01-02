@@ -451,7 +451,9 @@ fn seen_through(tree: &FileTree, id: AnyNodeId, skipped: &mut Vec<AnyNodeId>) ->
             Some(tree.get(stmt).expr.node_id())
         }
         AnyId::ParenExpr(paren) => tree.get(paren).inner.ok().map(|inner| inner.node_id()),
-        AnyId::MatchParen(paren) if tree.get(paren).ascription.is_none() => {
+        AnyId::MatchParen(paren)
+            if tree.get(paren).ascription.is_none() && tree.get(paren).introducer.is_none() =>
+        {
             tree.get(paren).expr.ok().map(|inner| inner.node_id())
         }
         AnyId::ParenForInHeader(paren) => Some(AnyNodeId::of(tree.get(paren).header)),

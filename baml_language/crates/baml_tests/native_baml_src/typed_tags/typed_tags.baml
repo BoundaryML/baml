@@ -15,7 +15,7 @@ enum WireKind {
 }
 
 class TableTag {
-    name: string,
+    mut name: string,
     schema: string,
 
     implements reflect.Tag {}
@@ -27,13 +27,13 @@ class TableTag {
 }
 
 class ProtoField {
-    number: int,
+    mut number: int,
     wire: WireKind,
     packed: bool,
     scale: float,
     note: string?,
-    labels: string[],
-    opts: map<string, int>,
+    mut labels: string[],
+    mut opts: map<string, int>,
 
     implements reflect.Tag {}
     implements reflect.FieldTag {
@@ -52,8 +52,8 @@ class ProtoField {
                 packed: packed,
                 scale: scale,
                 note: note,
-                labels: labels,
-                opts: opts,
+                labels: labels.clone(),
+                opts: opts.clone(),
             }
         }
     }
@@ -162,7 +162,7 @@ enum PlainEnum {
 }
 
 test "class docstring, has_tag, tag, and tags preserve order" {
-    let cls = reflect.Type.of<TaggedUser>().as_class();
+    own cls = reflect.Type.of<TaggedUser>().as_class();
     if (cls == null) {
         baml.sys.panic("expected class");
     }
@@ -171,7 +171,7 @@ test "class docstring, has_tag, tag, and tags preserve order" {
     assert.equal(cls.has_tag<TableTag>(), true);
     assert.equal(cls.has_tag<Marker>(), true);
 
-    let tbl = cls.tag<TableTag>();
+    own tbl = cls.tag<TableTag>();
     if (tbl == null) {
         baml.sys.panic("expected TableTag");
     }
@@ -180,35 +180,35 @@ test "class docstring, has_tag, tag, and tags preserve order" {
 
     // Mutating the returned tag instance must not affect subsequent reads.
     tbl.name = "mutated";
-    let tbl2 = cls.tag<TableTag>();
+    own tbl2 = cls.tag<TableTag>();
     if (tbl2 == null) {
         baml.sys.panic("expected second TableTag");
     }
     assert.equal(tbl2.name, "users");
 
-    let all = cls.tags();
+    own all = cls.tags();
     assert.equal(all.length(), 2);
-    let first_is_table = match (all[0]) {
-        let x: TableTag => true,
+    own first_is_table = match (all[0]) {
+        borrow x: TableTag => true,
         _ => false,
     };
-    let second_is_marker = match (all[1]) {
-        let x: Marker => true,
+    own second_is_marker = match (all[1]) {
+        borrow x: Marker => true,
         _ => false,
     };
     assert.equal(first_is_table, true);
     assert.equal(second_is_marker, true);
 
     // Upcast ClassTag[] element to reflect.Tag.
-    let base: reflect.Tag = all[0];
-    let upcast_ok = match (base) {
-        let t: TableTag => t.schema == "core",
+    borrow base: reflect.Tag = all[0];
+    own upcast_ok = match (base) {
+        borrow t: TableTag => t.schema == "core",
         _ => false,
     };
     assert.equal(upcast_ok, true);
 
     // Plain class has null docstring and no tags.
-    let plain = reflect.Type.of<PlainRecord>().as_class();
+    own plain = reflect.Type.of<PlainRecord>().as_class();
     if (plain == null) {
         baml.sys.panic("expected plain class");
     }
@@ -219,22 +219,22 @@ test "class docstring, has_tag, tag, and tags preserve order" {
 }
 
 test "field docstring, has_tag, tag, defaults, complex const args, and fresh mutation" {
-    let cls = reflect.Type.of<TaggedUser>().as_class();
+    own cls = reflect.Type.of<TaggedUser>().as_class();
     if (cls == null) {
         baml.sys.panic("expected class");
     }
-    let fields = cls.fields();
+    own fields = cls.fields();
     assert.equal(fields.length(), 3);
 
     // Field 0: id
-    let f_id = fields[0];
+    borrow f_id = fields[0];
     assert.equal(f_id.docstring(), "Primary key.");
     assert.equal(f_id.has_tag<ProtoField>(), true);
     assert.equal(f_id.has_tag<Marker>(), true);
     assert.equal(f_id.has_tag<UnusedFieldTag>(), false);
     assert.equal(f_id.tag<UnusedFieldTag>(), null);
 
-    let pf0 = f_id.tag<ProtoField>();
+    own pf0 = f_id.tag<ProtoField>();
     if (pf0 == null) {
         baml.sys.panic("expected ProtoField on id");
     }
@@ -247,9 +247,9 @@ test "field docstring, has_tag, tag, defaults, complex const args, and fresh mut
     assert.equal(pf0.opts.length(), 0);
 
     // Field 1: name
-    let f_name = fields[1];
+    borrow f_name = fields[1];
     assert.equal(f_name.docstring(), "Full name.");
-    let pf1 = f_name.tag<ProtoField>();
+    own pf1 = f_name.tag<ProtoField>();
     if (pf1 == null) {
         baml.sys.panic("expected ProtoField on name");
     }
@@ -268,7 +268,7 @@ test "field docstring, has_tag, tag, defaults, complex const args, and fresh mut
     pf1.number = 999;
     pf1.labels.push("c");
     pf1.opts["min"] = 42;
-    let pf1_fresh = f_name.tag<ProtoField>();
+    own pf1_fresh = f_name.tag<ProtoField>();
     if (pf1_fresh == null) {
         baml.sys.panic("expected fresh ProtoField on name");
     }
@@ -277,28 +277,28 @@ test "field docstring, has_tag, tag, defaults, complex const args, and fresh mut
     assert.equal(pf1_fresh.opts["min"], -1);
 
     // Declaration order on name: @Marker() then @ProtoField(...)
-    let name_tags = f_name.tags();
+    own name_tags = f_name.tags();
     assert.equal(name_tags.length(), 2);
-    let t0_marker = match (name_tags[0]) {
-        let x: Marker => true,
+    own t0_marker = match (name_tags[0]) {
+        borrow x: Marker => true,
         _ => false,
     };
-    let t1_proto = match (name_tags[1]) {
-        let x: ProtoField => true,
+    own t1_proto = match (name_tags[1]) {
+        borrow x: ProtoField => true,
         _ => false,
     };
     assert.equal(t0_marker, true);
     assert.equal(t1_proto, true);
 
     // Field 2: plain
-    let f_plain = fields[2];
+    borrow f_plain = fields[2];
     assert.equal(f_plain.docstring(), null);
     assert.equal(f_plain.has_tag<ProtoField>(), false);
     assert.equal(f_plain.tags().length(), 0);
 }
 
 test "enum and variant docstring, has_tag, tag, and tags" {
-    let enm = reflect.Type.of<Light>().as_enum();
+    own enm = reflect.Type.of<Light>().as_enum();
     if (enm == null) {
         baml.sys.panic("expected enum");
     }
@@ -306,21 +306,21 @@ test "enum and variant docstring, has_tag, tag, and tags" {
     assert.equal(enm.has_tag<EnumMeta>(), true);
     assert.equal(enm.has_tag<Marker>(), true);
 
-    let em = enm.tag<EnumMeta>();
+    own em = enm.tag<EnumMeta>();
     if (em == null) {
         baml.sys.panic("expected EnumMeta");
     }
     assert.equal(em.prefix, "LIGHT_");
     assert.equal(enm.tags().length(), 2);
 
-    let vals = enm.values();
+    own vals = enm.values();
     assert.equal(vals.length(), 3);
 
     // Red
     assert.equal(vals[0].docstring(), "Stop now.");
     assert.equal(vals[0].has_tag<VariantCode>(), true);
     assert.equal(vals[0].has_tag<Marker>(), true);
-    let vc0 = vals[0].tag<VariantCode>();
+    own vc0 = vals[0].tag<VariantCode>();
     if (vc0 == null) {
         baml.sys.panic("expected VariantCode on Red");
     }
@@ -329,14 +329,14 @@ test "enum and variant docstring, has_tag, tag, and tags" {
 
     // Green: @Marker then @VariantCode(code = 2)
     assert.equal(vals[1].docstring(), "Proceed.");
-    let gtags = vals[1].tags();
+    own gtags = vals[1].tags();
     assert.equal(gtags.length(), 2);
-    let g0_marker = match (gtags[0]) {
-        let x: Marker => true,
+    own g0_marker = match (gtags[0]) {
+        borrow x: Marker => true,
         _ => false,
     };
     assert.equal(g0_marker, true);
-    let vc1 = vals[1].tag<VariantCode>();
+    own vc1 = vals[1].tag<VariantCode>();
     if (vc1 == null) {
         baml.sys.panic("expected VariantCode on Green");
     }
@@ -350,7 +350,7 @@ test "enum and variant docstring, has_tag, tag, and tags" {
     assert.equal(vals[2].tags().length(), 0);
 
     // PlainEnum
-    let plain = reflect.Type.of<PlainEnum>().as_enum();
+    own plain = reflect.Type.of<PlainEnum>().as_enum();
     if (plain == null) {
         baml.sys.panic("expected PlainEnum");
     }
@@ -360,7 +360,7 @@ test "enum and variant docstring, has_tag, tag, and tags" {
 }
 
 test "scion reflect.Package.compile preserves typed tags" {
-    let dyn_pkg = reflect.Package.compile(
+    own dyn_pkg = reflect.Package.compile(
         {
             "dyn.baml": `
 /// Dynamically compiled tagged model.
@@ -375,23 +375,23 @@ class DynRow {
         packages = { "host": reflect.Package.current() },
     );
 
-    let cls = dyn_pkg.find_class("root.DynRow")?.as_type().as_class();
+    own cls = dyn_pkg.find_class("root.DynRow")?.as_type().as_class();
     if (cls == null) {
         baml.sys.panic("expected DynRow");
     }
     assert.equal(cls.docstring(), "Dynamically compiled tagged model.");
     assert.equal(cls.has_tag<TableTag>(), true);
-    let tbl = cls.tag<TableTag>();
+    own tbl = cls.tag<TableTag>();
     if (tbl == null) {
         baml.sys.panic("expected TableTag on DynRow");
     }
     assert.equal(tbl.name, "dyn_rows");
     assert.equal(tbl.schema, "public");
 
-    let fields = cls.fields();
+    own fields = cls.fields();
     assert.equal(fields.length(), 1);
     assert.equal(fields[0].docstring(), "Dynamic key.");
-    let pf = fields[0].tag<ProtoField>();
+    own pf = fields[0].tag<ProtoField>();
     if (pf == null) {
         baml.sys.panic("expected ProtoField on DynRow.k");
     }
@@ -400,17 +400,18 @@ class DynRow {
 }
 
 class CachedTag {
-    label: string,
-    items: string[],
+    mut label: string,
+    mut items: string[],
+    implements baml.Clone {}
     implements reflect.Tag {}
     implements reflect.ClassTag {
         function build_tag() -> Self throws never {
-            SHARED_CACHED_TAG
+            SHARED_CACHED_TAG.clone()
         }
     }
 }
 
-const SHARED_CACHED_TAG = CachedTag {
+global SHARED_CACHED_TAG = CachedTag {
     label: "original",
     items: ["a"],
 };
@@ -425,8 +426,8 @@ class NullableCollectionsTag {
             meta: map<string, int>? = null,
         ) -> Self throws never {
             NullableCollectionsTag {
-                items: items,
-                meta: meta,
+                items: if (items != null) { items.clone() } else { null },
+                meta: if (meta != null) { meta.clone() } else { null },
             }
         }
     }
@@ -441,11 +442,11 @@ class FreshnessAndNullableHost {
 }
 
 test "cached global tag returned from build_tag is deep-copied per read" {
-    let cls = reflect.Type.of<FreshnessAndNullableHost>().as_class();
+    own cls = reflect.Type.of<FreshnessAndNullableHost>().as_class();
     if (cls == null) {
         baml.sys.panic("expected class");
     }
-    let first = cls.tag<CachedTag>();
+    own first = cls.tag<CachedTag>();
     if (first == null) {
         baml.sys.panic("expected CachedTag");
     }
@@ -454,7 +455,7 @@ test "cached global tag returned from build_tag is deep-copied per read" {
     first.label = "mutated";
     first.items.push("b");
 
-    let second = cls.tag<CachedTag>();
+    own second = cls.tag<CachedTag>();
     if (second == null) {
         baml.sys.panic("expected second CachedTag");
     }
@@ -464,17 +465,17 @@ test "cached global tag returned from build_tag is deep-copied per read" {
 }
 
 test "nullable list and map tag args work with populated and empty literals" {
-    let cls = reflect.Type.of<FreshnessAndNullableHost>().as_class();
+    own cls = reflect.Type.of<FreshnessAndNullableHost>().as_class();
     if (cls == null) {
         baml.sys.panic("expected class");
     }
-    let fields = cls.fields();
-    let t0 = fields[0].tag<NullableCollectionsTag>();
+    own fields = cls.fields();
+    own t0 = fields[0].tag<NullableCollectionsTag>();
     if (t0 == null) {
         baml.sys.panic("expected NullableCollectionsTag on a");
     }
-    let items0 = t0.items;
-    let meta0 = t0.meta;
+    borrow items0 = t0.items;
+    borrow meta0 = t0.meta;
     if (items0 == null || meta0 == null) {
         baml.sys.panic("expected non-null collections on a");
     }
@@ -482,12 +483,12 @@ test "nullable list and map tag args work with populated and empty literals" {
     assert.equal(items0[0], "x");
     assert.equal(meta0["k"], 7);
 
-    let t1 = fields[1].tag<NullableCollectionsTag>();
+    own t1 = fields[1].tag<NullableCollectionsTag>();
     if (t1 == null) {
         baml.sys.panic("expected NullableCollectionsTag on b");
     }
-    let items1 = t1.items;
-    let meta1 = t1.meta;
+    borrow items1 = t1.items;
+    borrow meta1 = t1.meta;
     if (items1 == null || meta1 == null) {
         baml.sys.panic("expected non-null empty collections on b");
     }
@@ -511,8 +512,8 @@ class ComputedTag {
     summary: string,
     total: int,
     kinds: WireKind[],
-    matrix: int[][],
-    buckets: map<string, int[]>,
+    mut matrix: int[][],
+    mut buckets: map<string, int[]>,
 
     implements reflect.Tag {}
     implements reflect.ClassTag {
@@ -522,27 +523,29 @@ class ComputedTag {
             matrix: int[][] = [],
             buckets: map<string, int[]> = {},
         ) -> Self throws never {
-            let total = 0;
-            for (let row in matrix) {
-                for (let n in row) {
+            own total = 0;
+            for (borrow row in matrix) {
+                for (borrow n in row) {
                     total += n;
                 }
             }
-            for (let k in buckets.keys()) {
-                for (let n in buckets[k]) {
+            for (own k in buckets.keys()) {
+                for (borrow n in buckets[k]) {
                     total += n;
                 }
             }
-            let kind_names: string[] = [];
-            for (let k in kinds) {
+            own kind_names: string[] = [];
+            own kinds_copy: WireKind[] = [];
+            for (borrow k in kinds) {
                 kind_names.push(_wire_label(k));
+                kinds_copy.push(k);
             }
             ComputedTag {
                 summary: `${prefix}:${kind_names.join(",")}:${total}`,
                 total: total,
-                kinds: kinds,
-                matrix: matrix,
-                buckets: buckets,
+                kinds: kinds_copy,
+                matrix: matrix.clone(),
+                buckets: buckets.clone(),
             }
         }
     }
@@ -553,27 +556,29 @@ class ComputedTag {
             matrix: int[][] = [],
             buckets: map<string, int[]> = {},
         ) -> Self throws never {
-            let total = 0;
-            for (let row in matrix) {
-                for (let n in row) {
+            own total = 0;
+            for (borrow row in matrix) {
+                for (borrow n in row) {
                     total += n;
                 }
             }
-            for (let k in buckets.keys()) {
-                for (let n in buckets[k]) {
+            for (own k in buckets.keys()) {
+                for (borrow n in buckets[k]) {
                     total += n;
                 }
             }
-            let kind_names: string[] = [];
-            for (let k in kinds) {
+            own kind_names: string[] = [];
+            own kinds_copy: WireKind[] = [];
+            for (borrow k in kinds) {
                 kind_names.push(_wire_label(k));
+                kinds_copy.push(k);
             }
             ComputedTag {
                 summary: `${prefix}:${kind_names.join(",")}:${total}`,
                 total: total,
-                kinds: kinds,
-                matrix: matrix,
-                buckets: buckets,
+                kinds: kinds_copy,
+                matrix: matrix.clone(),
+                buckets: buckets.clone(),
             }
         }
     }
@@ -623,12 +628,12 @@ class TaggedBox<T> {
 }
 
 test "complex const args and computed build_tag logic" {
-    let cls = reflect.Type.of<TaggedBox<int>>().as_class();
+    own cls = reflect.Type.of<TaggedBox<int>>().as_class();
     if (cls == null) {
         baml.sys.panic("expected TaggedBox<int> class");
     }
 
-    let ctag = cls.tag<ComputedTag>();
+    own ctag = cls.tag<ComputedTag>();
     if (ctag == null) {
         baml.sys.panic("expected ComputedTag on TaggedBox<int>");
     }
@@ -645,15 +650,16 @@ test "complex const args and computed build_tag logic" {
     // Mutate nested containers returned by build_tag; next call must recompute cleanly.
     ctag.matrix[0].push(999);
     ctag.buckets["k"].push(888);
-    let ctag2 = cls.tag<ComputedTag>();
+    own ctag2 = cls.tag<ComputedTag>();
     if (ctag2 == null) {
         baml.sys.panic("expected fresh ComputedTag");
     }
     assert.equal(ctag2.matrix[0].length(), 2);
     assert.equal(ctag2.buckets["k"].length(), 2);
 
-    let note_field = cls.fields()[1];
-    let ftag = note_field.tag<ComputedTag>();
+    own fields = cls.fields();
+    borrow note_field = fields[1];
+    own ftag = note_field.tag<ComputedTag>();
     if (ftag == null) {
         baml.sys.panic("expected ComputedTag on note field");
     }
@@ -669,8 +675,8 @@ test "complex const args and computed build_tag logic" {
 }
 
 test "generic classes preserve class tags, field tags, docstrings, and substituted field types" {
-    let box_int = reflect.Type.of<TaggedBox<int>>().as_class();
-    let box_str = reflect.Type.of<TaggedBox<string>>().as_class();
+    own box_int = reflect.Type.of<TaggedBox<int>>().as_class();
+    own box_str = reflect.Type.of<TaggedBox<string>>().as_class();
     if (box_int == null || box_str == null) {
         baml.sys.panic("expected generic class views");
     }
@@ -682,8 +688,8 @@ test "generic classes preserve class tags, field tags, docstrings, and substitut
     assert.equal(box_str.has_tag<TableTag>(), true);
     assert.equal(box_int.has_tag<Marker>(), false);
 
-    let tbl_i = box_int.tag<TableTag>();
-    let tbl_s = box_str.tag<TableTag>();
+    own tbl_i = box_int.tag<TableTag>();
+    own tbl_s = box_str.tag<TableTag>();
     if (tbl_i == null || tbl_s == null) {
         baml.sys.panic("expected TableTag on both instantiations");
     }
@@ -695,16 +701,18 @@ test "generic classes preserve class tags, field tags, docstrings, and substitut
     assert.equal(box_str.tags().length(), 2);
 
     // Field types are substituted per instantiation while tags & docstrings stay intact.
-    let f_int = box_int.fields()[0];
-    let f_str = box_str.fields()[0];
+    own int_fields = box_int.fields();
+    own str_fields = box_str.fields();
+    borrow f_int = int_fields[0];
+    borrow f_str = str_fields[0];
     assert.equal(f_int.type == int.type(), true);
     assert.equal(f_str.type == string.type(), true);
     assert.equal(f_int.docstring(), "Generic payload.");
     assert.equal(f_str.docstring(), "Generic payload.");
     assert.equal(f_int.has_tag<ProtoField>(), true);
     assert.equal(f_int.has_tag<Marker>(), true);
-    let pf_i = f_int.tag<ProtoField>();
-    let pf_s = f_str.tag<ProtoField>();
+    own pf_i = f_int.tag<ProtoField>();
+    own pf_s = f_str.tag<ProtoField>();
     if (pf_i == null || pf_s == null) {
         baml.sys.panic("expected ProtoField on generic value field");
     }
@@ -713,24 +721,24 @@ test "generic classes preserve class tags, field tags, docstrings, and substitut
     assert.equal(pf_s.number, 10);
 
     // Narrow a generic class instance to reflect.AnyClass and read tags & field tags.
-    let inst: reflect.AnyClass = TaggedBox<int> { value: 42, note: "hi" } else {
+    own inst: reflect.AnyClass = TaggedBox<int> { value: 42, note: "hi" } else {
         baml.sys.panic("expected AnyClass");
     };
     assert.equal(inst.docstring(), "A generic container carrying class and field tags.");
     assert.equal(inst.has_tag<TableTag>(), true);
-    let inst_tbl = inst.tag<TableTag>();
+    own inst_tbl = inst.tag<TableTag>();
     if (inst_tbl == null) {
         baml.sys.panic("expected TableTag via AnyClass");
     }
     assert.equal(inst_tbl.name, "boxes");
     assert.equal(inst.tags().length(), 2);
-    let inst_val_field = inst.find_field("value");
+    borrow inst_val_field = inst.find_field("value");
     if (inst_val_field == null) {
         baml.sys.panic("expected value field on AnyClass");
     }
     assert.equal(inst_val_field.value<int>(), 42);
     assert.equal(inst_val_field.has_tag<ProtoField>(), true);
-    let inst_pf = inst_val_field.tag<ProtoField>();
+    own inst_pf = inst_val_field.tag<ProtoField>();
     if (inst_pf == null) {
         baml.sys.panic("expected ProtoField via AnyClass field");
     }
@@ -738,22 +746,23 @@ test "generic classes preserve class tags, field tags, docstrings, and substitut
 }
 
 test "self-tagged class works without cycles" {
-    let cls = reflect.Type.of<SelfTag>().as_class();
+    own cls = reflect.Type.of<SelfTag>().as_class();
     if (cls == null) {
         baml.sys.panic("expected SelfTag class");
     }
     assert.equal(cls.docstring(), "A self-referential tag class that tags itself and its own field.");
     assert.equal(cls.has_tag<SelfTag>(), true);
-    let root_tag = cls.tag<SelfTag>();
+    own root_tag = cls.tag<SelfTag>();
     if (root_tag == null) {
         baml.sys.panic("expected SelfTag on SelfTag");
     }
     assert.equal(root_tag.label, "self_root");
 
-    let field = cls.fields()[0];
+    own fields = cls.fields();
+    borrow field = fields[0];
     assert.equal(field.docstring(), "Self-tagged label.");
     assert.equal(field.has_tag<SelfTag>(), true);
-    let field_tag = field.tag<SelfTag>();
+    own field_tag = field.tag<SelfTag>();
     if (field_tag == null) {
         baml.sys.panic("expected SelfTag on SelfTag.label");
     }
@@ -807,7 +816,7 @@ class DecisionBadSkip {
 
 test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip tags end-to-end" {
     // Enum options: alias -> key, description -> option description, skip -> omitted.
-    let opts = openai.internal.decisions.options(reflect.Type.of<DecisionTeam>());
+    own opts = openai.internal.decisions.options(reflect.Type.of<DecisionTeam>());
     assert.equal(opts.length(), 3);
     assert.equal(opts[0].key, "Billing");
     assert.equal(opts[0].description, "Payments and refunds");
@@ -817,7 +826,7 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(opts[2].description, null);
 
     // Enum literal union subset: skipped variant omitted, aliased variant keeps alias + description.
-    let subset_opts = openai.internal.decisions.options(
+    own subset_opts = openai.internal.decisions.options(
         reflect.Type.of<DecisionTeam.Technical | DecisionTeam.Hidden | DecisionTeam.Account>(),
     );
     assert.equal(subset_opts.length(), 2);
@@ -826,7 +835,7 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(subset_opts[1].key, "Account");
 
     // Class + nested class + skipped nullable field + enum @sap.Description fallback.
-    let leaves = openai.internal.decisions.collect(
+    own leaves = openai.internal.decisions.collect(
         reflect.Type.of<DecisionReport>(),
         [],
         [],
@@ -846,7 +855,7 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(leaves[2].instructions, "the customer.churn: How likely is cancellation?");
 
     // Assemble reconstructed class (skipped nullable field filled with null).
-    let raw_assembled = openai.internal.decisions.assemble(
+    own raw_assembled = openai.internal.decisions.assemble(
         reflect.Type.of<DecisionReport>(),
         [],
         {
@@ -855,7 +864,7 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
             "customer.churn": 0.75,
         },
     );
-    let report: DecisionReport = raw_assembled else {
+    own report: DecisionReport = raw_assembled else {
         baml.sys.panic("expected DecisionReport");
     };
     assert.equal(report.route == DecisionTeam.Technical, true);
@@ -864,7 +873,7 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(report.notes, null);
 
     // Generic class Judged<DecisionTeam>.
-    let judged_leaves = openai.internal.decisions.collect(
+    own judged_leaves = openai.internal.decisions.collect(
         reflect.Type.of<DecisionJudged<DecisionTeam>>(),
         [],
         [],
@@ -880,8 +889,8 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(judged_leaves[1].instructions, "Is the judgment clear?");
 
     // Non-nullable @sap.Skip field is rejected.
-    let bad_rejected = {
-        let _ = openai.internal.decisions.collect(
+    own bad_rejected = {
+        own _ = openai.internal.decisions.collect(
             reflect.Type.of<DecisionBadSkip>(),
             [],
             [],
@@ -892,14 +901,14 @@ test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip t
         );
         false
     } catch_all (e) {
-        let inv: ai.errors.InvalidRequest => inv.detail.includes("required_secret"),
+        borrow inv: ai.errors.InvalidRequest => inv.detail.includes("required_secret"),
         _ => false,
     };
     assert.equal(bad_rejected, true);
 }
 
 test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip tags end-to-end" {
-    let opts = typesafeai.internal.options(reflect.Type.of<DecisionTeam>());
+    own opts = typesafeai.internal.options(reflect.Type.of<DecisionTeam>());
     assert.equal(opts.length(), 3);
     assert.equal(opts[0].key, "Billing");
     assert.equal(opts[0].description, "Payments and refunds");
@@ -908,14 +917,14 @@ test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(opts[2].key, "Account");
     assert.equal(opts[2].description, null);
 
-    let subset_opts = typesafeai.internal.options(
+    own subset_opts = typesafeai.internal.options(
         reflect.Type.of<DecisionTeam.Technical | DecisionTeam.Hidden | DecisionTeam.Account>(),
     );
     assert.equal(subset_opts.length(), 2);
     assert.equal(subset_opts[0].key, "tech");
     assert.equal(subset_opts[1].key, "Account");
 
-    let leaves = typesafeai.internal.collect(
+    own leaves = typesafeai.internal.collect(
         reflect.Type.of<DecisionReport>(),
         [],
         [],
@@ -932,7 +941,7 @@ test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(leaves[2].id, "customer.churn");
     assert.equal(leaves[2].instructions, "the customer.churn: How likely is cancellation?");
 
-    let raw_assembled = typesafeai.internal.assemble(
+    own raw_assembled = typesafeai.internal.assemble(
         reflect.Type.of<DecisionReport>(),
         [],
         {
@@ -941,7 +950,7 @@ test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip t
             "customer.churn": 0.1,
         },
     );
-    let report: DecisionReport = raw_assembled else {
+    own report: DecisionReport = raw_assembled else {
         baml.sys.panic("expected DecisionReport");
     };
     assert.equal(report.route == DecisionTeam.Billing, true);
@@ -949,8 +958,8 @@ test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip t
     assert.equal(report.customer.churn, 0.1);
     assert.equal(report.notes, null);
 
-    let bad_rejected = {
-        let _ = typesafeai.internal.collect(
+    own bad_rejected = {
+        own _ = typesafeai.internal.collect(
             reflect.Type.of<DecisionBadSkip>(),
             [],
             [],
@@ -961,7 +970,7 @@ test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip t
         );
         false
     } catch_all (e) {
-        let inv: ai.errors.InvalidRequest => inv.detail.includes("required_secret"),
+        borrow inv: ai.errors.InvalidRequest => inv.detail.includes("required_secret"),
         _ => false,
     };
     assert.equal(bad_rejected, true);

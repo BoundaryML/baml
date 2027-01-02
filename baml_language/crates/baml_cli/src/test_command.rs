@@ -2265,9 +2265,11 @@ fn unique_harness_dir(base: &Path, occupied: &[PathBuf]) -> PathBuf {
 fn render_workspace_native_harness(entries: &[(&str, &str, bool)]) -> String {
     use std::fmt::Write as _;
 
+    use baml_words::OWN;
+
     let mut body = String::new();
     for (idx, &(edge_name, fn_name, stop_on_failure)) in entries.iter().enumerate() {
-        let _ = writeln!(body, "    let __r_{idx} = {edge_name}.{fn_name}();");
+        let _ = writeln!(body, "    {OWN} __r_{idx} = {edge_name}.{fn_name}();");
         let _ = writeln!(body, "    __parts.push(__r_{idx}.0);");
         if stop_on_failure {
             let _ = writeln!(
@@ -2279,7 +2281,7 @@ fn render_workspace_native_harness(entries: &[(&str, &str, bool)]) -> String {
     format!(
         "\
 function {WORKSPACE_NATIVE_TEST_DRIVER_FN}() -> string {{
-    let __parts: string[] = [];
+    {OWN} __parts: string[] = [];
 {body}    __parts.join(\"\\n\")
 }}
 "
@@ -2320,6 +2322,8 @@ fn render_native_test_driver_with_mode(
 ) -> String {
     use std::fmt::Write as _;
 
+    use baml_words::{BORROW, OWN};
+
     fn json_str(s: &str) -> String {
         serde_json::to_string(s).expect("string serializes")
     }
@@ -2328,12 +2332,13 @@ fn render_native_test_driver_with_mode(
     }
 
     let body = if invocation.list {
-        "\
-    let __names = reg.list_filtered(__p_inc, __p_exc, __c_inc, __c_exc);
-    for (let __name in __names) {
-        __out.push(`L${__fsep}${__name}`);
-    }\n"
-        .to_string()
+        format!(
+            "\
+    {OWN} __names = reg.list_filtered(__p_inc, __p_exc, __c_inc, __c_exc);
+    for ({BORROW} __name in __names) {{
+        __out.push(`L${{__fsep}}${{__name}}`);
+    }}\n"
+        )
     } else {
         let mut loops = String::new();
         for (tag, names_field, ms_field) in [
@@ -2344,10 +2349,10 @@ fn render_native_test_driver_with_mode(
             let _ = write!(
                 loops,
                 "\
-    let __i_{tag} = 0;
+    {OWN} __i_{tag} = 0;
     while (__i_{tag} < __flat.{names_field}.length()) {{
-        let __n = __flat.{names_field}[__i_{tag}];
-        let __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};
+        {BORROW} __n = __flat.{names_field}[__i_{tag}];
+        {OWN} __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};
         __out.push(`{tag}${{__fsep}}${{__n}}${{__fsep}}${{__ms}}`);
         __i_{tag} = __i_{tag} + 1;
     }}\n"
@@ -2355,12 +2360,12 @@ fn render_native_test_driver_with_mode(
         }
         format!(
             "\
-    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
+    {OWN} __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
     __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
-{loops}    for (let __sk in __flat.skipped_names) {{
+{loops}    for ({BORROW} __sk in __flat.skipped_names) {{
         __out.push(`K${{__fsep}}${{__sk}}`);
     }}
-    for (let __msg in __flat.messages) {{
+    for ({BORROW} __msg in __flat.messages) {{
         __out.push(`M${{__fsep}}${{__msg}}`);
     }}\n",
             json_str(fail_fast.as_str()),
@@ -2390,14 +2395,14 @@ fn render_native_test_driver_with_mode(
     format!(
         "\
 function {driver_fn_name}() -> {ret_ty} {{
-    let reg = {reg_expr};
-    let __p_inc: string[] = {};
-    let __p_exc: string[] = {};
-    let __c_inc: string[] = {};
-    let __c_exc: string[] = {};
-    let __fsep: string = {};
-    let __rsep: string = {};
-    let __out: string[] = [];
+    {OWN} reg = {reg_expr};
+    {OWN} __p_inc: string[] = {};
+    {OWN} __p_exc: string[] = {};
+    {OWN} __c_inc: string[] = {};
+    {OWN} __c_exc: string[] = {};
+    {OWN} __fsep: string = {};
+    {OWN} __rsep: string = {};
+    {OWN} __out: string[] = [];
     __out.push({});
 {body}    __out.push({});
     {ret_expr}
@@ -2879,6 +2884,25 @@ args = ["--color", "never", "--log", "warn"]
             !src.contains("replace"),
             "native test driver must never pull in std_regex via string.replace:\n{src}"
         );
+        assert!(
+            !src.contains("let ") && !src.contains("for (let "),
+            "native test driver must use ownership bindings, not legacy let:\n{src}"
+        );
+
+        let mut list_invocation = invocation;
+        list_invocation.list = true;
+        let list_src = render_native_test_driver(
+            NATIVE_TEST_DRIVER_FN,
+            &framing,
+            &list_invocation,
+            4,
+            30_000,
+            FailFast::Immediate,
+        );
+        assert!(
+            !list_src.contains("let ") && !list_src.contains("for (let "),
+            "native list driver must use ownership bindings, not legacy let:\n{list_src}"
+        );
     }
 
     #[test]
@@ -2975,6 +2999,10 @@ args = ["--color", "never", "--log", "warn"]
         assert!(src.contains("if (__r_0.1) { return __parts.join(\"\\n\"); }"));
         assert!(src.contains("__baml_ws_pkg_1.__baml_native_test_driver__()"));
         assert!(!src.contains("if (__r_1.1)"));
+        assert!(
+            !src.contains("let "),
+            "workspace native harness must use ownership bindings, not legacy let:\n{src}"
+        );
     }
 
     #[test]

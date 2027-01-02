@@ -4,6 +4,149 @@ use baml_base::{Name, Path};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
+/// How a binding statement or pattern introduces its variable(s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BindingOwnership {
+    #[default]
+    Let,
+    Const,
+    Own,
+    Borrow,
+    BorrowMut,
+}
+
+impl BindingOwnership {
+    pub const fn is_borrow(self) -> bool {
+        matches!(self, Self::Borrow | Self::BorrowMut)
+    }
+
+    pub const fn is_mut_borrow(self) -> bool {
+        matches!(self, Self::BorrowMut)
+    }
+}
+
+/// Parameter ownership modifier on a function, method, lambda, or function type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ParamOwnership {
+    #[default]
+    Look,
+    Mut,
+    Own,
+    Last,
+}
+
+impl ParamOwnership {
+    pub const fn keyword(self) -> Option<&'static str> {
+        match self {
+            Self::Look => None,
+            Self::Mut => Some(baml_words::MUT),
+            Self::Own => Some(baml_words::OWN),
+            Self::Last => Some(baml_words::LAST),
+        }
+    }
+}
+
+/// Argument / element / field pass modifier at a call or literal construction site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PassMode {
+    #[default]
+    None,
+    Own,
+    Mut,
+}
+
+impl PassMode {
+    pub const fn keyword(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Own => Some(baml_words::OWN),
+            Self::Mut => Some(baml_words::MUT),
+        }
+    }
+}
+
+/// Closure / function-type call capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ClosureKind {
+    #[default]
+    Shared,
+    Mut,
+    Once,
+}
+
+impl ClosureKind {
+    pub const fn keyword(self) -> Option<&'static str> {
+        match self {
+            Self::Shared => None,
+            Self::Mut => Some(baml_words::MUT),
+            Self::Once => Some(baml_words::ONCE),
+        }
+    }
+}
+
+/// Explicit capture mode in a lambda or spawn capture list (`|own x, mut y|`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CaptureMode {
+    #[default]
+    Look,
+    Own,
+    Mut,
+}
+
+/// One entry in an explicit capture list (`|mut warehouse.mugs, own box|`).
+/// Span-free so `ExprBody` preserves Salsa whitespace invariance; spans live in
+/// [`AstSourceMap::lambda_capture_spans`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CaptureItem {
+    pub mode: CaptureMode,
+    pub path: Vec<Name>,
+}
+
+/// One borrowed place named in a `lends { ... }` clause.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LendsPlace {
+    pub is_mut: bool,
+    pub root: Name,
+    pub fields: Vec<Name>,
+}
+
+impl std::fmt::Display for LendsPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_mut {
+            write!(f, "{} ", baml_words::MUT)?;
+        }
+        write!(f, "{}", self.root)?;
+        for field in &self.fields {
+            write!(f, ".{field}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A function signature's or function type's `lends [mut] { place, ... }` clause.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LendsClause {
+    pub ret_mut: bool,
+    pub places: Vec<LendsPlace>,
+}
+
+impl std::fmt::Display for LendsClause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ", baml_words::LENDS)?;
+        if self.ret_mut {
+            write!(f, "{} ", baml_words::MUT)?;
+        }
+        write!(f, "{{")?;
+        for (i, place) in self.places.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{place}")?;
+        }
+        write!(f, "}}")
+    }
+}
+
 /// Lowered argument expressions for all `@` tags on a declaration
 /// (a class and its fields, an enum and its variants, or a function).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,12 +222,14 @@ pub enum TypeExprKind {
     Literal {
         value: baml_base::Literal,
     },
-    /// Function type: `(params) -> return throws E`. Function *values* are
+    /// Function type: `[mut|once] (params) -> return [lends ...] [throws E]`. Function *values* are
     /// realized, so a function type carries no generic parameters of its own —
     /// it may only reference type variables from the enclosing context.
     Function {
+        kind: ClosureKind,
         params: Vec<FunctionTypeParam>,
         ret: Box<TypeExpr>,
+        lends: Option<LendsClause>,
         throws: Option<Box<TypeExpr>>,
     },
     Unknown,
@@ -193,6 +338,7 @@ impl TypeExprKind {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 for param in params {
                     out.push(&mut param.ty);
@@ -336,15 +482,22 @@ impl std::fmt::Display for TypeExprKind {
             }
             TypeExprKind::Literal { value, .. } => write!(f, "{value}"),
             TypeExprKind::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => {
+                if let Some(kw) = kind.keyword() {
+                    write!(f, "{kw} ")?;
+                }
                 write!(f, "(")?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
+                    }
+                    if let Some(kw) = p.ownership.keyword() {
+                        write!(f, "{kw} ")?;
                     }
                     if let Some(name) = &p.name {
                         let optional = if p.optional { "?" } else { "" };
@@ -358,6 +511,9 @@ impl std::fmt::Display for TypeExprKind {
                     write!(f, "({ret})")?;
                 } else {
                     write!(f, "{ret}")?;
+                }
+                if let Some(lends) = lends {
+                    write!(f, " {lends}")?;
                 }
                 if let Some(throws) = throws {
                     write!(f, " throws {throws}")?;
@@ -375,6 +531,7 @@ impl std::fmt::Display for TypeExprKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParam {
+    pub ownership: ParamOwnership,
     pub name: Option<Name>,
     pub optional: bool,
     pub ty: TypeExpr,
@@ -493,6 +650,10 @@ impl ExprBody {
                     .iter()
                     .map(|a| {
                         let value = self.display_expr_inner(a.expr, depth + 1);
+                        let value = match a.mode.keyword() {
+                            Some(kw) => format!("{kw} {value}"),
+                            None => value,
+                        };
                         match &a.label {
                             Some(label) => format!("{label} = {value}"),
                             None => value,
@@ -511,6 +672,10 @@ impl ExprBody {
                     .iter()
                     .map(|a| {
                         let value = self.display_expr_inner(a.expr, depth + 1);
+                        let value = match a.mode.keyword() {
+                            Some(kw) => format!("{kw} {value}"),
+                            None => value,
+                        };
                         match &a.label {
                             Some(label) => format!("{label} = {value}"),
                             None => value,
@@ -536,6 +701,11 @@ impl ExprBody {
                 ..
             } => self.display_expr_inner(*tail, depth + 1),
             Expr::Scope { body, .. } => self.display_expr_inner(*body, depth + 1),
+            Expr::BindingLifetime { target } => format!(
+                "{} {}",
+                baml_words::BINDING_LIFETIME,
+                self.display_expr_inner(*target, depth + 1)
+            ),
             Expr::Template { tag, .. } => match tag {
                 TemplateTag::Default { .. } => "`…`".to_string(),
                 TemplateTag::Custom { tag, .. } => {
@@ -639,6 +809,7 @@ pub struct AstSourceMap {
     pub call_arg_label_spans: BTreeMap<(ExprId, ExprId), TextRange>,
     pub object_field_name_spans: BTreeMap<(ExprId, ExprId), TextRange>,
     pub lambda_parameter_spans: BTreeMap<ExprId, Vec<TextRange>>,
+    pub lambda_capture_spans: BTreeMap<ExprId, Vec<TextRange>>,
     /// Ids of compiler-synthesized nodes — desugarings that have no
     /// user-written source of their own (e.g. the `string.from(${…})` wrapper
     /// and the concat accumulator that backtick interpolation lowers to). Their
@@ -669,6 +840,7 @@ impl AstSourceMap {
             call_arg_label_spans: BTreeMap::new(),
             object_field_name_spans: BTreeMap::new(),
             lambda_parameter_spans: BTreeMap::new(),
+            lambda_capture_spans: BTreeMap::new(),
             synthetic_exprs: BTreeSet::new(),
             synthetic_stmts: BTreeSet::new(),
             synthetic_patterns: BTreeSet::new(),
@@ -746,6 +918,13 @@ impl AstSourceMap {
             .unwrap_or_else(|| self.expr_span(id))
     }
 
+    pub fn lambda_capture_span(&self, id: ExprId, capture_index: usize) -> TextRange {
+        self.lambda_capture_spans
+            .get(&id)
+            .and_then(|spans| spans.get(capture_index).copied())
+            .unwrap_or_else(|| self.expr_span(id))
+    }
+
     pub fn bind_name_span(&self, id: PatId) -> Option<TextRange> {
         self.bind_name_spans.get(&id).copied()
     }
@@ -788,6 +967,7 @@ pub struct ObjectExprField {
     pub name: Name,
     pub value: ExprId,
     pub syntax: PropertySyntax,
+    pub mode: PassMode,
 }
 
 impl ObjectExprField {
@@ -796,6 +976,7 @@ impl ObjectExprField {
             name,
             value,
             syntax: PropertySyntax::Explicit,
+            mode: PassMode::None,
         }
     }
 
@@ -804,7 +985,14 @@ impl ObjectExprField {
             name,
             value,
             syntax: PropertySyntax::Shorthand,
+            mode: PassMode::None,
         }
+    }
+
+    #[must_use]
+    pub fn with_mode(mut self, mode: PassMode) -> Self {
+        self.mode = mode;
+        self
     }
 }
 
@@ -846,11 +1034,20 @@ impl ObjectExprMember {
 pub struct MapExprEntry {
     pub key: ExprId,
     pub value: ExprId,
+    pub mode: PassMode,
 }
 
 impl MapExprEntry {
     pub fn explicit(key: ExprId, value: ExprId) -> Self {
-        Self { key, value }
+        Self {
+            key,
+            value,
+            mode: PassMode::None,
+        }
+    }
+
+    pub fn with_mode(key: ExprId, value: ExprId, mode: PassMode) -> Self {
+        Self { key, value, mode }
     }
 }
 
@@ -865,6 +1062,10 @@ impl MapExprMember {
         Self::Entry(MapExprEntry::explicit(key, value))
     }
 
+    pub fn entry_with_mode(key: ExprId, value: ExprId, mode: PassMode) -> Self {
+        Self::Entry(MapExprEntry::with_mode(key, value, mode))
+    }
+
     pub fn exprs(&self) -> impl Iterator<Item = ExprId> + use<> {
         let (first, second) = match self {
             Self::Entry(entry) => (entry.key, Some(entry.value)),
@@ -876,14 +1077,32 @@ impl MapExprMember {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayExprElement {
-    Item(ExprId),
+    Item { expr: ExprId, mode: PassMode },
     Spread(ExprId),
 }
 
 impl ArrayExprElement {
+    pub fn item(expr: ExprId) -> Self {
+        Self::Item {
+            expr,
+            mode: PassMode::None,
+        }
+    }
+
+    pub fn item_with_mode(expr: ExprId, mode: PassMode) -> Self {
+        Self::Item { expr, mode }
+    }
+
     pub fn expr(self) -> ExprId {
         match self {
-            Self::Item(expr) | Self::Spread(expr) => expr,
+            Self::Item { expr, .. } | Self::Spread(expr) => expr,
+        }
+    }
+
+    pub fn mode(self) -> PassMode {
+        match self {
+            Self::Item { mode, .. } => mode,
+            Self::Spread(_) => PassMode::None,
         }
     }
 }
@@ -930,12 +1149,14 @@ pub enum Expr {
         else_branch: Option<ExprId>,
     },
     IfLet {
+        ownership: BindingOwnership,
         pattern: PatId,
         scrutinee: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
     },
     Match {
+        scrutinee_ownership: BindingOwnership,
         scrutinee: ExprId,
         scrutinee_type: Option<TypeAnnotId>,
         arms: Vec<MatchArmId>,
@@ -1007,6 +1228,19 @@ pub enum Expr {
         /// not.
         spawns: Vec<ExprId>,
     },
+    /// `global_spawn [|captures|] [name] [with ...] { body }`: a detached task
+    /// that does not belong to any enclosing `scope`.
+    GlobalSpawn {
+        /// Synthesized `Expr::Lambda` (with `LambdaKind::GlobalSpawn` and
+        /// `captures`) holding the task body.
+        lambda: ExprId,
+        name: Option<ExprId>,
+        with: Vec<ExprId>,
+    },
+    /// `binding_lifetime <target>`: compile-time lifetime witness for a binding.
+    BindingLifetime {
+        target: ExprId,
+    },
     // These nodes are constructed purely in the HIR layer AFTER
     // name resolution as we can't know if it's a member access
     // until we know how to resolve the path
@@ -1077,6 +1311,7 @@ pub enum TemplateSegment {
         stmts: Vec<StmtId>,
     },
     For {
+        ownership: BindingOwnership,
         binding: PatId,
         collection: ExprId,
         body: Vec<TemplateSegment>,
@@ -1102,17 +1337,23 @@ pub struct TemplateIfBranch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallArg {
     pub label: Option<Name>,
+    pub mode: PassMode,
     pub expr: ExprId,
 }
 
 impl CallArg {
     pub fn positional(expr: ExprId) -> Self {
-        Self { label: None, expr }
+        Self {
+            label: None,
+            mode: PassMode::None,
+            expr,
+        }
     }
 
     pub fn named(label: impl Into<Name>, expr: ExprId) -> Self {
         Self {
             label: Some(label.into()),
+            mode: PassMode::None,
             expr,
         }
     }
@@ -1128,10 +1369,17 @@ pub enum Stmt {
         else_branch: Option<ExprId>,
     },
     Let {
+        ownership: BindingOwnership,
         pattern: PatId,
         initializer: Option<ExprId>,
         origin: LetOrigin,
         else_branch: Option<ExprId>,
+    },
+    Drop {
+        target: ExprId,
+    },
+    Lend {
+        value: ExprId,
     },
     While {
         condition: ExprId,
@@ -1140,11 +1388,13 @@ pub enum Stmt {
         origin: LoopOrigin,
     },
     WhileLet {
+        ownership: BindingOwnership,
         pattern: PatId,
         scrutinee: ExprId,
         body: ExprId,
     },
     For {
+        ownership: BindingOwnership,
         binding: PatId,
         collection: ExprId,
         body: ExprId,
@@ -1186,24 +1436,34 @@ pub enum Stmt {
 ///   is rejected on `_`, `Class { … }`, bare types, and Or-patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
-    Wildcard,
+    Wildcard {
+        ownership: Option<BindingOwnership>,
+        subpat: Option<PatId>,
+    },
     Bind {
         name: Name,
         subpat: Option<PatId>,
+        ownership: Option<BindingOwnership>,
+        is_mut: bool,
     },
     Class {
         class: Vec<Name>,
         generic_args: Vec<TypeExpr>,
         associated_type_bindings: Vec<AssociatedTypeBinding>,
         fields: Vec<FieldPat>,
+        ownership: Option<BindingOwnership>,
     },
     Array {
         prefix: Vec<PatId>,
         rest: Option<ArrayRestPat>,
         suffix: Vec<PatId>,
         ascription: Option<TypeExpr>,
+        ownership: Option<BindingOwnership>,
     },
-    Tuple(Vec<PatId>),
+    Tuple {
+        elements: Vec<PatId>,
+        ownership: Option<BindingOwnership>,
+    },
     Type(TypeExpr),
 
     Or(Vec<PatId>),
@@ -1211,6 +1471,7 @@ pub enum Pattern {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldPat {
+    pub is_mut: bool,
     pub field: Name,
     pub field_span: text_size::TextRange,
     pub pat: PatId,
@@ -1222,6 +1483,13 @@ pub struct ArrayRestPat {
 }
 
 impl Pattern {
+    pub const fn wildcard() -> Self {
+        Self::Wildcard {
+            ownership: None,
+            subpat: None,
+        }
+    }
+
     pub fn binding_name<'a>(&'a self, patterns: &'a la_arena::Arena<Pattern>) -> Option<&'a Name> {
         self.bound_names(patterns).into_iter().next()
     }
@@ -1253,8 +1521,13 @@ impl Pattern {
         out: &mut Vec<&'a Name>,
     ) {
         match self {
-            Pattern::Wildcard | Pattern::Type(_) => {}
-            Pattern::Bind { name, subpat } => {
+            Pattern::Type(_) => {}
+            Pattern::Wildcard { subpat, .. } => {
+                if let Some(sp) = subpat {
+                    patterns[*sp].collect_bound_names(patterns, out);
+                }
+            }
+            Pattern::Bind { name, subpat, .. } => {
                 out.push(name);
                 if let Some(sp) = subpat {
                     patterns[*sp].collect_bound_names(patterns, out);
@@ -1269,7 +1542,7 @@ impl Pattern {
                 prefix,
                 rest,
                 suffix,
-                ascription: _,
+                ..
             } => {
                 for id in prefix {
                     patterns[*id].collect_bound_names(patterns, out);
@@ -1283,7 +1556,7 @@ impl Pattern {
                     patterns[*id].collect_bound_names(patterns, out);
                 }
             }
-            Pattern::Tuple(elements) => {
+            Pattern::Tuple { elements, .. } => {
                 for id in elements {
                     patterns[*id].collect_bound_names(patterns, out);
                 }
@@ -1352,6 +1625,7 @@ pub type Literal = baml_base::Literal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetOrigin {
     Source,
+    Global,
     TestFile,
     TestList,
 }
@@ -1506,6 +1780,7 @@ pub struct FunctionDef {
     pub params: Vec<Param>,
     pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
+    pub lends: Option<LendsClause>,
     pub throws: Option<TypeExpr>,
     pub body: Option<FunctionBodyDef>,
     pub metadata: FunctionMetadata,
@@ -1535,6 +1810,7 @@ pub use baml_base::{RustDirective, RustDirectives};
 pub enum LambdaKind {
     Anonymous,
     Spawn,
+    GlobalSpawn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1544,6 +1820,8 @@ pub struct LambdaDef {
     pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
+    /// Explicit capture items from `|mut x, own y|` on a lambda or spawn.
+    pub captures: Vec<CaptureItem>,
     /// The lambda's body, as an expression in the *enclosing* body's arena.
     ///
     /// A lambda does not own an arena: its body is lowered into the body that
@@ -1588,6 +1866,7 @@ pub use baml_type::BuiltinKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
+    pub ownership: ParamOwnership,
     pub name: Name,
     pub type_expr: Option<TypeExpr>,
     pub default: Option<DefaultExprId>,
@@ -1744,6 +2023,7 @@ pub struct AssociatedTypeBindingDef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDef {
+    pub is_mut: bool,
     pub name: Name,
     pub type_expr: TypeExpr,
     pub attributes: Vec<TagAttr>,

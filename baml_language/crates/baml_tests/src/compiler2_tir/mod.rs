@@ -45,8 +45,8 @@ pub(crate) mod support {
         use baml_compiler2_ast::Pattern;
         let pat = &body.patterns[pat_id];
         match pat {
-            Pattern::Wildcard => "_".to_string(),
-            Pattern::Bind { name, subpat } => match subpat {
+            Pattern::Wildcard { .. } => "_".to_string(),
+            Pattern::Bind { name, subpat, .. } => match subpat {
                 Some(sp) => format!("{name}: {}", pat_desc(*sp, body)),
                 None => name.to_string(),
             },
@@ -85,6 +85,7 @@ pub(crate) mod support {
                 rest,
                 suffix,
                 ascription,
+                ..
             } => {
                 let mut parts = Vec::new();
                 parts.extend(prefix.iter().map(|p| pat_desc(*p, body)));
@@ -108,7 +109,7 @@ pub(crate) mod support {
                 .map(|p| pat_desc(*p, body))
                 .collect::<Vec<_>>()
                 .join(" | "),
-            Pattern::Tuple(pats) => baml_type::render_tuple(
+            Pattern::Tuple { elements: pats, .. } => baml_type::render_tuple(
                 &pats.iter().map(|p| pat_desc(*p, body)).collect::<Vec<_>>(),
             ),
         }
@@ -263,7 +264,9 @@ pub(crate) mod support {
                 let elem_strs: Vec<String> = elements
                     .iter()
                     .map(|e| match e {
-                        baml_compiler2_ast::ArrayExprElement::Item(e) => expr_desc(*e, body),
+                        baml_compiler2_ast::ArrayExprElement::Item { expr: e, .. } => {
+                            expr_desc(*e, body)
+                        }
                         baml_compiler2_ast::ArrayExprElement::Spread(e) => {
                             format!("...{}", expr_desc(*e, body))
                         }
@@ -699,6 +702,7 @@ pub(crate) mod support {
                 binding,
                 collection,
                 body: for_body,
+                ..
             } => {
                 let pat = pat_desc(*binding, body);
                 let iter_desc = expr_desc(*collection, body);
@@ -718,6 +722,7 @@ pub(crate) mod support {
                 pattern,
                 scrutinee,
                 body: while_body,
+                ..
             } => {
                 let pat = pat_desc(*pattern, body);
                 let scrut = expr_desc(*scrutinee, body);
@@ -898,6 +903,7 @@ pub(crate) mod support {
                 pattern,
                 scrutinee,
                 body: body_expr,
+                ..
             } => {
                 let pat = pat_desc(*pattern, body);
                 let scrut_desc = expr_desc(*scrutinee, body);
@@ -908,6 +914,7 @@ pub(crate) mod support {
                 binding,
                 collection,
                 body: for_body,
+                ..
             } => {
                 let bind_name = pat_desc(*binding, body);
                 let coll_desc = expr_desc(*collection, body);
@@ -1469,6 +1476,7 @@ pub(crate) mod support {
                     params,
                     ret,
                     throws,
+                    ..
                 } => {
                     let ps: Vec<String> = params
                         .iter()
@@ -1538,8 +1546,8 @@ pub(crate) mod support {
             use baml_compiler2_ast::Pattern;
             let pat = &body.patterns[pat_id];
             match pat {
-                Pattern::Wildcard => "_".to_string(),
-                Pattern::Bind { name, subpat } => match subpat {
+                Pattern::Wildcard { .. } => "_".to_string(),
+                Pattern::Bind { name, subpat, .. } => match subpat {
                     Some(sp) => format!(
                         "{name}: {}",
                         pat_desc_hir(*sp, body, prefix, local_type_names)
@@ -1551,7 +1559,7 @@ pub(crate) mod support {
                     .map(|p| pat_desc_hir(*p, body, prefix, local_type_names))
                     .collect::<Vec<_>>()
                     .join(" | "),
-                Pattern::Tuple(pats) => baml_type::render_tuple(
+                Pattern::Tuple { elements: pats, .. } => baml_type::render_tuple(
                     &pats
                         .iter()
                         .map(|p| pat_desc_hir(*p, body, prefix, local_type_names))
@@ -1598,6 +1606,7 @@ pub(crate) mod support {
                     rest,
                     suffix,
                     ascription,
+                    ..
                 } => {
                     let mut parts = Vec::new();
                     parts.extend(
@@ -1678,6 +1687,7 @@ pub(crate) mod support {
                     scrutinee,
                     then_branch,
                     else_branch,
+                    ..
                 } => {
                     let pat = pat_desc_hir(*pattern, body, prefix, local_type_names);
                     let scrut = expr_desc_hir(*scrutinee, body, prefix, local_type_names);
@@ -1790,7 +1800,7 @@ pub(crate) mod support {
                     let elem_strs: Vec<String> = elements
                         .iter()
                         .map(|e| match e {
-                            baml_compiler2_ast::ArrayExprElement::Item(e) => {
+                            baml_compiler2_ast::ArrayExprElement::Item { expr: e, .. } => {
                                 expr_desc_hir(*e, body, prefix, local_type_names)
                             }
                             baml_compiler2_ast::ArrayExprElement::Spread(e) => {
@@ -1990,6 +2000,7 @@ pub(crate) mod support {
                     pattern,
                     scrutinee,
                     body: be,
+                    ..
                 } => format!(
                     "while let {} = {} {}",
                     pat_desc_hir(*pattern, body, prefix, local_type_names),
@@ -2000,6 +2011,7 @@ pub(crate) mod support {
                     binding,
                     collection,
                     body: for_body,
+                    ..
                 } => {
                     let bind = pat_desc_hir(*binding, body, prefix, local_type_names);
                     let coll = expr_desc_hir(*collection, body, prefix, local_type_names);

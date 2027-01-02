@@ -82,44 +82,44 @@ class VertexClient {
     /// request is built.
     function new(
         model: string = "gemini-2.5-flash",
-        project_id: ai.Credential? = null,
+        own project_id: ai.Credential? = null,
         location: string? = null,
-        credentials_json: ai.Credential? = null,
-        credentials_file: ai.Credential? = null,
-        api_key: ai.Credential? = null,
-        base_url: ai.Credential? = null,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own credentials_json: ai.Credential? = null,
+        own credentials_file: ai.Credential? = null,
+        own api_key: ai.Credential? = null,
+        own base_url: ai.Credential? = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         temperature: float? = null,
         max_output_tokens: int? = null,
         top_p: float? = null,
         top_k: int? = null,
-        stop_sequences: string[]? = null,
-        response_modalities: string[]? = null,
-        safety_settings: SafetySetting[]? = null,
+        own stop_sequences: string[]? = null,
+        own response_modalities: string[]? = null,
+        own safety_settings: SafetySetting[]? = null,
         capture_wire: bool = true,
     ) -> VertexClient {
         VertexClient {
             model: model,
-            project_id: project_id,
+            project_id: own project_id,
             location: location,
-            credentials_json: credentials_json,
-            credentials_file: credentials_file,
-            api_key: api_key,
-            base_url: base_url,
-            timeout: timeout,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            credentials_json: own credentials_json,
+            credentials_file: own credentials_file,
+            api_key: own api_key,
+            base_url: own base_url,
+            timeout: own timeout,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             temperature: temperature,
             max_output_tokens: max_output_tokens,
             top_p: top_p,
             top_k: top_k,
-            stop_sequences: stop_sequences,
-            response_modalities: response_modalities,
-            safety_settings: safety_settings,
+            stop_sequences: own stop_sequences,
+            response_modalities: own response_modalities,
+            safety_settings: own safety_settings,
             capture_wire: capture_wire,
         }
     }
@@ -146,13 +146,13 @@ class VertexClient {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.vertex_preview(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.vertex_invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
 
@@ -171,7 +171,7 @@ class VertexClient {
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
             root.internal.vertex_invoke_stream(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

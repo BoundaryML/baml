@@ -190,6 +190,48 @@ impl InferenceContext<'_> {
         // by a function type forces here, exactly as a method
         // receiver would.
         let callee_fn_ty = self.structurally_resolve(callee_fn_ty);
+        if let InferTy::Interface(head, _, pins) = callee_fn_ty.kind()
+            && let Some(cap) = baml_type::normalize::function_interface_kind_decl(self.lang(), head)
+        {
+            for arg in args {
+                self.infer_expr(body, arg.expr, &Expectation::None);
+                if arg.mode == baml_compiler2_ast::PassMode::Mut
+                    && let Some(binding) = self.narrowable_binding(body, arg.expr)
+                {
+                    self.flow.remove(&binding);
+                }
+            }
+            if cap == baml_type::normalize::FunctionInterfaceKind::Any {
+                self.report_error(call, TirTypeError::CallAnyFunctionDirectly);
+                return Ty::error();
+            }
+            let unknown = Ty::intern(InferTy::Unknown);
+            let returns_ty = pins
+                .iter()
+                .find_map(|(name, ty)| (name.as_str() == "Returns").then(|| ty.clone()))
+                .unwrap_or_else(|| unknown.clone());
+            let throws_ty = pins
+                .iter()
+                .find_map(|(name, ty)| (name.as_str() == "Throws").then(|| ty.clone()))
+                .unwrap_or(unknown);
+            // Direct dynamic calls check arity, parameter marks, and types at
+            // runtime and throw `reflect.InvalidArgumentError` on mismatch.
+            let throws_ty = if let Some(invalid_arg_err) = self
+                .lang_decl(baml_base::LangPackage::Reflect, &[], "InvalidArgumentError")
+                .filter(|decl| {
+                    matches!(
+                        self.facts.definition_of(decl),
+                        Some(baml_compiler2_hir::contributions::Definition::Class(_))
+                    ) || crate::extern_loc::mounted_class_loc(self.db, decl).is_some()
+                }) {
+                let err_ty = crate::lower::class_ty(self.lang(), invalid_arg_err, Vec::new());
+                self.union_of(&[throws_ty, err_ty])
+            } else {
+                throws_ty
+            };
+            self.record_throw(callee, &throws_ty);
+            return returns_ty;
+        }
         let InferTy::Function {
             params,
             ret,
@@ -219,6 +261,15 @@ impl InferenceContext<'_> {
         self.record_throw(callee, throws);
         // A bound method call: the receiver already fills the `self` slot,
         // so written arguments match against the remaining parameters.
+        let mut mutated_bindings: Vec<baml_compiler2_hir::semantic_index::BindingId> = Vec::new();
+        if bound_receiver
+            && params
+                .first()
+                .is_some_and(|p| p.ownership == baml_type::ParamOwnership::Mut)
+            && let Some(binding) = self.bound_receiver_narrowable_binding(body, callee)
+        {
+            mutated_bindings.push(binding);
+        }
         let params = params
             .get(usize::from(bound_receiver)..)
             .unwrap_or_default();
@@ -238,10 +289,42 @@ impl InferenceContext<'_> {
                     continue;
                 }
                 match param_index {
-                    Some(index) => self.check_expr(body, arg.expr, &params[*index].ty),
-                    None => self.infer_expr(body, arg.expr, &Expectation::None),
-                };
+                    Some(index) => {
+                        let param = &params[*index];
+                        if param.ownership == baml_type::ParamOwnership::Mut
+                            && is_place_expr(body, arg.expr)
+                        {
+                            // Check a `mut` place argument against its declared
+                            // storage type (never a flow-narrowed overlay), then
+                            // invalidate its narrowing after the call mutates it.
+                            let narrowable = self.narrowable_binding(body, arg.expr);
+                            let saved_narrowing = narrowable.and_then(|b| self.flow.remove(&b));
+                            let arg_ty = self.infer_expr_with_hint(body, arg.expr, Some(&param.ty));
+                            if let (Some(b), Some(prev)) = (narrowable, saved_narrowing) {
+                                self.flow.insert(b, prev);
+                            }
+                            if let Some(b) = narrowable {
+                                mutated_bindings.push(b);
+                            }
+                            self.check_mut_borrow_exact(
+                                arg.expr,
+                                Some(arg.expr),
+                                &arg_ty,
+                                &param.ty,
+                                crate::diagnostics::MutBorrowSite::Param,
+                            );
+                        } else {
+                            self.check_expr(body, arg.expr, &param.ty);
+                        }
+                    }
+                    None => {
+                        self.infer_expr(body, arg.expr, &Expectation::None);
+                    }
+                }
             }
+        }
+        for binding in mutated_bindings {
+            self.flow.remove(&binding);
         }
         if !matched.arity_issues.is_empty() {
             self.report_call_arg_issues(call, matched.arity_issues);
@@ -617,5 +700,43 @@ impl InferenceContext<'_> {
             specialization_example_is_safe,
             specialization_syntax_available,
         });
+    }
+    /// If `callee` is a bound method call whose receiver is a bare narrowable
+    /// local binding (`x.m()`), returns that binding so a `mut self` call can
+    /// invalidate stale flow narrowings on `x`.
+    fn bound_receiver_narrowable_binding(
+        &self,
+        body: &ExprBody,
+        callee: ExprId,
+    ) -> Option<baml_compiler2_hir::semantic_index::BindingId> {
+        use baml_compiler2_hir::semantic_index::PathResolution;
+        let mut inner = callee;
+        while let Expr::GenericApply { base, .. } = &body.exprs[inner] {
+            inner = *base;
+        }
+        match &body.exprs[inner] {
+            Expr::MemberAccess { base, .. } | Expr::OptionalMemberAccess { base, .. } => {
+                self.narrowable_binding(body, *base)
+            }
+            Expr::Path(segments) if segments.len() == 2 => {
+                match self.index.path_resolution(self.metadata_key(inner)?) {
+                    Some(PathResolution::Local(binding)) => self.narrowable(binding),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether `expr` names an existing storage location (a variable, field, or
+/// index) rather than a fresh unnamed rvalue (such as a closure literal or
+/// newly constructed value). Used to enforce invariant type matching for
+/// `mut` parameters on place arguments while letting fresh closures adapt.
+fn is_place_expr(body: &ExprBody, expr: ExprId) -> bool {
+    match &body.exprs[expr] {
+        Expr::Path(_) => true,
+        Expr::MemberAccess { base, .. } | Expr::Index { base, .. } => is_place_expr(body, *base),
+        _ => false,
     }
 }

@@ -12,11 +12,15 @@ function compute() -> int {
 }
 
 function multiple_awaits_on_same_future_return_cached_value_fn() -> int {
-    let f = spawn { compute() };
-    let a = await f;
-    let b = await f;
-    let c = await f;
-    a + b + c
+    scope {
+        own fa = spawn { compute() };
+        own fb = spawn { compute() };
+        own fc = spawn { compute() };
+        own a = await fa;
+        own b = await fb;
+        own c = await fc;
+        a + b + c
+    }
 }
 
 test "multiple_awaits_on_same_future_return_cached_value" {
@@ -28,18 +32,24 @@ function leaf() -> int {
 }
 
 function mid() -> int {
-    let l = spawn { leaf() };
-    (await l) + 10
+    scope {
+        own l = spawn { leaf() };
+        (await l) + 10
+    }
 }
 
 function top() -> int {
-    let m = spawn { mid() };
-    (await m) + 100
+    scope {
+        own m = spawn { mid() };
+        (await m) + 100
+    }
 }
 
 function three_level_nested_spawn_sum_fn() -> int {
-    let t = spawn { top() };
-    await t
+    scope {
+        own t = spawn { top() };
+        await t
+    }
 }
 
 test "three_level_nested_spawn_sum" {
@@ -47,11 +57,11 @@ test "three_level_nested_spawn_sum" {
 }
 
 function spawn_child() -> baml.future.Future<int, never> {
-    spawn { 99 }
+    scope { spawn { 99 } }
 }
 
 function function_can_return_future_typed_value_fn() -> int {
-    let f = spawn_child();
+    own f = spawn_child();
     await f
 }
 
@@ -60,9 +70,11 @@ test "function_can_return_future_typed_value" {
 }
 
 function never_awaited_successful_spawn_returns_cleanly_fn() -> string {
-    let successful = spawn { 42 };
-    baml.sys.sleep(baml.time.Duration.from_milliseconds(250));
-    "done"
+    scope {
+        own successful = spawn { 42 };
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(250));
+        "done"
+    }
 }
 
 test "never_awaited_successful_spawn_returns_cleanly" {

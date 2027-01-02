@@ -17,13 +17,13 @@ class InstallAtomicOutcome {
 }
 
 function install_atomic_replacement_fn() -> InstallAtomicOutcome {
-    let dir = baml.fs.make_temp_dir("baml_install_atomic_");
+    own dir = baml.fs.make_temp_dir("baml_install_atomic_");
     defer { baml.fs.remove_dir_all(dir) }
-    let path = baml.path.join([dir, "config.toml"]);
-    let lock = baml.path.join([dir, "config.lock"]);
-    let guard = baml.fs.lock(lock, 1000);
+    own path = baml.path.join([dir, "config.toml"]);
+    own lock = baml.path.join([dir, "config.lock"]);
+    own guard = baml.fs.lock(lock, 1000);
     defer { guard.close() }
-    let second_lock_timed_out = {
+    own second_lock_timed_out = {
         baml.fs.lock(lock, 0);
         false
     } catch (e) {
@@ -31,12 +31,12 @@ function install_atomic_replacement_fn() -> InstallAtomicOutcome {
     };
     baml.fs.write_atomic(path, b"old");
     baml.fs.write_atomic(path, b"new");
-    let meta = baml.fs.metadata(path);
-    let content = baml.fs.read(path);
+    own meta = baml.fs.metadata(path);
+    own content = baml.fs.read(path);
     guard.close();
-    let entries = baml.fs.read_dir(dir).map((e: baml.fs.DirEntry) -> string { e.name });
+    own entries = baml.fs.read_dir(dir).map((e: baml.fs.DirEntry) -> string { e.name });
     entries.sort();
-    let outcome = InstallAtomicOutcome {
+    own outcome = InstallAtomicOutcome {
         second_lock_timed_out: second_lock_timed_out,
         lock_file_kept: baml.fs.exists(lock),
         content: content,
@@ -54,14 +54,14 @@ test "install_held_lock_blocks_a_second_acquisition" {
 
 // Closing the guard releases the lock: a zero-timeout acquisition then succeeds.
 function install_relock_after_close_fn() -> bool {
-    let dir = baml.fs.make_temp_dir("baml_install_relock_");
+    own dir = baml.fs.make_temp_dir("baml_install_relock_");
     defer { baml.fs.remove_dir_all(dir) }
-    let lock = baml.path.join([dir, "config.lock"]);
-    let guard = baml.fs.lock(lock, 1000);
+    own lock = baml.path.join([dir, "config.lock"]);
+    own guard = baml.fs.lock(lock, 1000);
     defer { guard.close() }
     guard.close();
-    let reacquired = {
-        let next = baml.fs.lock(lock, 0);
+    own reacquired = {
+        own next = baml.fs.lock(lock, 0);
         defer { next.close() }
         next.close();
         true
@@ -86,7 +86,7 @@ test "install_atomic_replacement_writes_new_content" {
 }
 
 test "install_atomic_replacement_metadata" {
-    let outcome = install_atomic_replacement_fn();
+    own outcome = install_atomic_replacement_fn();
     assert.is_true(outcome.is_file);
     assert.is_true(outcome.has_modified_time)
 }
@@ -109,12 +109,12 @@ test "install_absolute_of_dot_is_current_dir" {
 
 // A relative `base` is itself resolved against the current directory.
 test "install_absolute_resolves_relative_base" {
-    let cwd = baml.sys.current_dir();
+    own cwd = baml.sys.current_dir();
     assert.equal(baml.path.absolute("note", base = "notes"), baml.path.join([cwd, "notes", "note"]))
 }
 
 test "install_parent_of_joined_child" {
-    let cwd = baml.sys.current_dir();
+    own cwd = baml.sys.current_dir();
     assert.equal(baml.path.parent(baml.path.join([cwd, "child"])), cwd)
 }
 
@@ -122,13 +122,13 @@ test "install_parent_of_joined_child" {
 // link's target, as the OS resolves it. `link` points at `real/inner`, so
 // `link/../cli` is `real/cli`, not the top-level `cli`.
 function install_absolute_through_symlink_reads_fn() -> string {
-    let dir = baml.fs.make_temp_dir("baml_install_symlink_read_");
+    own dir = baml.fs.make_temp_dir("baml_install_symlink_read_");
     defer { baml.fs.remove_dir_all(dir) }
     baml.fs.mkdir(baml.path.join([dir, "real", "inner"]), baml.fs.MkdirOptions { recursive: true });
     baml.fs.write(baml.path.join([dir, "real", "cli"]), "selected");
     baml.fs.write(baml.path.join([dir, "cli"]), "different");
     baml.fs.symlink("real/inner", baml.path.join([dir, "link"]));
-    let content = baml.fs.read(baml.path.absolute(baml.path.join([dir, "link", "..", "cli"])));
+    own content = baml.fs.read(baml.path.absolute(baml.path.join([dir, "link", "..", "cli"])));
     content
 }
 
@@ -141,13 +141,13 @@ class InstallSymlinkWriteOutcome {
 // The same holds for a file that does not exist yet: it is created under the
 // link target's parent.
 function install_absolute_through_symlink_creates_fn() -> InstallSymlinkWriteOutcome {
-    let dir = baml.fs.make_temp_dir("baml_install_symlink_create_");
+    own dir = baml.fs.make_temp_dir("baml_install_symlink_create_");
     defer { baml.fs.remove_dir_all(dir) }
     baml.fs.mkdir(baml.path.join([dir, "real", "inner"]), baml.fs.MkdirOptions { recursive: true });
     baml.fs.symlink("real/inner", baml.path.join([dir, "link"]));
-    let destination = baml.path.absolute("link/../new", base = dir);
+    own destination = baml.path.absolute("link/../new", base = dir);
     baml.fs.write(destination, "created");
-    let outcome = InstallSymlinkWriteOutcome {
+    own outcome = InstallSymlinkWriteOutcome {
         read_back: baml.fs.read(destination),
         in_target_parent: baml.fs.exists(baml.path.join([dir, "real", "new"])),
         beside_link: baml.fs.exists(baml.path.join([dir, "new"])),
@@ -207,17 +207,17 @@ class InstallArchiveOutcome {
 
 // Lists, reads and extracts the `bin/cli` fixture in the chosen format.
 function install_archive_roundtrip_fn(compressed: bool) -> InstallArchiveOutcome {
-    let dir = baml.fs.make_temp_dir("baml_install_archive_");
+    own dir = baml.fs.make_temp_dir("baml_install_archive_");
     defer { baml.fs.remove_dir_all(dir) }
-    let data = if (compressed) { install_tar_fixture() } else { install_zip_fixture() };
-    let format = install_archive_format(compressed);
-    let destination = baml.path.join([dir, "out"]);
-    let entries = baml.archive.entries(data, format);
-    let member = baml.archive.read_file(data, format, "bin/cli");
+    own data = if (compressed) { install_tar_fixture() } else { install_zip_fixture() };
+    own format = install_archive_format(compressed);
+    own destination = baml.path.join([dir, "out"]);
+    own entries = baml.archive.entries(data, format);
+    own member = baml.archive.read_file(data, format, "bin/cli");
     baml.archive.extract(data, format, destination);
-    let file = baml.fs.open(baml.path.join([destination, "bin", "cli"]), "r");
+    own file = baml.fs.open(baml.path.join([destination, "bin", "cli"]), "r");
     defer { file.close() }
-    let extracted = file.bytes();
+    own extracted = file.bytes();
     file.close();
     InstallArchiveOutcome { entries: entries, member: member, extracted: extracted }
 }
@@ -248,11 +248,11 @@ test "install_tar_gz_extract" {
 
 // Extracting into a destination that is no longer empty is refused.
 function install_extract_into_nonempty_rejected_fn() -> bool {
-    let dir = baml.fs.make_temp_dir("baml_install_nonempty_");
+    own dir = baml.fs.make_temp_dir("baml_install_nonempty_");
     defer { baml.fs.remove_dir_all(dir) }
-    let destination = baml.path.join([dir, "archive"]);
+    own destination = baml.path.join([dir, "archive"]);
     baml.archive.extract(install_zip_fixture(), "zip", destination);
-    let rejected = {
+    own rejected = {
         baml.archive.extract(install_zip_fixture(), "zip", destination);
         false
     } catch (e) {
@@ -273,15 +273,15 @@ class InstallTraversalOutcome {
 // An entry whose path climbs out of the destination is refused, and nothing is
 // written outside it.
 function install_extract_traversal_fn() -> InstallTraversalOutcome {
-    let dir = baml.fs.make_temp_dir("baml_install_traversal_");
+    own dir = baml.fs.make_temp_dir("baml_install_traversal_");
     defer { baml.fs.remove_dir_all(dir) }
-    let rejected = {
+    own rejected = {
         baml.archive.extract(install_traversal_zip_fixture(), "zip", baml.path.join([dir, "rejected"]));
         false
     } catch (e) {
         baml.errors.Io => true
     };
-    let escaped = baml.fs.exists(baml.path.join([dir, "escaped.txt"]));
+    own escaped = baml.fs.exists(baml.path.join([dir, "escaped.txt"]));
     InstallTraversalOutcome { rejected: rejected, escaped: escaped }
 }
 
@@ -319,21 +319,21 @@ class InstallDuplicateOutcome {
 }
 
 function install_duplicate_paths_fn(data: uint8array, format: "tar.gz" | "zip") -> InstallDuplicateOutcome {
-    let dir = baml.fs.make_temp_dir("baml_install_duplicate_");
+    own dir = baml.fs.make_temp_dir("baml_install_duplicate_");
     defer { baml.fs.remove_dir_all(dir) }
-    let member_rejected = {
+    own member_rejected = {
         baml.archive.read_file(data, format, "bin/cli");
         false
     } catch (e) {
         baml.errors.Io => true
     };
-    let unrelated_rejected = {
+    own unrelated_rejected = {
         baml.archive.read_file(data, format, "marker");
         false
     } catch (e) {
         baml.errors.Io => true
     };
-    let extraction_rejected = {
+    own extraction_rejected = {
         baml.archive.extract(data, format, baml.path.join([dir, "out"]));
         false
     } catch (e) {
@@ -347,21 +347,21 @@ function install_duplicate_paths_fn(data: uint8array, format: "tar.gz" | "zip") 
 }
 
 test "install_zip_duplicate_paths_rejected" {
-    let outcome = install_duplicate_paths_fn(install_duplicate_zip_fixture(), "zip");
+    own outcome = install_duplicate_paths_fn(install_duplicate_zip_fixture(), "zip");
     assert.is_true(outcome.member_rejected);
     assert.is_true(outcome.unrelated_rejected);
     assert.is_true(outcome.extraction_rejected)
 }
 
 test "install_tar_gz_repeated_paths_rejected" {
-    let outcome = install_duplicate_paths_fn(install_duplicate_tar_fixture_a(), "tar.gz");
+    own outcome = install_duplicate_paths_fn(install_duplicate_tar_fixture_a(), "tar.gz");
     assert.is_true(outcome.member_rejected);
     assert.is_true(outcome.unrelated_rejected);
     assert.is_true(outcome.extraction_rejected)
 }
 
 test "install_tar_gz_duplicate_normalized_paths_rejected" {
-    let outcome = install_duplicate_paths_fn(install_duplicate_tar_fixture_b(), "tar.gz");
+    own outcome = install_duplicate_paths_fn(install_duplicate_tar_fixture_b(), "tar.gz");
     assert.is_true(outcome.member_rejected);
     assert.is_true(outcome.unrelated_rejected);
     assert.is_true(outcome.extraction_rejected)

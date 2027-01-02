@@ -18,34 +18,35 @@ rust function _sanitize_request_header(name: string, value: string) -> string th
 
 function _merge_json(base: baml.json.json, patch: baml.json.json) -> baml.json.json {
     match (patch) {
-        let patch_object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
+        borrow patch_object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
             match (base) {
-                let base_object: map<string, baml.json.json> => {
+                borrow base_object: map<string, baml.json.json> => {
                     // copy first so the base key order is preserved: `set` on an
                     // existing key keeps that key's original position.
-                    for (let (let key, let entry_value) in base_object.entries()) {
-                        let _ = out.set(key, entry_value);
+                    for (own (key, entry_value) in base_object.entries()) {
+                        own _ = out.set(key, _clone_json(entry_value));
                     }
                     null
                 },
                 _ => null,
             };
-            for (let (let key, let value) in patch_object.entries()) {
+            for (own (key, value) in patch_object.entries()) {
                 match (value) {
                     null => {
-                        let _ = out.delete(key);
+                        own _ = out.delete(key);
                         null
                     },
                     _ => {
-                        let _ = out.set(key, _merge_json(out.get(key), value));
+                        own merged = _merge_json(out.get(key), value);
+                        own _ = out.set(key, own merged);
                         null
                     },
                 };
             }
             out
         },
-        _ => patch,
+        _ => _clone_json(patch),
     }
 }
 
@@ -57,29 +58,29 @@ function _wire_blocks(
     content: root.content.ModelBlock[],
     keep_reasoning: bool,
 ) -> root.content.ModelBlock[] {
-    let out: root.content.ModelBlock[] = [];
-    for (let block in content) {
+    own out: root.content.ModelBlock[] = [];
+    for (borrow block in content) {
         match (block) {
-            let text: root.content.Text => {
+            borrow text: root.content.Text => {
                 if (text.text.trim() != "") {
-                    out.push(text);
+                    out.push(root.content.Text { text: text.text });
                 }
                 null
             },
-            let reasoning: root.content.Reasoning => {
+            borrow reasoning: root.content.Reasoning => {
                 if (keep_reasoning) {
-                    out.push(reasoning);
+                    out.push(root.content.Reasoning { summary: reasoning.summary });
                 }
                 null
             },
-            let use: root.content.ToolUse => {
-                out.push(use);
+            borrow use: root.content.ToolUse => {
+                out.push(use.clone());
                 null
             },
             // A generated media output is a product of the turn, not
             // replayable model input; clients decide how (whether) to
             // re-present it.
-            let media: root.content.Media => null,
+            borrow media: root.content.Media => null,
         };
     }
     out
@@ -89,8 +90,8 @@ function _wire_blocks(
 /// the pending list. `out` and `pending` are mutated in place. The repair is a
 /// FAILED result rather than a successful empty one: the model must be able to
 /// tell that the call did not run.
-function _flush_orphaned_calls(out: root.events.Event[], pending: string[]) -> void {
-    for (let id in pending) {
+function _flush_orphaned_calls(mut out: root.events.Event[], mut pending: string[]) -> void {
+    for (borrow id in pending) {
         out.push(root.events.ToolFailed {
             id: id,
             message: "No result provided",
@@ -99,8 +100,8 @@ function _flush_orphaned_calls(out: root.events.Event[], pending: string[]) -> v
     pending.clear();
 }
 
-function _resolve_pending_call(pending: string[], id: string) -> void {
-    if let index: int = pending.index_of(id) {
-        let _ = pending.remove_at(index);
+function _resolve_pending_call(mut pending: string[], id: string) -> void {
+    if own index: int = pending.index_of(id) {
+        own _ = pending.remove_at(index);
     }
 }

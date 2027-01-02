@@ -47,8 +47,8 @@ function clsstr_unbalanced_brace() -> string {
 // ---- let-bound literals (the documented workaround shape stays valid) ----
 
 function clsstr_let_bound() -> string {
-    let msg = "the client sent nothing";
-    let tmpl = `the prompt was empty`;
+    own msg = "the client sent nothing";
+    own tmpl = `the prompt was empty`;
     `${msg}/${tmpl}`
 }
 

@@ -29,7 +29,7 @@ SourceFile@0..149
             open: DollarLBrace "${" @38..40
             kw: For "for" @40..43
             header: ForInHeader@44..55
-              introducer: Let "let" @44..47
+              kw: Let "let" @44..47
               pattern: BindingPattern@48..49
                 name: Name@48..49
                   token: Word "x" @48..49

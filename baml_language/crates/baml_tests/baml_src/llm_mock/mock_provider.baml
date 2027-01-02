@@ -37,6 +37,8 @@ class MockRequest {
     headers: map<string, string>,
     body: string,
 
+    implements baml.Clone {}
+
     // The request body parsed as JSON, for `baml.json.path<T>(req.json(), ".model")`.
     // Throws `baml.json.ParseError` if the client did not send JSON.
     function json(self) -> json {
@@ -68,6 +70,8 @@ class MockResponse {
     body: string,
     headers: map<string, string>,
 
+    implements baml.Clone {}
+
     // 200 + JSON body — the common case.
     function ok(body: string) -> MockResponse {
         MockResponse { status: 200, body: body, headers: { } }
@@ -81,15 +85,15 @@ class MockResponse {
 
     // Same as `ok`, plus extra response headers (rate-limit headers, request ids).
     function with_headers(status: int, body: string, headers: map<string, string>) -> MockResponse {
-        MockResponse { status: status, body: body, headers: headers }
+        MockResponse { status: status, body: body, headers: headers.clone() }
     }
 }
 
 // `content-type` first, then the caller's headers (which may override it).
 function _merged_headers(content_type: string, extra: map<string, string>) -> map<string, string> {
-    let out: map<string, string> = { "content-type": content_type };
-    for (let k in extra.keys()) {
-        let _ = out.set(k, extra.get(k) ?? "");
+    own out: map<string, string> = { "content-type": content_type };
+    for (borrow k in extra.keys()) {
+        own _ = out.set(k, extra.get(k) ?? "");
     }
     out
 }
@@ -105,7 +109,7 @@ class MockJsonServer {
     response_delay_ms: int,
     // Every request the client sent, in order. Appended by `handle`; readable
     // from the test after the call.
-    requests: MockRequest[],
+    requests: baml.sync.Mutex<MockRequest[]>,
 
     // Hand this to the client under test: `.new(base_url = mock.base_url())`.
     function base_url(self) -> string {
@@ -113,37 +117,46 @@ class MockJsonServer {
     }
 
     function request_count(self) -> int {
-        self.requests.length()
+        self.requests.with((rs) -> {
+        rs.length()
+        })
     }
 
     // The most recent captured request. Panics when the client never called —
     // which is the assertion you wanted anyway.
     function last_request(self) -> MockRequest {
-        self.requests.at(self.requests.length() - 1)
-            ?? baml.sys.panic("mock_json_serve: no request was captured")
+        self.requests.with((rs) -> {
+        (
+            rs.at(rs.length() - 1)
+                ?? baml.sys.panic("mock_json_serve: no request was captured")
+        ).clone()
+        })
     }
 
     function handle(self, req: baml.http.ServerRequest) -> baml.http.Response {
-        let _ = self.requests.push(MockRequest {
-            method: req.method,
-            url: req.url,
-            headers: req.headers,
-            body: req.body,
+        own taken = self.requests.with((rs) -> {
+            own _ = rs.push(MockRequest {
+                method: req.method,
+                url: req.url,
+                headers: req.headers.clone(),
+                body: req.body,
+            });
+            // 0-based index of this request, clamped to the last canned response.
+            rs.length() - 1
         });
-        // 0-based index of this request, clamped to the last canned response.
-        let taken = self.requests.length() - 1;
-        let idx = if (taken < self.responses.length()) {
+        own idx = if (taken < self.responses.length()) {
             taken
         } else {
             self.responses.length() - 1
         };
-        if let canned: MockResponse = self.responses.at(idx) {
-            let headers = root.llm_mock._merged_headers("application/json", canned.headers);
+        if borrow canned: MockResponse = self.responses.at(idx) {
+            own headers = root.llm_mock._merged_headers("application/json", canned.headers);
             if (self.response_delay_ms > 0) {
-                let response = baml.http.Response.new_streaming(canned.status, headers);
-                let delay = baml.time.Duration.from_milliseconds(self.response_delay_ms);
-                let body = canned.body;
-                spawn {
+                own response = baml.http.Response.new_streaming(canned.status, headers);
+                own resp_writer = response.clone();
+                own delay = baml.time.Duration.from_milliseconds(self.response_delay_ms);
+                own body = canned.body;
+                global_spawn |own resp_writer, own delay, own body| {
                     baml.sys.sleep(delay);
                     // The delayed write races the client: a request-timeout
                     // test hangs up before `delay` elapses, and if teardown
@@ -154,8 +167,8 @@ class MockJsonServer {
                     // unhandled spawn error (same filter as
                     // `MockSseServer.handle`).
                     {
-                        response.write(body.to_utf8());
-                        response.end();
+                        resp_writer.write(body.to_utf8());
+                        resp_writer.end();
                         null
                     } catch (e) {
                         baml.errors.Io => {
@@ -190,18 +203,20 @@ class MockJsonServer {
 // `base_url()` before the call and `requests` after it.
 function mock_json_serve<T, E>(
     responses: MockResponse[],
-    body: (mock: MockJsonServer) -> T throws E,
+    body: once (mock: MockJsonServer) -> T throws E,
     response_delay_ms: int = 0,
 ) -> T throws E | baml.errors.Io {
-    let mock = MockJsonServer {
+    own mock = MockJsonServer {
         server: baml.http.Server.bind("127.0.0.1:0"),
-        responses: responses,
+        responses: responses.clone(),
         response_delay_ms: response_delay_ms,
-        requests: [],
+        requests: baml.sync.Mutex.new<MockRequest[]>([]),
     };
-    let task = spawn { mock.server.serve(mock.handle) };
-    defer { task.cancel(); }
-    body(mock)
+    scope {
+        own task = spawn { mock.server.serve(mock.handle) };
+        defer { task.cancel(); }
+        body(mock)
+    }
 }
 
 // ─── SSE mock ────────────────────────────────────────────────────────────────
@@ -220,46 +235,55 @@ class MockSseServer {
     // Gap between event writes. `write` backpressures until the previous chunk
     // is on the wire, and the sleep keeps events in separate socket reads.
     chunk_delay: baml.time.Duration,
-    requests: MockRequest[],
+    requests: baml.sync.Mutex<MockRequest[]>,
 
     function base_url(self) -> string {
         "http://" + self.server.addr()
     }
 
     function request_count(self) -> int {
-        self.requests.length()
+        self.requests.with((rs) -> {
+        rs.length()
+        })
     }
 
     function last_request(self) -> MockRequest {
-        self.requests.at(self.requests.length() - 1)
-            ?? baml.sys.panic("mock_sse_serve: no request was captured")
+        self.requests.with((rs) -> {
+        (
+            rs.at(rs.length() - 1)
+                ?? baml.sys.panic("mock_sse_serve: no request was captured")
+        ).clone()
+        })
     }
 
     function handle(self, req: baml.http.ServerRequest) -> baml.http.Response {
-        let _ = self.requests.push(MockRequest {
-            method: req.method,
-            url: req.url,
-            headers: req.headers,
-            body: req.body,
+        self.requests.with((rs) -> {
+            own _ = rs.push(MockRequest {
+                method: req.method,
+                url: req.url,
+                headers: req.headers.clone(),
+                body: req.body,
+            });
         });
-        let resp = baml.http.Response.new_streaming(200, { "content-type": self.content_type });
-        let chunks: uint8array[] = self.frames;
+        own resp = baml.http.Response.new_streaming(200, { "content-type": self.content_type });
+        own resp_writer = resp.clone();
+        own chunks: uint8array[] = self.frames.clone();
         if (chunks.length() == 0) {
-            for (let event in self.events) {
+            for (borrow event in self.events) {
                 if (event.length() > 0) {
                     chunks.push((event + "\n\n").to_utf8());
                 }
             }
         }
-        let delay = self.chunk_delay;
-        let first_event_delay = self.first_event_delay;
-        // The writes run in a `spawn` because hyper only reads the response body
+        own delay = self.chunk_delay.clone();
+        own first_event_delay = self.first_event_delay.clone();
+        // The writes run in a `global_spawn` because hyper only reads the response body
         // after the handler returns (see `Response.new_streaming`).
-        spawn {
+        global_spawn |own resp_writer, own chunks, own delay, own first_event_delay| {
             baml.sys.sleep(first_event_delay);
-            for (let chunk in chunks) {
+            for (borrow chunk in chunks) {
                 if (chunk.length() > 0) {
-                    resp.write(chunk) catch (e) {
+                    resp_writer.write(chunk) catch (e) {
                         // A request-timeout test intentionally drops the client
                         // while this producer is still replaying later events.
                         baml.errors.Io => {
@@ -272,7 +296,7 @@ class MockSseServer {
                     baml.sys.sleep(delay);
                 }
             }
-            resp.end();
+            resp_writer.end();
             null
         };
         resp
@@ -288,18 +312,20 @@ function mock_sse_serve<T, E>(
     chunk_delay_ms: int = 10,
     first_event_delay_ms: int = 0,
 ) -> T throws E | baml.errors.Io {
-    let mock = MockSseServer {
+    own mock = MockSseServer {
         server: baml.http.Server.bind("127.0.0.1:0"),
-        events: events,
+        events: events.clone(),
         frames: [],
         content_type: "text/event-stream",
         first_event_delay: baml.time.Duration.from_milliseconds(first_event_delay_ms),
         chunk_delay: baml.time.Duration.from_milliseconds(chunk_delay_ms),
-        requests: [],
+        requests: baml.sync.Mutex.new<MockRequest[]>([]),
     };
-    let task = spawn { mock.server.serve(mock.handle) };
-    defer { task.cancel(); }
-    body(mock)
+    scope {
+        own task = spawn { mock.server.serve(mock.handle) };
+        defer { task.cancel(); }
+        body(mock)
+    }
 }
 
 // Runs `body` against a mock serving binary AWS event-stream `frames`
@@ -307,21 +333,23 @@ function mock_sse_serve<T, E>(
 // `eventstream_event` / `eventstream_exception`.
 function mock_eventstream_serve<T, E>(
     frames: uint8array[],
-    body: (mock: MockSseServer) -> T throws E,
+    body: once (mock: MockSseServer) -> T throws E,
     chunk_delay_ms: int = 10,
 ) -> T throws E | baml.errors.Io {
-    let mock = MockSseServer {
+    own mock = MockSseServer {
         server: baml.http.Server.bind("127.0.0.1:0"),
         events: [],
-        frames: frames,
+        frames: frames.clone(),
         content_type: "application/vnd.amazon.eventstream",
         first_event_delay: baml.time.Duration.from_milliseconds(0),
         chunk_delay: baml.time.Duration.from_milliseconds(chunk_delay_ms),
-        requests: [],
+        requests: baml.sync.Mutex.new<MockRequest[]>([]),
     };
-    let task = spawn { mock.server.serve(mock.handle) };
-    defer { task.cancel(); }
-    body(mock)
+    scope {
+        own task = spawn { mock.server.serve(mock.handle) };
+        defer { task.cancel(); }
+        body(mock)
+    }
 }
 
 // ─── AWS event-stream frame construction ─────────────────────────────────────
@@ -331,10 +359,10 @@ function mock_eventstream_serve<T, E>(
 // (value type 7: u16 length + UTF-8).
 
 function _crc32(bytes: int[]) -> int {
-    let crc = 0xFFFFFFFF;
-    for (let b in bytes) {
+    own crc = 0xFFFFFFFF;
+    for (borrow b in bytes) {
         crc = crc ^ b;
-        let i = 0;
+        own i = 0;
         while (i < 8) {
             if ((crc & 1) == 1) {
                 crc = (crc >> 1) ^ 0xEDB88320;
@@ -348,8 +376,8 @@ function _crc32(bytes: int[]) -> int {
 }
 
 function _be(value: int, width: int) -> int[] {
-    let out: int[] = [];
-    let shift = (width - 1) * 8;
+    own out: int[] = [];
+    own shift = (width - 1) * 8;
     while (shift >= 0) {
         out.push((value >> shift) & 0xFF);
         shift -= 8;
@@ -359,18 +387,18 @@ function _be(value: int, width: int) -> int[] {
 
 // One frame with the given string headers, in order.
 function eventstream_frame(header_names: string[], header_values: string[], payload: string) -> uint8array {
-    let headers: int[] = [];
-    let i = 0;
+    own headers: int[] = [];
+    own i = 0;
     while (i < header_names.length()) {
-        let name = header_names.at(i) ?? "";
-        let value = (header_values.at(i) ?? "").to_utf8().to_array();
+        own name = header_names.at(i) ?? "";
+        own value = (header_values.at(i) ?? "").to_utf8().to_array();
         headers = headers.concat([name.length()]).concat(name.to_utf8().to_array());
         headers = headers.concat([7]).concat(_be(value.length(), 2)).concat(value);
         i += 1;
     }
-    let body = payload.to_utf8().to_array();
-    let prelude = _be(16 + headers.length() + body.length(), 4).concat(_be(headers.length(), 4));
-    let message = prelude.concat(_be(_crc32(prelude), 4)).concat(headers).concat(body);
+    own body = payload.to_utf8().to_array();
+    own prelude = _be(16 + headers.length() + body.length(), 4).concat(_be(headers.length(), 4));
+    own message = prelude.concat(_be(_crc32(prelude), 4)).concat(headers).concat(body);
     uint8array.from_array(message.concat(_be(_crc32(message), 4)))
 }
 
@@ -418,13 +446,13 @@ function mock_json_captures_request() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(`{"ok":true}`)],
         (mock: MockJsonServer) -> {
-            let resp = baml.http.send(baml.http.Request {
+            own resp = baml.http.send(baml.http.Request {
                 method: "POST",
                 url: mock.base_url() + "/v1/responses?key=abc",
                 headers: { "authorization": "Bearer test-key" },
                 body: `{"model":"gpt-4o-mini","stream":false}`,
             });
-            let sent = mock.last_request();
+            own sent = mock.last_request();
             [
                 resp.text(),
                 sent.method,
@@ -454,9 +482,9 @@ function mock_json_replays_in_order() -> string {
             root.llm_mock.MockResponse.ok(`{"n":2}`),
         ],
         (mock: MockJsonServer) -> {
-            let first = baml.http.fetch(mock.base_url() + "/a").text();
-            let second = baml.http.fetch(mock.base_url() + "/b").text();
-            let third = baml.http.fetch(mock.base_url() + "/c").text();
+            own first = baml.http.fetch(mock.base_url() + "/a").text();
+            own second = baml.http.fetch(mock.base_url() + "/b").text();
+            own third = baml.http.fetch(mock.base_url() + "/c").text();
             [first, second, third, mock.request_count().to_string()].join("|")
         },
     )
@@ -495,16 +523,16 @@ function mock_sse_streams_events() -> string {
             root.llm_mock.sse_data(`{"type":"response.output_text.delta","delta":"hi"}`),
         ],
         (mock: MockSseServer) -> {
-            let stream = baml.http.send_sse(baml.http.Request {
+            own stream = baml.http.send_sse(baml.http.Request {
                 method: "POST",
                 url: mock.base_url() + "/v1/messages",
                 headers: { },
                 body: `{"stream":true}`,
             });
-            let seen: string[] = [];
+            own seen: string[] = [];
             while (true) {
-                if let batch: string = stream.next() {
-                    let _ = seen.push(batch);
+                if own batch: string = stream.next() {
+                    own _ = seen.push(batch);
                 } else {
                     break;
                 }
@@ -516,7 +544,7 @@ function mock_sse_streams_events() -> string {
 }
 
 test "mock_sse_streams_events" {
-    let got = mock_sse_streams_events();
+    own got = mock_sse_streams_events();
     assert.contains(got, "\"event\":\"message_start\"");
     assert.contains(got, "response.output_text.delta")
 }
@@ -524,7 +552,7 @@ test "mock_sse_streams_events" {
 // `sse_events` turns a recorded body back into the event list, so a checked-in
 // recording round-trips through the mock.
 function mock_sse_events_roundtrip() -> string {
-    let recorded = "event: a\ndata: 1\n\nevent: b\ndata: 2\n\n";
+    own recorded = "event: a\ndata: 1\n\nevent: b\ndata: 2\n\n";
     root.llm_mock.sse_events(recorded).join(" / ")
 }
 
@@ -541,19 +569,18 @@ test "mock_sse_events_roundtrip" {
 /// same `media`. Each client test asserts where the media landed on the wire
 /// and that the text-only result kept its plain-string shape.
 function media_journal(requested_model: string, media: image | audio | video | pdf) -> ai.Journal {
-    let args: map<string, unknown> = {};
     ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [
-                    ai.content.ToolUse { id: "call_text", name: "lookup", args: args },
-                    ai.content.ToolUse { id: "call_media", name: "capture", args: args },
+                    ai.content.ToolUse { id: "call_text", name: "lookup", args: {} },
+                    ai.content.ToolUse { id: "call_media", name: "capture", args: {} },
                 ],
                 requested_model: requested_model,
             },
             ai.events.ToolCompleted.new("call_text", "sunny in SF"),
-            ai.events.ToolCompleted.of("call_media", ["captured:", media]),
-            ai.events.UserMessage.of(["Screenshot after the tool ran:", media]),
+            ai.events.ToolCompleted.of("call_media", ["captured:", media.clone()]),
+            ai.events.UserMessage.of(["Screenshot after the tool ran:", media.clone()]),
         ],
     }
 }
@@ -563,17 +590,16 @@ function media_journal(requested_model: string, media: image | audio | video | p
 /// media after the second one, and the media-only result must not lower to an
 /// empty tool result.
 function parallel_media_journal(requested_model: string, media: image | audio | video | pdf) -> ai.Journal {
-    let args: map<string, unknown> = {};
     ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [
-                    ai.content.ToolUse { id: "call_media", name: "capture", args: args },
-                    ai.content.ToolUse { id: "call_text", name: "lookup", args: args },
+                    ai.content.ToolUse { id: "call_media", name: "capture", args: {} },
+                    ai.content.ToolUse { id: "call_text", name: "lookup", args: {} },
                 ],
                 requested_model: requested_model,
             },
-            ai.events.ToolCompleted.of("call_media", [media]),
+            ai.events.ToolCompleted.of("call_media", [media.clone()]),
             ai.events.ToolCompleted.new("call_text", "sunny in SF"),
         ],
     }

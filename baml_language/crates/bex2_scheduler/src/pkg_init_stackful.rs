@@ -11,7 +11,7 @@ use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Val
 
 use crate::{
     pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn},
-    scheduler::Scheduler,
+    scheduler::{Scheduler, StaticInitPanicGuard},
     task::{BexTask, BexTaskRef},
 };
 
@@ -48,6 +48,7 @@ impl PackageInitTable {
                                 owner_thread: current_thread,
                                 future: future_val,
                             };
+                            scheduler.begin_static_init();
                             StaticBegin::Run
                         } else {
                             StaticBegin::NeedAlloc
@@ -103,6 +104,8 @@ impl PackageInitTable {
                     return worker;
                 }
                 StaticBegin::Run => {
+                    let _panic_guard = StaticInitPanicGuard(scheduler);
+
                     worker = unsafe { call_program_init_in_task(worker, init_fn) };
                     worker = unsafe { reload_live_worker(current_task, worker) };
 
@@ -294,6 +297,8 @@ mod aarch64_bridges {
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
     use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
+    #[cfg(test)]
+    use crate::switch::{baml_rt_channel_wait, baml_rt_mutex_wait};
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`x1`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -459,6 +464,90 @@ mod aarch64_bridges {
         );
     }
 
+    /// Invokes `baml_rt_mutex_wait` with `x21 = worker` and sentinel `AnchorSegment`,
+    /// returning the post-migration `*mut OSWorker`.
+    #[cfg(test)]
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge_mutex_wait(
+        _worker: *mut OSWorker,
+        _mutex_hdr: u64,
+        _mutex_pay: u64,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        naked_asm!(
+            "sub sp, sp, #80",
+            "stp x29, x30, [sp, #0]",
+            "stp x19, x21, [sp, #16]",
+            "mov x29, sp",
+            "mov x21, x0",
+            "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "str x9, [sp, #32]",
+            "str x29, [sp, #40]",
+            "stp xzr, xzr, [sp, #48]",
+            "str xzr, [sp, #64]",
+            "add x9, sp, #32",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x1",
+            "mov x1, x2",
+            "mov x2, x3",
+            "bl {mutex_wait_fn}",
+            "ldr x9, [sp, #32]",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x21",
+            "ldp x19, x21, [sp, #16]",
+            "ldp x29, x30, [sp, #0]",
+            "add sp, sp, #80",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            mutex_wait_fn = sym baml_rt_mutex_wait,
+        );
+    }
+
+    /// Invokes `baml_rt_channel_wait` (recv with infinite deadline) with `x21 = worker`
+    /// and sentinel `AnchorSegment`, returning the post-migration `*mut OSWorker`.
+    #[cfg(test)]
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge_channel_recv(
+        _worker: *mut OSWorker,
+        _ch_pay: usize,
+        _flags: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        naked_asm!(
+            "sub sp, sp, #96",
+            "stp x29, x30, [sp, #0]",
+            "stp x19, x21, [sp, #16]",
+            "mov x29, sp",
+            "mov x21, x0",
+            "mov x19, x3",
+            "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "str x9, [sp, #32]",
+            "str x29, [sp, #40]",
+            "stp xzr, xzr, [sp, #48]",
+            "str xzr, [sp, #64]",
+            "add x9, sp, #32",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x3, x2",
+            "mov x2, x1",
+            "mov x0, xzr",
+            "mov x1, xzr",
+            "mov x4, #-1",
+            "bl {ch_wait_fn}",
+            "cbz x19, 1f",
+            "stp x0, x1, [x19]",
+            "1:",
+            "ldr x9, [sp, #32]",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x21",
+            "ldp x19, x21, [sp, #16]",
+            "ldp x29, x30, [sp, #0]",
+            "add sp, sp, #96",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            ch_wait_fn = sym baml_rt_channel_wait,
+        );
+    }
+
     /// Invokes `baml_rt_yield` with `x21 = worker` and sentinel `AnchorSegment`,
     /// returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
@@ -561,6 +650,8 @@ mod x86_64_sysv_bridges {
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
     use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
+    #[cfg(test)]
+    use crate::switch::{baml_rt_channel_wait, baml_rt_mutex_wait};
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`rsi`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -729,6 +820,96 @@ mod x86_64_sysv_bridges {
             "ret",
             ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
             sleep_fn = sym baml_rt_sleep,
+        );
+    }
+
+    /// Invokes `baml_rt_mutex_wait` with `r15 = worker` and sentinel `AnchorSegment`,
+    /// returning the post-migration `*mut OSWorker`.
+    #[cfg(test)]
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge_mutex_wait(
+        _worker: *mut OSWorker,
+        _mutex_hdr: u64,
+        _mutex_pay: u64,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov r15, rdi",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "call {mutex_wait_fn}",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            mutex_wait_fn = sym baml_rt_mutex_wait,
+        );
+    }
+
+    /// Invokes `baml_rt_channel_wait` (recv with infinite deadline) with `r15 = worker`
+    /// and sentinel `AnchorSegment`, returning the post-migration `*mut OSWorker`.
+    #[cfg(test)]
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge_channel_recv(
+        _worker: *mut OSWorker,
+        _ch_pay: usize,
+        _flags: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov r15, rdi",
+            "mov rbx, rcx",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rcx, rdx",
+            "mov rdx, rsi",
+            "xor edi, edi",
+            "xor esi, esi",
+            "mov r8, -1",
+            "call {ch_wait_fn}",
+            "test rbx, rbx",
+            "jz 1f",
+            "mov [rbx + 0], rax",
+            "mov [rbx + 8], rdx",
+            "1:",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            ch_wait_fn = sym baml_rt_channel_wait,
         );
     }
 
@@ -956,6 +1137,86 @@ pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool
     {
         let _ = (delay_ns, shielded);
         worker
+    }
+}
+
+/// Cooperatively acquires `mutex` inside the active [`BexTask`] without blocking
+/// its [`OSWorker`], returning the live post-migration `*mut OSWorker`.
+///
+/// Uses the fast-path `baml_rt_mutex_try_lock_fast` when uncontended and parks
+/// via `baml_rt_mutex_wait` when contended. Sets an exception on the returned
+/// worker if re-entrant or cancelled/stuck.
+#[cfg(test)]
+pub unsafe fn task_mutex_lock(
+    worker: *mut OSWorker,
+    mutex: Value,
+    shielded: bool,
+) -> *mut OSWorker {
+    let (hdr, pay) = bex2_abi::value_to_parts(mutex);
+    let status = unsafe { crate::baml_rt_mutex_try_lock_fast(worker, hdr, pay) };
+    if status == 0 {
+        return worker;
+    }
+    if status != 1 {
+        unsafe { crate::baml_rt_mutex_lock(worker, hdr, pay, usize::from(shielded)) };
+        return worker;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { aarch64_bridges::bridge_mutex_wait(worker, hdr, pay, usize::from(shielded)) }
+    }
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    {
+        unsafe { x86_64_sysv_bridges::bridge_mutex_wait(worker, hdr, pay, usize::from(shielded)) }
+    }
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    {
+        let _ = shielded;
+        worker
+    }
+}
+
+/// Cooperatively receives from `ch` inside the active [`BexTask`] without blocking
+/// its [`OSWorker`], returning `(post_migration_worker, received_value)`.
+#[cfg(test)]
+pub unsafe fn task_channel_recv(
+    worker: *mut OSWorker,
+    ch: Value,
+    shielded: bool,
+) -> (*mut OSWorker, Value) {
+    let (hdr, pay) = bex2_abi::value_to_parts(ch);
+    let mut out = Value::NULL;
+    let status = unsafe { crate::baml_rt_channel_try_recv_fast(worker, hdr, pay, &raw mut out) };
+    if status != 1 {
+        if !worker.is_null() {
+            let task_ptr = unsafe { (*worker).0.ext.current_task.cast::<crate::BexTask>() };
+            if !task_ptr.is_null() {
+                unsafe { (*task_ptr).park_arg = usize::try_from(status).unwrap_or(0) };
+            }
+        }
+        return (worker, if status == 0 { out } else { Value::NULL });
+    }
+    let flags = usize::from(shielded) << 1;
+    #[cfg(target_arch = "aarch64")]
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        let new_w = unsafe {
+            aarch64_bridges::bridge_channel_recv(worker, pay as usize, flags, &raw mut out)
+        };
+        (new_w, out)
+    }
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        let new_w = unsafe {
+            x86_64_sysv_bridges::bridge_channel_recv(worker, pay as usize, flags, &raw mut out)
+        };
+        (new_w, out)
+    }
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    {
+        let _ = flags;
+        (worker, Value::NULL)
     }
 }
 

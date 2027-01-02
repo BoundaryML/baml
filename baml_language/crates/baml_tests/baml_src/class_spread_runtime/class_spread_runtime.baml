@@ -19,16 +19,17 @@ class CsrTask<T> {
     events: string[],
 }
 
-function csr_defaults<T>(value: T, transform: (T) -> T throws never) -> CsrTask<T> {
+function csr_defaults<T>(own value: T, own transform: (T) -> T throws never) -> CsrTask<T> {
     CsrTask<T> { value: value, transform: transform, events: ["created"] }
 }
 
 function csr_generic_spread() -> bool {
-    let task = CsrTask {
+    own task = CsrTask {
         ...csr_defaults<int>(1, (value: int) -> int { value + 1 }),
         value: 41,
     };
-    (task.transform)(task.value) == 42 && task.events == ["created"]
+    borrow f = task.transform;
+    f(task.value) == 42 && task.events == ["created"]
 }
 
 test "generic_spread_preserves_callable_and_last_field" {
@@ -58,15 +59,15 @@ function csr_tool() -> CsrTool {
 }
 
 function csr_dispatch(values: int[]) -> int[] throws never {
-    values
+    values.clone()
 }
 
 function csr_option_defaults(
-    tools: CsrTool[],
-    callback: (int[]) -> int[] throws never,
-    registry: CsrTool? = null,
-    hook: CsrTool? = null,
-    observers: CsrTool[] = [],
+    own tools: CsrTool[],
+    own callback: (int[]) -> int[] throws never,
+    own registry: CsrTool? = null,
+    own hook: CsrTool? = null,
+    own observers: CsrTool[] = [],
 ) -> CsrOptions {
     CsrOptions {
         budget: 5,
@@ -79,12 +80,13 @@ function csr_option_defaults(
 }
 
 function csr_spread_with_omitted_defaults() -> bool {
-    let options = CsrOptions {
+    own options = CsrOptions {
         ...csr_option_defaults([csr_tool()], csr_dispatch),
         budget: 1,
     };
+    borrow dispatch = options.dispatch;
     options.budget == 1 &&
-        (options.dispatch)([1]).length() == 1 &&
+        dispatch([1]).length() == 1 &&
         options.registry == null &&
         options.hook == null
 }
@@ -97,28 +99,28 @@ test "spread_factory_call_with_omitted_defaults_preserves_caller_frame" {
 
 class CsrPoint {
     x: int,
-    y: int,
+    mut y: int,
     z: int,
 }
 
-function csr_logged(log: string[], name: string, value: int) -> int {
+function csr_logged(mut log: string[], name: string, value: int) -> int {
     log.push(name);
     value
 }
 
-function csr_logged_point(log: string[], name: string) -> CsrPoint {
+function csr_logged_point(mut log: string[], name: string) -> CsrPoint {
     log.push(name);
     CsrPoint { x: 7, y: 8, z: 9 }
 }
 
 function csr_spread_between_fields() -> string {
-    let log: string[] = [];
-    let p = CsrPoint {
-        x: csr_logged(log, "x", 1),
-        ...csr_logged_point(log, "first"),
-        y: csr_logged(log, "y", 2),
-        ...csr_logged_point(log, "second"),
-        z: csr_logged(log, "z", 3),
+    own log: string[] = [];
+    own p = CsrPoint {
+        x: csr_logged(mut log, "x", 1),
+        ...csr_logged_point(mut log, "first"),
+        y: csr_logged(mut log, "y", 2),
+        ...csr_logged_point(mut log, "second"),
+        z: csr_logged(mut log, "z", 3),
     };
     `${log.join(",")} ${p.x} ${p.y} ${p.z}`
 }
@@ -127,14 +129,14 @@ test "spread_and_fields_run_in_source_order_and_later_ones_win" {
     assert.equal(csr_spread_between_fields(), "x,first,y,second,z 7 8 3")
 }
 
-function csr_move(p: CsrPoint) -> int {
+function csr_move(mut p: CsrPoint) -> int {
     p.y = 100;
     5
 }
 
 function csr_field_changes_spread_source() -> string {
-    let p = CsrPoint { x: 1, y: 2, z: 3 };
-    let q = CsrPoint { ...p, x: csr_move(p) };
+    own p = CsrPoint { x: 1, y: 2, z: 3 };
+    own q = CsrPoint { ...p, x: csr_move(mut p) };
     `${q.x} ${q.y} ${q.z} ${p.y}`
 }
 
@@ -149,8 +151,8 @@ function csr_point_at(y: int) -> CsrPoint {
 // The checker reads members in the order they run, so the spread sees the
 // `5` that the field before it wrote.
 function csr_field_narrows_for_spread() -> int {
-    let at: int? = null;
-    let p = CsrPoint {
+    own at: int? = null;
+    own p = CsrPoint {
         x: {
             at = 5;
             1

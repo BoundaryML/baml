@@ -13,10 +13,14 @@ class Context {
 
     /// The original error at the tail of the cause chain — walks `cause` to the
     /// deepest link. Returns `self` when nothing was superseded.
-    function root_cause(self) -> Context throws never {
+    function root_cause(self) -> Context lends { self } throws never {
         match (self.cause) {
-            null => self,
-            let c: Context => c.root_cause(),
+            null => {
+                lend self;
+            },
+            borrow c: Context => {
+                lend c.root_cause();
+            },
         }
     }
 
@@ -30,7 +34,7 @@ class Context {
     function _to_string_impl(self) -> string throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call error_context_to_string(copy _1) -> [bb1];
+                _0 = do_not_use_heap_call error_context_to_string(borrow _1) -> [bb1];
             }
             bb1: {
                 return;

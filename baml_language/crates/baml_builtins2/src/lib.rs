@@ -135,6 +135,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "errors/unknown_error.baml"),
     builtin!("baml", "errors/stack_trace.baml"),
     builtin!("baml", "errors/error_context.baml"),
+    builtin!("baml", "internal/internal.baml"),
     builtin!("baml", "panics/panics.baml"),
     builtin!("baml", "env/env.baml"),
     builtin!("baml", "io/io.baml"),

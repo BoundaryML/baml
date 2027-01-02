@@ -202,6 +202,10 @@ pub(super) struct SchedulerBackend {
     pub(super) preempt_mon_lock: Mutex<bool>,
     pub(super) preempt_mon_cv: Condvar,
     pub(super) root_done: AtomicBool,
+    /// `true` while `run_root_task_with_type_args` is running (enables stuck-task/deadlock detection).
+    pub(super) root_active: AtomicBool,
+    /// Number of `OSWorker`s currently parked/idle inside `park_worker`.
+    pub(super) parked_worker_count: AtomicUsize,
     /// GC-traced pinned values for stackful host operations (e.g., dynamic package `$init` futures).
     pub(super) pinned_values: Mutex<std::collections::HashMap<u64, Vec<Value>>>,
     pub(super) next_pin_id: AtomicU64,
@@ -237,6 +241,8 @@ impl SchedulerBackend {
             preempt_mon_lock: Mutex::new(false),
             preempt_mon_cv: Condvar::new(),
             root_done: AtomicBool::new(false),
+            root_active: AtomicBool::new(false),
+            parked_worker_count: AtomicUsize::new(0),
             pinned_values: Mutex::new(std::collections::HashMap::new()),
             next_pin_id: AtomicU64::new(1),
             active_pinned_steps: AtomicUsize::new(0),
@@ -323,7 +329,7 @@ impl BexScheduler {
         let mut task_handle = 0u64;
         // SAFETY: forwarded from caller.
         let fut = unsafe {
-            self.spawn_child(worker, Value::NULL, |_, child| {
+            self.spawn_child(worker, Value::NULL, false, |_, child| {
                 child.boot_fn = program_init_trampoline as *const () as usize;
                 child.boot_args_ptr = init as usize;
                 child.boot_arg_count = 0;
@@ -686,6 +692,7 @@ impl BexScheduler {
         type_arg_count: usize,
     ) -> Value {
         self.backend.root_done.store(false, Ordering::Release);
+        self.backend.root_active.store(true, Ordering::SeqCst);
         self.shutdown.store(false, Ordering::Release);
 
         let root_task = self.tasks.allocate();
@@ -705,9 +712,14 @@ impl BexScheduler {
             );
         }
 
+        if self.live_global_tasks.load(Ordering::Acquire) > 0 {
+            self.ensure_workers_started();
+        }
         self.enqueue_run_item(0, RunItem::from_bex_task(root_task));
         self.worker_loop(0, worker, true);
+        self.backend.root_active.store(false, Ordering::SeqCst);
         self.shutdown_background_workers(worker);
+        self.report_unobserved_global_errors();
 
         // SAFETY: `root_task` is `TASK_DEAD` and all background workers have joined.
         let (result, thrown_val, thrown_ctx, has_exc) = unsafe {
@@ -771,12 +783,13 @@ impl BexScheduler {
         #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
         {
             // SAFETY: Caller guarantees `worker` and `init_fn` are valid.
-            let Some(root_task) = (unsafe {
-                self.pkg_init
-                    .claim_static_init_for_root(worker, &self.tasks)
-            }) else {
+            let Some(root_task) =
+                (unsafe { self.pkg_init.claim_static_init_for_root(self, worker) })
+            else {
                 return;
             };
+
+            let _panic_guard = super::StaticInitPanicGuard(self);
 
             self.backend.root_done.store(false, Ordering::Release);
             self.shutdown.store(false, Ordering::Release);
@@ -1395,6 +1408,11 @@ impl BexScheduler {
     }
 
     #[inline]
+    pub(super) fn has_active_io_waiters_stw(&self) -> bool {
+        self.has_active_io_waiters()
+    }
+
+    #[inline]
     fn has_active_io_waiters(&self) -> bool {
         self.active_io_poller()
             .is_some_and(|(ops, state)| unsafe { (ops.has_waiters)(state) } != 0)
@@ -1563,6 +1581,11 @@ impl BexScheduler {
         None
     }
 
+    #[inline]
+    pub(super) fn any_queued_work_stw(&self) -> bool {
+        self.any_queued_work()
+    }
+
     fn any_queued_work(&self) -> bool {
         if self.backend.global_queue.has_items(Ordering::SeqCst) {
             return true;
@@ -1594,6 +1617,17 @@ impl BexScheduler {
         is_main: bool,
         is_searching: &mut bool,
     ) -> Option<RunItem> {
+        struct IdleWorkerGuard<'a> {
+            worker: &'a mut OSWorker,
+            parked_count: &'a AtomicUsize,
+        }
+        impl Drop for IdleWorkerGuard<'_> {
+            fn drop(&mut self) {
+                self.parked_count.fetch_sub(1, Ordering::SeqCst);
+                self.worker.exit_idle();
+            }
+        }
+
         if *is_searching {
             *is_searching = false;
             let was_last = self.backend.park_state.stop_searching();
@@ -1617,6 +1651,40 @@ impl BexScheduler {
         }
 
         worker.enter_idle();
+        let prev_parked = self
+            .backend
+            .parked_worker_count
+            .fetch_add(1, Ordering::SeqCst);
+        let expected_workers = if self.backend.workers_spawned.load(Ordering::Acquire) {
+            self.max_workers
+        } else {
+            1
+        };
+        if prev_parked + 1 >= expected_workers
+            && self.backend.root_active.load(Ordering::Acquire)
+            && !self.is_stopping(is_main)
+            && !self.shutdown.load(Ordering::Acquire)
+            && self.finalizers.drain_target_epoch.load(Ordering::Acquire) == 0
+            && !self.any_queued_work()
+            && self.backend.active_pinned_steps.load(Ordering::Acquire) == 0
+        {
+            self.backend
+                .parked_worker_count
+                .fetch_sub(1, Ordering::SeqCst);
+            worker.exit_idle();
+            if self.try_detect_and_break_deadlock(worker) {
+                return None;
+            }
+            worker.enter_idle();
+            self.backend
+                .parked_worker_count
+                .fetch_add(1, Ordering::SeqCst);
+        }
+
+        let idle_guard = IdleWorkerGuard {
+            worker,
+            parked_count: &self.backend.parked_worker_count,
+        };
 
         let mut bounced_off_poller_claim = false;
         if let Some(poller_guard) = PollerClaimGuard::try_claim(&self.poller_claimed) {
@@ -1626,7 +1694,6 @@ impl BexScheduler {
                     SetPollerParkedOutcome::BecameSearching => {
                         *is_searching = true;
                         drop(poller_guard);
-                        worker.exit_idle();
                         return None;
                     }
                     SetPollerParkedOutcome::Set => {
@@ -1634,7 +1701,6 @@ impl BexScheduler {
                         if self.is_stopping(is_main) || self.any_queued_work() {
                             self.backend.park_state.clear_poller_parked();
                             drop(poller_guard);
-                            worker.exit_idle();
                             return None;
                         }
                         let earliest = self.min_global_timer_deadline();
@@ -1642,7 +1708,7 @@ impl BexScheduler {
                         if earliest != u64::MAX && now >= earliest {
                             self.backend.park_state.clear_poller_parked();
                             drop(poller_guard);
-                            worker.exit_idle();
+                            drop(idle_guard);
                             for s in 0..self.max_workers {
                                 self.poll_worker_timers_with_now(s, now);
                             }
@@ -1679,7 +1745,7 @@ impl BexScheduler {
                         self.last_netpoll_ns.store(wake_now, Ordering::Relaxed);
                         self.backend.park_state.clear_poller_parked();
                         drop(poller_guard);
-                        worker.exit_idle();
+                        drop(idle_guard);
                         if earliest != u64::MAX && wake_now >= earliest {
                             for s in 0..self.max_workers {
                                 self.poll_worker_timers_with_now(s, wake_now);
@@ -1696,7 +1762,6 @@ impl BexScheduler {
                     SetPollerParkedOutcome::BecameSearching => {
                         *is_searching = true;
                         drop(poller_guard);
-                        worker.exit_idle();
                         return None;
                     }
                     SetPollerParkedOutcome::Set => {
@@ -1725,7 +1790,7 @@ impl BexScheduler {
                             .store(false, Ordering::SeqCst);
                         self.backend.park_state.clear_poller_parked();
                         drop(poller_guard);
-                        worker.exit_idle();
+                        drop(idle_guard);
                         let wake_now = monotonic_now_ns();
                         for s in 0..self.max_workers {
                             self.poll_worker_timers_with_now(s, wake_now);
@@ -1747,7 +1812,6 @@ impl BexScheduler {
         {
             PushIdleOutcome::BecameSearching => {
                 *is_searching = true;
-                worker.exit_idle();
                 return None;
             }
             PushIdleOutcome::PushedIdle => {}
@@ -1760,7 +1824,6 @@ impl BexScheduler {
             self.wake_all_workers();
             let woke_searching = self.backend.parkers[slot].park();
             *is_searching = woke_searching;
-            worker.exit_idle();
             return None;
         }
 
@@ -1776,7 +1839,6 @@ impl BexScheduler {
                 .try_pop_self_or_wake_top(slot, &self.backend.parkers)
             {
                 *is_searching = true;
-                worker.exit_idle();
                 return None;
             }
             // Another worker was woken (or already popped us); park cleanly to preserve
@@ -1785,7 +1847,6 @@ impl BexScheduler {
 
         let woke_searching = self.backend.parkers[slot].park();
         *is_searching = woke_searching;
-        worker.exit_idle();
         None
     }
 
@@ -1801,6 +1862,7 @@ impl BexScheduler {
                 return deadline != u64::MAX && monotonic_now_ns() >= deadline;
             }
             self.backend.root_done.load(Ordering::SeqCst)
+                && self.live_global_tasks.load(Ordering::SeqCst) == 0
         } else {
             self.shutdown.load(Ordering::SeqCst)
         }

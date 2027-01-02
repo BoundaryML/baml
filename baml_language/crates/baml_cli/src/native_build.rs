@@ -443,8 +443,8 @@ mod tests {
             r#"
 function helper() -> int { 41 + 1 }
 function main() -> int throws unknown {
-    let pkg = reflect.Package.compile({ "a.baml": "function f() -> int { 1 }" });
-    let _ = pkg.diagnostics();
+    own pkg = reflect.Package.compile({ "a.baml": "function f() -> int { 1 }" });
+    own _ = pkg.diagnostics();
     1
 }
 "#,

@@ -4,29 +4,31 @@ function engine_context_check(expected: string?) -> bool {
         assert.equal(trace.current_context().metadata["owner"], expected);
     } else {
         assert.is_true(!trace.current_context().metadata.has("owner"));
-        for (let key in trace.current_context().metadata.keys()) {
+        for (borrow key in trace.current_context().metadata.keys()) {
             assert.is_true(key.starts_with("baml.ctx."));
         }
     }
-    let child = spawn {
-        assert.equal(trace.current_context().distinct_id, expected);
+    scope {
+        own child = spawn {
+            assert.equal(trace.current_context().distinct_id, expected);
+            (
+                () -> {
+                    assert.equal(trace.current_context().distinct_id, "nested");
+                    assert.equal(trace.current_context().metadata["owner"], "nested");
+                }
+            )($trace = trace.context(distinct_id = "nested", metadata = { "owner": "nested" }));
+            assert.equal(trace.current_context().distinct_id, expected);
+            true
+        };
         (
             () -> {
-                assert.equal(trace.current_context().distinct_id, "nested");
-                assert.equal(trace.current_context().metadata["owner"], "nested");
+                assert.equal(trace.current_context().distinct_id, "override");
+                assert.equal(trace.current_context().metadata["owner"], "override");
             }
-        )($trace = trace.context(distinct_id = "nested", metadata = { "owner": "nested" }));
+        )($trace = trace.context(distinct_id = "override", metadata = { "owner": "override" }));
         assert.equal(trace.current_context().distinct_id, expected);
-        true
-    };
-    (
-        () -> {
-            assert.equal(trace.current_context().distinct_id, "override");
-            assert.equal(trace.current_context().metadata["owner"], "override");
-        }
-    )($trace = trace.context(distinct_id = "override", metadata = { "owner": "override" }));
-    assert.equal(trace.current_context().distinct_id, expected);
-    await child
+        await child
+    }
 }
 
 test "engine context inheritance and override isolation" {

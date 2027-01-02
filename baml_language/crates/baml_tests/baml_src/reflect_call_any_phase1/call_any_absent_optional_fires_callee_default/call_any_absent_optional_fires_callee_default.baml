@@ -3,13 +3,13 @@ function scale(x: int, factor: int = x + 1) -> int throws never {
 }
 
 function main() -> int throws never {
-    let f: reflect.AnyFunction<Returns = int, Throws = never> = scale;
+    own f: reflect.SharedFunction<Returns = int, Throws = never> = scale;
     // Absent: the callee's own (non-constant) default fires: 5 * 6.
-    let defaulted = reflect.call_any(f, { "x": 5 }) catch (e) {
+    own defaulted = f.call_dynamic({ "x": 5 }) catch (e) {
         _ => -1
     };
     // Present: the supplied value wins: 5 * 10.
-    let supplied = reflect.call_any(f, { "x": 5, "factor": 10 }) catch (e) {
+    own supplied = f.call_dynamic({ "x": 5, "factor": 10 }) catch (e) {
         _ => -1
     };
     return defaulted * 1000 + supplied;

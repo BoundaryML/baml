@@ -97,6 +97,7 @@ impl<'db> InferenceContext<'db> {
         body: &ExprBody,
         match_expr: ExprId,
         scrutinee: ExprId,
+        scrutinee_ownership: baml_compiler2_ast::BindingOwnership,
         arms: &[MatchArmId],
         expected: &Expectation,
     ) -> Ty {
@@ -208,13 +209,20 @@ impl<'db> InferenceContext<'db> {
         };
         if falls_through {
             let mut fall_through = entry_flow;
-            if let Some((binding, held)) = scrut_local {
-                fall_through.insert(binding, held);
+            if let Some((binding, held)) = &scrut_local {
+                fall_through.insert(*binding, held.clone());
             }
             arm_flows.push(fall_through);
         }
         if let Some(flow) = self.merge_reaching(arm_flows) {
             self.flow = flow;
+        }
+        // `match (borrow mut x)` may mutate `x` through a `borrow mut` arm,
+        // invalidating any flow narrowing on `x`.
+        if scrutinee_ownership == baml_compiler2_ast::BindingOwnership::BorrowMut
+            && let Some((binding, _)) = &scrut_local
+        {
+            self.flow.remove(binding);
         }
         let (joined, units) = self.join_values(&arm_values, expected);
 
@@ -321,20 +329,25 @@ impl<'db> InferenceContext<'db> {
         scrutinee: ExprId,
         pattern: PatId,
         silent: bool,
+        borrow_mut: bool,
     ) -> CondFacts {
-        let scrut_ty = self.infer_expr(body, scrutinee, &Expectation::None);
         let binding = self.narrowable_binding(body, scrutinee);
+        if borrow_mut && let Some(binding) = binding {
+            self.flow.remove(&binding);
+        }
+        let scrut_ty = self.infer_expr(body, scrutinee, &Expectation::None);
         let scrut = match binding {
+            Some(binding) if borrow_mut => self.binding_declared_ty(binding),
             Some(binding) => self.binding_flow_ty(binding),
             None => scrut_ty,
         };
         let scrut = self.scrutinee_demand(&scrut);
         let outcome = if silent {
             self.with_suppressed(Suppress::SilentTest, |this| {
-                this.lower_pattern(body, pattern, &scrut)
+                this.lower_pattern_with_mut(body, pattern, &scrut, borrow_mut)
             })
         } else {
-            self.lower_pattern(body, pattern, &scrut)
+            self.lower_pattern_with_mut(body, pattern, &scrut, borrow_mut)
         };
         self.pattern_facts(binding, &outcome)
     }
@@ -351,7 +364,7 @@ impl<'db> InferenceContext<'db> {
     ) -> (Ty, CondFacts) {
         let silent =
             position == TestPosition::Value || self.narrowable_binding(body, scrutinee).is_none();
-        let facts = self.infer_pattern_test(body, scrutinee, pattern, silent);
+        let facts = self.infer_pattern_test(body, scrutinee, pattern, silent, false);
         (Ty::bool(), facts)
     }
 
@@ -364,15 +377,23 @@ impl<'db> InferenceContext<'db> {
         pattern: PatId,
         initializer: Option<ExprId>,
         has_else: bool,
+        borrow_mut: bool,
     ) -> PatternOutcome {
         let init_ty = match initializer {
             Some(init) => {
+                if borrow_mut && let Some(binding) = self.narrowable_binding(body, init) {
+                    self.flow.remove(&binding);
+                }
                 // A class destructure tells a generic call what to return.
                 // It only informs: the pattern walk below is the check.
                 let informed = self.pattern_informative_ty(body, pattern);
                 let expectation = match informed.clone() {
                     Some(informed) => Expectation::has_type(informed),
-                    None if matches!(body.patterns[pattern], Pattern::Wildcard) => {
+                    None if matches!(
+                        body.patterns[pattern],
+                        Pattern::Wildcard { subpat: None, .. }
+                    ) =>
+                    {
                         Expectation::Discarded
                     }
                     None => Expectation::None,
@@ -388,7 +409,7 @@ impl<'db> InferenceContext<'db> {
             None => Ty::error(),
         };
         let resolved = self.scrutinee_demand(&init_ty);
-        let outcome = self.lower_pattern(body, pattern, &resolved);
+        let outcome = self.lower_pattern_with_mut(body, pattern, &resolved, borrow_mut);
         if !has_else
             && !outcome.covers_type
             && !outcome.matched_ty.has_error()
@@ -409,7 +430,9 @@ impl<'db> InferenceContext<'db> {
     /// class pattern's head, with variables for unwritten arguments.
     fn pattern_informative_ty(&mut self, body: &ExprBody, pat: PatId) -> Option<Ty> {
         match &body.patterns[pat] {
-            Pattern::Bind { subpat, .. } => self.pattern_informative_ty(body, (*subpat)?),
+            Pattern::Bind { subpat, .. } | Pattern::Wildcard { subpat, .. } => {
+                self.pattern_informative_ty(body, (*subpat)?)
+            }
             Pattern::Class { class: path, .. } => {
                 let Some(DeclaredType::Class(class)) = self.pattern_head(path) else {
                     return None;
@@ -488,7 +511,19 @@ impl<'db> InferenceContext<'db> {
         pat: PatId,
         scrut: &Ty,
     ) -> PatternOutcome {
-        self.lower_pattern_reaching(body, pat, scrut, scrut)
+        self.lower_pattern_with_mut(body, pat, scrut, false)
+    }
+
+    /// [`Self::lower_pattern`] with an inherited `borrow mut` context so
+    /// type-ascribed mutable bindings reject covariant widening past `scrut`.
+    pub(super) fn lower_pattern_with_mut(
+        &mut self,
+        body: &ExprBody,
+        pat: PatId,
+        scrut: &Ty,
+        borrow_mut: bool,
+    ) -> PatternOutcome {
+        self.lower_pattern_reaching_with_mut(body, pat, scrut, scrut, borrow_mut)
     }
 
     /// [`Self::lower_pattern`] for a pattern that only part of the scrutinee
@@ -504,19 +539,48 @@ impl<'db> InferenceContext<'db> {
         scrut: &Ty,
         reaching: &Ty,
     ) -> PatternOutcome {
+        self.lower_pattern_reaching_with_mut(body, pat, scrut, reaching, false)
+    }
+
+    fn lower_pattern_reaching_with_mut(
+        &mut self,
+        body: &ExprBody,
+        pat: PatId,
+        scrut: &Ty,
+        reaching: &Ty,
+        borrow_mut: bool,
+    ) -> PatternOutcome {
+        let resolve_mut = |ownership: Option<baml_compiler2_ast::BindingOwnership>| match ownership
+        {
+            Some(baml_compiler2_ast::BindingOwnership::BorrowMut) => true,
+            Some(_) => false,
+            None => borrow_mut,
+        };
         let outcome = match &body.patterns[pat] {
-            Pattern::Wildcard | Pattern::Bind { subpat: None, .. } => {
+            Pattern::Wildcard { subpat: None, .. } | Pattern::Bind { subpat: None, .. } => {
                 PatternOutcome::catch_all(reaching)
             }
             // Every binding in a chain takes the type of its last link.
             Pattern::Bind {
-                subpat: Some(sub), ..
-            } => self.lower_pattern_reaching(body, *sub, scrut, reaching),
+                subpat: Some(sub),
+                ownership,
+                ..
+            }
+            | Pattern::Wildcard {
+                subpat: Some(sub),
+                ownership,
+            } => {
+                let eff_mut = resolve_mut(*ownership);
+                self.lower_pattern_reaching_with_mut(body, *sub, scrut, reaching, eff_mut)
+            }
             Pattern::Type(_) => {
                 let tested = match self.type_refs.pattern_types.get(&pat).copied() {
                     Some(type_ref) => self.lower_body_annotation(type_ref),
                     None => Ty::error(),
                 };
+                if borrow_mut {
+                    self.check_borrow_mut_pattern_ty(pat, scrut, &tested);
+                }
                 self.lower_type_pattern(pat, scrut, &tested)
             }
             Pattern::Class { class, fields, .. } => {
@@ -528,15 +592,40 @@ impl<'db> InferenceContext<'db> {
                 suffix,
                 ..
             } => self.lower_array_pattern(body, pat, prefix, rest.as_ref(), suffix, scrut),
-            Pattern::Tuple(elements) => self.lower_tuple_pattern(body, pat, elements, scrut),
+            Pattern::Tuple { elements, .. } => self.lower_tuple_pattern(body, pat, elements, scrut),
             Pattern::Or(alternatives) => {
-                self.lower_or_pattern(body, pat, alternatives, scrut, reaching)
+                self.lower_or_pattern(body, pat, alternatives, scrut, reaching, borrow_mut)
             }
         };
         self.result
             .type_of_pat
             .insert(pat, outcome.recorded().clone());
         outcome
+    }
+
+    /// Rejects a `borrow mut` type pattern whose recorded type is wider than
+    /// `scrut`: writing through the mutable binding could store a value `scrut`
+    /// does not admit. Narrowing (`recorded <: scrut`) remains sound for
+    /// refutable matches, and disjoint dead patterns report `PatternScrutMismatch`.
+    fn check_borrow_mut_pattern_ty(&mut self, pat: PatId, scrut: &Ty, recorded: &Ty) {
+        if recorded.has_error()
+            || scrut.has_error()
+            || self.dead_pattern_is_quiet()
+            || self.provable_subtype(recorded, scrut)
+            || self.provably_disjoint(scrut, recorded)
+        {
+            return;
+        }
+        let expected = self.plain_finalized(scrut);
+        let got = self.plain_finalized(recorded);
+        self.report_error(
+            pat,
+            TirTypeError::MutBorrowTypeMismatch {
+                expected,
+                got,
+                site: crate::diagnostics::MutBorrowSite::Binding,
+            },
+        );
     }
 
     /// Every alternative is tried on the value that reached the whole
@@ -549,15 +638,29 @@ impl<'db> InferenceContext<'db> {
         alternatives: &[PatId],
         scrut: &Ty,
         reaching: &Ty,
+        borrow_mut: bool,
     ) -> PatternOutcome {
+        let check_as_union = borrow_mut && is_pure_type_ascription(body, pat);
+        let child_mut = borrow_mut && !check_as_union;
         let outcomes: Vec<PatternOutcome> = self.with_suppressed(Suppress::OrPattern, |this| {
             alternatives
                 .iter()
-                .map(|&alternative| this.lower_pattern_reaching(body, alternative, scrut, reaching))
+                .map(|&alternative| {
+                    this.lower_pattern_reaching_with_mut(
+                        body,
+                        alternative,
+                        scrut,
+                        reaching,
+                        child_mut,
+                    )
+                })
                 .collect()
         });
         let recorded: Vec<Ty> = outcomes.iter().map(|o| o.recorded().clone()).collect();
         let recorded = self.union_of(&recorded);
+        if check_as_union {
+            self.check_borrow_mut_pattern_ty(pat, scrut, &recorded);
+        }
         self.check_pattern_type_overlap(pat, scrut, &recorded);
 
         // Alternatives bind the same names, which the arm reads as one: their
@@ -1388,8 +1491,11 @@ impl<'db> InferenceContext<'db> {
             return true;
         }
         match &body.patterns[pat] {
-            Pattern::Wildcard | Pattern::Bind { subpat: None, .. } => true,
+            Pattern::Wildcard { subpat: None, .. } | Pattern::Bind { subpat: None, .. } => true,
             Pattern::Bind {
+                subpat: Some(sub), ..
+            }
+            | Pattern::Wildcard {
                 subpat: Some(sub), ..
             } => match self.pattern_ascription_ty(body, *sub) {
                 Some(ascribed) => !self.provably_disjoint(ty, &ascribed),
@@ -1423,7 +1529,7 @@ impl<'db> InferenceContext<'db> {
                         .is_none_or(|rest| self.pattern_fits(body, rest, &Ty::list(element)))
             }
             Pattern::Class { class, .. } => self.class_head_fits(class, ty),
-            Pattern::Tuple(elements) => match ty.kind() {
+            Pattern::Tuple { elements, .. } => match ty.kind() {
                 InferTy::Tuple(slots) => {
                     slots.len() == elements.len()
                         && elements
@@ -1517,9 +1623,11 @@ pub(super) fn takes_every_value(body: &ExprBody, pat: PatId) -> bool {
 
 fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
     match &body.patterns[pat] {
-        Pattern::Wildcard => true,
-        Pattern::Bind { subpat: None, .. } => true,
+        Pattern::Wildcard { subpat: None, .. } | Pattern::Bind { subpat: None, .. } => true,
         Pattern::Bind {
+            subpat: Some(sub), ..
+        }
+        | Pattern::Wildcard {
             subpat: Some(sub), ..
         } => catches_all(body, *sub, every_alternative),
         Pattern::Or(alternatives) => {
@@ -1530,9 +1638,10 @@ fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
                 alternatives.iter().any(catches)
             }
         }
-        Pattern::Type(_) | Pattern::Class { .. } | Pattern::Array { .. } | Pattern::Tuple(_) => {
-            false
-        }
+        Pattern::Type(_)
+        | Pattern::Class { .. }
+        | Pattern::Array { .. }
+        | Pattern::Tuple { .. } => false,
     }
 }
 
@@ -1540,9 +1649,11 @@ fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
 /// most ascribed a type (`..let name: T[]`).
 fn rest_pattern_shape_ok(body: &ExprBody, pat: PatId) -> bool {
     match &body.patterns[pat] {
-        Pattern::Wildcard => true,
-        Pattern::Bind { subpat: None, .. } => true,
+        Pattern::Wildcard { subpat: None, .. } | Pattern::Bind { subpat: None, .. } => true,
         Pattern::Bind {
+            subpat: Some(sub), ..
+        }
+        | Pattern::Wildcard {
             subpat: Some(sub), ..
         } => matches!(body.patterns[*sub], Pattern::Type(_)) || rest_pattern_shape_ok(body, *sub),
         _ => false,
@@ -1604,8 +1715,14 @@ impl PatCtx for InferenceContext<'_> {
             InferTy::Interface(name, args, pins) => {
                 let target = InferInterface::new(name.clone(), args.clone(), pins.clone());
                 let field_ty = |field: &Name| {
-                    crate::method_resolution::member_on_interface(self.db, &target, ty, field)
-                        .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
+                    crate::method_resolution::member_on_interface(
+                        self.db,
+                        self.viewer(),
+                        &target,
+                        ty,
+                        field,
+                    )
+                    .map_or_else(Ty::error, |member| self.reduced_for_pattern(&member.ty))
                 };
                 self.interface_field_names(name)
                     .into_iter()
@@ -1650,6 +1767,35 @@ impl PatCtx for InferenceContext<'_> {
     fn is_disjoint(&self, a: &Ty, b: &Ty) -> bool {
         self.provably_disjoint(a, b)
     }
+
+    fn sealed_subtypes(&self, ty: &Ty) -> Option<Vec<Ty>> {
+        use baml_type::normalize::{
+            FunctionInterfaceKind, WellKnownHead, function_interface_kind_decl, well_known_decl,
+        };
+        let InferTy::Interface(head, args, pins) = ty.kind() else {
+            return None;
+        };
+        let lang = self.lang();
+        if function_interface_kind_decl(lang, head) != Some(FunctionInterfaceKind::Any) {
+            return None;
+        }
+        let parts: Option<Vec<Ty>> = [
+            WellKnownHead::SharedFunction,
+            WellKnownHead::MutFunction,
+            WellKnownHead::OnceFunction,
+        ]
+        .into_iter()
+        .map(|wk| {
+            let decl = well_known_decl(lang, wk)?;
+            Some(Ty::intern(InferTy::Interface(
+                decl,
+                args.clone(),
+                pins.clone(),
+            )))
+        })
+        .collect();
+        parts
+    }
 }
 
 fn collect_bind_types(
@@ -1659,7 +1805,7 @@ fn collect_bind_types(
     out: &mut Vec<(baml_type::Name, Ty)>,
 ) {
     match &body.patterns[pat] {
-        Pattern::Bind { name, subpat } => {
+        Pattern::Bind { name, subpat, .. } => {
             if let Some(ty) = ctx.result.type_of_pat.get(&pat) {
                 out.push((name.clone(), ty.clone()));
             }
@@ -1687,11 +1833,28 @@ fn collect_bind_types(
                 collect_bind_types(ctx, body, rest_pat, out);
             }
         }
-        Pattern::Or(alts) | Pattern::Tuple(alts) => {
+        Pattern::Or(alts) | Pattern::Tuple { elements: alts, .. } => {
             for &alt in alts {
                 collect_bind_types(ctx, body, alt, out);
             }
         }
-        Pattern::Wildcard | Pattern::Type(_) => {}
+        Pattern::Wildcard { subpat, .. } => {
+            if let Some(sub) = subpat {
+                collect_bind_types(ctx, body, *sub, out);
+            }
+        }
+        Pattern::Type(_) => {}
+    }
+}
+
+/// Whether `pat` is a pure type ascription (`T` or `T1 | T2 | ...`), matching
+/// [`InferenceContext::pattern_ascription_ty`].
+fn is_pure_type_ascription(body: &ExprBody, pat: PatId) -> bool {
+    match &body.patterns[pat] {
+        Pattern::Type(_) => true,
+        Pattern::Or(alternatives) => alternatives
+            .iter()
+            .all(|&alt| is_pure_type_ascription(body, alt)),
+        _ => false,
     }
 }

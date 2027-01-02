@@ -5,7 +5,7 @@ use crate::{
     LoweringDiagnostic,
     ast::{
         CallArg, Expr, ExprId, FunctionBodyDef, FunctionDef, FunctionDefaults, LambdaDef,
-        LambdaKind, Param,
+        LambdaKind, Param, ParamOwnership,
     },
     lower_expr_body,
 };
@@ -153,6 +153,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     // The single parameter: `__registry: testing.TestCollector`, spelled
     // with a leading space so no test body can name it.
     let registry_param = Param {
+        ownership: ParamOwnership::Look,
         name: Name::new(" __registry"),
         type_expr: Some(
             crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
@@ -169,6 +170,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         params: vec![registry_param],
         defaults: FunctionDefaults::empty(),
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
+        lends: None,
         throws: None,
         body: Some(FunctionBodyDef::Expr(body, source_map)),
         metadata: crate::ast::FunctionMetadata::language_internal(
@@ -211,7 +213,7 @@ pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
     let elements = files
         .iter()
         .map(|file| {
-            crate::ast::ArrayExprElement::Item(ctx.alloc_expr(Expr::Path(file.clone()), span))
+            crate::ast::ArrayExprElement::item(ctx.alloc_expr(Expr::Path(file.clone()), span))
         })
         .collect();
     let list = ctx.alloc_expr(Expr::Array { elements }, span);
@@ -288,6 +290,7 @@ fn synthesize_register_call<R: TestRegistration>(
 ) -> ExprId {
     let span = text_size::TextRange::default();
     let collector_param = || Param {
+        ownership: ParamOwnership::Look,
         name: Name::new("testset"),
         type_expr: Some(
             crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
@@ -309,6 +312,7 @@ fn synthesize_register_call<R: TestRegistration>(
         defaults: FunctionDefaults::empty(),
         return_type: Some(crate::ast::TypeExprKind::Null.at(span)),
         throws: None,
+        captures: Vec::new(),
         body: Some(lambda_body),
         span,
     };

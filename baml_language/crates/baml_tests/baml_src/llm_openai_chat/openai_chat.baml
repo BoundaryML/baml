@@ -33,8 +33,8 @@ function ChatEcho_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatEcho(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatEcho_spec(question = question).call(client = client, on_event = on_event)
+function ChatEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // No `${role(...)}` marker anywhere: the whole prompt is role-less content.
@@ -49,15 +49,15 @@ function ChatBare_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatBare(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatBare_spec(question = question).call(client = client, on_event = on_event)
+function ChatBare(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatBare_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function ChatVision_spec(photo: image) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "ChatVision",
         target_function: ChatVision,
-        args: { "photo": photo },
+        args: { "photo": photo.clone() },
         default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -67,13 +67,13 @@ function ChatVision_spec(photo: image) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatVision(photo: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatVision_spec(photo = photo).call(client = client, on_event = on_event)
+function ChatVision(photo: image, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatVision_spec(photo = photo).call(client = own client, on_event = own on_event)
 }
 
 /// Report the weather in a city.
 function chat_get_weather(city: string) -> string {
-    let answer = `sunny in ${city}`;
+    own answer = `sunny in ${city}`;
     answer
 }
 
@@ -85,20 +85,23 @@ function _chat_usage(turn: ai.ModelTurn) -> ai.events.Usage? {
 
 // A turn input below the runner: no SAP, no journal, no toolbox.
 function _chat_input(question: string) -> ai.ModelTurnInput {
-    let spec = ChatEcho_spec(question);
+    own spec = ChatEcho_spec(question);
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
 // The same, with a prior tool round already on the record and a live toolbox.
 function _chat_input_with_history() -> ai.ModelTurnInput {
-    let spec = ChatEcho_spec("and tomorrow?");
-    let args: map<string, unknown> = { "city": "SF" };
-    let journal = ai.Journal {
+    own spec = ChatEcho_spec("and tomorrow?");
+    own args: map<string, unknown> = { "city": "SF" };
+    own journal = ai.Journal {
         log: [
             ai.events.UserMessage.new("weather in SF?"),
             ai.events.AssistantMessage {
@@ -112,27 +115,32 @@ function _chat_input_with_history() -> ai.ModelTurnInput {
             ai.events.ToolCompleted.new("call_1", "sunny in SF"),
         ],
     };
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: journal,
         toolbox: ai.tools.Toolbox.new([ai.tools.tool(chat_get_weather)]),
-        output_type: spec.output_type(),
+        output_type: own output_type,
     }
 }
 
 function _chat_vision_input(photo: image) -> ai.ModelTurnInput {
-    let spec = ChatVision_spec(photo);
+    own spec = ChatVision_spec(photo);
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
 // A complete, ordinary chat-completions success body.
 function _chat_ok_body() -> string {
-    let body = `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"pong","refusal":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":1}}}`;
+    own body = `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"pong","refusal":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":1}}}`;
     body
 }
 
@@ -140,20 +148,20 @@ function _chat_ok_body() -> string {
 // is ABSENT rather than sent as null.
 function _chat_top_keys(body: json) -> string {
     match (body) {
-        let object: map<string, json> => object.keys().collect().join(","),
+        borrow object: map<string, json> => object.keys().collect().join(","),
         _ => "-",
     }
 }
 
 // The failure taxonomy of one thrown error, as a comparable label.
-function _chat_failure_label(error: ai.errors.RaisedInClient) -> string {
-    match (ai.errors.normalize(error)) {
-        let f: ai.errors.RateLimited => `RateLimited/${f.retry_safety()}`,
-        let f: ai.errors.InvalidRequest => `InvalidRequest/${f.status_code ?? -1}/${f.retry_safety()}`,
-        let f: ai.errors.NetworkFailure => `NetworkFailure/${f.retry_safety()}`,
-        let f: ai.errors.ParseFailed => "ParseFailed",
-        let f: ai.errors.InvalidResponse => "InvalidResponse",
-        let f: ai.errors.ProviderError => "ProviderError",
+function _chat_failure_label(own error: ai.errors.RaisedInClient) -> string {
+    match (ai.errors.normalize(own error)) {
+        borrow f: ai.errors.RateLimited => `RateLimited/${f.retry_safety()}`,
+        borrow f: ai.errors.InvalidRequest => `InvalidRequest/${f.status_code ?? -1}/${f.retry_safety()}`,
+        borrow f: ai.errors.NetworkFailure => `NetworkFailure/${f.retry_safety()}`,
+        borrow f: ai.errors.ParseFailed => "ParseFailed",
+        borrow f: ai.errors.InvalidResponse => "InvalidResponse",
+        borrow f: ai.errors.ProviderError => "ProviderError",
         _ => "other",
     }
 }
@@ -168,14 +176,14 @@ function chat_openai_request_shape() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let turn = cl.invoke(_chat_input("Say pong."));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own turn = cl.invoke(_chat_input("Say pong."));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 sent.method,
                 sent.path(),
@@ -205,13 +213,13 @@ function chat_request_timeout() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(20),
             );
-            let outcome = `turn:${cl.invoke(_chat_input("hi")).terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
+            own outcome = `turn:${cl.invoke(_chat_input("hi")).terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -229,9 +237,9 @@ function chat_openai_message_text() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(_chat_input("Say pong."));
-            let body = mock.last_request().json();
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(_chat_input("Say pong."));
+            own body = mock.last_request().json();
             baml.json.path<string>(body, ".messages[0].content[0].text").trim()
                 + "//"
                 + baml.json.path<string>(body, ".messages[1].content[0].text").trim()
@@ -250,16 +258,19 @@ function chat_roleless_defaults_to_system() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let spec = ChatBare_spec("Say pong.");
-            let input = ai.ModelTurnInput {
-                prompt: spec.prompt_template,
+            own spec = ChatBare_spec("Say pong.");
+            own toolbox = spec.tools();
+            own output_type = spec.output_type();
+            own ai.FunctionSpec<string> { prompt_template } = spec;
+            own input = ai.ModelTurnInput {
+                prompt: own prompt_template,
                 journal: ai.Journal { log: [] },
-                toolbox: spec.tools(),
-                output_type: spec.output_type(),
+                toolbox: own toolbox,
+                output_type: own output_type,
             };
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(input);
-            let body = mock.last_request().json();
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(input);
+            own body = mock.last_request().json();
             baml.json.path<string>(body, ".messages[0].role")
                 + "|"
                 + `${baml.json.path<json[]>(body, ".messages").length()}`
@@ -277,12 +288,12 @@ function chat_openai_passthrough() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let overrides: baml.json.json = {
+            own overrides: baml.json.json = {
                 "temperature": 0.9,
                 "frequency_penalty": 0.5,
                 "seed": null,
             };
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -293,11 +304,11 @@ function chat_openai_passthrough() -> string {
                 seed = 7,
                 headers = { "x-trace": "abc" },
                 query_params = { "beta": "a b" },
-                request_body = overrides,
+                request_body = own overrides,
             );
-            let _ = cl.invoke(_chat_input("hi"));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own _ = cl.invoke(_chat_input("hi"));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 sent.query() ?? "-",
                 sent.header("x-trace") ?? "-",
@@ -325,12 +336,12 @@ function chat_auth_beats_user_headers() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "real-key",
                 base_url = mock.base_url(),
                 headers = { "authorization": "Bearer spoofed" },
             );
-            let _ = cl.invoke(_chat_input("hi"));
+            own _ = cl.invoke(_chat_input("hi"));
             mock.last_request().header("authorization") ?? "-"
         },
     )
@@ -349,9 +360,9 @@ function chat_tools_and_journal_replay() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(_chat_input_with_history());
-            let body = mock.last_request().json();
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(_chat_input_with_history());
+            own body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".tools[0].type"),
                 baml.json.path<string>(body, ".tools[0].function.name"),
@@ -383,14 +394,14 @@ test "chat_tools_and_journal_replay" {
 // `tool_calls` on the response become `ai.content.ToolUse` blocks with parsed
 // arguments — net-new behaviour, neither Rust implementation parsed them.
 function chat_parses_tool_calls() -> json {
-    let canned = "{\"id\":\"chatcmpl-2\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_9\",\"type\":\"function\",\"function\":{\"name\":\"chat_get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    own canned = "{\"id\":\"chatcmpl-2\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_9\",\"type\":\"function\",\"function\":{\"name\":\"chat_get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let turn = cl.invoke(_chat_input("weather?"));
-            let uses = turn.tool_uses();
-            let use = uses.at(0);
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own turn = cl.invoke(_chat_input("weather?"));
+            own uses = turn.tool_uses();
+            borrow use = uses.at(0);
             {
                 "count": uses.length(),
                 "id": use?.id,
@@ -429,15 +440,15 @@ function chat_media_parts() -> string {
             root.llm_mock.MockResponse.ok(_chat_ok_body()),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(
                 _chat_vision_input(baml.media.Image.from_url("https://example.com/cat.png", null)),
             );
-            let first = mock.last_request().json();
-            let _ = cl.invoke(
+            own first = mock.last_request().json();
+            own _ = cl.invoke(
                 _chat_vision_input(baml.media.Image.from_base64("YWJj", "image/jpeg")),
             );
-            let second = mock.last_request().json();
+            own second = mock.last_request().json();
             [
                 baml.json.path<string>(first, ".messages[0].content[0].type"),
                 baml.json.path<string>(first, ".messages[0].content[1].type"),
@@ -463,10 +474,10 @@ function chat_generic_collapses_text() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.GenericClient.new(model = "qwen3", base_url = mock.base_url());
-            let _ = cl.invoke(_chat_input("hi"));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own cl = openai.GenericClient.new(model = "qwen3", base_url = mock.base_url());
+            own _ = cl.invoke(_chat_input("hi"));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 sent.header("authorization") ?? "absent",
                 baml.json.path<string>(body, ".model"),
@@ -524,8 +535,8 @@ function Issue4589Probe_spec(t: string) -> ai.FunctionSpec<Issue4589FourCases> {
     }
 }
 
-function Issue4589Probe(t: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Issue4589FourCases {
-    Issue4589Probe_spec(t = t).call(client = client, on_event = on_event)
+function Issue4589Probe(t: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Issue4589FourCases {
+    Issue4589Probe_spec(t = t).call(client = own client, on_event = own on_event)
 }
 
 function _issue_4589_answer() -> string {
@@ -533,12 +544,12 @@ function _issue_4589_answer() -> string {
 }
 
 function _issue_4589_chat_response() -> string {
-    let answer = baml.json.stringify(_issue_4589_answer());
+    own answer = baml.json.stringify(_issue_4589_answer());
     `{"id":"chatcmpl-4589","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":${answer}},"finish_reason":"stop"}]}`
 }
 
 function _issue_4589_responses_response() -> string {
-    let answer = baml.json.stringify(_issue_4589_answer());
+    own answer = baml.json.stringify(_issue_4589_answer());
     `{"id":"resp-4589","model":"m","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":${answer}}]}]}`
 }
 
@@ -556,11 +567,11 @@ function issue_4589_chat_preserves_omitted_nested_optional_class() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_issue_4589_chat_response())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.GenericClient.new(
+            own cl = openai.GenericClient.new(
                 model = "m",
                 base_url = mock.base_url() + "/v1",
             );
-            let result = ai.Agent.new(client = cl).run(Issue4589Probe_spec("probe")).value;
+            own result = ai.Agent.new(client = own cl).run(Issue4589Probe_spec("probe")).value;
             _issue_4589_result_label(mock.last_request().path(), result)
         },
     )
@@ -577,12 +588,12 @@ function issue_4589_responses_preserves_omitted_nested_optional_class() -> strin
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_issue_4589_responses_response())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ResponsesClient.new(
+            own cl = openai.ResponsesClient.new(
                 model = "m",
                 api_key = "test-key",
                 base_url = mock.base_url() + "/v1",
             );
-            let result = ai.Agent.new(client = cl).run(Issue4589Probe_spec("probe")).value;
+            own result = ai.Agent.new(client = own cl).run(Issue4589Probe_spec("probe")).value;
             _issue_4589_result_label(mock.last_request().path(), result)
         },
     )
@@ -599,13 +610,13 @@ function chat_generic_request_timeout() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.GenericClient.new(
+            own cl = openai.GenericClient.new(
                 model = "qwen3",
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(20),
             );
-            let outcome = `turn:${cl.invoke(_chat_input("hi")).terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
+            own outcome = `turn:${cl.invoke(_chat_input("hi")).terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -620,8 +631,8 @@ test "chat_generic_request_timeout" {
 
 // An unset base_url is a hard error, not a silent fallback to api.openai.com.
 function chat_generic_requires_base_url() -> string {
-    let cl = openai.GenericClient.new(model = "qwen3");
-    let resolved = cl.resolved_base_url() catch_all (e) {
+    own cl = openai.GenericClient.new(model = "qwen3");
+    own resolved = cl.resolved_base_url() catch_all (e) {
         _ => {
             return "rejected";
         },
@@ -642,13 +653,13 @@ function chat_azure_url_auth_and_max_tokens() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.AzureClient.new(
+            own cl = openai.AzureClient.new(
                 model = "gpt-4o",
                 api_key = "azure-key",
                 base_url = mock.base_url(),
             );
-            let _ = cl.invoke(_chat_input("hi"));
-            let sent = mock.last_request();
+            own _ = cl.invoke(_chat_input("hi"));
+            own sent = mock.last_request();
             [
                 sent.path(),
                 sent.query() ?? "-",
@@ -670,13 +681,13 @@ test "chat_azure_url_auth_and_max_tokens" {
 
 // resource_name + deployment_id build the canonical Azure endpoint.
 function chat_azure_deployment_url() -> string {
-    let cl = openai.AzureClient.new(
+    own cl = openai.AzureClient.new(
         model = "gpt-4o",
         resource_name = "my-resource",
         deployment_id = "gpt-4o-deploy",
         api_version = "2025-01-01-preview",
     );
-    let compat = cl.compat();
+    own compat = cl.compat();
     `${compat.base_url}?api-version=${compat.compat_query.get("api-version") ?? "-"}`
 }
 
@@ -690,7 +701,7 @@ test "chat_azure_deployment_url" {
 // `deployment_id` never defaults to `model`: a deployment is named whatever its
 // creator chose, so without base_url or deployment_id there is nothing to call.
 function chat_azure_requires_deployment() -> string {
-    let cl = openai.AzureClient.new(model = "gpt-4o", resource_name = "my-resource");
+    own cl = openai.AzureClient.new(model = "gpt-4o", resource_name = "my-resource");
     cl.resolved_base_url() catch (e) {
         ai.errors.InvalidRequest => `${e.provider}|${e.detail}`,
     }
@@ -712,7 +723,7 @@ test "chat_azure_requires_deployment" {
 // A corpus test cannot set environment variables, so the env rung itself is
 // covered by the message naming it plus the URL composition asserted above.
 function chat_azure_missing_endpoint_names_env() -> string {
-    let cl = openai.AzureClient.new(model = "gpt-4o", deployment_id = "gpt-4o");
+    own cl = openai.AzureClient.new(model = "gpt-4o", deployment_id = "gpt-4o");
     cl.resolved_base_url() catch (e) {
         ai.errors.InvalidRequest => `${e.provider}|${e.detail}`,
     }
@@ -724,7 +735,7 @@ function chat_azure_missing_endpoint_names_env() -> string {
 testset "azure_unconfigured" {
     if (baml.env.get("AZURE_OPENAI_ENDPOINT") == null) {
         test "missing_endpoint_names_env" {
-            let got = chat_azure_missing_endpoint_names_env();
+            own got = chat_azure_missing_endpoint_names_env();
             assert.contains(got, "azure|");
             assert.contains(got, "AZURE_OPENAI_ENDPOINT");
             assert.contains(got, "base_url");
@@ -745,9 +756,9 @@ testset "azure_unconfigured" {
 // `InvalidRequest`), which is exactly what `ai.Fallback` inspects to decide
 // whether to try the next member.
 
-function _config_failure_class(e: ai.errors.RaisedInClient) -> string {
-    match (ai.errors.normalize(e)) {
-        let f: ai.errors.InvalidRequest => `InvalidRequest/${f.provider}`,
+function _config_failure_class(own e: ai.errors.RaisedInClient) -> string {
+    match (ai.errors.normalize(own e)) {
+        borrow f: ai.errors.InvalidRequest => `InvalidRequest/${f.provider}`,
         // Anything else means normalize could not keep an identity — which is
         // precisely what `ai.Fallback` cannot act on.
         _ => "untyped",
@@ -758,7 +769,7 @@ function _config_failure_class(e: ai.errors.RaisedInClient) -> string {
 // this case is deterministic on any machine.
 function chat_generic_config_error_survives_normalize() -> string {
     openai.GenericClient.new(model = "m").resolved_base_url() catch_all (e) {
-        _ => _config_failure_class(e),
+        _ => _config_failure_class(own e),
     }
 }
 
@@ -768,7 +779,7 @@ test "chat_generic_config_error_survives_normalize" {
 
 function chat_azure_config_error_survives_normalize() -> string {
     openai.AzureClient.new(model = "gpt-4o", deployment_id = "gpt-4o").resolved_base_url() catch_all (e) {
-        _ => _config_failure_class(e),
+        _ => _config_failure_class(own e),
     }
 }
 
@@ -776,7 +787,7 @@ function chat_anthropic_config_error_survives_normalize() -> string {
     anthropic.Client.new(
         model = "claude-haiku-4-5",
         api_key = env.BAML_TEST_UNSET_ANTHROPIC_KEY,
-    ).resolved_api_key() catch_all (e) { _ => _config_failure_class(e) }
+    ).resolved_api_key() catch_all (e) { _ => _config_failure_class(own e) }
 }
 
 // Both consult a canonical variable as the last rung, so they only fail on a
@@ -809,14 +820,14 @@ function chat_fallback_skips_misconfigured_member() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let broken = openai.GenericClient.new(model = "broken");
-            let working = openai.ChatClient.new(
+            own broken = openai.GenericClient.new(model = "broken");
+            own working = openai.ChatClient.new(
                 model = "gpt-4o-mini",
                 api_key = "k",
                 base_url = mock.base_url(),
             );
-            let members: ai.Client[] = [broken, working];
-            let chain = ai.clients.Fallback { members: members };
+            own members: ai.Client[] = [broken, working];
+            own chain = ai.clients.Fallback { members: members };
             chain.invoke(_chat_input("hi")).terminal_text() ?? "-"
         },
     )
@@ -836,23 +847,23 @@ function chat_azure_skips_default_max_tokens() -> string {
             root.llm_mock.MockResponse.ok(_chat_ok_body()),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let typed = openai.AzureClient.new(
+            own typed = openai.AzureClient.new(
                 model = "gpt-4o",
                 api_key = "k",
                 base_url = mock.base_url(),
                 max_completion_tokens = 2048,
             );
-            let _ = typed.invoke(_chat_input("hi"));
-            let first = mock.last_request().json();
-            let removed: baml.json.json = { "max_tokens": null };
-            let passthrough = openai.AzureClient.new(
+            own _ = typed.invoke(_chat_input("hi"));
+            own first = mock.last_request().json();
+            own removed: baml.json.json = { "max_tokens": null };
+            own passthrough = openai.AzureClient.new(
                 model = "gpt-4o",
                 api_key = "k",
                 base_url = mock.base_url(),
-                request_body = removed,
+                request_body = own removed,
             );
-            let _ = passthrough.invoke(_chat_input("hi"));
-            let second = mock.last_request().json();
+            own _ = passthrough.invoke(_chat_input("hi"));
+            own second = mock.last_request().json();
             [
                 `${baml.json.path_or<int>(first, ".max_tokens", -1)}`,
                 `${baml.json.path<int>(first, ".max_completion_tokens")}`,
@@ -871,7 +882,7 @@ test "chat_azure_skips_default_max_tokens" {
 // The `/v1` suffix is load-bearing: Ollama serves the OpenAI-compatible API
 // only under it, and sys_llm's `:11434` default 404s on every call.
 function chat_ollama_defaults() -> string {
-    let cl = openai.OllamaClient.new(model = "llama3.2");
+    own cl = openai.OllamaClient.new(model = "llama3.2");
     `${cl.resolved_base_url()}|${cl.requested_model()}|${cl.resolved_api_key() ?? "none"}`
 }
 
@@ -888,9 +899,9 @@ function chat_ollama_allows_system_role() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.OllamaClient.new(model = "llama3.2", base_url = mock.base_url());
-            let _ = cl.invoke(_chat_input("hi"));
-            let body = mock.last_request().json();
+            own cl = openai.OllamaClient.new(model = "llama3.2", base_url = mock.base_url());
+            own _ = cl.invoke(_chat_input("hi"));
+            own body = mock.last_request().json();
             baml.json.path<string>(body, ".messages[0].role")
                 + "|"
                 + baml.json.path<string>(body, ".messages[0].content").trim()
@@ -908,14 +919,14 @@ function chat_openrouter_request_shape() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.OpenRouterClient.new(
+            own cl = openai.OpenRouterClient.new(
                 model = "openai/gpt-4o-mini",
                 api_key = "or-key",
                 base_url = mock.base_url(),
                 headers = { "HTTP-Referer": "https://myapp.com", "X-Title": "My App" },
             );
-            let _ = cl.invoke(_chat_input("hi"));
-            let sent = mock.last_request();
+            own _ = cl.invoke(_chat_input("hi"));
+            own sent = mock.last_request();
             [
                 sent.header("authorization") ?? "-",
                 sent.header("http-referer") ?? "-",
@@ -955,12 +966,12 @@ test "chat_client_identities" {
 // ─── error taxonomy ──────────────────────────────────────────────────────────
 
 function _chat_invoke_label(cl: openai.ChatClient, input: ai.ModelTurnInput) -> string {
-    let turn = cl.invoke(input) catch_all (e) {
+    own turn = cl.invoke(input) catch_all (e) {
         _ => {
-            return _chat_failure_label(e);
+            return _chat_failure_label(own e);
         },
     };
-    let _ = turn;
+    own _ = turn;
     "no-error"
 }
 
@@ -975,7 +986,7 @@ function chat_classifies_http_errors() -> string {
             root.llm_mock.MockResponse.ok(`not json at all`),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
             [
                 _chat_invoke_label(cl, _chat_input("hi")),
                 _chat_invoke_label(cl, _chat_input("hi")),
@@ -1000,13 +1011,13 @@ function chat_stream_classifies_http_errors() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(400, `{"error":{"message":"bad model"}}`)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let stream = cl.invoke_stream(_chat_input("hi")) catch_all (e) {
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own stream = cl.invoke_stream(_chat_input("hi")) catch_all (e) {
                 _ => {
-                    return _chat_failure_label(e);
+                    return _chat_failure_label(own e);
                 },
             };
-            let _ = stream;
+            own _ = stream;
             "no-error"
         },
     )
@@ -1030,24 +1041,24 @@ function chat_sse_decodes_text_and_usage() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let stream = cl.invoke_stream(_chat_input("Say pong."));
-            let deltas: string[] = [];
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own stream = cl.invoke_stream(_chat_input("Say pong."));
+            own deltas: string[] = [];
             while (true) {
                 match (stream.next()) {
-                    let done: ai.stream.Done => {
+                    borrow done: ai.stream.Done => {
                         break;
                     },
-                    let batch: string[] => {
-                        for (let piece in batch) {
+                    borrow batch: string[] => {
+                        for (borrow piece in batch) {
                             deltas.push(piece);
                         }
                         null
                     },
                 };
             }
-            let turn = stream.final_turn();
-            let sent = mock.last_request();
+            own turn = stream.final_turn();
+            own sent = mock.last_request();
             [
                 deltas.join(","),
                 turn.terminal_text() ?? "-",
@@ -1077,8 +1088,8 @@ function chat_sse_usage_splits_the_cache() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let u = _chat_usage(cl.invoke_stream(_chat_input("Say pong.")).final_turn());
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own u = _chat_usage(cl.invoke_stream(_chat_input("Say pong.")).final_turn());
             `${u?.input_tokens ?? -1}/${u?.cached_input_tokens ?? -1}/${u?.cache_write_input_tokens ?? -1}/${u?.uncached_input_tokens ?? -1}/${u?.output_tokens ?? -1}/${u?.reasoning_tokens ?? -1}`
         },
     )
@@ -1101,18 +1112,18 @@ function chat_stream_total_timeout_after_delta() -> string {
         (mock: root.llm_mock.MockSseServer) -> {
             // The corpus runs every leaf concurrently, so allow 10 seconds of
             // connection headroom and keep the next event past the deadline.
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(10000),
             );
-            let stream = cl.invoke_stream(_chat_input("hi"));
-            let first = match (stream.next()) {
-                let batch: string[] => batch.join(""),
-                let done: ai.stream.Done => "Done",
+            own stream = cl.invoke_stream(_chat_input("hi"));
+            own first = match (stream.next()) {
+                borrow batch: string[] => batch.join(""),
+                borrow done: ai.stream.Done => "Done",
             };
-            let outcome = `${stream.final_turn().terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
+            own outcome = `${stream.final_turn().terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
             `${first}|${outcome}`
@@ -1137,7 +1148,7 @@ function chat_stream_heartbeat_does_not_clear_ttft() -> string {
         (mock: root.llm_mock.MockSseServer) -> {
             // The mock sends a heartbeat, then holds the data event for 10s, so
             // only the 20ms TTFT can end this call, however slow the machine is.
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions {
@@ -1145,8 +1156,8 @@ function chat_stream_heartbeat_does_not_clear_ttft() -> string {
                     first_token_timeout: baml.time.Duration.from_milliseconds(20),
                 },
             );
-            let outcome = `${cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
+            own outcome = `${cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -1168,9 +1179,9 @@ function chat_generic_omits_stream_options() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.GenericClient.new(model = "qwen3", base_url = mock.base_url());
-            let text = cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? "-";
-            let body = mock.last_request().json();
+            own cl = openai.GenericClient.new(model = "qwen3", base_url = mock.base_url());
+            own text = cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? "-";
+            own body = mock.last_request().json();
             text + "|" + _chat_top_keys(body)
         },
     )
@@ -1189,7 +1200,7 @@ function chat_generic_stream_first_token_timeout() -> string {
         (mock: root.llm_mock.MockSseServer) -> {
             // The mock holds the first event for 10s, so only the 20ms TTFT can
             // end this call, however slow the machine is.
-            let cl = openai.GenericClient.new(
+            own cl = openai.GenericClient.new(
                 model = "qwen3",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions {
@@ -1197,8 +1208,8 @@ function chat_generic_stream_first_token_timeout() -> string {
                     first_token_timeout: baml.time.Duration.from_milliseconds(20),
                 },
             );
-            let outcome = `${cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
+            own outcome = `${cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -1221,13 +1232,13 @@ function chat_generic_stream_ttft_allows_prompt_first_event() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.GenericClient.new(
+            own cl = openai.GenericClient.new(
                 model = "qwen3",
                 base_url = mock.base_url(),
                 timeout = ai.LlmTimeoutOptions { first_token_timeout: baml.time.Duration.from_milliseconds(60000) },
             );
-            let outcome = `${cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
+            own outcome = `${cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -1253,25 +1264,25 @@ function chat_sse_assembles_tool_calls() -> json {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let decoder = openai.internal.ChatStreamDecoder.new(provider = "openai-chat");
-            let request = baml.http.Request {
+            own decoder = openai.internal.ChatStreamDecoder.new(provider = "openai-chat");
+            own request = baml.http.Request {
                 method: "POST",
                 url: mock.base_url() + "/chat/completions",
                 headers: { "content-type": "application/json" },
                 body: `{"stream":true}`,
             };
-            let sse = baml.http.send_sse(request);
-            let stops: string[] = [];
+            own sse = baml.http.send_sse(request);
+            own stops: string[] = [];
             while (true) {
                 match (sse.next()) {
                     null => {
                         break;
                     },
-                    let batch: string => {
-                        for (let event in decoder.decode(batch)) {
+                    borrow batch: string => {
+                        for (borrow event in decoder.decode(batch)) {
                             match (event) {
-                                let meta: ai.stream.TurnMeta => {
-                                    if let reason: ai.content.StopReason = meta.stop_reason {
+                                borrow meta: ai.stream.TurnMeta => {
+                                    if own reason: ai.content.StopReason = meta.stop_reason {
                                         stops.push(`${reason}`);
                                     }
                                     null
@@ -1284,8 +1295,8 @@ function chat_sse_assembles_tool_calls() -> json {
                 };
             }
             sse.close();
-            let uses = decoder.tool_uses();
-            let use = uses.at(0);
+            own uses = decoder.tool_uses();
+            borrow use = uses.at(0);
             {
                 "count": uses.length(),
                 "id": use?.id,
@@ -1317,12 +1328,12 @@ function chat_runs_through_the_agent() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 model = "gpt-4o-mini",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(ChatEcho_spec("Say pong."));
+            own result = ai.Agent.new(client = own cl).run(ChatEcho_spec("Say pong."));
             result.value
         },
     )
@@ -1342,7 +1353,7 @@ function ChatDoc_spec(doc: pdf) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "ChatDoc",
         target_function: ChatDoc,
-        args: { "doc": doc },
+        args: { "doc": doc.clone() },
         default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -1352,17 +1363,20 @@ function ChatDoc_spec(doc: pdf) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatDoc(doc: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatDoc_spec(doc = doc).call(client = client, on_event = on_event)
+function ChatDoc(doc: pdf, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatDoc_spec(doc = doc).call(client = own client, on_event = own on_event)
 }
 
 function _chat_doc_input(doc: pdf) -> ai.ModelTurnInput {
-    let spec = ChatDoc_spec(doc);
+    own spec = ChatDoc_spec(doc);
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
@@ -1382,10 +1396,10 @@ function chat_pdf_url_is_inlined() -> string {
             root.llm_mock.MockResponse.ok(_chat_ok_body()),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let doc = baml.media.Pdf.from_url(mock.base_url() + "/doc.pdf", null);
-            let _ = cl.invoke(_chat_doc_input(doc));
-            let body = mock.last_request().json();
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own doc = baml.media.Pdf.from_url(mock.base_url() + "/doc.pdf", null);
+            own _ = cl.invoke(_chat_doc_input(doc));
+            own body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".messages[0].content[1].type"),
                 baml.json.path<string>(body, ".messages[0].content[1].file.filename"),
@@ -1412,10 +1426,10 @@ function chat_pdf_from_file_is_named() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let doc = baml.media.Pdf.from_file_content("/reports/2026/q3.pdf", "JVBERi0xLjQ=", null);
-            let _ = cl.invoke(_chat_doc_input(doc));
-            let body = mock.last_request().json();
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own doc = baml.media.Pdf.from_file_content("/reports/2026/q3.pdf", "JVBERi0xLjQ=", null);
+            own _ = cl.invoke(_chat_doc_input(doc));
+            own body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".messages[0].content[1].file.filename"),
                 baml.json.path<string>(body, ".messages[0].content[1].file.file_data"),
@@ -1437,12 +1451,12 @@ function chat_pdf_base64_and_unfetchable() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let inline = baml.media.Pdf.from_base64("JVBERi0xLjQ=", "application/pdf");
-            let _ = cl.invoke(_chat_doc_input(inline));
-            let body = mock.last_request().json();
-            let remote = baml.media.Pdf.from_url("gs://bucket/doc.pdf", null);
-            let rejected = cl.invoke(_chat_doc_input(remote)) catch_all (e) {
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own inline = baml.media.Pdf.from_base64("JVBERi0xLjQ=", "application/pdf");
+            own _ = cl.invoke(_chat_doc_input(inline));
+            own body = mock.last_request().json();
+            own remote = baml.media.Pdf.from_url("gs://bucket/doc.pdf", null);
+            own rejected = cl.invoke(_chat_doc_input(remote)) catch_all (e) {
                 _ => {
                     return baml.json.path<string>(
                             body,
@@ -1451,7 +1465,7 @@ function chat_pdf_base64_and_unfetchable() -> string {
                         + "|rejected";
                 },
             };
-            let _ = rejected;
+            own _ = rejected;
             "gs-url-accepted"
         },
     )
@@ -1475,7 +1489,7 @@ test "chat_pdf_base64_and_unfetchable" {
 
 // The document's content part, as the request preview renders it.
 function _chat_pdf_part(cl: ai.Client, doc: pdf) -> json {
-    let request = cl.render(_chat_doc_input(doc));
+    own request = cl.render(_chat_doc_input(doc));
     baml.json.path<json>(baml.json.parse(request.body), ".messages[0].content[1]")
 }
 
@@ -1507,8 +1521,8 @@ test "chat_pdf_inline_by_default" {
     // The default is unchanged: an inline PDF is `{filename, file_data}` and
     // nothing else, and previewing a URL PDF refuses rather than show a
     // request invoke would not send (invoke downloads it).
-    let inline = baml.media.Pdf.from_base64("JVBERi0xLjQ=", "application/pdf");
-    let expected = `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQ="}}`;
+    own inline = baml.media.Pdf.from_base64("JVBERi0xLjQ=", "application/pdf");
+    own expected = `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQ="}}`;
     assert.equal(
         _chat_pdf_preview(openai.ChatClient.new(api_key = "k"), inline),
         expected,
@@ -1520,7 +1534,7 @@ test "chat_pdf_inline_by_default" {
         ),
         expected,
     );
-    let remote = baml.media.Pdf.from_url("https://example.com/reports/q3.pdf", null);
+    own remote = baml.media.Pdf.from_url("https://example.com/reports/q3.pdf", null);
     assert.equal(
         _chat_pdf_preview(openai.ChatClient.new(api_key = "k"), remote),
         "PreviewUnsupported",
@@ -1537,7 +1551,7 @@ test "chat_pdf_inline_by_default" {
 test "chat_pdf_url_passthrough_generic" {
     // The filename is derived from the URL the same way as the inline form
     // (query stripped), and there is no `file_data` key.
-    let doc = baml.media.Pdf.from_url("https://example.com/reports/q3.pdf?sig=abc", null);
+    own doc = baml.media.Pdf.from_url("https://example.com/reports/q3.pdf?sig=abc", null);
     assert.equal(
         _chat_pdf_preview(_chat_pdf_generic(false), doc),
         `{"type":"file","file":{"type":"input_file","file_url":"https://example.com/reports/q3.pdf?sig=abc","filename":"q3.pdf"}}`,
@@ -1545,13 +1559,13 @@ test "chat_pdf_url_passthrough_generic" {
 }
 
 test "chat_pdf_url_passthrough_chat" {
-    let doc = baml.media.Pdf.from_url("https://example.com/reports/q3.pdf", null);
+    own doc = baml.media.Pdf.from_url("https://example.com/reports/q3.pdf", null);
     assert.equal(
         _chat_pdf_preview(_chat_pdf_chat(false), doc),
         `{"type":"file","file":{"type":"input_file","file_url":"https://example.com/reports/q3.pdf","filename":"q3.pdf"}}`,
     );
     // A scheme the client could not fetch is no obstacle when nothing is fetched.
-    let gs = baml.media.Pdf.from_url("gs://bucket/doc.pdf", null);
+    own gs = baml.media.Pdf.from_url("gs://bucket/doc.pdf", null);
     assert.equal(
         _chat_pdf_preview(_chat_pdf_chat(false), gs),
         `{"type":"file","file":{"type":"input_file","file_url":"gs://bucket/doc.pdf","filename":"doc.pdf"}}`,
@@ -1561,8 +1575,8 @@ test "chat_pdf_url_passthrough_chat" {
 test "chat_pdf_url_passthrough_keeps_inline_content" {
     // Content already in the value still goes as `file_data`, without the
     // URL form's extra keys.
-    let inline = baml.media.Pdf.from_base64("JVBERi0xLjQ=", "application/pdf");
-    let from_file = baml.media.Pdf.from_file_content("/reports/2026/q3.pdf", "JVBERi0xLjQ=", null);
+    own inline = baml.media.Pdf.from_base64("JVBERi0xLjQ=", "application/pdf");
+    own from_file = baml.media.Pdf.from_file_content("/reports/2026/q3.pdf", "JVBERi0xLjQ=", null);
     assert.equal(
         _chat_pdf_preview(_chat_pdf_generic(false), inline),
         `{"type":"file","file":{"filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQ="}}`,
@@ -1580,15 +1594,15 @@ function chat_pdf_url_passthrough_invoke() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.GenericClient.new(
+            own cl = openai.GenericClient.new(
                 model = "qwen3",
                 base_url = mock.base_url(),
                 inline_pdf_urls = false,
             );
-            let doc = baml.media.Pdf.from_url("https://example.invalid/files/report.pdf", null);
-            let _ = cl.invoke(_chat_doc_input(doc));
-            let sent = mock.last_request();
-            let part = baml.json.path<json>(sent.json(), ".messages[0].content[1]");
+            own doc = baml.media.Pdf.from_url("https://example.invalid/files/report.pdf", null);
+            own _ = cl.invoke(_chat_doc_input(doc));
+            own sent = mock.last_request();
+            own part = baml.json.path<json>(sent.json(), ".messages[0].content[1]");
             [
                 `requests=${mock.request_count()}`,
                 sent.path(),
@@ -1614,31 +1628,34 @@ function chat_tool_schema_keeps_nulls() -> json {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let schema = baml.json.to<map<string, unknown>>(
+            own schema = baml.json.to<map<string, unknown>>(
                 {
                     "type": "object",
                     "properties": { "x": { "type": ["string", "null"], "default": null } },
                     "required": [],
                 },
             );
-            let spec = ChatEcho_spec("hi");
-            let input = ai.ModelTurnInput {
-                prompt: spec.prompt_template,
+            own spec = ChatEcho_spec("hi");
+            own output_type = spec.output_type();
+            own output_type = spec.output_type();
+            own ai.FunctionSpec<string> { prompt_template } = spec;
+            own input = ai.ModelTurnInput {
+                prompt: own prompt_template,
                 journal: ai.Journal { log: [] },
                 toolbox: ai.tools.Toolbox.new(
                     [
                         ai.tools.raw_tool(
                             name = "nullable_tool",
                             description = "takes a nullable field",
-                            input_schema = schema,
+                            input_schema = own schema,
                             handler = (args) -> { "ok" },
                         ),
                     ],
                 ),
-                output_type: spec.output_type(),
+                output_type: output_type,
             };
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(input);
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(input);
             baml.json.path<json>(mock.last_request().json(), ".tools[0].function.parameters")
         },
     )
@@ -1667,11 +1684,11 @@ function chat_truncated_stream_throws() -> string {
             root.llm_mock.sse_data(`{"id":"c","choices":[{"index":0,"delta":{"content":"par"}}]}`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let stream = cl.invoke_stream(_chat_input("Say pong."));
-            let text = stream.final_turn().terminal_text() catch_all (e) {
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own stream = cl.invoke_stream(_chat_input("Say pong."));
+            own text = stream.final_turn().terminal_text() catch_all (e) {
                 _ => {
-                    return _chat_failure_label(e);
+                    return _chat_failure_label(own e);
                 },
             };
             `no-error/${text ?? "-"}`
@@ -1692,7 +1709,7 @@ function chat_terminated_stream_still_completes() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
             cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? "-"
         },
     )
@@ -1718,17 +1735,20 @@ function ChatCached_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatCached(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatCached_spec(question = question).call(client = client, on_event = on_event)
+function ChatCached(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatCached_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function _chat_cached_input() -> ai.ModelTurnInput {
-    let spec = ChatCached_spec("hi");
+    own spec = ChatCached_spec("hi");
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
@@ -1740,30 +1760,30 @@ function chat_cache_delimiter_is_a_breakpoint_on_the_part_before() -> json[] {
             root.llm_mock.MockResponse.ok(_chat_ok_body()),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(_chat_cached_input());
-            let openai_messages = baml.json.path<json>(mock.last_request().json(), ".messages");
-            let azure = openai.AzureClient.new(
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(_chat_cached_input());
+            own openai_messages = baml.json.path<json>(mock.last_request().json(), ".messages");
+            own azure = openai.AzureClient.new(
                 model = "gpt-deployment",
                 api_key = "k",
                 base_url = mock.base_url(),
             );
-            let _ = azure.invoke(_chat_cached_input());
-            let azure_messages = baml.json.path<json>(mock.last_request().json(), ".messages");
+            own _ = azure.invoke(_chat_cached_input());
+            own azure_messages = baml.json.path<json>(mock.last_request().json(), ".messages");
             // A generic OpenAI-compatible server is not known to take the
             // field: the delimiters are dropped, and the all-text messages
             // collapse to bare strings exactly as they would without them.
-            let generic = openai.GenericClient.new(model = "qwen3", base_url = mock.base_url());
-            let _ = generic.invoke(_chat_cached_input());
-            let generic_messages = baml.json.path<json>(mock.last_request().json(), ".messages");
+            own generic = openai.GenericClient.new(model = "qwen3", base_url = mock.base_url());
+            own _ = generic.invoke(_chat_cached_input());
+            own generic_messages = baml.json.path<json>(mock.last_request().json(), ".messages");
             [openai_messages, azure_messages, generic_messages]
         },
     )
 }
 
 test "chat_cache_delimiter_is_a_breakpoint_on_the_part_before" {
-    let got = chat_cache_delimiter_is_a_breakpoint_on_the_part_before();
-    let marked: json = [
+    own got = chat_cache_delimiter_is_a_breakpoint_on_the_part_before();
+    own marked: json = [
         {
             "role": "system",
             "content": [
@@ -1781,7 +1801,7 @@ test "chat_cache_delimiter_is_a_breakpoint_on_the_part_before" {
     // openai.ChatClient, and openai.AzureClient the same
     assert.equal(got[0], marked);
     assert.equal(got[1], marked);
-    let collapsed: json = [
+    own collapsed: json = [
         { "role": "system", "content": "Follow the rules." },
         { "role": "user", "content": "Stable. hi" },
     ];
@@ -1799,15 +1819,15 @@ function ChatCacheArgs_spec(args: json) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "ChatCacheArgs",
         target_function: ChatCacheArgs,
-        args: { "args": args },
+        args: { "args": args.clone() },
         default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${role("system")}${cache(args = { "mode": "explicit" })}Rules.${role("user")}Stable.${cache(args = args)} Variable.`,
     }
 }
 
-function ChatCacheArgs(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatCacheArgs_spec(args = args).call(client = client, on_event = on_event)
+function ChatCacheArgs(args: json, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatCacheArgs_spec(args = args).call(client = own client, on_event = own on_event)
 }
 
 class ChatCacheArgsRequest {
@@ -1821,18 +1841,21 @@ function _chat_cache_args(args: json) -> ChatCacheArgsRequest {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatCacheArgs_spec(args);
-            let _ = cl.invoke(
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own spec = ChatCacheArgs_spec(args);
+            own toolbox = spec.tools();
+            own output_type = spec.output_type();
+            own ai.FunctionSpec<string> { prompt_template } = spec;
+            own _ = cl.invoke(
                 ai.ModelTurnInput {
-                    prompt: spec.prompt_template,
+                    prompt: own prompt_template,
                     journal: ai.Journal { log: [] },
-                    toolbox: spec.tools(),
-                    output_type: spec.output_type(),
+                    toolbox: own toolbox,
+                    output_type: own output_type,
                 },
             );
-            let raw = mock.last_request().body;
-            let body = mock.last_request().json();
+            own raw = mock.last_request().body;
+            own body = mock.last_request().json();
             ChatCacheArgsRequest {
                 system: baml.json.path<json>(body, ".messages[0].content"),
                 stable: baml.json.path<json>(body, ".messages[1].content[0]"),
@@ -1843,12 +1866,12 @@ function _chat_cache_args(args: json) -> ChatCacheArgsRequest {
 }
 
 test "chat_cache_delimiter_args_as_written" {
-    let rules: json = [{ "type": "text", "text": "Rules." }];
+    own rules: json = [{ "type": "text", "text": "Rules." }];
 
-    let args: json = { "mode": "explicit", "ttl": null };
-    let explicit = _chat_cache_args(args);
+    own args: json = { "mode": "explicit", "ttl": null };
+    own explicit = _chat_cache_args(args);
     assert.equal(explicit.system, rules);
-    let marked: json = {
+    own marked: json = {
         "type": "text",
         "text": "Stable.",
         "prompt_cache_breakpoint": { "mode": "explicit", "ttl": null },
@@ -1856,9 +1879,9 @@ test "chat_cache_delimiter_args_as_written" {
     assert.equal(explicit.stable, marked);
     assert.equal(explicit.parked, false);
 
-    let nulled = _chat_cache_args(null);
+    own nulled = _chat_cache_args(null);
     assert.equal(nulled.system, rules);
-    let unmarked: json = { "type": "text", "text": "Stable. Variable." };
+    own unmarked: json = { "type": "text", "text": "Stable. Variable." };
     assert.equal(nulled.stable, unmarked);
     assert.equal(nulled.parked, false)
 }
@@ -1869,7 +1892,7 @@ test "chat_cache_delimiter_args_as_written" {
 // nothing. The list names the OLD families; a model it does not know is
 // treated as new. Azure judges its `model` the same way.
 function chat_cache_default_by_model() -> map<string, json> {
-    let models = [
+    own models = [
         "gpt-5.6-luna",
         "gpt-6-sol",
         "gpt-6.1-sol",
@@ -1891,21 +1914,21 @@ function chat_cache_default_by_model() -> map<string, json> {
         "openai.gpt-5.5",
         "openai.gpt-5.6-luna",
     ];
-    let out: map<string, json> = {};
-    for (let model in models) {
-        let chat: ai.Client = openai.ChatClient.new(model = model, api_key = "k");
-        let responses: ai.Client = openai.ResponsesClient.new(model = model, api_key = "k");
-        let azure: ai.Client = openai.AzureClient.new(model = model, api_key = "k");
+    own out: map<string, json> = {};
+    for (borrow model in models) {
+        own chat: ai.Client = openai.ChatClient.new(model = model, api_key = "k");
+        own responses: ai.Client = openai.ResponsesClient.new(model = model, api_key = "k");
+        own azure: ai.Client = openai.AzureClient.new(model = model, api_key = "k");
         // the three clients share one list
         assert.equal(chat.default_cache_args(), responses.default_cache_args());
         assert.equal(chat.default_cache_args(), azure.default_cache_args());
-        let _ = out.set(model, chat.default_cache_args());
+        own _ = out.set(model, chat.default_cache_args());
     }
     out
 }
 
 test "chat_cache_default_by_model" {
-    let expected: map<string, json> = {
+    own expected: map<string, json> = {
         "gpt-5.6-luna": { "mode": "explicit" },
         "gpt-6-sol": { "mode": "explicit" },
         "gpt-6.1-sol": { "mode": "explicit" },
@@ -1940,37 +1963,40 @@ function ChatCacheDefault_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatCacheDefault(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatCacheDefault_spec(question = question).call(client = client, on_event = on_event)
+function ChatCacheDefault(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatCacheDefault_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function _chat_default_system(cl: ai.Client) -> json {
-    let spec = ChatCacheDefault_spec("hi");
-    let request = cl.render(
+    own spec = ChatCacheDefault_spec("hi");
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
+    own request = cl.render(
         ai.ModelTurnInput {
-            prompt: spec.prompt_template,
+            prompt: own prompt_template,
             journal: ai.Journal { log: [] },
-            toolbox: spec.tools(),
-            output_type: spec.output_type(),
+            toolbox: own toolbox,
+            output_type: own output_type,
         },
     );
     baml.json.path<json>(baml.json.parse(request.body), ".messages[0].content")
 }
 
 test "chat_cache_default_args" {
-    let marked: json = [
+    own marked: json = [
         { "type": "text", "text": "Follow the rules.", "prompt_cache_breakpoint": { "mode": "explicit" } },
     ];
-    let unmarked: json = [{ "type": "text", "text": "Follow the rules." }];
+    own unmarked: json = [{ "type": "text", "text": "Follow the rules." }];
     assert.equal(_chat_default_system(openai.ChatClient.new(model = "gpt-5.6-luna", api_key = "k")), marked);
     assert.equal(_chat_default_system(openai.ChatClient.new(model = "gpt-5.5", api_key = "k")), unmarked);
-    let azure_new = openai.AzureClient.new(
+    own azure_new = openai.AzureClient.new(
         model = "gpt-5.6-luna",
         api_key = "k",
         base_url = "http://localhost:1234/openai/deployments/gpt-5.6-luna",
     );
     assert.equal(_chat_default_system(azure_new), marked);
-    let azure_old = openai.AzureClient.new(
+    own azure_old = openai.AzureClient.new(
         model = "gpt-5.5",
         api_key = "k",
         base_url = "http://localhost:1234/openai/deployments/gpt-5.5",
@@ -1992,27 +2018,30 @@ function ChatRoleMetadata_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function ChatRoleMetadata(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    ChatRoleMetadata_spec(question = question).call(client = client, on_event = on_event)
+function ChatRoleMetadata(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatRoleMetadata_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function chat_role_metadata_is_not_forwarded() -> json {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatRoleMetadata_spec("hi");
-            let journal = ai.Journal {
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own spec = ChatRoleMetadata_spec("hi");
+            own journal = ai.Journal {
                 log: [
                     ai.events.UserMessage.of(["more"], metadata = { "cache_control": { "type": "ephemeral" } }),
                 ],
             };
-            let _ = cl.invoke(
+            own toolbox = spec.tools();
+            own output_type = spec.output_type();
+            own ai.FunctionSpec<string> { prompt_template } = spec;
+            own _ = cl.invoke(
                 ai.ModelTurnInput {
-                    prompt: spec.prompt_template,
+                    prompt: own prompt_template,
                     journal: journal,
-                    toolbox: spec.tools(),
-                    output_type: spec.output_type(),
+                    toolbox: own toolbox,
+                    output_type: own output_type,
                 },
             );
             baml.json.path<json>(mock.last_request().json(), ".messages")
@@ -2021,7 +2050,7 @@ function chat_role_metadata_is_not_forwarded() -> json {
 }
 
 test "chat_role_metadata_is_not_forwarded" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "content": [{ "type": "text", "text": "Follow the rules." }] },
         { "role": "user", "content": [{ "type": "text", "text": "hi" }] },
         { "role": "user", "content": "more" },
@@ -2044,13 +2073,13 @@ function chat_ollama_inlines_image_urls() -> string {
             root.llm_mock.MockResponse.ok(_chat_ok_body()),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let url = mock.base_url() + "/cat.png";
-            let ollama = openai.OllamaClient.new(model = "llava", base_url = mock.base_url());
-            let _ = ollama.invoke(_chat_vision_input(baml.media.Image.from_url(url, null)));
-            let inlined = mock.last_request().json();
-            let openai_chat = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = openai_chat.invoke(_chat_vision_input(baml.media.Image.from_url(url, null)));
-            let passed_through = baml.json.path<string>(
+            own url = mock.base_url() + "/cat.png";
+            own ollama = openai.OllamaClient.new(model = "llava", base_url = mock.base_url());
+            own _ = ollama.invoke(_chat_vision_input(baml.media.Image.from_url(url, null)));
+            own inlined = mock.last_request().json();
+            own openai_chat = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = openai_chat.invoke(_chat_vision_input(baml.media.Image.from_url(url, null)));
+            own passed_through = baml.json.path<string>(
                 mock.last_request().json(),
                 ".messages[0].content[1].image_url.url",
             );
@@ -2081,16 +2110,16 @@ function chat_rate_limit_carries_retry_after() -> string {
             ),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let turn = cl.invoke(_chat_input("hi")) catch_all (e) {
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own turn = cl.invoke(_chat_input("hi")) catch_all (e) {
                 _ => {
-                    return match (ai.errors.normalize(e)) {
-                        let limited: ai.errors.RateLimited => `${limited.retry_after_ms ?? -1}`,
+                    return match (ai.errors.normalize(own e)) {
+                        borrow limited: ai.errors.RateLimited => `${limited.retry_after_ms ?? -1}`,
                         _ => "not-rate-limited",
                     };
                 },
             };
-            let _ = turn;
+            own _ = turn;
             "no-error"
         },
     )
@@ -2104,14 +2133,14 @@ test "chat_rate_limit_carries_retry_after" {
 // runner would then invoke a real tool with no arguments and nobody would learn
 // they were discarded.
 function chat_bad_tool_arguments_throw() -> string {
-    let canned = "{\"id\":\"c\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"chat_get_weather\",\"arguments\":\"{not json\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    own canned = "{\"id\":\"c\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"chat_get_weather\",\"arguments\":\"{not json\"}}]},\"finish_reason\":\"tool_calls\"}]}";
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let turn = cl.invoke(_chat_input("weather?")) catch_all (e) {
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own turn = cl.invoke(_chat_input("weather?")) catch_all (e) {
                 _ => {
-                    return _chat_failure_label(e);
+                    return _chat_failure_label(own e);
                 },
             };
             baml.json.stringify(turn.tool_uses().at(0)?.args)
@@ -2134,7 +2163,7 @@ function chat_stream_surfaces_refusal() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
             cl.invoke_stream(_chat_input("something bad")).final_turn().terminal_text() ?? "-"
         },
     )
@@ -2156,11 +2185,11 @@ function chat_stream_rejects_corrupt_chunk() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let text = cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text()
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own text = cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text()
                 catch_all (e) {
                     _ => {
-                        return _chat_failure_label(e);
+                        return _chat_failure_label(own e);
                     },
                 };
             `no-error/${text ?? "-"}`
@@ -2182,7 +2211,7 @@ function chat_stream_skips_keepalive() -> string {
             root.llm_mock.sse_data(`[DONE]`),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
             cl.invoke_stream(_chat_input("hi")).final_turn().terminal_text() ?? "-"
         },
     )
@@ -2197,34 +2226,34 @@ test "chat_stream_skips_keepalive" {
 // recovered from the `audio.format` the request asked for, since the response
 // does not echo it.
 function chat_parses_audio_output() -> string {
-    let canned = "{\"id\":\"c\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_1\",\"data\":\"UE5HREFUQQ==\",\"transcript\":\"hello there\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
+    own canned = "{\"id\":\"c\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_1\",\"data\":\"UE5HREFUQQ==\",\"transcript\":\"hello there\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let modalities: baml.json.json = {
+            own modalities: baml.json.json = {
                 "modalities": ["text", "audio"],
                 "audio": { "voice": "alloy", "format": "mp3" },
             };
-            let cl = openai.ChatClient.new(
+            own cl = openai.ChatClient.new(
                 api_key = "k",
                 base_url = mock.base_url(),
-                request_body = modalities,
+                request_body = own modalities,
             );
-            let turn = cl.invoke(_chat_input("say hi"));
-            let media: ai.content.Media[] = [];
-            for (let block in turn.content) {
-                if let m: ai.content.Media = block {
-                    media.push(m);
+            own turn = cl.invoke(_chat_input("say hi"));
+            own media: ai.content.Media[] = [];
+            for (borrow block in turn.content) {
+                if borrow m: ai.content.Media = block {
+                    media.push(m.clone());
                 }
             }
-            let first = media.at(0);
+            borrow first = media.at(0);
             [
                 turn.terminal_text() ?? "-",
                 `${media.length()}`,
                 first?.kind() ?? "-",
                 first?.provider_id ?? "-",
                 match (first?.media) {
-                    let audio: baml.media.Audio => audio.mime_type() ?? "-",
+                    borrow audio: baml.media.Audio => audio.mime_type() ?? "-",
                     _ => "-",
                 },
             ].join("|")
@@ -2246,14 +2275,14 @@ test "chat_parses_audio_output" {
 // which CI and a laptop without `ollama serve` do not have.
 
 function live_openai_chat_answers() -> bool {
-    let cl = openai.ChatClient.new(model = "gpt-4o-mini", max_tokens = 16);
-    let result = ai.Agent.new(client = cl).run(ChatEcho_spec("Say pong."));
+    own cl = openai.ChatClient.new(model = "gpt-4o-mini", max_tokens = 16);
+    own result = ai.Agent.new(client = own cl).run(ChatEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
 function live_openai_chat_streams() -> bool {
-    let cl = openai.ChatClient.new(model = "gpt-4o-mini", max_tokens = 16);
-    let stream = ai.stream.from_spec<string>(
+    own cl = openai.ChatClient.new(model = "gpt-4o-mini", max_tokens = 16);
+    own stream = ai.stream.from_spec<string>(
         ChatEcho_spec("Say pong."),
         client = cl,
     );
@@ -2261,8 +2290,8 @@ function live_openai_chat_streams() -> bool {
 }
 
 function live_openrouter_answers() -> bool {
-    let cl = openai.OpenRouterClient.new(model = "openai/gpt-4o-mini", max_tokens = 16);
-    let result = ai.Agent.new(client = cl).run(ChatEcho_spec("Say pong."));
+    own cl = openai.OpenRouterClient.new(model = "openai/gpt-4o-mini", max_tokens = 16);
+    own result = ai.Agent.new(client = own cl).run(ChatEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
@@ -2301,12 +2330,14 @@ testset "live" with testing.Sequential() {
 // part at all and is Rejected.
 
 function _chat_media_input(media: image | audio | video | pdf) -> ai.ModelTurnInput {
-    let spec = ChatEcho_spec("and tomorrow?");
+    own spec = ChatEcho_spec("and tomorrow?");
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: root.llm_mock.media_journal("openai-chat/gpt-4o-mini", media),
         toolbox: ai.tools.Toolbox.new([ai.tools.tool(chat_get_weather)]),
-        output_type: spec.output_type(),
+        output_type: own output_type,
     }
 }
 
@@ -2316,9 +2347,9 @@ function chat_journal_image_degrades() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let _ = cl.invoke(_chat_media_input(root.llm_mock.media_png()));
-            let body = mock.last_request().json();
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own _ = cl.invoke(_chat_media_input(root.llm_mock.media_png()));
+            own body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".messages[3].content"),
                 baml.json.path<string>(body, ".messages[4].tool_call_id"),
@@ -2349,16 +2380,18 @@ function chat_journal_parallel_results_stay_contiguous() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let spec = ChatEcho_spec("and tomorrow?");
-            let input = ai.ModelTurnInput {
-                prompt: spec.prompt_template,
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own spec = ChatEcho_spec("and tomorrow?");
+            own output_type = spec.output_type();
+            own ai.FunctionSpec<string> { prompt_template } = spec;
+            own input = ai.ModelTurnInput {
+                prompt: own prompt_template,
                 journal: root.llm_mock.parallel_media_journal("openai-chat/gpt-4o-mini", root.llm_mock.media_mp3()),
                 toolbox: ai.tools.Toolbox.new([ai.tools.tool(chat_get_weather)]),
-                output_type: spec.output_type(),
+                output_type: own output_type,
             };
-            let _ = cl.invoke(input);
-            let body = mock.last_request().json();
+            own _ = cl.invoke(input);
+            own body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".messages[3].role"),
                 baml.json.path<string>(body, ".messages[3].tool_call_id"),
@@ -2385,10 +2418,10 @@ function chat_journal_video_rejected() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_chat_ok_body())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
-            let clip = baml.media.Video.from_base64("QUJD", "video/mp4");
-            let detail = cl.invoke(_chat_media_input(clip)).stop_reason.to_string() catch_all (e) {
-                let invalid: ai.errors.InvalidRequest => invalid.detail,
+            own cl = openai.ChatClient.new(api_key = "k", base_url = mock.base_url());
+            own clip = baml.media.Video.from_base64("QUJD", "video/mp4");
+            own detail = cl.invoke(_chat_media_input(clip)).stop_reason.to_string() catch_all (e) {
+                own invalid: ai.errors.InvalidRequest => invalid.detail,
                 _ => `unexpected error class: ${e.to_string()}`,
             };
             `${detail}|requests=${mock.request_count()}`
@@ -2397,7 +2430,7 @@ function chat_journal_video_rejected() -> string {
 }
 
 test "chat_journal_video_rejected" {
-    let got = chat_journal_video_rejected();
+    own got = chat_journal_video_rejected();
     assert.contains(got, "OpenAI Chat Completions has no video input part");
     assert.contains(got, "|requests=0")
 }

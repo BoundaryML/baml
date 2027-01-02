@@ -13,9 +13,9 @@
 // `baml.Array.filled(n, value)` returns an array of length `n` with every slot
 // set to `value` (the canonical zero-initialized buffer use case).
 function array_filled_length_and_value() -> int {
-    let xs = baml.Array.filled(5, 0);
-    let total = xs.length();
-    for (let x in xs) {
+    own xs = baml.Array.filled(5, 0);
+    own total = xs.length();
+    for (borrow x in xs) {
         if (x != 0) { total += 100; }
     }
     total
@@ -41,7 +41,7 @@ test "array_filled_non_positive_is_empty" {
 // The element type is inferred from `value`, so a string fill yields a
 // `string[]` whose entries are usable as strings.
 function array_filled_infers_element_type() -> string {
-    let xs = baml.Array.filled(3, "ab");
+    own xs = baml.Array.filled(3, "ab");
     xs.join("-")
 }
 
@@ -49,28 +49,24 @@ test "array_filled_infers_element_type" {
     assert.equal(array_filled_infers_element_type(), "ab-ab-ab")
 }
 
-// ─── array_filled_mutable_value_aliases_all_slots ─────────────────────────────
+// ─── array_filled_mutable_value_clones_each_slot ──────────────────────────────
 
-// Filling with a mutable reference type aliases that same object in each slot:
-// mutating one inner array is visible through all of them. If each slot had an
-// independent copy we'd get 4 (2 + 1 + 1); the current `Array.filled` contract
-// aliases the same inner array, so all rows have length 2 after one push:
-// 2 + 2 + 2 = 6.
-function array_filled_mutable_value_aliases_all_slots() -> int {
-    let rows = baml.Array.filled(3, [0]);
-    match (rows.at(0)) {
-        null => 0,
-        let first: int[] => {
-            first.push(1);
-            let total = 0;
-            for (let row in rows) {
-                total += row.length();
-            }
-            total
-        }
+// Filling with a cloneable mutable value clones it independently into each slot:
+// mutating one inner array does not affect the others, so after one push the
+// row lengths are 2 + 1 + 1 = 4.
+function array_filled_mutable_value_clones_each_slot() -> int {
+    own rows: int[][] = baml.Array.filled(3, [0]);
+    if (rows.length() == 0) {
+        return 0;
     }
+    rows[0].push(1);
+    own total = 0;
+    for (borrow row in rows) {
+        total += row.length();
+    }
+    total
 }
 
-test "array_filled_mutable_value_aliases_all_slots" {
-    assert.equal(array_filled_mutable_value_aliases_all_slots(), 6)
+test "array_filled_mutable_value_clones_each_slot" {
+    assert.equal(array_filled_mutable_value_clones_each_slot(), 4)
 }

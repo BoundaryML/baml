@@ -9,7 +9,7 @@
 /// The header row is consumed (`has_header` defaults to `true`), so `parse`
 /// returns data records only.
 function csv_smoke_parse_quoted_cells() -> string {
-    let rows = baml.csv.parse("a,b\n1,\"x,\ny\"\n2,plain\n");
+    own rows = baml.csv.parse("a,b\n1,\"x,\ny\"\n2,plain\n");
     baml.json.stringify(rows.length()) + ":" + rows[0][1]
 }
 
@@ -26,12 +26,12 @@ class CsvSmokeLead {
 
 /// Typed decode into a user class, with an optional null cell.
 function csv_smoke_decode_typed_rows() -> string {
-    let leads = baml.csv.decode<CsvSmokeLead>("company,score\nAcme,0.5\nGlobex,\n");
-    let second = match (leads.at(1)) {
+    own leads = baml.csv.decode<CsvSmokeLead>("company,score\nAcme,0.5\nGlobex,\n");
+    own second = match (leads.at(1)) {
         null => "missing",
-        let l: CsvSmokeLead => match (l.score) {
+        borrow l: CsvSmokeLead => match (l.score) {
             null => l.company + ":null",
-            let s: float => l.company + ":" + baml.json.stringify(s),
+            borrow s: float => l.company + ":" + baml.json.stringify(s),
         },
     };
     baml.json.stringify(leads.length()) + ":" + second
@@ -56,10 +56,10 @@ class CsvSmokeEnumRow {
 /// `Target::Enum` once resolved through a package-eliding fqn lookup that only
 /// worked for builtin enums, so a user enum decoded as "enum not found".
 function csv_smoke_decode_user_enum_rows() -> string {
-    let rows = baml.csv.decode<CsvSmokeEnumRow>("name,color\nsky,Blue\ngrass,Green\n");
-    let out = "";
-    for (let r in rows) {
-        let c = match (r.color) {
+    own rows = baml.csv.decode<CsvSmokeEnumRow>("name,color\nsky,Blue\ngrass,Green\n");
+    own out = "";
+    for (borrow r in rows) {
+        own c = match (r.color) {
             CsvSmokeColor.Red => "Red",
             CsvSmokeColor.Green => "Green",
             CsvSmokeColor.Blue => "Blue",
@@ -77,12 +77,12 @@ test "decode_user_enum_rows" {
 
 /// Streaming reader over an in-memory source: iterator + get<T>.
 function csv_smoke_reader_streaming_get() -> int {
-    let r = baml.csv.reader("n\n1\n2\n3\n");
-    let total = 0;
-    for (let rec in r) {
+    own r = baml.csv.reader("n\n1\n2\n3\n");
+    own total = 0;
+    for (borrow rec in r) {
         total += match (rec.get<int>("n")) {
             null => 0,
-            let v: int => v,
+            borrow v: int => v,
         };
     }
     total
@@ -101,11 +101,11 @@ class CsvSmokeVerdict {
 
 /// Round-trip: stringify rows of a class, then decode them back.
 function csv_smoke_stringify_round_trip() -> string {
-    let text = baml.csv.stringify<CsvSmokeVerdict>([
+    own text = baml.csv.stringify<CsvSmokeVerdict>([
         CsvSmokeVerdict { id: 1, label: "ok, fine" },
         CsvSmokeVerdict { id: 2, label: "bad" },
     ]);
-    let back = baml.csv.decode<CsvSmokeVerdict>(text);
+    own back = baml.csv.decode<CsvSmokeVerdict>(text);
     text + "|" + baml.json.stringify(back.length())
 }
 
@@ -117,21 +117,21 @@ test "stringify_round_trip" {
 
 /// A malformed record throws a positional Error and the reader resumes.
 function csv_smoke_record_error_resumes() -> string {
-    let r = baml.csv.reader("a,b\n1,2\n\"oops,9\n3,4\n", options = baml.csv.ReaderOptions {
+    own r = baml.csv.reader("a,b\n1,2\n\"oops,9\n3,4\n", options = baml.csv.ReaderOptions {
         ragged: "pad",
     });
-    let seen = "";
-    let bad = 0;
+    own seen = "";
+    own bad = 0;
     while (true) {
-        let step = {
+        own step = {
             match (r.next()) {
                 baml.iter.Done => "done",
-                let rec: baml.csv.Record => rec.fields()[0],
+                borrow rec: baml.csv.Record => rec.fields()[0],
             }
         } catch (_) {
             baml.csv.Error { line } => {
                 bad += 1;
-                "err@" + match (line) { null => "?", let l: int => baml.json.stringify(l) }
+                "err@" + match (line) { null => "?", borrow l: int => baml.json.stringify(l) }
             },
         };
         if (step == "done") { break; }
@@ -146,11 +146,11 @@ test "record_error_resumes" {
 
 /// `on_error: "skip"` skips bad records and keeps diagnostics.
 function csv_smoke_on_error_skip() -> string {
-    let r = baml.csv.reader("a,b\n1,2\n3\n4,5\n", options = baml.csv.ReaderOptions {
+    own r = baml.csv.reader("a,b\n1,2\n3\n4,5\n", options = baml.csv.ReaderOptions {
         on_error: "skip",
     });
-    let count = 0;
-    for (let rec in r) {
+    own count = 0;
+    for (borrow rec in r) {
         count += 1;
     }
     baml.json.stringify(count) + ":" + baml.json.stringify(r.skipped_count())
@@ -187,15 +187,15 @@ class CsvSmokeIntRow {
 
 /// Static typing probe: generic method returns must substitute at user sites.
 function csv_smoke_typed_returns_probe() -> string {
-    let r = baml.csv.reader("name,n\nalice,1\nbob,2\n");
-    let rec_name = {
+    own r = baml.csv.reader("name,n\nalice,1\nbob,2\n");
+    own rec_name = {
         match (r.next()) {
             baml.iter.Done => "none",
-            let rec: baml.csv.Record => rec.get<string>("name") ?? "<null>",
+            borrow rec: baml.csv.Record => rec.get<string>("name") ?? "<null>",
         }
     };
-    let total = 0;
-    for (let row in r.rows<CsvSmokeIntRow>()) {
+    own total = 0;
+    for (borrow row in r.rows<CsvSmokeIntRow>()) {
         total += row.n;
     }
     rec_name + ":" + baml.json.stringify(total)

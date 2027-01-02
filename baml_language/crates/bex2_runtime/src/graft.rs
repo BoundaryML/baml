@@ -1473,10 +1473,13 @@ fn build_ty_template(
                 TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
             }),
         TypeDesc::Function {
+            kind,
             params,
             ret,
             throws,
+            has_lends,
         } => TyTemplate::Function {
+            kind: bex2_heap_types::closure_kind_from_u8(*kind),
             params: params
                 .iter()
                 .map(|p| {
@@ -1484,12 +1487,17 @@ fn build_ty_template(
                         name: p.name.as_deref().map(Name::new),
                         ty: get_ty(pool, p.ty)?,
                         mode: p.mode,
+                        ownership: bex2_heap_types::param_ownership_from_u8(p.ownership),
                     })
                 })
                 .collect::<Result<Vec<_>, GraftError>>()?
                 .into_boxed_slice(),
             ret: Box::new(get_ty(pool, *ret)?),
             throws: Box::new(get_ty(pool, *throws)?),
+            lends: (*has_lends).then(|| baml_type::LendsClauseTy {
+                ret_mut: false,
+                places: Box::new([]),
+            }),
         },
         TypeDesc::Future { ok, throws } => TyTemplate::Future(
             Box::new(get_ty(pool, *ok)?),
@@ -1617,10 +1625,13 @@ fn build_realized_ty(
                 RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
             }),
         TypeDesc::Function {
+            kind,
             params,
             ret,
             throws,
+            has_lends,
         } => RealizedTy::Function {
+            kind: bex2_heap_types::closure_kind_from_u8(*kind),
             params: params
                 .iter()
                 .map(|p| {
@@ -1628,12 +1639,17 @@ fn build_realized_ty(
                         name: p.name.as_deref().map(Name::new),
                         ty: get_ty(pool, p.ty)?,
                         mode: p.mode,
+                        ownership: bex2_heap_types::param_ownership_from_u8(p.ownership),
                     })
                 })
                 .collect::<Result<Vec<_>, GraftError>>()?
                 .into_boxed_slice(),
             ret: Box::new(get_ty(pool, *ret)?),
             throws: Box::new(get_ty(pool, *throws)?),
+            lends: (*has_lends).then(|| baml_type::LendsClauseTy {
+                ret_mut: false,
+                places: Box::new([]),
+            }),
         },
         TypeDesc::Future { ok, throws } => RealizedTy::Future(
             Box::new(get_ty(pool, *ok)?),

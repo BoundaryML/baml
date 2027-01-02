@@ -23,8 +23,9 @@ mod rewrite;
 
 pub(crate) use decide::{
     Decision, decide, decide_dispatch, decide_type_keyed, default_impl_fallback, frame_params,
-    operand_ty, place_ty,
+    operand_ty, operand_ty_pre, place_ty, place_ty_hir,
 };
 pub(crate) use rewrite::{
-    Frame, arguments_for_callee, never_continuation, resolve_dispatches, returns_never,
+    Frame, arguments_for_callee, arguments_for_callee_pre, never_continuation, resolve_dispatches,
+    returns_never,
 };

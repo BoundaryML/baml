@@ -7,9 +7,11 @@ function bad() -> int throws string {
 }
 
 function main() -> int {
-    let f = spawn { bad() };
-    await f catch (e) {
-        let e => 7
+    scope {
+        own f = spawn { bad() };
+        await f catch (e) {
+            own e => 7
+        }
     }
 }
 

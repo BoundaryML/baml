@@ -97,7 +97,7 @@ test "a later use cannot retroactively specialize a stored value" {
 }
 
 test "a lambda receives context from the function arm of a union" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "case.baml": `
                 class Box { text: string }
@@ -129,7 +129,7 @@ test "a lambda receives context from the function arm of a union" {
 }
 
 test "union callback adapter selection is actual aware" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "case.baml": `
                 type NarrowCallback = (x: int, b?: int) -> int throws never
@@ -183,13 +183,13 @@ test "union callback adapter selection is actual aware" {
             `,
         },
     );
-    let adapter_demo = package.get_function<() -> int>("root.adapter_demo");
+    own adapter_demo = package.get_function<() -> int>("root.adapter_demo");
     assert.equal(adapter_demo(), 16)
 
-    let concrete_union_demo = package.get_function<() -> int>("root.concrete_union_demo");
+    own concrete_union_demo = package.get_function<() -> int>("root.concrete_union_demo");
     assert.equal(concrete_union_demo(), 5)
 
-    let selection_demo = package.get_function<() -> int>("root.selection_demo");
+    own selection_demo = package.get_function<() -> int>("root.selection_demo");
     assert.equal(selection_demo(), 81)
 }
 

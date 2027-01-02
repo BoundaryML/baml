@@ -514,7 +514,7 @@ class Float {
     function random(rng: root.random.Rng = root.random.SystemRandom.get()) -> float throws never {
         // A `random_int` draw is 64 uniform bits; mask off the top 11
         // sign-extended bits after shifting to take the top 53 unsigned bits.
-        let bits = (rng.random_int() >> 11) & 9007199254740991;
+        own bits = (rng.random_int() >> 11) & 9007199254740991;
         bits * (1.0 / 9007199254740992.0)
     }
 

@@ -1,9 +1,9 @@
 // Dynamic test generation — for loops and if conditions containing test/testset.
 
 testset "dynamic tests" {
-  let cases = ["hello", "world", "foo"]
+  own cases = ["hello", "world", "foo"]
 
-  for (let case in cases) {
+  for (borrow case in cases) {
     test "check case" {
       assert.not_null(case)
     }
@@ -11,7 +11,7 @@ testset "dynamic tests" {
 }
 
 testset "conditional tests" {
-  let run_slow = false
+  own run_slow = false
 
   test "always runs" {
     assert.is_true(true)

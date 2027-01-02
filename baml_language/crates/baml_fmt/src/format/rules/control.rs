@@ -1,14 +1,18 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyElse, AnyExpr, AnyMatchScrutinee, AnyPattern, Block, CatchArm, CatchClause, CatchExpr,
-        ElseBranch, IfExpr, IfLetExpr, LambdaExpr, MatchArm, MatchExpr, MatchParen, ScopeExpr,
-        SpawnExpr,
+        AnyElse, AnyExpr, AnyMatchScrutinee, AnyPattern, Block, CaptureItem, CaptureList, CatchArm,
+        CatchClause, CatchExpr, ElseBranch, GlobalSpawnExpr, IfExpr, IfLetExpr, LambdaExpr,
+        MatchArm, MatchExpr, MatchParen, ScopeExpr, SpawnExpr,
     },
     tree::{AnyNodeId, Id, NodeUnion as _},
 };
 
-use super::{exprs::with_tail, patterns::union_pattern, stmts::parenthesised};
+use super::{
+    exprs::with_tail,
+    patterns::union_pattern,
+    stmts::{binding_introducer, parenthesised},
+};
 use crate::{
     comments::docs,
     format::{FormatNode, Formatter, layout::braced},
@@ -44,10 +48,8 @@ impl IfHead {
             Self::IfLet(id) => {
                 let node = f.tree.get(id);
                 let pattern = f.tree.present(node.pattern);
-                let header = d.group(d.concat([
-                    f.token(node.kw),
-                    Doc::SPACE,
-                    f.token(node.introducer),
+                let binding = d.concat([
+                    binding_introducer(f, node.introducer),
                     Doc::SPACE,
                     f.alt(pattern),
                     f.continuation(
@@ -59,7 +61,17 @@ impl IfHead {
                             f.alt(f.tree.present(node.scrutinee)),
                         ]),
                     ),
-                ]));
+                ]);
+                let header = match (node.l, node.r) {
+                    (Some(l), Some(r)) => d.group(d.concat([
+                        f.token(node.kw),
+                        Doc::SPACE,
+                        f.token(l),
+                        binding,
+                        f.token(f.tree.present(r)),
+                    ])),
+                    _ => d.group(d.concat([f.token(node.kw), Doc::SPACE, binding])),
+                };
                 (header, f.tree.present(node.then_branch), node.else_branch)
             }
         }
@@ -154,6 +166,7 @@ pub(in crate::format) fn statement<'a>(f: &Formatter<'a>, expr: AnyExpr) -> Doc<
         AnyExpr::If(id) => f.with_comments(id, if_chain(f, IfHead::If(id), false)),
         AnyExpr::IfLet(id) => f.with_comments(id, if_chain(f, IfHead::IfLet(id), false)),
         AnyExpr::Spawn(id) => f.with_comments(id, spawn(f, id).hugged),
+        AnyExpr::GlobalSpawn(id) => f.with_comments(id, global_spawn(f, id).hugged),
         AnyExpr::Scope(id) => f.with_comments(id, scope(f, id).hugged),
         other => f.alt(other),
     }
@@ -214,6 +227,9 @@ impl FormatNode for MatchParen {
                 d.indent(
                     d.concat([
                         f.line_after_opener(node.l.idx),
+                        node.introducer.map_or(Doc::NIL, |intro| {
+                            d.concat([binding_introducer(f, intro), d.text(" ")])
+                        }),
                         f.alt(f.tree.present(node.expr)),
                         node.ascription
                             .map_or(Doc::NIL, |ascription| f.node(ascription)),
@@ -396,9 +412,13 @@ pub(super) fn lambda<'a>(f: &Formatter<'a>, id: Id<LambdaExpr>) -> Forms<'a> {
         f.trailing_of(params),
         ret,
         Doc::NIL,
+        None,
         node.throws,
     );
-    let head = d.concat([signature, Doc::HANG_LINE]);
+    let captures = node.captures.map_or(Doc::NIL, |captures| {
+        d.concat([Doc::SPACE, f.node(captures)])
+    });
+    let head = d.concat([signature, captures, Doc::HANG_LINE]);
     let (flat, broken) = f.block_forms(f.tree.present(node.body));
     Forms {
         flat: d.concat([head, f.body_after(Some(group), flat, broken)]),
@@ -409,6 +429,31 @@ pub(super) fn lambda<'a>(f: &Formatter<'a>, id: Id<LambdaExpr>) -> Forms<'a> {
 impl FormatNode for LambdaExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         lambda(f, id).flat
+    }
+}
+
+impl FormatNode for CaptureList {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.delimited(
+            node.l,
+            f.tree.list(node.items),
+            f.tree.present(node.r),
+            None,
+            AnyNodeId::of,
+            |item| f.node(item),
+        )
+    }
+}
+
+impl FormatNode for CaptureItem {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            node.modifier
+                .map_or(Doc::NIL, |m| f.docs.concat([f.token(m), Doc::SPACE])),
+            f.node(node.path),
+        ])
     }
 }
 
@@ -427,13 +472,16 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
         }
         None => (Doc::NIL, None),
     };
-    let kw = if node.name.is_none() && node.with.is_none() {
+    let kw = if node.captures.is_none() && node.name.is_none() && node.with.is_none() {
         f.keyword(node.kw)
     } else {
         f.token(node.kw)
     };
     let head = d.concat([
         kw,
+        node.captures.map_or(Doc::NIL, |captures| {
+            d.concat([Doc::SPACE, f.node(captures)])
+        }),
         d.indent(
             node.name
                 .map_or(Doc::NIL, |name| d.concat([Doc::SPACE, f.alt(name)])),
@@ -451,6 +499,51 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
 impl FormatNode for SpawnExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         spawn(f, id).flat
+    }
+}
+
+pub(super) fn global_spawn<'a>(f: &Formatter<'a>, id: Id<GlobalSpawnExpr>) -> Forms<'a> {
+    let node = f.tree.get(id);
+    let d = f.docs;
+    let (with, with_group) = match node.with {
+        Some(with) => {
+            let (clause, group) = super::items::with_clause(f, with);
+            let clause = d.concat([Doc::SPACE, clause]);
+            let clause = match node.name {
+                Some(name) => f.continuation(name.node_id(), clause),
+                None => clause,
+            };
+            (clause, Some(group))
+        }
+        None => (Doc::NIL, None),
+    };
+    let kw = if node.captures.is_none() && node.name.is_none() && node.with.is_none() {
+        f.keyword(node.kw)
+    } else {
+        f.token(node.kw)
+    };
+    let head = d.concat([
+        kw,
+        node.captures.map_or(Doc::NIL, |captures| {
+            d.concat([Doc::SPACE, f.node(captures)])
+        }),
+        d.indent(
+            node.name
+                .map_or(Doc::NIL, |name| d.concat([Doc::SPACE, f.alt(name)])),
+        ),
+        with,
+        Doc::HANG_LINE,
+    ]);
+    let (flat, broken) = f.block_forms(f.tree.present(node.body));
+    Forms {
+        flat: d.concat([head, f.body_after(with_group, flat, broken)]),
+        hugged: d.concat([head, broken]),
+    }
+}
+
+impl FormatNode for GlobalSpawnExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        global_spawn(f, id).flat
     }
 }
 

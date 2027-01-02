@@ -23,30 +23,38 @@ class Tool {
     /// (`_typed_arguments`), dispatches through reflection, which validates
     /// them, and JSON-serializes the result.
     function call(self, args: map<string, unknown>) -> string {
-        if let rh: (map<string, unknown>) -> string throws unknown = self.raw_handler {
+        if borrow rh: (map<string, unknown>) -> string throws unknown = self.raw_handler {
             return rh(args);
         }
-        if let h: reflect.AnyFunction = self.handler {
-            let value = reflect.call_any(h, _typed_arguments(self.name, h, args)) catch (e) {
-                let bad: reflect.InvalidArgumentError => {
-                    throw baml.errors.InvalidArgument {
-                        message: `invalid arguments for ${self.name}: ${bad.to_string()}`,
-                    };
-                },
-            };
-            baml.json.stringify(value)
-        } else {
-            throw baml.errors.InvalidArgument {
-                message: `tool ${self.name} has no handler`,
-            };
+        match (self.handler) {
+            borrow h: reflect.SharedFunction => {
+                own value = h.call_dynamic(own _typed_arguments(self.name, h, args)) catch (e) {
+                    borrow bad: reflect.InvalidArgumentError => {
+                        throw baml.errors.InvalidArgument {
+                            message: `invalid arguments for ${self.name}: ${bad.to_string()}`,
+                        };
+                    },
+                };
+                baml.json.stringify(value)
+            },
+            null => {
+                throw baml.errors.InvalidArgument {
+                    message: `tool ${self.name} has no handler`,
+                };
+            },
+            _ => {
+                throw baml.errors.InvalidArgument {
+                    message: `tool ${self.name} handler must be a shared function`,
+                };
+            },
         }
     }
 }
 
-/// (internal) The arguments of a tool call as `reflect.call_any` takes them.
+/// (internal) The arguments of a tool call as `call_dynamic` takes them.
 ///
 /// A provider hands over a model's arguments as parsed JSON: a class is a
-/// map, an enum a string, a list a list of json. `reflect.call_any` takes
+/// map, an enum a string, a list a list of json. `call_dynamic` takes
 /// values of the parameter types, and the only JSON values that are such
 /// values are the scalars. So the parameters that were sent JSON are read as
 /// the fields of one class, the JSON is aligned to that class as any other
@@ -56,7 +64,7 @@ class Tool {
 /// An argument passes as it arrived when it names no parameter, and when it is
 /// already a value of its parameter's type: that is what BAML code passes when
 /// it calls a tool itself, and it is every value of an `unknown` parameter.
-/// `reflect.call_any` judges every argument that passed. One exception: when a
+/// `call_dynamic` judges every argument that passed. One exception: when a
 /// model writes part of the parameter's type as a `sap.FromLlmOutput` shape,
 /// its JSON is always aligned, so it reads as `sap.parse` reads it. For
 /// `at: baml.time.Instant | string`, the string `"2026-01-01T00:00:00Z"` is
@@ -66,76 +74,63 @@ function _typed_arguments(
     handler: reflect.AnyFunction,
     args: map<string, unknown>,
 ) -> map<string, unknown> throws baml.errors.InvalidArgument {
-    let sig = reflect.signature(handler);
-    let fields: map<string, reflect.TypeView> = {};
-    let sent: map<string, baml.json.json> = {};
-    for (let param in sig.args.concat(sig.opts.values().collect())) {
+    own sig = reflect.signature(handler);
+    own typed: map<string, unknown> = baml.internal.clone_unknown_map(args);
+    borrow mut coerce_param = (param: reflect.Arg) -> void
+        throws baml.errors.InvalidArgument
+        |mut typed|
+    {
         if (!args.has(param.name)) {
-            continue;
+            return;
         }
-        if let value: baml.json.json = args.get(param.name) {
+        if borrow value: baml.json.json = args.get(param.name) {
             let type Declared = param.type;
             if (!(value is Declared) || sap._reads_shapes<Declared>()) {
-                let _ = fields.set(param.name, param.type);
-                let _ = sent.set(param.name, value);
+                own coerced: unknown = sap.coerce<Declared>(value) catch (e) {
+                    baml.errors.ParseError => {
+                        // The text goes back to the model, and it quotes the value that
+                        // did not align, whatever its size.
+                        throw baml.errors.InvalidArgument {
+                            message: `invalid arguments for ${tool}: ${e.message.slice(0, 1000)}`,
+                        };
+                    },
+                };
+                own _ = typed.set(param.name, own coerced);
             }
         }
-    }
-    if (fields.length() == 0) {
-        return args;
-    }
-    let parameters = reflect.Class.new("Arguments", fields) catch (e) {
-        reflect.errors.CompilationError => {
-            throw baml.errors.InvalidArgument {
-                message: `invalid arguments for ${tool}: ${e.message}`,
-            };
-        },
     };
-    let type Arguments = parameters;
-    let aligned = sap.coerce<Arguments>(sent) catch (e) {
-        baml.errors.ParseError => {
-            // The text goes back to the model, and it quotes the value that
-            // did not align, whatever its size.
-            throw baml.errors.InvalidArgument {
-                message: `invalid arguments for ${tool}: ${e.message.slice(0, 1000)}`,
-            };
-        },
-    };
-    let typed: map<string, unknown> = {};
-    for (let (let name, let entry_value) in args.entries()) {
-        let _ = typed.set(name, entry_value);
+    for (borrow param in sig.args) {
+        coerce_param(param);
     }
-    for (let name in fields.keys()) {
-        let value = reflect.Class.get_field<unknown>(aligned, name) catch (e) {
-            reflect.errors.CompilationError => {
-                baml.sys.panic(`the aligned arguments of ${tool} have no field ${name}`)
-            },
-        };
-        let _ = typed.set(name, value);
+    for (own k in sig.opts.keys()) {
+        if borrow param: reflect.Arg = sig.opts.get(k) {
+            coerce_param(param);
+        }
     }
     typed
 }
 
 /// The explicit constructor. `tools: [f]` normalizes through this.
 function tool(
-    handler: reflect.AnyFunction,
+    own handler: reflect.AnyFunction,
     name: string? = null,
     description: string? = null,
     on_error: ErrorMode? = null,
 ) -> Tool {
-    let sig = reflect.signature(handler);
-    let resolved_name = name ?? sig.name;
-    if let n: string = resolved_name {
+    own sig = reflect.signature(handler);
+    own resolved_name = name ?? sig.name;
+    if own n: string = resolved_name {
         if (n == "__baml_return_output") {
             throw baml.errors.InvalidArgument {
                 message: "the tool name __baml_return_output is reserved",
             };
         }
+        own input_schema = root.internal._schema_for_signature(handler);
         Tool {
             name: n,
             description: description ?? sig.docstring ?? "",
-            input_schema: root.internal._schema_for_signature(handler),
-            handler: handler,
+            input_schema: own input_schema,
+            handler: own handler,
             raw_handler: null,
             on_error: on_error,
         }
@@ -153,8 +148,8 @@ function tool(
 function raw_tool(
     name: string,
     description: string,
-    input_schema: map<string, unknown>,
-    handler: (map<string, unknown>) -> string throws unknown,
+    own input_schema: map<string, unknown>,
+    own handler: (map<string, unknown>) -> string throws unknown,
     on_error: ErrorMode? = null,
 ) -> Tool {
     if (name == "__baml_return_output") {
@@ -165,9 +160,9 @@ function raw_tool(
     Tool {
         name: name,
         description: description,
-        input_schema: input_schema,
+        input_schema: own input_schema,
         handler: null,
-        raw_handler: handler,
+        raw_handler: own handler,
         on_error: on_error,
     }
 }
@@ -175,10 +170,18 @@ function raw_tool(
 class Toolbox {
     entries: Tool[],
 
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            Toolbox {
+                entries: self.entries._slice_raw(0, self.entries.length()),
+            }
+        }
+    }
+
     /// Rejects duplicate names, so a toolbox is well-formed on construction.
-    function new(tools: Tool[]) -> Toolbox {
-        let names: string[] = [];
-        for (let t in tools) {
+    function new(own tools: Tool[]) -> Toolbox {
+        own names: string[] = [];
+        for (borrow t in tools) {
             if (names.includes(t.name)) {
                 throw baml.errors.InvalidArgument {
                     message: `duplicate tool name: ${t.name}`,
@@ -186,15 +189,23 @@ class Toolbox {
             }
             names.push(t.name);
         }
-        Toolbox { entries: tools }
+        Toolbox { entries: own tools }
     }
 
-    function list(self) -> Tool[] {
-        self.entries
+    function list(self) -> Tool[] lends { self } {
+        lend self.entries
     }
 
-    function get(self, name: string) -> Tool? {
-        self.entries.find((t) -> { t.name == name })
+    function get(self, name: string) -> Tool? lends { self } {
+        own i = 0;
+        own n = self.entries.length();
+        while (i < n) {
+            if (self.entries[i].name == name) {
+                lend self.entries[i];
+            }
+            i += 1;
+        }
+        lend null
     }
 
     function is_empty(self) -> bool {

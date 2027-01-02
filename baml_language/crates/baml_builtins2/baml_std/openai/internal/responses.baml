@@ -178,29 +178,29 @@ class OaResponse {
 /// optionals. Those subtrees are written back verbatim afterwards by
 /// `_restore_tool_schemas`; `request_body` is merged after the prune and
 /// never sees it at all.
-function _prune_nulls(value: baml.json.json) -> baml.json.json {
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
+function _prune_nulls(own value: baml.json.json) -> baml.json.json {
+    match (own value) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, entry) in object.entries()) {
                 match (entry) {
                     null => null,
                     _ => {
-                        let _ = out.set(key, _prune_nulls(entry));
+                        own _ = out.set(key, _prune_nulls(own entry));
                         null
                     },
                 };
             }
             out
         },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
-                out.push(_prune_nulls(item));
+        own items: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (own item in items) {
+                out.push(_prune_nulls(own item));
             }
             out
         },
-        _ => value,
+        own other => other,
     }
 }
 
@@ -208,45 +208,54 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
 /// pruned `tools` array is positionally identical to the typed one (prune drops
 /// map ENTRIES, never array elements), so tool i's schema goes back at index i.
 /// Only `OaFunctionTool` carries a schema; a builtin tool has nothing to restore.
-function _restore_tool_schemas(body: baml.json.json, tools: OaTool[]?) -> baml.json.json {
-    let list: OaTool[] = tools ?? [];
+function _restore_tool_schemas(own body: baml.json.json, tools: OaTool[]?) -> baml.json.json {
+    borrow list: OaTool[] = tools else {
+        return body;
+    };
     if (list.length() == 0) {
         return body;
     }
-    match (body) {
-        let object: map<string, baml.json.json> => {
-            match (object.get("tools")) {
-                let wire: baml.json.json[] => {
-                    for (let (let index, let tool) in list.enumerate()) {
-                        match (tool) {
-                            let fn: OaFunctionTool => {
-                                match (wire.at(index)) {
-                                    let entry: map<string, baml.json.json> => {
-                                        let _ = entry.set("parameters", fn.parameters);
-                                        null
-                                    },
-                                    _ => null,
-                                };
-                                null
-                            },
-                            _ => null,
-                        };
-                    }
-                    null
-                },
-                _ => null,
-            };
-            null
-        },
-        _ => null,
+    own object: map<string, baml.json.json> = body else {
+        return body;
     };
-    body
+    if (!object.has("tools")) {
+        return object;
+    }
+    own raw_tools = object.delete("tools");
+    own updated_tools: baml.json.json = match (own raw_tools) {
+        own wire: baml.json.json[] => {
+            own rebuilt: baml.json.json[] = [];
+            for (own (index, item) in wire.enumerate()) {
+                own updated_item: baml.json.json = if (index < list.length()) {
+                    match (list[index]) {
+                        borrow fn: OaFunctionTool => {
+                            match (own item) {
+                                own entry: map<string, baml.json.json> => {
+                                    own _ = entry.set("parameters", fn.parameters.clone());
+                                    entry
+                                },
+                                own other => other,
+                            }
+                        },
+                        _ => item,
+                    }
+                } else {
+                    item
+                };
+                rebuilt.push(own updated_item);
+            }
+            rebuilt
+        },
+        own other => other,
+    };
+    own _ = object.set("tools", own updated_tools);
+    object
 }
 
 function _percent_encode(raw: string) -> string {
-    let out = "";
-    for (let byte in raw.to_utf8().to_array()) {
-        let unreserved = (byte >= 48 && byte <= 57)
+    own out = "";
+    for (borrow byte in raw.to_utf8().to_array()) {
+        own unreserved = (byte >= 48 && byte <= 57)
             || (byte >= 65 && byte <= 90)
             || (byte >= 97 && byte <= 122)
             || byte == 45
@@ -263,10 +272,10 @@ function _percent_encode(raw: string) -> string {
 }
 
 function _file_name(source: string?) -> string {
-    if let raw: string = source {
-        let without_query = raw.split("?").at(0) ?? raw;
-        let segments = without_query.split("/");
-        let last = segments.at(segments.length() - 1) ?? "";
+    if own raw: string = source {
+        own without_query = raw.split("?").at(0) ?? raw;
+        own segments = without_query.split("/");
+        own last = segments.at(segments.length() - 1) ?? "";
         if (last.trim() != "") {
             return last.trim();
         }
@@ -286,7 +295,7 @@ function _audio_format(mime_type: string) -> string {
 }
 
 function _media_role_error(kind: string, role: string) -> ai.errors.Failure {
-    let detail = `OpenAI Responses only supports ${kind} input in user messages, found ${role}`;
+    own detail = `OpenAI Responses only supports ${kind} input in user messages, found ${role}`;
     ai.errors.InvalidRequest {
         provider: "openai",
         status_code: null,
@@ -315,7 +324,7 @@ function _lower_block(
     preview: bool = false,
 ) -> OaInputPart {
     match (block) {
-        let text: ai.content.Text => {
+        borrow text: ai.content.Text => {
             if (position == "assistant") {
                 OaOutputText {
                     type: "output_text",
@@ -328,20 +337,20 @@ function _lower_block(
                 }
             }
         },
-        let media: ai.content.Media => {
-            let user_input = position == "user" || position == "tool_result";
+        borrow media: ai.content.Media => {
+            own user_input = position == "user" || position == "tool_result";
             match (ai.internal.modality(media.media)) {
                 "image" => {
-                    let image = media.media;
+                    borrow image = media.media;
                     if (!user_input && position != "system") {
                         throw _media_role_error("image", position);
                     }
-                    let resolved = if (preview) {
+                    own resolved = if (preview) {
                         ai.wire.resolve_media_preview(image)
                     } else {
                         ai.wire.resolve_media(image, false)
                     };
-                    let image_url = resolved.url
+                    own image_url = resolved.url
                         ?? `data:${resolved.mime_type};base64,${resolved.base64 ?? ""}`;
                     OaInputImage {
                         type: "input_image",
@@ -351,11 +360,11 @@ function _lower_block(
                     }
                 },
                 "audio" => {
-                    let audio = media.media;
+                    borrow audio = media.media;
                     if (!user_input) {
                         throw _media_role_error("audio", position);
                     }
-                    let resolved = if (preview) {
+                    own resolved = if (preview) {
                         ai.wire.resolve_media_preview(audio)
                     } else {
                         ai.wire.resolve_media(audio, true)
@@ -375,17 +384,17 @@ function _lower_block(
                     }
                 },
                 "pdf" => {
-                    let pdf = media.media;
+                    borrow pdf = media.media;
                     if (!user_input) {
                         throw _media_role_error("PDF", position);
                     }
-                    let resolved = if (preview) {
+                    own resolved = if (preview) {
                         ai.wire.resolve_media_preview(pdf)
                     } else {
                         ai.wire.resolve_media(pdf, false)
                     };
-                    let name = _file_name(pdf.name() ?? pdf.url());
-                    if let url: string = resolved.url {
+                    own name = _file_name(pdf.name() ?? pdf.url());
+                    if own url: string = resolved.url {
                         OaInputFile {
                             type: "input_file",
                             filename: name,
@@ -404,7 +413,7 @@ function _lower_block(
                     }
                 },
                 _ => {
-                    let video = media.media;
+                    borrow video = media.media;
                     throw ai.errors.InvalidRequest {
                         provider: "openai",
                         status_code: null,
@@ -422,8 +431,8 @@ function _lower_blocks(
     position: string,
     preview: bool = false,
 ) -> OaInputPart[] {
-    let content: OaInputPart[] = [];
-    for (let block in blocks) {
+    own content: OaInputPart[] = [];
+    for (borrow block in blocks) {
         content.push(_lower_block(block, position, preview = preview));
     }
     content
@@ -437,37 +446,38 @@ class OaCacheBreakpoint {
 
 function lower_prompt(
     prompt: ai.Prompt,
-    breakpoints: OaCacheBreakpoint[],
+    mut breakpoints: OaCacheBreakpoint[],
     default_cache_args: baml.json.json = null,
     preview: bool = false,
 ) -> OaInputItem[] {
-    let items: OaInputItem[] = [];
-    for (let message in prompt.messages()) {
-        let role = match (message.role) {
+    own items: OaInputItem[] = [];
+    for (borrow message in prompt.messages()) {
+        own role = match (message.role) {
             "" | "tool" => "user",
             _ => message.role,
         };
-        let content: OaInputPart[] = [];
-        for (let part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
-            match (part) {
-                let text: string => {
-                    let block = ai.content.Text { text: text };
+        own content: OaInputPart[] = [];
+        for (own part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
+            match (own part) {
+                own text: string => {
+                    own block = ai.content.Text { text: text };
                     content.push(_lower_block(block, role, preview = preview));
                     null
                 },
-                let delimiter: ai.CacheDelimiter => {
+                own delimiter: ai.CacheDelimiter => {
                     if (content.length() > 0 && delimiter.args != null) {
+                        own ai.CacheDelimiter { args } = delimiter;
                         breakpoints.push(OaCacheBreakpoint {
                             item: items.length(),
                             part: content.length() - 1,
-                            args: delimiter.args,
+                            args: own args,
                         });
                     }
                     null
                 },
-                let media: ai.MediaPart => {
-                    let block = ai.content.Media {
-                        media: media,
+                own media: ai.MediaPart => {
+                    own block = ai.content.Media {
+                        media: own media,
                         provider_id: null,
                         revised_prompt: null,
                     };
@@ -478,30 +488,50 @@ function lower_prompt(
         }
         items.push(OaMessageItem {
             role: role,
-            content: content,
+            content: own content,
         });
     }
     items
 }
 
-function _set_cache_breakpoint(item: baml.json.json, breakpoint: OaCacheBreakpoint) -> void {
-    match (item) {
-        let message: map<string, baml.json.json> => {
-            match (message.get("content")) {
-                let parts: baml.json.json[] => {
-                    match (parts.at(breakpoint.part)) {
-                        let part: map<string, baml.json.json> => {
-                            let _ = part.set("prompt_cache_breakpoint", breakpoint.args);
-                            null
-                        },
-                        _ => null,
-                    }
-                },
-                _ => null,
-            }
-        },
-        _ => null,
+function _set_cache_breakpoints_on_item(
+    own item: baml.json.json,
+    item_index: int,
+    breakpoints: OaCacheBreakpoint[],
+) -> baml.json.json {
+    own message: map<string, baml.json.json> = item else {
+        return item;
+    };
+    if (!message.has("content")) {
+        return message;
     }
+    own raw_content = message.delete("content");
+    own updated_content: baml.json.json = match (own raw_content) {
+        own parts: baml.json.json[] => {
+            own rebuilt: baml.json.json[] = [];
+            for (own (part_idx, part_item) in parts.enumerate()) {
+                own updated_part: baml.json.json = match (own part_item) {
+                    own part: map<string, baml.json.json> => {
+                        for (borrow breakpoint in breakpoints) {
+                            if (breakpoint.item == item_index && breakpoint.part == part_idx) {
+                                own _ = part.set(
+                                    "prompt_cache_breakpoint",
+                                    breakpoint.args.clone(),
+                                );
+                            }
+                        }
+                        part
+                    },
+                    own other => other,
+                };
+                rebuilt.push(own updated_part);
+            }
+            rebuilt
+        },
+        own other => other,
+    };
+    own _ = message.set("content", own updated_content);
+    message
 }
 
 /// (internal) Write each recorded cache breakpoint onto its content part. The prompt's
@@ -513,33 +543,39 @@ function _set_cache_breakpoint(item: baml.json.json, breakpoint: OaCacheBreakpoi
 /// caller's own JSON: an explicit null inside it is theirs, not an unset field.
 /// A second breakpoint on the same part replaces the first.
 function _apply_cache_breakpoints(
-    body: baml.json.json,
+    own body: baml.json.json,
     breakpoints: OaCacheBreakpoint[],
 ) -> baml.json.json {
-    match (body) {
-        let object: map<string, baml.json.json> => {
-            match (object.get("input")) {
-                let items: baml.json.json[] => {
-                    for (let breakpoint in breakpoints) {
-                        _set_cache_breakpoint(items.at(breakpoint.item), breakpoint);
-                    }
-                    null
-                },
-                _ => null,
-            };
-            null
-        },
-        _ => null,
+    if (breakpoints.length() == 0) {
+        return body;
+    }
+    own object: map<string, baml.json.json> = body else {
+        return body;
     };
-    body
+    if (!object.has("input")) {
+        return object;
+    }
+    own raw_input = object.delete("input");
+    own updated_input: baml.json.json = match (own raw_input) {
+        own items: baml.json.json[] => {
+            own rebuilt: baml.json.json[] = [];
+            for (own (idx, item) in items.enumerate()) {
+                rebuilt.push(_set_cache_breakpoints_on_item(own item, idx, breakpoints));
+            }
+            rebuilt
+        },
+        own other => other,
+    };
+    own _ = object.set("input", own updated_input);
+    object
 }
 
-function _tool_output(parts: OaInputPart[]) -> string | OaInputPart[] {
+function _tool_output(own parts: OaInputPart[]) -> string | OaInputPart[] {
     if (parts.length() == 0) {
         return "";
     }
     if (parts.length() == 1) {
-        if let text: OaInputText = parts.at(0) {
+        if borrow text: OaInputText = parts[0] {
             return text.text;
         }
     }
@@ -547,30 +583,30 @@ function _tool_output(parts: OaInputPart[]) -> string | OaInputPart[] {
 }
 
 function lower_journal(j: ai.Journal, preview: bool = false) -> OaInputItem[] {
-    let items: OaInputItem[] = [];
-    for (let e in j.entries()) {
+    own items: OaInputItem[] = [];
+    for (borrow e in j.entries()) {
         match (e) {
-            let u: ai.events.UserMessage => {
-                let content = _lower_blocks(u.content, "user", preview = preview);
+            borrow u: ai.events.UserMessage => {
+                own content = _lower_blocks(u.content, "user", preview = preview);
                 if (content.length() > 0) {
                     items.push(OaMessageItem {
                         role: "user",
-                        content: content,
+                        content: own content,
                     });
                 }
                 null
             },
-            let a: ai.events.AssistantMessage => {
-                for (let b in a.content) {
+            borrow a: ai.events.AssistantMessage => {
+                for (borrow b in a.content) {
                     match (b) {
-                        let content: ai.content.Block => {
+                        borrow content: ai.content.Block => {
                             items.push(OaMessageItem {
                                 role: "assistant",
                                 content: [_lower_block(content, "assistant", preview = preview)],
                             });
                             null
                         },
-                        let use: ai.content.ToolUse => {
+                        borrow use: ai.content.ToolUse => {
                             items.push(OaFunctionCallItem {
                                 type: "function_call",
                                 call_id: use.id,
@@ -582,12 +618,12 @@ function lower_journal(j: ai.Journal, preview: bool = false) -> OaInputItem[] {
                         // ai.Reasoning does not round-trip yet: the API wants
                         // the encrypted item back, which ai.content.Reasoning
                         // does not carry.
-                        let r: ai.content.Reasoning => null,
+                        borrow r: ai.content.Reasoning => null,
                     };
                 }
                 null
             },
-            let c: ai.events.ToolCompleted => {
+            borrow c: ai.events.ToolCompleted => {
                 items.push(OaFunctionCallOutputItem {
                     type: "function_call_output",
                     call_id: c.id,
@@ -597,9 +633,9 @@ function lower_journal(j: ai.Journal, preview: bool = false) -> OaInputItem[] {
                 });
                 null
             },
-            let f: ai.events.ToolFailed => {
-                let err: map<string, unknown> = {};
-                let _ = err.set("error", f.message);
+            borrow f: ai.events.ToolFailed => {
+                own err: map<string, unknown> = {};
+                own _ = err.set("error", f.message);
                 items.push(OaFunctionCallOutputItem {
                     type: "function_call_output",
                     call_id: f.id,
@@ -618,8 +654,8 @@ function _wants_image(output_type: reflect.Type) -> bool {
 }
 
 function _tools(toolbox: ai.tools.Toolbox, wants_image: bool) -> OaTool[]? {
-    let tools: OaTool[] = [];
-    for (let t in toolbox.list()) {
+    own tools: OaTool[] = [];
+    for (borrow t in toolbox.list()) {
         tools.push(OaFunctionTool {
             type: "function",
             name: t.name,
@@ -664,13 +700,13 @@ function _reasoning(c: root.ResponsesClient) -> OaReasoningParams? {
 }
 
 function _text(c: root.ResponsesClient, structured: StructuredOutput?) -> OaTextParams? {
-    let format: OaTextFormat? = match (structured) {
-        let plan: StructuredOutput => {
+    own format: OaTextFormat? = match (structured) {
+        borrow plan: StructuredOutput => {
             OaTextFormat {
                 type: "json_schema",
                 name: plan.name(),
                 strict: true,
-                schema: plan.schema,
+                schema: plan.schema.clone(),
             }
         },
         null => null,
@@ -680,25 +716,44 @@ function _text(c: root.ResponsesClient, structured: StructuredOutput?) -> OaText
     } else {
         OaTextParams {
             verbosity: c.verbosity,
-            format: format,
+            format: own format,
         }
     }
 }
 
 function _restore_format_schema(
-    body: baml.json.json,
+    own body: baml.json.json,
     structured: StructuredOutput?,
 ) -> baml.json.json {
-    if let plan: StructuredOutput = structured {
-        if let object: map<string, baml.json.json> = body {
-            if let text: map<string, baml.json.json> = object.get("text") {
-                if let format: map<string, baml.json.json> = text.get("format") {
-                    let _ = format.set("schema", plan.schema);
-                }
-            }
-        }
+    borrow plan: StructuredOutput = structured else {
+        return body;
+    };
+    own object: map<string, baml.json.json> = body else {
+        return body;
+    };
+    if (!object.has("text")) {
+        return object;
     }
-    body
+    own raw_text = object.delete("text");
+    own updated_text: baml.json.json = match (own raw_text) {
+        own text_obj: map<string, baml.json.json> => {
+            if (text_obj.has("format")) {
+                own raw_format = text_obj.delete("format");
+                own updated_format: baml.json.json = match (own raw_format) {
+                    own format: map<string, baml.json.json> => {
+                        own _ = format.set("schema", plan.schema.clone());
+                        format
+                    },
+                    own other => other,
+                };
+                own _ = text_obj.set("format", own updated_format);
+            }
+            text_obj
+        },
+        own other => other,
+    };
+    own _ = object.set("text", own updated_text);
+    object
 }
 
 function _structured_output(
@@ -715,29 +770,29 @@ function _structured_output(
 /// (internal) content-type, then the caller's headers (lowercased), then authorization —
 /// credentials are the client's own business and always win.
 function _headers(c: root.ResponsesClient, preview: bool = false) -> map<string, string> {
-    let headers: map<string, string> = { "content-type": "application/json" };
-    if let extra: map<string, string> = c.headers {
-        for (let (let name, let entry_value) in extra.entries()) {
-            let _ = headers.set(name.to_lower_case(), entry_value);
+    own headers: map<string, string> = { "content-type": "application/json" };
+    if borrow extra: map<string, string> = c.headers {
+        for (own (name, entry_value) in extra.entries()) {
+            own _ = headers.set(name.to_lower_case(), entry_value);
         }
     };
     if (!preview) {
-        let _ = headers.set("authorization", `Bearer ${c.resolved_api_key()}`);
+        own _ = headers.set("authorization", `Bearer ${c.resolved_api_key()}`);
     }
     headers
 }
 
 function _url(c: root.ResponsesClient) -> string {
-    let base = c.resolved_base_url() ?? "https://api.openai.com/v1";
-    let trimmed = if (base.ends_with("/")) {
+    own base = c.resolved_base_url() ?? "https://api.openai.com/v1";
+    own trimmed = if (base.ends_with("/")) {
         base.slice(0, base.length() - 1)
     } else {
         base
     };
-    let url = `${trimmed}/responses`;
-    if let params: map<string, string> = c.query_params {
-        let pairs: string[] = [];
-        for (let (let key, let entry_value) in params.entries()) {
+    own url = `${trimmed}/responses`;
+    if borrow params: map<string, string> = c.query_params {
+        own pairs: string[] = [];
+        for (own (key, entry_value) in params.entries()) {
             pairs.push(`${_percent_encode(key)}=${_percent_encode(entry_value)}`);
         }
         if (pairs.length() > 0) {
@@ -776,26 +831,27 @@ function _request(
     stream: bool,
     preview: bool = false,
 ) -> baml.http.Request {
-    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let breakpoints: OaCacheBreakpoint[] = [];
-    let items = lower_prompt(
+    own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own breakpoints: OaCacheBreakpoint[] = [];
+    own items = lower_prompt(
         prompt,
-        breakpoints,
+        mut breakpoints,
         default_cache_args = c.default_cache_args(),
         preview = preview,
     );
-    let journal = ai.wire.degrade_tool_media(
+    own journal = ai.wire.degrade_tool_media(
         ai.wire.sanitize_for_client(input.journal, "openai", c.model),
         ["image", "pdf", "video"],
     );
-    for (let item in lower_journal(journal, preview = preview)) {
-        items.push(item);
+    for (own item in lower_journal(journal, preview = preview)) {
+        items.push(own item);
     }
-    let wants_image = _wants_image(input.output_type);
-    let tools = _tools(input.toolbox, wants_image);
-    let request = OaResponsesRequest {
+    own wants_image = _wants_image(input.output_type);
+    own tools = _tools(input.toolbox, wants_image);
+    own tool_choice = _tool_choice(tools, wants_image);
+    own request = OaResponsesRequest {
         model: c.model,
-        input: items,
+        input: own items,
         store: c.store,
         stream: if (stream) { true } else { null },
         temperature: c.temperature,
@@ -804,18 +860,18 @@ function _request(
         reasoning: _reasoning(c),
         text: _text(c, structured),
         parallel_tool_calls: c.parallel_tool_calls,
-        tools: tools,
-        tool_choice: _tool_choice(tools, wants_image),
+        tools: own tools,
+        tool_choice: own tool_choice,
     };
     // typed request -> json -> drop unset optionals -> put the open-ended JSON
     // back (tool schemas, the output type's schema, then the cache breakpoints
     // that ride on a content part) -> user passthrough LAST.
-    let pruned = _restore_format_schema(
-        _restore_tool_schemas(_prune_nulls(baml.json.from(request)), tools),
+    own pruned = _restore_format_schema(
+        _restore_tool_schemas(_prune_nulls(baml.json.from(request)), request.tools),
         structured,
     );
-    let body = ai.wire.merge_request_body(
-        _apply_cache_breakpoints(pruned, breakpoints),
+    own body = ai.wire.merge_request_body(
+        _apply_cache_breakpoints(own pruned, breakpoints),
         c.request_body,
     );
     baml.http.Request {
@@ -827,7 +883,7 @@ function _request(
 }
 
 function _image_mime(output_format: string?) -> string {
-    let format = (output_format ?? "").trim().to_lower_case();
+    own format = (output_format ?? "").trim().to_lower_case();
     match (format) {
         "jpeg" | "jpg" => "image/jpeg",
         "webp" => "image/webp",
@@ -848,7 +904,7 @@ function _error_failure(err: OaErrorBody) -> ai.errors.ProviderError {
 
 function _response_failure(resp: OaResponse) -> ai.errors.Failure {
     match (resp.error) {
-        let err: OaErrorBody => _error_failure(err),
+        borrow err: OaErrorBody => _error_failure(err),
         null => {
             _error_failure(OaErrorBody {
                 code: null,
@@ -864,90 +920,93 @@ function parse(resp: OaResponse) -> ai.ModelTurn {
     if ((resp.status ?? "") == "failed" || resp.error != null) {
         throw _response_failure(resp);
     }
-    let content: ai.content.ModelBlock[] = [];
-    let has_call = false;
-    let refused = false;
-    let output: OaOutputItem[] = resp.output ?? [];
-    for (let item in output) {
-        match (item.type) {
-            "function_call" => {
-                has_call = true;
-                let args: map<string, unknown> = {};
-                if let s: string = item.arguments {
-                    // Provider-malformed output, not a bug in the caller's code:
-                    // the raw baml baml.json.ParseError would escape as an untyped
-                    // UnknownError, so it is classified like every other
-                    // undecodable provider payload (ai.wire.send_as does the
-                    // same for the response body).
-                    args = baml.json.decode<map<string, unknown>>(s) catch_all (e) {
-                        _ => throw ai.errors.ParseFailed {
-                            provider: "openai",
-                            raw_output: s,
-                        },
+    own content: ai.content.ModelBlock[] = [];
+    own has_call = false;
+    own refused = false;
+    if borrow output: OaOutputItem[] = resp.output {
+        for (borrow item in output) {
+            match (item.type) {
+                "function_call" => {
+                    has_call = true;
+                    own args: map<string, unknown> = {};
+                    if own s: string = item.arguments {
+                        // Provider-malformed output, not a bug in the caller's code:
+                        // the raw baml baml.json.ParseError would escape as an untyped
+                        // UnknownError, so it is classified like every other
+                        // undecodable provider payload (ai.wire.send_as does the
+                        // same for the response body).
+                        args = baml.json.decode<map<string, unknown>>(s) catch_all (e) {
+                            _ => throw ai.errors.ParseFailed {
+                                provider: "openai",
+                                raw_output: s,
+                            },
+                        };
                     };
-                };
-                content.push(ai.content.ToolUse {
-                    id: item.call_id ?? "",
-                    name: item.name ?? "",
-                    args: args,
-                });
-                null
-            },
-            "message" => {
-                let parts: OaContentPart[] = item.content ?? [];
-                for (let part in parts) {
-                    let kind = part.type ?? "";
-                    match (kind) {
-                        "output_text" => {
-                            content.push(ai.content.Text {
-                                text: part.text ?? "",
-                            });
-                            null
-                        },
-                        "refusal" => {
-                            refused = true;
-                            content.push(ai.content.Text {
-                                text: part.refusal ?? "",
-                            });
-                            null
-                        },
-                        _ => null,
-                    };
-                }
-                null
-            },
-            "reasoning" => {
-                let parts: OaContentPart[] = item.summary ?? [];
-                for (let part in parts) {
-                    if let txt: string = part.text {
-                        content.push(ai.content.Reasoning { summary: txt });
+                    content.push(ai.content.ToolUse {
+                        id: item.call_id ?? "",
+                        name: item.name ?? "",
+                        args: own args,
+                    });
+                    null
+                },
+                "message" => {
+                    if borrow parts: OaContentPart[] = item.content {
+                        for (borrow part in parts) {
+                            own kind = part.type ?? "";
+                            match (kind) {
+                                "output_text" => {
+                                    content.push(ai.content.Text {
+                                        text: part.text ?? "",
+                                    });
+                                    null
+                                },
+                                "refusal" => {
+                                    refused = true;
+                                    content.push(ai.content.Text {
+                                        text: part.refusal ?? "",
+                                    });
+                                    null
+                                },
+                                _ => null,
+                            };
+                        }
+                    }
+                    null
+                },
+                "reasoning" => {
+                    if borrow parts: OaContentPart[] = item.summary {
+                        for (borrow part in parts) {
+                            if own txt: string = part.text {
+                                content.push(ai.content.Reasoning { summary: txt });
+                                null
+                            } else {
+                                null
+                            };
+                        }
+                    }
+                    null
+                },
+                "image_generation_call" => {
+                    // The provider-side image tool already ran: its result is turn
+                    // content, NOT a tool call the runner has to execute.
+                    if own encoded: string = item.result {
+                        own mime = _image_mime(item.output_format);
+                        content.push(ai.content.Media.new(
+                            baml.media.Image.from_base64(encoded, mime),
+                            provider_id = item.id,
+                            revised_prompt = item.revised_prompt,
+                        ));
                         null
                     } else {
                         null
                     };
-                }
-                null
-            },
-            "image_generation_call" => {
-                // The provider-side image tool already ran: its result is turn
-                // content, NOT a tool call the runner has to execute.
-                if let encoded: string = item.result {
-                    let mime = _image_mime(item.output_format);
-                    content.push(ai.content.Media.new(
-                        baml.media.Image.from_base64(encoded, mime),
-                        provider_id = item.id,
-                        revised_prompt = item.revised_prompt,
-                    ));
                     null
-                } else {
-                    null
-                };
-                null
-            },
-            _ => null,
-        };
+                },
+                _ => null,
+            };
+        }
     }
-    let stop = if (has_call) {
+    own stop = if (has_call) {
         ai.content.StopReason.ToolUse
     } else if (refused) {
         ai.content.StopReason.Refused
@@ -963,13 +1022,13 @@ function parse(resp: OaResponse) -> ai.ModelTurn {
     ai.ModelTurn {
         calls: [],
         child_turns: [],
-        content: content,
+        content: own content,
         stop_reason: stop,
     }
 }
 
 function usage(resp: OaResponse) -> ai.events.Usage? {
-    if let u: OaUsage = resp.usage {
+    if borrow u: OaUsage = resp.usage {
         ai.events.Usage {
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
@@ -989,11 +1048,11 @@ function usage(resp: OaResponse) -> ai.events.Usage? {
 }
 
 function _accepts_any_text(t: reflect.Type) -> bool {
-    let text = string.type();
+    own text = string.type();
     if (t == text) {
         return true;
     }
-    if let union: reflect.Union = t.as_union() {
+    if own union: reflect.Union = t.as_union() {
         return union.member_types().some((member) -> { member == text });
     }
     false
@@ -1003,12 +1062,12 @@ function _parse_output(output_type: reflect.Type, text: string) -> ai.ParsedOutp
     if (text.trim().is_empty()) {
         return null;
     }
-    let value = sap.parse_type(output_type, text) catch_all (e) {
+    own value = sap.parse_type(output_type, text) catch_all (e) {
         _ => {
             return null;
         },
     };
-    ai.ParsedOutput { value: value }
+    ai.ParsedOutput { value: own value }
 }
 
 /// The output that a `commentary` message holds, or null.
@@ -1028,19 +1087,23 @@ function _commentary_output(resp: OaResponse, output_type: reflect.Type) -> ai.P
     if (_accepts_any_text(output_type)) {
         return null;
     }
-    let output: OaOutputItem[] = resp.output ?? [];
+    borrow output: OaOutputItem[] = resp.output else {
+        return null;
+    };
     if (output.some((item) -> { item.type == "function_call" })) {
         return null;
     }
-    for (let item in output) {
+    for (borrow item in output) {
         if (item.type == "message" && item.phase == "commentary") {
-            let text = "";
-            for (let part in item.content ?? []) {
-                if ((part.type ?? "") == "output_text") {
-                    text = `${text}${part.text ?? ""}`;
+            own text = "";
+            if borrow parts: OaContentPart[] = item.content {
+                for (borrow part in parts) {
+                    if ((part.type ?? "") == "output_text") {
+                        text = `${text}${part.text ?? ""}`;
+                    }
                 }
             }
-            if let parsed: ai.ParsedOutput = _parse_output(output_type, text) {
+            if own parsed: ai.ParsedOutput = _parse_output(output_type, text) {
                 return parsed;
             }
         }
@@ -1049,11 +1112,11 @@ function _commentary_output(resp: OaResponse, output_type: reflect.Type) -> ai.P
 }
 
 function invoke(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let structured = _structured_output(c, input);
-    let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(
+    own structured = _structured_output(c, input);
+    own req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(
         _request(c, input, structured, false, preview = false),
     );
-    let sent = ai.wire.send_as_with_wire<OaResponse>(
+    own sent = ai.wire.send_as_with_wire<OaResponse>(
         req,
         ai.events.ModelKey {
             provider: c.provider(),
@@ -1061,22 +1124,23 @@ function invoke(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.ModelTu
         },
         capture_wire = c.capture_wire,
     );
-    let turn = parse(sent.value);
-    let answered = match (structured) {
-        let plan: StructuredOutput => with_structured_output(turn, plan, c.provider()),
+    own ai.wire.SentAs<OaResponse> { value, call } = sent;
+    own turn = parse(value);
+    own answered = match (structured) {
+        borrow plan: StructuredOutput => with_structured_output(own turn, plan, c.provider()),
         null => {
             ai.ModelTurn {
                 ...turn,
-                parsed_output: _commentary_output(sent.value, input.output_type),
+                parsed_output: _commentary_output(value, input.output_type),
             }
         },
     };
     ai.internal.with_own_call(
-        answered,
-        sent.call,
-        usage(sent.value),
+        own answered,
+        own call,
+        usage(value),
         c.model,
-        sent.value.model,
+        value.model,
     )
 }
 
@@ -1101,17 +1165,17 @@ class OaStreamEvent {
 }
 
 class OaStreamState {
-    model: string?,
-    text_started: map<string, bool>,
-    call_arguments: map<string, string>,
+    mut model: string?,
+    mut text_started: map<string, bool>,
+    mut call_arguments: map<string, string>,
 
     function new() -> OaStreamState {
-        let started: map<string, bool> = {};
-        let buffered: map<string, string> = {};
+        own started: map<string, bool> = {};
+        own buffered: map<string, string> = {};
         OaStreamState {
             model: null,
-            text_started: started,
-            call_arguments: buffered,
+            text_started: own started,
+            call_arguments: own buffered,
         }
     }
 }
@@ -1122,14 +1186,14 @@ class OaStreamState {
 /// parts, and keying by item alone would let a delta on part 0 suppress the
 /// `output_text.done` that is the only delivery of part 1.
 function _event_key(event: OaStreamEvent) -> string {
-    let item = if let id: string = event.item_id {
+    own item = if own id: string = event.item_id {
         id
-    } else if let index: int = event.output_index {
+    } else if own index: int = event.output_index {
         `#${index}`
     } else {
         ""
     };
-    if let part: int = event.content_index {
+    if own part: int = event.content_index {
         `${item}:${part}`
     } else {
         item
@@ -1137,10 +1201,10 @@ function _event_key(event: OaStreamEvent) -> string {
 }
 
 function _stream_failure(event: OaStreamEvent) -> ai.errors.Failure {
-    if let response: OaResponse = event.response {
+    if borrow response: OaResponse = event.response {
         return _response_failure(response);
     };
-    if let nested: OaErrorBody = event.error {
+    if borrow nested: OaErrorBody = event.error {
         return _error_failure(nested);
     };
     _error_failure(OaErrorBody {
@@ -1153,14 +1217,14 @@ function _stream_failure(event: OaStreamEvent) -> ai.errors.Failure {
 function _stream_events(
     event: OaStreamEvent,
     sse_name: string?,
-    state: OaStreamState,
+    mut state: OaStreamState,
 ) -> ai.stream.Event[] {
-    let out: ai.stream.Event[] = [];
-    let kind = event.type ?? sse_name ?? "";
+    own out: ai.stream.Event[] = [];
+    own kind = event.type ?? sse_name ?? "";
     // A top-level `error` envelope only ever appears on failures; surface it
     // even when the rejection line carries no recognizable event type.
     if (kind != "response.failed" && kind != "error") {
-        if let nested: OaErrorBody = event.error {
+        if borrow nested: OaErrorBody = event.error {
             throw _error_failure(nested);
         };
     };
@@ -1168,14 +1232,14 @@ function _stream_events(
         "response.created" | "response.in_progress" => {
             // The resolved model id arrives here. ai.stream.TurnMeta has no
             // model field yet, so it is remembered rather than emitted.
-            if let started: OaResponse = event.response {
+            if borrow started: OaResponse = event.response {
                 state.model = started.model;
             };
             null
         },
         "response.output_text.delta" => {
-            if let delta: string = event.delta {
-                let _ = state.text_started.set(_event_key(event), true);
+            if own delta: string = event.delta {
+                own _ = state.text_started.set(_event_key(event), true);
                 out.push(ai.stream.TextDelta { text: delta });
             };
             null
@@ -1183,10 +1247,10 @@ function _stream_events(
         "response.output_text.done" => {
             // The full text of the item. Emitted only when no delta arrived for
             // it, so a server that sends both does not duplicate the text.
-            let key = _event_key(event);
+            own key = _event_key(event);
             if (!(state.text_started.get(key) ?? false)) {
-                if let full: string = event.text {
-                    let _ = state.text_started.set(key, true);
+                if own full: string = event.text {
+                    own _ = state.text_started.set(key, true);
                     out.push(ai.stream.TextDelta { text: full });
                 };
                 null
@@ -1196,9 +1260,9 @@ function _stream_events(
             null
         },
         "response.function_call_arguments.delta" => {
-            if let delta: string = event.delta {
-                let key = _event_key(event);
-                let _ =
+            if own delta: string = event.delta {
+                own key = _event_key(event);
+                own _ =
                     state.call_arguments.set(key, (state.call_arguments.get(key) ?? "") + delta);
                 if (delta != "") {
                     out.push(ai.stream.ContentSeen {});
@@ -1215,15 +1279,15 @@ function _stream_events(
             null
         },
         "response.function_call_arguments.done" => {
-            if let full: string = event.arguments {
-                let _ = state.call_arguments.set(_event_key(event), full);
+            if own full: string = event.arguments {
+                own _ = state.call_arguments.set(_event_key(event), full);
             };
             null
         },
         "response.failed" | "error" => throw _stream_failure(event),
         "response.completed" | "response.incomplete" => {
-            if let final_response: OaResponse = event.response {
-                let turn = parse(final_response);
+            if borrow final_response: OaResponse = event.response {
+                own turn = parse(final_response);
                 out.push(ai.stream.TurnMeta {
                     stop_reason: turn.stop_reason,
                     usage: usage(final_response),
@@ -1238,15 +1302,15 @@ function _stream_events(
     out
 }
 
-function _decode_batch(batch: string, state: OaStreamState) -> ai.stream.Event[] {
-    let out: ai.stream.Event[] = [];
-    for (let raw in ai.stream.decode_sse_batch(batch)) {
-        if let data: string = raw.data {
+function _decode_batch(batch: string, mut state: OaStreamState) -> ai.stream.Event[] {
+    own out: ai.stream.Event[] = [];
+    for (borrow raw in ai.stream.decode_sse_batch(batch)) {
+        if own data: string = raw.data {
             if (data.trim() == "" || data.trim() == "[DONE]") {
                 continue;
             }
-            let decoded = baml.json.decode<OaStreamEvent>(data) catch_all (e) {
-                let parse => {
+            own decoded = baml.json.decode<OaStreamEvent>(data) catch_all (e) {
+                borrow parse => {
                     throw ai.errors.InvalidResponse {
                         provider: "openai",
                         message: parse.to_string(),
@@ -1255,9 +1319,9 @@ function _decode_batch(batch: string, state: OaStreamState) -> ai.stream.Event[]
                     };
                 },
             };
-            if let event: OaStreamEvent = decoded {
-                for (let e in _stream_events(event, raw.event, state)) {
-                    out.push(e);
+            if borrow event: OaStreamEvent = decoded {
+                for (own e in _stream_events(event, raw.event, mut state)) {
+                    out.push(own e);
                 }
             };
             null
@@ -1270,16 +1334,16 @@ function _decode_batch(batch: string, state: OaStreamState) -> ai.stream.Event[]
 /// stream: timeouts, cancellation and a rejected argument keep their type, and
 /// only transport errors enter the provider failure taxonomy.
 function _stream_open_failure(
-    error: baml.errors.Io
+    own error: baml.errors.Io
         | baml.errors.Timeout
         | baml.errors.InvalidArgument
         | baml.panics.Cancelled,
 ) -> never {
-    match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let cancelled: baml.panics.Cancelled => throw cancelled,
-        let io: baml.errors.Io => throw ai.wire.sse_failure("openai", io),
-        let invalid: baml.errors.InvalidArgument => throw invalid,
+    match (own error) {
+        own timeout: baml.errors.Timeout => throw timeout,
+        own cancelled: baml.panics.Cancelled => throw cancelled,
+        borrow io: baml.errors.Io => throw ai.wire.sse_failure("openai", io),
+        own invalid: baml.errors.InvalidArgument => throw invalid,
     }
 }
 
@@ -1290,38 +1354,42 @@ function invoke_stream(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.
             "structured outputs do not stream yet; call the function without streaming, or use a client without structured_output",
         );
     }
-    let limits = ai.LlmTimeoutOptions._resolve(c.timeout);
-    let req = limits._apply(_request(c, input, null, true, preview = false));
-    let started = baml.time.Instant.now();
-    let sse = baml.http.send_sse(req) catch_all (e) {
-        _ => _stream_open_failure(e),
+    own limits = ai.LlmTimeoutOptions._resolve(c.timeout);
+    own req = limits._apply(_request(c, input, null, true, preview = false));
+    own started = baml.time.Instant.now();
+    own sse = baml.http.send_sse(req) catch_all (e) {
+        _ => _stream_open_failure(own e),
     };
-    let state = OaStreamState.new();
+    own sse_status = sse.status_code;
+    own sse_headers = sse.headers.clone();
+    own state = baml.sync.Mutex.new(OaStreamState.new());
     // The Responses protocol always ends a live turn with an explicit terminal
     // event (`response.completed` / `response.incomplete` / `response.failed`),
     // so a connection that closes without one is a TRUNCATED turn, never a
     // complete one — opt into ai.stream's strict termination contract so the
     // partial text is reported as ai.errors.NetworkFailure instead of being
     // handed back as a successful answer.
-    let stream = ai.stream.TurnStream.from_sse(
-        sse,
-        (batch: string) -> {
-            _decode_batch(batch, state) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
-            }
+    own stream = ai.stream.TurnStream.from_sse(
+        own sse,
+        (batch: string) -> |own state| {
+            state.with((mut s) -> {
+                _decode_batch(batch, mut s) catch_all (e) {
+                    _ => throw ai.errors.normalize(own e),
+                }
+            })
         },
         require_terminal = "openai",
         timeout_options = limits,
         dispatched = started,
     );
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),
             model: c.model,
         },
         usage: null,
         timing: ai.events.Timing {
-            start_time: started,
+            start_time: started.clone(),
             duration: null,
             ttft: null,
         },
@@ -1336,8 +1404,8 @@ function invoke_stream(c: root.ResponsesClient, input: ai.ModelTurnInput) -> ai.
             null
         },
         http_response: ai.events.HttpResponse {
-            status: sse.status_code,
-            headers: sse.headers,
+            status: sse_status,
+            headers: own sse_headers,
             body: null,
         },
         sse_responses: if (c.capture_wire) { [] } else { null },

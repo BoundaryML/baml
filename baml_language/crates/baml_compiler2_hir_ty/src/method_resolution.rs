@@ -70,6 +70,41 @@ pub(crate) fn receiver_class<'db>(
 
 // ── Declarations, wherever they live ────────────────────────────────────────
 
+/// Whether `function` is marked `//baml:internal` (or compiler-internal).
+pub(crate) fn function_is_language_internal<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionRef<'db>,
+) -> bool {
+    match function {
+        DeclRef::Source(func) => function_data(db, func).metadata.is_language_internal,
+        DeclRef::External(func) => extern_function_row(db, func).is_language_internal,
+    }
+}
+
+/// The package that declares `function`.
+fn function_owner_root<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionRef<'db>,
+) -> baml_base::SourceRoot {
+    match function {
+        DeclRef::Source(func) => {
+            baml_compiler2_hir::file_package::file_package(db, func.file(db)).root
+        }
+        DeclRef::External(func) => func.package(db),
+    }
+}
+
+/// Whether `viewer` is permitted to resolve/call `function`, enforcing
+/// `//baml:internal` visibility.
+pub(crate) fn function_visible_to<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    function: FunctionRef<'db>,
+) -> bool {
+    !function_is_language_internal(db, function)
+        || crate::lower::internal_item_visible(db, viewer, function_owner_root(db, function))
+}
+
 /// The method named `name` among `methods`, those of one source declaration.
 pub(crate) fn method_named<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -434,7 +469,13 @@ fn declarers<'db>(
             return None;
         }
         let interface = layout::interface_ref_of(db, &interface.name)?;
-        Some((interface, interface_item(db, interface, name)?))
+        let item = interface_item(db, interface, name)?;
+        if let InterfaceItem::Method(method) = item
+            && !function_visible_to(db, viewer, method)
+        {
+            return None;
+        }
+        Some((interface, item))
     };
     let declares = |interface: &InferInterface| declaration(interface).is_some();
     let existential = matches!(receiver.kind(), InferTy::Interface(..));
@@ -520,8 +561,10 @@ pub(crate) fn lookup_member<'db>(
     if let InferTy::Union(arms) = receiver.kind() {
         return lookup_union_member(db, viewer, facts, receiver, arms, name);
     }
-    let inherent = receiver_class(db, facts, receiver)
-        .and_then(|(class, class_args)| Some((class_method(db, class, name)?, class_args)));
+    let inherent = receiver_class(db, facts, receiver).and_then(|(class, class_args)| {
+        let method = class_method(db, class, name)?;
+        function_visible_to(db, viewer, method).then_some((method, class_args))
+    });
     // `Self` widens with a literal receiver: `cmp(self, other: Self)` on `"a"`
     // takes any `string`, not a second `"a"`.
     let receiver = &receiver.widen_literal();
@@ -765,15 +808,22 @@ fn virtual_member<'db>(
 /// The member `target` DIRECTLY declares, instantiated for `receiver`.
 pub(crate) fn member_on_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
     target: &InferInterface,
     receiver: &Ty,
     name: &Name,
 ) -> Option<InterfaceMember<'db>> {
     let interface = layout::interface_ref_of(db, &target.name)?;
+    let item = interface_item(db, interface, name)?;
+    if let InterfaceItem::Method(method) = item
+        && !function_visible_to(db, viewer, method)
+    {
+        return None;
+    }
     let declarer = Declarer {
         realized: target.clone(),
         interface,
-        item: interface_item(db, interface, name)?,
+        item,
         provider: None,
     };
     interface_member(db, declarer, receiver, name)
@@ -966,6 +1016,7 @@ pub(crate) fn instantiate_member_signature<'db>(
         instantiate_per_arm(facts, &Ty::from_plain(declared), instantiation, &arms[..1]).remove(0)
     };
     Ty::intern(InferTy::Function {
+        kind: baml_type::ClosureKind::Shared,
         params: signature
             .params
             .iter()
@@ -973,9 +1024,11 @@ pub(crate) fn instantiate_member_signature<'db>(
                 name: param.name.clone(),
                 ty: inward(&param.ty),
                 mode: param.mode,
+                ownership: param.ownership,
             })
             .collect(),
         ret: outward(&signature.return_type),
+        lends: signature.lends.clone(),
         throws: outward(callable_throws_of(db, callable)),
     })
 }

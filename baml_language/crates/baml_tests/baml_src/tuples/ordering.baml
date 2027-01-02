@@ -12,8 +12,8 @@ test "tuple_lt_decides_on_first_unequal_slot" {
 }
 
 function tc_ops() -> bool[] {
-    let a = (1, 2.5, true);
-    let b = (1, 2.5, false);
+    own a = (1, 2.5, true);
+    own b = (1, 2.5, false);
     [a > b, a >= b, a <= b, b < a, a >= a, a <= a, a > a]
 }
 
@@ -60,6 +60,7 @@ test "nested_tuple_ordering" {
 class TcRank {
     rank: int
     label: string
+    implements baml.Clone {}
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             self.rank == other.rank
@@ -76,10 +77,15 @@ class TcRank {
 }
 
 function tc_custom_lt() -> bool[] {
-    let high = TcRank { rank: 9, label: "a" };
-    let low = TcRank { rank: 1, label: "z" };
-    let same = TcRank { rank: 9, label: "other" };
-    [(high, 0) < (low, 0), (low, 0) < (high, 0), (high, 0) < (same, 1), (high, 1) < (same, 0)]
+    own high = TcRank { rank: 9, label: "a" };
+    own low = TcRank { rank: 1, label: "z" };
+    own same = TcRank { rank: 9, label: "other" };
+    [
+        (high.clone(), 0) < (low.clone(), 0),
+        (low, 0) < (high.clone(), 0),
+        (high.clone(), 0) < (same.clone(), 1),
+        (high, 1) < (same, 0),
+    ]
 }
 
 test "tuple_ordering_honors_custom_slot_compare" {
@@ -87,8 +93,8 @@ test "tuple_ordering_honors_custom_slot_compare" {
 }
 
 function tc_nested_custom() -> baml.ops.Ordering {
-    let a = (1, (TcRank { rank: 1, label: "a" }, "x"));
-    let b = (1, (TcRank { rank: 2, label: "b" }, "a"));
+    own a = (1, (TcRank { rank: 1, label: "a" }, "x"));
+    own b = (1, (TcRank { rank: 2, label: "b" }, "a"));
     a.cmp(b)
 }
 
@@ -97,7 +103,7 @@ test "nested_tuple_ordering_honors_custom_slot_compare" {
 }
 
 
-function tc_max<T extends baml.ops.Compare>(a: T, b: T) -> T {
+function tc_max<T extends baml.ops.Compare>(own a: T, own b: T) -> T {
     if (a < b) { b } else { a }
 }
 
@@ -114,10 +120,10 @@ function tc_pair_lt<A extends baml.ops.Compare, B extends baml.ops.Compare>(
 }
 
 function tc_pair_max<A extends baml.ops.Compare, B extends baml.ops.Compare>(
-    a: (A, B),
-    b: (A, B),
+    own a: (A, B),
+    own b: (A, B),
 ) -> (A, B) {
-    tc_max(a, b)
+    tc_max(own a, own b)
 }
 
 test "slot_bounds_prove_tuple_compare" {
@@ -127,7 +133,9 @@ test "slot_bounds_prove_tuple_compare" {
 }
 
 function tc_sorted() -> (int, string)[] {
-    [(2, "a"), (1, "z"), (1, "b")].sort()
+    own xs = [(2, "a"), (1, "z"), (1, "b")];
+    xs.sort();
+    xs
 }
 
 test "tuples_sort_lexicographically" {
@@ -136,7 +144,7 @@ test "tuples_sort_lexicographically" {
 
 
 function tc_search() -> (bool, int?, int?) {
-    let xs = [(1, 2), (3, 4), (1, 2)];
+    own xs = [(1, 2), (3, 4), (1, 2)];
     (xs.includes((1, 2)), xs.index_of((1, 2)), xs.last_index_of((1, 2)))
 }
 
@@ -145,7 +153,7 @@ test "list_search_finds_equal_tuples" {
 }
 
 function tc_search_miss() -> (bool, int?) {
-    let xs = [(1, 2)];
+    own xs = [(1, 2)];
     (xs.includes((2, 1)), xs.index_of((1, 3)))
 }
 
@@ -162,8 +170,8 @@ test "list_search_compares_nested_contents" {
 }
 
 function tc_search_custom() -> (bool, int?) {
-    let xs = [(TcRank { rank: 1, label: "a" }, 0), (TcRank { rank: 2, label: "b" }, 0)];
-    let probe = (TcRank { rank: 2, label: "different" }, 0);
+    own xs = [(TcRank { rank: 1, label: "a" }, 0), (TcRank { rank: 2, label: "b" }, 0)];
+    own probe = (TcRank { rank: 2, label: "different" }, 0);
     (xs.includes(probe), xs.index_of(probe))
 }
 
@@ -171,65 +179,75 @@ test "list_search_honors_slot_equals_override" {
     assert.equal(tc_search_custom(), (true, 1))
 }
 
-class TcNode {
-    next: (int, TcNode[])
-}
-
-function tc_cyclic_node() -> TcNode {
-    let children: TcNode[] = [];
-    let node = TcNode { next: (1, children) };
-    children.push(node);
-    node
-}
-
-function tc_search_cyclic() -> bool {
-    [tc_cyclic_node()].includes(tc_cyclic_node())
-}
-
-test "list_search_terminates_on_cycles" {
-    assert.is_true(tc_search_cyclic())
-}
-
-
-function tc_render_cyclic() -> string {
-    string.from(tc_cyclic_node())
-}
-
-test "string_rendering_terminates_on_cycles_through_tuples" {
-    assert.equal(tc_render_cyclic(), "TcNode { next: (1, […]) }")
-}
-
-class TcShown {
-    items: (int, TcShown[])
-    implements baml.ToString {
-        function to_string(self) -> string {
-            "shown"
-        }
+function tc_compile_rejects_move(source: string) -> bool {
+    {
+        own _ = reflect.Package.compile({ "main.baml": source });
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => e.diagnostics.some((d) -> bool {
+            d.message.includes("was given to")
+        }),
+        _ => false,
     }
 }
 
-class TcHolder {
-    shown: TcShown
-    loop: (string, TcHolder[])
+test "list_search_terminates_on_cycles" {
+    // Under ownership, constructing a cyclic owned graph through a tuple is
+    // rejected at compile time.
+    assert.is_true(tc_compile_rejects_move(`
+        class TcNode {
+            next: (int, TcNode[])
+        }
+        function tc_cyclic_node() -> TcNode throws never {
+            own children: TcNode[] = [];
+            own node = TcNode { next: (1, children) };
+            children.push(own node);
+            node
+        }
+    `))
 }
 
-function tc_render_cyclic_override() -> string {
-    let holders: TcHolder[] = [];
-    let holder = TcHolder { shown: TcShown { items: (0, []) }, loop: ("x", holders) };
-    holders.push(holder);
-    string.from((holder, holder.shown))
+test "string_rendering_terminates_on_cycles_through_tuples" {
+    assert.is_true(tc_compile_rejects_move(`
+        class TcNode {
+            next: (int, TcNode[])
+        }
+        function tc_render_cyclic() -> string throws never {
+            own children: TcNode[] = [];
+            own node = TcNode { next: (1, children) };
+            children.push(own node);
+            string.from(node)
+        }
+    `))
 }
 
 test "override_rendering_terminates_on_cycles_through_tuples" {
-    assert.equal(
-        tc_render_cyclic_override(),
-        "(TcHolder { shown: shown, loop: (\"x\", […]) }, shown)",
-    )
+    assert.is_true(tc_compile_rejects_move(`
+        class TcShown {
+            items: (int, TcShown[])
+            implements baml.ToString {
+                function to_string(self) -> string throws never {
+                    "shown"
+                }
+            }
+        }
+        class TcHolder {
+            shown: TcShown
+            loop: (string, TcHolder[])
+        }
+        function tc_render_cyclic_override() -> string throws never {
+            own holders: TcHolder[] = [];
+            own holder = TcHolder { shown: TcShown { items: (0, []) }, loop: ("x", holders) };
+            holders.push(own holder);
+            string.from((holder, holder.shown))
+        }
+    `))
 }
 
 function tc_render_shared() -> string {
-    let shared = [1];
-    string.from((shared, shared))
+    own shared = [1];
+    borrow pair = (shared, shared);
+    string.from(pair)
 }
 
 test "string_rendering_repeats_shared_values" {

@@ -25,21 +25,21 @@ class Client {
     /// TYPESAFE_API_KEY unless an explicit credential is provided.
     function new(
         model: string = "jev-latest",
-        api_key: ai.Credential? = env.TYPESAFE_API_KEY,
-        base_url: ai.Credential? = "https://api.typesafe.ai/v1",
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own api_key: ai.Credential? = env.TYPESAFE_API_KEY,
+        own base_url: ai.Credential? = "https://api.typesafe.ai/v1",
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
         capture_wire: bool = true,
         long_context: bool = false,
-        headers: map<string, string>? = null,
+        own headers: map<string, string>? = null,
     ) -> Client {
         Client {
             model: model,
-            api_key: api_key,
-            base_url: base_url,
-            timeout: timeout,
+            api_key: own api_key,
+            base_url: own base_url,
+            timeout: own timeout,
             capture_wire: capture_wire,
             long_context: long_context,
-            headers: headers,
+            headers: own headers,
         }
     }
 
@@ -55,13 +55,13 @@ class Client {
         /// Preview the request without resolving credentials or performing IO.
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.request(self, input, root.internal.plan(input), true) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

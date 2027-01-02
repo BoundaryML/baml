@@ -210,17 +210,24 @@ pub(super) fn equal_child_pairs(left: &Ty, right: &Ty) -> Option<Vec<(Ty, Ty)>> 
         }
         (
             InferTy::Function {
+                kind: lk,
                 params: lp,
                 ret: lr,
+                lends: ll,
                 throws: le,
             },
             InferTy::Function {
+                kind: rk,
                 params: rp,
                 ret: rr,
+                lends: rl,
                 throws: re,
             },
-        ) if lp.len() == rp.len() => {
-            let mut pairs = function_param_pairs(rp, lp)?;
+        ) if lk == rk && ll == rl && lp.len() == rp.len() => {
+            let mut pairs: Vec<(Ty, Ty)> = function_param_pairs(rp, lp)?
+                .into_iter()
+                .map(|(a, b, _)| (a, b))
+                .collect();
             pairs.push((lr.clone(), rr.clone()));
             pairs.push((le.clone(), re.clone()));
             Some(pairs)
@@ -970,11 +977,13 @@ mod tests {
     fn func(params: impl IntoIterator<Item = Ty>, ret: Ty, throws: Ty) -> Ty {
         use baml_type::interned::InferFunctionParamTy;
         Ty::intern(InferTy::Function {
+            kind: baml_type::ClosureKind::Shared,
             params: params
                 .into_iter()
                 .map(|ty| InferFunctionParamTy::required(None, ty))
                 .collect(),
             ret,
+            lends: None,
             throws,
         })
     }

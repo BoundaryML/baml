@@ -16,8 +16,8 @@ function ty_of<T>() -> reflect.Type throws never {
 
 function describe_message(m: Message<Event>) -> string throws never {
     match (m) {
-        let r: Response => `response:${r.id}`,
-        let e: Event => `event:${e.kind}`,
+        borrow r: Response => `response:${r.id}`,
+        borrow e: Event => `event:${e.kind}`,
     }
 }
 
@@ -55,8 +55,8 @@ type Expr<T> = Lit<T> | Add<T>;
 
 function eval_expr(e: Expr<int>) -> int throws never {
     match (e) {
-        let lit: Lit<int> => lit.value,
-        let add: Add<int> => eval_expr(add.left) + eval_expr(add.right),
+        borrow lit: Lit<int> => lit.value,
+        borrow add: Add<int> => eval_expr(add.left) + eval_expr(add.right),
     }
 }
 
@@ -74,15 +74,15 @@ test "bounded generic type alias preserves transparent identity and value interc
         reflect.Type.of<ComparableList<int>>(),
         reflect.Type.of<int[]>(),
     );
-    let xs: ComparableList<int> = [3, 1, 2];
-    let plain: int[] = xs;
-    let ys: ComparableList<int> = plain;
+    own xs: ComparableList<int> = [3, 1, 2];
+    own plain: int[] = xs;
+    own ys: ComparableList<int> = plain;
     assert.equal(ys.length(), 3);
     assert.equal(ys[0], 3);
 }
 
 test "generic type alias with associated type projection" {
-    let p: ElementPair<IntIter> = (1, 2);
+    own p: ElementPair<IntIter> = (1, 2);
     assert.equal(p.0, 1);
     assert.equal(p.1, 2);
     assert.equal(
@@ -92,21 +92,21 @@ test "generic type alias with associated type projection" {
 }
 
 test "generic union alias json round-trip and direct matching without wrappers" {
-    let r: Message<Event> = Response { id: 42 };
-    let e: Message<Event> = Event { kind: "click" };
+    own r: Message<Event> = Response { id: 42 };
+    own e: Message<Event> = Event { kind: "click" };
     assert.equal(describe_message(r), "response:42");
     assert.equal(describe_message(e), "event:click");
 
-    let raw_r = baml.json.stringify(r);
-    let raw_e = baml.json.stringify(e);
-    let decoded_r = baml.json.decode<Message<Event>>(raw_r);
-    let decoded_e = baml.json.decode<Message<Event>>(raw_e);
+    own raw_r = baml.json.stringify(r);
+    own raw_e = baml.json.stringify(e);
+    own decoded_r = baml.json.decode<Message<Event>>(raw_r);
+    own decoded_e = baml.json.decode<Message<Event>>(raw_e);
     assert.equal(describe_message(decoded_r), "response:42");
     assert.equal(describe_message(decoded_e), "event:click");
 }
 
 test "class-mediated recursive generic type alias" {
-    let tree: Expr<int> = Add {
+    own tree: Expr<int> = Add {
         left: Lit { value: 10 },
         right: Add {
             left: Lit { value: 20 },
@@ -121,11 +121,11 @@ test "class-mediated recursive generic type alias" {
 }
 
 test "mounted package generic type alias re-exports and forwarding" {
-    let dep = reflect.Package.compile({ "dep.baml": `
+    own dep = reflect.Package.compile({ "dep.baml": `
         class Box<T> {
             value: T,
 
-            function new(value: T) -> Box<T> throws never {
+            function new(own value: T) -> Box<T> throws never {
                 Box { value: value }
             }
         }
@@ -141,7 +141,7 @@ test "mounted package generic type alias re-exports and forwarding" {
     ` });
     assert.equal(dep.diagnostics().length(), 0);
 
-    let consumer = reflect.Package.compile(
+    own consumer = reflect.Package.compile(
         { "main.baml": `
             type Box<T> = dep.Box<T>;
             type MyWriter<A, S> = dep.Writer<A, S>;
@@ -173,21 +173,21 @@ test "mounted package generic type alias re-exports and forwarding" {
             }
 
             function run_all() -> string throws never {
-                let b1 = Box<int>.new(1);
-                let b2 = Box.new(2);
-                let b3 = Box<int> { value: 3 };
-                let b4 = Box { value: 4 };
+                own b1 = Box<int>.new(1);
+                own b2 = Box.new(2);
+                own b3 = Box<int> { value: 3 };
+                own b4 = Box { value: 4 };
 
                 assert.equal(reflect.Type.of<Box<int>>(), reflect.Type.of<dep.Box<int>>());
                 assert.equal(reflect.Type.of<MyWriter<int, bool>>(), reflect.Type.of<dep.Writer<int, bool>>());
                 assert.equal(reflect.Type.of<Iter<Item = int>>(), reflect.Type.of<dep.Iterator<Item = int>>());
 
-                let w = LogWriter { prefix: "log" };
-                let out = write_with(w, 7, true);
-                let it: Iter<Item = int> = OneIter { v: 9 };
-                let first = it.next();
-                let first_n = match (first) {
-                    let n: int => n,
+                own w = LogWriter { prefix: "log" };
+                own out = write_with(w, 7, true);
+                own it: Iter<Item = int> = OneIter { v: 9 };
+                own first = it.next();
+                own first_n = match (first) {
+                    borrow n: int => n,
                     null => 0,
                 };
                 \`\${b1.value},\${b2.value},\${b3.value},\${b4.value}|\${out}|\${first_n}\`
@@ -196,14 +196,14 @@ test "mounted package generic type alias re-exports and forwarding" {
         packages = { "dep": dep },
     );
     assert.equal(consumer.diagnostics().length(), 0);
-    let run_all = consumer.get_function<() -> string>("root.run_all");
+    own run_all = consumer.get_function<() -> string>("root.run_all");
     assert.equal(run_all(), "1,2,3,4|log:7:true|9");
 }
 
 class LocalBox<T> {
     value: T,
 
-    function new(value: T) -> LocalBox<T> throws never {
+    function new(own value: T) -> LocalBox<T> throws never {
         LocalBox { value: value }
     }
 }
@@ -235,10 +235,10 @@ function write_via_alias<W extends WriterAlias<int, bool>>(w: W, a: int, s: bool
 }
 
 test "same-package class and interface generic alias forwarding" {
-    let b1 = BoxAlias<int>.new(1);
-    let b2 = BoxAlias.new(2);
-    let b3 = BoxAlias<int> { value: 3 };
-    let b4 = BoxAlias { value: 4 };
+    own b1 = BoxAlias<int>.new(1);
+    own b2 = BoxAlias.new(2);
+    own b3 = BoxAlias<int> { value: 3 };
+    own b4 = BoxAlias { value: 4 };
     assert.equal(b1.value + b2.value + b3.value + b4.value, 10);
     assert.equal(
         reflect.Type.of<BoxAlias<int>>(),
@@ -253,12 +253,12 @@ test "same-package class and interface generic alias forwarding" {
         reflect.Type.of<SimpleIter<Item = int>>(),
     );
 
-    let w = LocalLogWriter { prefix: "local" };
+    own w = LocalLogWriter { prefix: "local" };
     assert.equal(write_via_alias(w, 7, true), "local:7:true");
 
-    let it: IterAlias<Item = int> = IntIter { value: 99 };
-    let got = match (it.next()) {
-        let n: int => n,
+    own it: IterAlias<Item = int> = IntIter { value: 99 };
+    own got = match (it.next()) {
+        borrow n: int => n,
         null => 0,
     };
     assert.equal(got, 99);

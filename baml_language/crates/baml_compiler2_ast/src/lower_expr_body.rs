@@ -5,10 +5,11 @@ use text_size::TextRange;
 use crate::{
     LoweringDiagnostic,
     ast::{
-        ArrayExprElement, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, Expr, ExprBody,
-        ExprId, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, Literal, LoopOrigin, MatchArm,
-        MatchArmId, ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId,
-        TemplateIfBranch, TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
+        ArrayExprElement, AstSourceMap, BinaryOp, BindingOwnership, CallArg, CatchArm, CatchArmId,
+        Expr, ExprBody, ExprId, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, Literal,
+        LoopOrigin, MatchArm, MatchArmId, ObjectExprField, ObjectExprMember, Param, ParamOwnership,
+        PatId, Pattern, Stmt, StmtId, TemplateIfBranch, TemplateSegment, TypeAnnotId, TypeExpr,
+        TypeExprKind,
     },
 };
 
@@ -53,7 +54,7 @@ fn synthesize_shorthand_prefixes(ctx: &mut LoweringContext, span: TextRange) -> 
         .map(|(prefix, _)| {
             ctx.alloc_expr(Expr::Literal(Literal::String((*prefix).to_string())), span)
         })
-        .map(ArrayExprElement::Item)
+        .map(ArrayExprElement::item)
         .collect();
     ctx.alloc_expr(Expr::Array { elements }, span)
 }
@@ -78,6 +79,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
     let model_name = Name::new("model");
     let string_ty = || (TypeExprKind::String).at(span);
     let param = |name: &Name| Param {
+        ownership: ParamOwnership::Look,
         name: name.clone(),
         type_expr: Some(string_ty()),
         default: None,
@@ -116,7 +118,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
             span,
         ));
     }
-    let wildcard = ctx.alloc_pattern(Pattern::Wildcard, span);
+    let wildcard = ctx.alloc_pattern(Pattern::wildcard(), span);
     let null = ctx.alloc_expr(Expr::Null, span);
     arms.push(ctx.alloc_match_arm(
         MatchArm {
@@ -128,6 +130,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
     ));
     let body = ctx.alloc_expr(
         Expr::Match {
+            scrutinee_ownership: BindingOwnership::Borrow,
             scrutinee,
             scrutinee_type: None,
             arms,
@@ -148,6 +151,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
             defaults: FunctionDefaults::empty(),
             return_type: Some(return_type),
             throws: None,
+            captures: Vec::new(),
             body: Some(body),
             span: lambda_span,
         })),
@@ -411,12 +415,17 @@ impl LoweringContext {
                 }
                 TemplateSegment::Effect { stmts, .. } => InterpPart::Stmts(stmts.clone()),
                 TemplateSegment::For {
+                    ownership,
                     binding,
                     collection,
                     body,
-                } => {
-                    InterpPart::Value(self.elaborate_default_for(*binding, *collection, body, span))
-                }
+                } => InterpPart::Value(self.elaborate_default_for(
+                    *ownership,
+                    *binding,
+                    *collection,
+                    body,
+                    span,
+                )),
                 TemplateSegment::CStyleFor {
                     init,
                     cond,
@@ -475,12 +484,15 @@ impl LoweringContext {
             Pattern::Bind {
                 name: acc_name.clone(),
                 subpat: None,
+                ownership: None,
+                is_mut: false,
             },
             span,
         );
         let empty_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
         let acc_let = self.alloc_stmt(
             Stmt::Let {
+                ownership: BindingOwnership::Own,
                 pattern: acc_pat,
                 initializer: Some(empty_init),
                 origin: LetOrigin::Source,
@@ -588,11 +600,14 @@ impl LoweringContext {
             Pattern::Bind {
                 name: Name::new(" __unit"),
                 subpat: Some(null),
+                ownership: None,
+                is_mut: false,
             },
             span,
         );
         self.alloc_stmt(
             Stmt::Let {
+                ownership: BindingOwnership::Own,
                 pattern,
                 initializer: Some(value),
                 origin: LetOrigin::Source,
@@ -650,6 +665,7 @@ impl LoweringContext {
                 binding,
                 collection,
                 body,
+                ..
             } => {
                 let head = self.source_map.pattern_span(*binding);
                 Some(with_body(head.cover(expr(*collection)), body))
@@ -698,6 +714,7 @@ impl LoweringContext {
     /// `{ let acc = ""; for (p in c) { acc = acc + <body>; } acc }`.
     fn elaborate_default_for(
         &mut self,
+        ownership: BindingOwnership,
         binding: PatId,
         collection: ExprId,
         body: &[TemplateSegment],
@@ -716,12 +733,15 @@ impl LoweringContext {
             Pattern::Bind {
                 name: acc_name.clone(),
                 subpat: None,
+                ownership: None,
+                is_mut: false,
             },
             span,
         );
         let empty_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
         let let_stmt = self.alloc_stmt(
             Stmt::Let {
+                ownership: BindingOwnership::Own,
                 pattern: acc_pat,
                 initializer: Some(empty_init),
                 origin: LetOrigin::Source,
@@ -762,6 +782,7 @@ impl LoweringContext {
         );
         let for_stmt = self.alloc_stmt(
             Stmt::For {
+                ownership,
                 binding,
                 collection,
                 body: loop_body,
@@ -794,12 +815,15 @@ impl LoweringContext {
             Pattern::Bind {
                 name: acc_name.clone(),
                 subpat: None,
+                ownership: None,
+                is_mut: false,
             },
             span,
         );
         let empty_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
         let acc_let = self.alloc_stmt(
             Stmt::Let {
+                ownership: BindingOwnership::Own,
                 pattern: acc_pat,
                 initializer: Some(empty_init),
                 origin: LetOrigin::Source,
@@ -900,11 +924,14 @@ impl LoweringContext {
             Pattern::Bind {
                 name: cur.clone(),
                 subpat: None,
+                ownership: None,
+                is_mut: false,
             },
             at,
         );
         stmts.push(self.alloc_stmt(
             Stmt::Let {
+                ownership: BindingOwnership::Own,
                 pattern: cur_pat,
                 initializer: Some(cur_init),
                 origin: LetOrigin::Source,
@@ -985,6 +1012,7 @@ impl LoweringContext {
                     stmts.extend(effect.iter().copied());
                 }
                 TemplateSegment::For {
+                    ownership,
                     binding,
                     collection,
                     body,
@@ -1000,6 +1028,7 @@ impl LoweringContext {
                     );
                     stmts.push(self.alloc_stmt(
                         Stmt::For {
+                            ownership: *ownership,
                             binding: *binding,
                             collection: *collection,
                             body: loop_body,
@@ -1099,6 +1128,8 @@ impl LoweringContext {
             Pattern::Bind {
                 name: name.clone(),
                 subpat: Some(type_pat),
+                ownership: None,
+                is_mut: false,
             },
             at,
         );
@@ -1110,6 +1141,7 @@ impl LoweringContext {
         );
         self.alloc_stmt(
             Stmt::Let {
+                ownership: BindingOwnership::Own,
                 pattern: pat,
                 initializer: Some(empty),
                 origin: LetOrigin::Source,

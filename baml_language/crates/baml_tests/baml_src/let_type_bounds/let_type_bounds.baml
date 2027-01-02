@@ -64,17 +64,17 @@ function ltb_bind_both(t: reflect.Type) -> string {
     let type T extends LtbNamed & LtbTagged = t else {
         return "missed";
     };
-    let value = baml.json.to<T>({ "name": "Ada", "tag": "admin" });
+    own value = baml.json.to<T>({ "name": "Ada", "tag": "admin" });
     value.name + "/" + value.tag
 }
 
 test "a type that implements the bound binds" {
-    let person = LtbPerson.type();
+    own person = LtbPerson.type();
     assert.equal(ltb_bind_named(person), "bound " + ltb_name(person))
 }
 
 test "a type that misses the bound runs the else block" {
-    let plain = LtbPlain.type();
+    own plain = LtbPlain.type();
     assert.equal(ltb_bind_named(plain), "missed " + ltb_name(plain))
 }
 
@@ -96,10 +96,10 @@ test "a literal type is not a concrete type and misses every bound" {
 }
 
 test "the else block can skip a loop iteration" {
-    let person = LtbPerson.type();
-    let named_only = LtbNamedOnly.type();
-    let names: string[] = [];
-    for (let t in [person, LtbPlain.type(), named_only]) {
+    own person = LtbPerson.type();
+    own named_only = LtbNamedOnly.type();
+    own names: string[] = [];
+    for (borrow t in [person, LtbPlain.type(), named_only]) {
         let type T extends LtbNamed = t else {
             continue;
         };
@@ -119,7 +119,7 @@ test "the bound's members are reachable on values of the bound type" {
     let type T extends LtbGreeter = LtbPerson.type() else {
         throw "LtbPerson implements LtbGreeter";
     };
-    let value = baml.json.to<T>({ "name": "Ada", "tag": "admin" });
+    own value = baml.json.to<T>({ "name": "Ada", "tag": "admin" });
     assert.equal(value.greet(), "hello, Ada");
     assert.equal(value.name, "Ada")
 }
@@ -130,7 +130,7 @@ test "a bound is satisfied through requires" {
     let type T extends LtbGreeter = LtbPerson.type() else {
         throw "LtbPerson implements LtbGreeter";
     };
-    let value = baml.json.to<T>({ "name": "Grace", "tag": "admin" });
+    own value = baml.json.to<T>({ "name": "Grace", "tag": "admin" });
     assert.equal(ltb_name_of(value), "Grace")
 }
 
@@ -138,7 +138,7 @@ test "a bounded binding fills a bounded generic parameter" {
     let type T extends LtbNamed = LtbNamedOnly.type() else {
         throw "LtbNamedOnly implements LtbNamed";
     };
-    let value = baml.json.to<T>({ "name": "Ada" });
+    own value = baml.json.to<T>({ "name": "Ada" });
     assert.equal(ltb_name_of<T>(value), "Ada");
     assert.equal(ltb_name_of(value), "Ada")
 }
@@ -156,8 +156,8 @@ function ltb_count_after_late_inference(t: reflect.Type) -> int {
     let type T extends LtbNamed = t else {
         return -1;
     };
-    let items = [];
-    let before = ltb_count_named(items);
+    own items = [];
+    own before = ltb_count_named(items);
     items.push(baml.json.to<T>({ "name": "Ada" }));
     before + items.length()
 }
@@ -187,7 +187,7 @@ function ltb_increment_held(t: reflect.Type) -> string {
     let type B extends LtbHolder<int> = t else {
         return "missed";
     };
-    let value = baml.json.to<B>({ "held": 41 });
+    own value = baml.json.to<B>({ "held": 41 });
     (value.held + 1).to_string()
 }
 
@@ -207,7 +207,7 @@ function ltb_extract<F extends LtbFooInterface>(data: baml.json.json) -> F {
 }
 
 test "a runtime class extracts through a bounded generic function" {
-    let foo_class = reflect.Class.new(
+    own foo_class = reflect.Class.new(
         "Foo",
         { "a": int.type(), "c": int.type() },
         implementations = [reflect.Interface.implementation<LtbFooInterface>().field("a")],
@@ -215,7 +215,7 @@ test "a runtime class extracts through a bounded generic function" {
     let type Foo extends LtbFooInterface = foo_class else {
         throw "Foo implements LtbFooInterface";
     };
-    let out = ltb_extract<Foo>({ "a": 1, "c": 2 });
+    own out = ltb_extract<Foo>({ "a": 1, "c": 2 });
     assert.equal(out.a, 1)
 }
 
@@ -289,7 +289,7 @@ function ltb_int_source(t: reflect.Type) -> string {
     let type S extends LtbSource<Item = int> = t else {
         return "missed";
     };
-    let value = baml.json.to<S>({ "name": "n", "value": 41 });
+    own value = baml.json.to<S>({ "name": "n", "value": 41 });
     (value.first() + 1).to_string()
 }
 
@@ -297,7 +297,7 @@ function ltb_named_int_source(t: reflect.Type) -> string {
     let type S extends LtbSource<Item = int> & LtbNamed = t else {
         return "missed";
     };
-    let value = baml.json.to<S>({ "name": "Ada", "value": 1 });
+    own value = baml.json.to<S>({ "name": "Ada", "value": 1 });
     value.name + "/" + value.first().to_string()
 }
 

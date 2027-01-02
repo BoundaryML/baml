@@ -3,20 +3,20 @@ function greet(name: string) -> string throws never {
 }
 
 function main() -> string throws never {
-    let f: reflect.AnyFunction<Returns = string, Throws = never> = greet;
-    let bad_value = reflect.call_any(f, { "name": 42 }) catch (e) {
+    own f: reflect.SharedFunction<Returns = string, Throws = never> = greet;
+    own bad_value = f.call_dynamic({ "name": 42 }) catch (e) {
         reflect.InvalidArgumentError => {
             e.argument + ":" + e.expected.to_string() + "|" + e.got.to_string()
         },
         reflect.errors.CompilationError => "unexpected-compilation-error",
     };
-    let missing = reflect.call_any(f, {}) catch (e) {
+    own missing = f.call_dynamic({}) catch (e) {
         reflect.InvalidArgumentError => {
             e.argument + ":" + e.expected.to_string() + "|" + e.got.to_string()
         },
         reflect.errors.CompilationError => "unexpected-compilation-error",
     };
-    let out = "?";
+    own out = "?";
     if (bad_value is string) {
         out = bad_value
     }

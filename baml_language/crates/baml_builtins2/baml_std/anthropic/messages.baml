@@ -8,9 +8,11 @@ class ThinkingConfig {
     type: string,
     budget_tokens: int?,
 
+    implements baml.Clone {}
+
     /// Turns extended thinking on, with `budget_tokens` reserved for it.
     function enabled(budget_tokens: int) -> ThinkingConfig {
-        let budget = budget_tokens;
+        own budget = budget_tokens;
         ThinkingConfig {
             type: "enabled",
             budget_tokens: budget,
@@ -19,7 +21,7 @@ class ThinkingConfig {
 
     /// Turns extended thinking off.
     function disabled() -> ThinkingConfig {
-        let kind = "disabled";
+        own kind = "disabled";
         ThinkingConfig {
             type: kind,
             budget_tokens: null,
@@ -36,9 +38,11 @@ class ToolChoice {
     name: string?,
     disable_parallel_tool_use: bool?,
 
+    implements baml.Clone {}
+
     /// The model decides whether to call a tool.
     function auto(disable_parallel_tool_use: bool? = null) -> ToolChoice {
-        let parallel = disable_parallel_tool_use;
+        own parallel = disable_parallel_tool_use;
         ToolChoice {
             type: "auto",
             name: null,
@@ -48,7 +52,7 @@ class ToolChoice {
 
     /// The model must call one of the tools, its choice which.
     function any(disable_parallel_tool_use: bool? = null) -> ToolChoice {
-        let parallel = disable_parallel_tool_use;
+        own parallel = disable_parallel_tool_use;
         ToolChoice {
             type: "any",
             name: null,
@@ -58,7 +62,7 @@ class ToolChoice {
 
     /// The model must call exactly this tool.
     function tool(name: string, disable_parallel_tool_use: bool? = null) -> ToolChoice {
-        let chosen = name;
+        own chosen = name;
         ToolChoice {
             type: "tool",
             name: chosen,
@@ -68,7 +72,7 @@ class ToolChoice {
 
     /// The model may not call a tool this turn.
     function none() -> ToolChoice {
-        let kind = "none";
+        own kind = "none";
         ToolChoice {
             type: kind,
             name: null,
@@ -131,36 +135,36 @@ class Client {
     /// truncates ordinary structured answers.
     function new(
         model: string = "claude-haiku-4-5",
-        api_key: ai.Credential? = null,
-        base_url: ai.Credential? = null,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own api_key: ai.Credential? = null,
+        own base_url: ai.Credential? = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
         max_tokens: int = 8192,
         temperature: float? = null,
         top_p: float? = null,
         top_k: int? = null,
-        stop_sequences: string[]? = null,
-        thinking: ThinkingConfig? = null,
-        tool_choice: ToolChoice? = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own stop_sequences: string[]? = null,
+        own thinking: ThinkingConfig? = null,
+        own tool_choice: ToolChoice? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         capture_wire: bool = true,
     ) -> Client {
         Client {
             model: model,
-            api_key: api_key,
-            base_url: base_url,
-            timeout: timeout,
+            api_key: own api_key,
+            base_url: own base_url,
+            timeout: own timeout,
             max_tokens: max_tokens,
             temperature: temperature,
             top_p: top_p,
             top_k: top_k,
-            stop_sequences: stop_sequences,
-            thinking: thinking,
-            tool_choice: tool_choice,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            stop_sequences: own stop_sequences,
+            thinking: own thinking,
+            tool_choice: own tool_choice,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             capture_wire: capture_wire,
         }
     }
@@ -174,7 +178,7 @@ class Client {
     /// bypassed this client's own `invoke` normalize wrapper and turned the one
     /// misconfiguration every deployment hits first into a process-level failure.
     function resolved_api_key(self) -> string {
-        if let k: string = ai.wire.resolve_credential(self.api_key, "ANTHROPIC_API_KEY") {
+        if own k: string = ai.wire.resolve_credential(self.api_key, "ANTHROPIC_API_KEY") {
             return k;
         }
         throw root.internal._reject(
@@ -198,13 +202,13 @@ class Client {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.preview(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
 
@@ -218,7 +222,7 @@ class Client {
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
             root.internal.invoke_stream(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

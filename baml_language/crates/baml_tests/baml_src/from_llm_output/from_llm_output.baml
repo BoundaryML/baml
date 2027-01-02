@@ -10,11 +10,19 @@
 // convention every case body is a top-level `function` and the `test` block
 // only asserts.
 
-const LlmOutputTestClient = openai.ResponsesClient.new(
+global LlmOutputTestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
+
+function make_llm_output_test_client() -> ai.Client {
+    openai.ResponsesClient.new(
+        model = "gpt-4o-mini",
+        api_key = "test-key",
+        base_url = "http://localhost:1234",
+    )
+}
 
 // ─── the time types ──────────────────────────────────────────────────────────
 
@@ -30,14 +38,14 @@ function LlmOutputExtractEvent_spec(text: string) -> ai.FunctionSpec<LlmOutputEv
         spec_name: "LlmOutputExtractEvent",
         target_function: LlmOutputExtractEvent,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractEvent(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputEvent {
-    LlmOutputExtractEvent_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractEvent(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputEvent {
+    LlmOutputExtractEvent_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractEvent_render_prompt(text: string) -> ai.Prompt {
@@ -60,14 +68,14 @@ function LlmOutputExtractInstant_spec(text: string) -> ai.FunctionSpec<baml.time
         spec_name: "LlmOutputExtractInstant",
         target_function: LlmOutputExtractInstant,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractInstant(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> baml.time.Instant {
-    LlmOutputExtractInstant_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractInstant(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> baml.time.Instant {
+    LlmOutputExtractInstant_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractInstant_render_prompt(text: string) -> ai.Prompt {
@@ -79,14 +87,14 @@ function LlmOutputExtractDates_spec(text: string) -> ai.FunctionSpec<baml.time.P
         spec_name: "LlmOutputExtractDates",
         target_function: LlmOutputExtractDates,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractDates(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> baml.time.PlainDate[] {
-    LlmOutputExtractDates_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractDates(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> baml.time.PlainDate[] {
+    LlmOutputExtractDates_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractDates_render_prompt(text: string) -> ai.Prompt {
@@ -113,14 +121,14 @@ function LlmOutputExtractSchedule_spec(text: string) -> ai.FunctionSpec<LlmOutpu
         spec_name: "LlmOutputExtractSchedule",
         target_function: LlmOutputExtractSchedule,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractSchedule(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputSchedule {
-    LlmOutputExtractSchedule_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractSchedule(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputSchedule {
+    LlmOutputExtractSchedule_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractSchedule_render_prompt(text: string) -> ai.Prompt {
@@ -137,7 +145,7 @@ test "a list of a time type is a list of strings" {
 /// Each way a model may write `written`, read as `T` and written back with
 /// `to_string`: bare, quoted, and fenced in markdown after some prose.
 function llm_output_reads<T>(written: string) -> string {
-    let fenced = "Here it is:\n```json\n\"" + written + "\"\n```";
+    own fenced = "Here it is:\n```json\n\"" + written + "\"\n```";
     [written, `"${written}"`, fenced]
         .map((text: string) -> string {
             string.from(sap.parse<T>(text))
@@ -178,14 +186,14 @@ function LlmOutputExtractTimes_spec(text: string) -> ai.FunctionSpec<LlmOutputTi
         spec_name: "LlmOutputExtractTimes",
         target_function: LlmOutputExtractTimes,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractTimes(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputTimes {
-    LlmOutputExtractTimes_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractTimes(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputTimes {
+    LlmOutputExtractTimes_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractTimes_parse(json: string) -> LlmOutputTimes {
@@ -194,7 +202,7 @@ function LlmOutputExtractTimes_parse(json: string) -> LlmOutputTimes {
 
 // Unquoted keys and values, single quotes, and a trailing comma.
 function llm_output_sloppy_times() -> string {
-    let times = LlmOutputExtractTimes_parse(
+    own times = LlmOutputExtractTimes_parse(
         "Sure!\n```json\n{instant: 2026-01-01T00:00:00Z, 'zoned': '2026-03-18T13:04:27-07:00', local: \"1979-05-27T07:32:00\", date: 1979-05-27, time: '07:32:00',}\n```",
     );
     [
@@ -214,7 +222,7 @@ test "a spec reads every time type from a sloppy answer" {
 }
 
 function llm_output_event_schema() -> string {
-    let schema = baml.json.schema(LlmOutputEvent.type(), naming = baml.json.Naming.Aliased);
+    own schema = baml.json.schema(LlmOutputEvent.type(), naming = baml.json.Naming.Aliased);
     [
         baml.json.path<string>(schema, ".properties.starts_at.type"),
         baml.json.path<string>(schema, ".properties.starts_at.description"),
@@ -255,11 +263,11 @@ class LlmOutputMoney {
         type Shape = string;
 
         function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
-            let parts = shape.trim().split(" ");
+            own parts = shape.trim().split(" ");
             if (parts.length() != 2) {
                 throw baml.json.DecodeError { message: `expected an amount and a currency, got "${shape}"`, path: "" }
             }
-            let cents = (float.parse(parts[0]) * 100.0).iround() catch (_) {
+            own cents = (float.parse(parts[0]) * 100.0).iround() catch (_) {
                 _ => throw baml.json.DecodeError { message: `"${parts[0]}" is not an amount`, path: "" },
             };
             LlmOutputMoney { cents: cents, currency: parts[1] }
@@ -277,14 +285,14 @@ function LlmOutputExtractOrder_spec(text: string) -> ai.FunctionSpec<LlmOutputOr
         spec_name: "LlmOutputExtractOrder",
         target_function: LlmOutputExtractOrder,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractOrder(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputOrder {
-    LlmOutputExtractOrder_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractOrder(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputOrder {
+    LlmOutputExtractOrder_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractOrder_parse(json: string) -> LlmOutputOrder {
@@ -328,15 +336,15 @@ test "the schema and the output format show the shape and the description only" 
 
 function llm_output_money_or_text(text: string) -> string {
     match (sap.parse<LlmOutputMoney | string>(text)) {
-        let money: LlmOutputMoney => `money: ${llm_output_money(money)}`,
-        let other: string => `string: ${other}`,
+        borrow money: LlmOutputMoney => `money: ${llm_output_money(money)}`,
+        borrow other: string => `string: ${other}`,
     }
 }
 
 function llm_output_instant_or_text(text: string) -> string {
     match (sap.parse<baml.time.Instant | string>(text)) {
-        let instant: baml.time.Instant => `instant: ${instant.to_string()}`,
-        let other: string => `string: ${other}`,
+        borrow instant: baml.time.Instant => `instant: ${instant.to_string()}`,
+        borrow other: string => `string: ${other}`,
     }
 }
 
@@ -348,14 +356,14 @@ test "a refused value moves a union on to its next member" {
 }
 
 function llm_output_refused_parse() -> string {
-    let money = sap.parse<LlmOutputMoney>("twelve bucks") catch (e) {
+    own money = sap.parse<LlmOutputMoney>("twelve bucks") catch (e) {
         baml.errors.ParseError => return e.message,
     };
     llm_output_money(money)
 }
 
 function llm_output_refused_coerce() -> string {
-    let instant = sap.coerce<baml.time.Instant>("next tuesday") catch (e) {
+    own instant = sap.coerce<baml.time.Instant>("next tuesday") catch (e) {
         baml.errors.ParseError => return e.message,
     };
     instant.to_string()
@@ -371,8 +379,8 @@ function llm_output_instants_or_texts(items: (baml.time.Instant | string)[]) -> 
     items
         .map((item: baml.time.Instant | string) -> string {
             match (item) {
-                let instant: baml.time.Instant => `instant ${instant.to_string()}`,
-                let other: string => `string ${other}`,
+                borrow instant: baml.time.Instant => `instant ${instant.to_string()}`,
+                borrow other: string => `string ${other}`,
             }
         })
         .join(",")
@@ -423,8 +431,8 @@ class LlmOutputCode {
 
         function from_llm_output(shape: bigint | string) -> Self throws baml.json.DecodeError {
             match (shape) {
-                let text: string => LlmOutputCode { text: text },
-                let digits: bigint => throw baml.json.DecodeError { message: `a code is text, not the number ${digits}`, path: "" },
+                borrow text: string => LlmOutputCode { text: text },
+                borrow digits: bigint => throw baml.json.DecodeError { message: `a code is text, not the number ${digits}`, path: "" },
             }
         }
     }
@@ -455,14 +463,14 @@ function LlmOutputExtractMeeting_spec(input: string) -> ai.FunctionSpec<LlmOutpu
         spec_name: "LlmOutputExtractMeeting",
         target_function: LlmOutputExtractMeeting,
         args: { "input": input },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${input}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractMeeting(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputMeeting {
-    LlmOutputExtractMeeting_spec(input = input).call(client = client, on_event = on_event)
+function LlmOutputExtractMeeting(input: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputMeeting {
+    LlmOutputExtractMeeting_spec(input = input).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractStrictMeeting_spec(input: string) -> ai.FunctionSpec<LlmOutputStrictMeeting> {
@@ -470,14 +478,14 @@ function LlmOutputExtractStrictMeeting_spec(input: string) -> ai.FunctionSpec<Ll
         spec_name: "LlmOutputExtractStrictMeeting",
         target_function: LlmOutputExtractStrictMeeting,
         args: { "input": input },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${input}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractStrictMeeting(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputStrictMeeting {
-    LlmOutputExtractStrictMeeting_spec(input = input).call(client = client, on_event = on_event)
+function LlmOutputExtractStrictMeeting(input: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputStrictMeeting {
+    LlmOutputExtractStrictMeeting_spec(input = input).call(client = own client, on_event = own on_event)
 }
 
 /// The timestamp arrives split across two chunks.
@@ -487,24 +495,24 @@ function llm_output_meeting_chunks() -> string[] {
 
 // Each partial as `<title>@<at>`, then the final `at`.
 function llm_output_stream_meeting() -> string {
-    let stream = ai.stream.from_spec<LlmOutputMeeting>(
+    own stream = ai.stream.from_spec<LlmOutputMeeting>(
         LlmOutputExtractMeeting_spec("x"),
         client = root.streaming_partial_parse.ChunkedStreamClient { chunks: llm_output_meeting_chunks() },
     );
-    let seen: string[] = [];
-    while let partial: LlmOutputMeeting = stream.next() {
+    own seen: string[] = [];
+    while own partial: LlmOutputMeeting = stream.next() {
         seen.push(`${partial.title}@${partial.at?.to_string() ?? "null"}`);
     }
     `${seen.join(",")}|${stream.final().at?.to_string() ?? "null"}`
 }
 
 function llm_output_stream_strict_meeting() -> string {
-    let stream = ai.stream.from_spec<LlmOutputStrictMeeting>(
+    own stream = ai.stream.from_spec<LlmOutputStrictMeeting>(
         LlmOutputExtractStrictMeeting_spec("x"),
         client = root.streaming_partial_parse.ChunkedStreamClient { chunks: llm_output_meeting_chunks() },
     );
-    let seen: string[] = [];
-    while let partial: LlmOutputStrictMeeting = stream.next() {
+    own seen: string[] = [];
+    while own partial: LlmOutputStrictMeeting = stream.next() {
         seen.push(`${partial.title}@${partial.at.to_string()}`);
     }
     `${seen.join(",")}|${stream.final().at.to_string()}`
@@ -536,11 +544,13 @@ class LlmOutputTree {
     label: string,
     kids: LlmOutputTree[],
 
+    implements baml.Clone {}
+
     implements sap.FromLlmOutput {
         type Shape = LlmOutputTreeShape;
 
         function from_llm_output(shape: LlmOutputTreeShape) -> Self throws never {
-            LlmOutputTree { label: shape.label.to_upper_case(), kids: shape.children }
+            LlmOutputTree { label: shape.label.to_upper_case(), kids: shape.children.clone() }
         }
     }
 }
@@ -550,14 +560,14 @@ function LlmOutputExtractTree_spec(text: string) -> ai.FunctionSpec<LlmOutputTre
         spec_name: "LlmOutputExtractTree",
         target_function: LlmOutputExtractTree,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractTree(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputTree {
-    LlmOutputExtractTree_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractTree(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputTree {
+    LlmOutputExtractTree_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractTree_parse(json: string) -> LlmOutputTree {
@@ -583,7 +593,7 @@ function llm_output_parse_tree() -> string {
 
 /// Where the schema of a tree's children points: back to the shape's definition.
 function llm_output_tree_schema_ref() -> string {
-    let schema = baml.json.schema(LlmOutputTree.type());
+    own schema = baml.json.schema(LlmOutputTree.type());
     baml.json.path<string>(
         schema,
         `.$defs["from_llm_output.LlmOutputTreeShape"].properties.children.items.$ref`,
@@ -604,13 +614,15 @@ test "a shape that holds its own type through a class is built inside out" {
 class LlmOutputLoop {
     text: string,
 
+    implements baml.Clone {}
+
     implements sap.FromLlmOutput {
         type Shape = LlmOutputLoop | string;
 
         function from_llm_output(shape: LlmOutputLoop | string) -> Self throws never {
             match (shape) {
-                let inner: LlmOutputLoop => inner,
-                let text: string => LlmOutputLoop { text: text },
+                borrow inner: LlmOutputLoop => inner.clone(),
+                borrow text: string => LlmOutputLoop { text: text },
             }
         }
     }
@@ -618,20 +630,20 @@ class LlmOutputLoop {
 
 function llm_output_loop_schema() -> string {
     baml.json.stringify(baml.json.schema(LlmOutputLoop.type())) catch_all (e) {
-        let unsupported: baml.errors.Unsupported => `Unsupported: ${unsupported.message}`,
+        own unsupported: baml.errors.Unsupported => `Unsupported: ${unsupported.message}`,
         _ => "another error",
     }
 }
 
 function llm_output_loop_parse() -> string {
-    let looped = sap.parse<LlmOutputLoop>("hello") catch (e) {
+    own looped = sap.parse<LlmOutputLoop>("hello") catch (e) {
         baml.errors.ParseError => return e.message,
     };
     looped.text
 }
 
 function llm_output_loop_coerce() -> string {
-    let looped = sap.coerce<LlmOutputLoop[]>(["hello"]) catch (e) {
+    own looped = sap.coerce<LlmOutputLoop[]>(["hello"]) catch (e) {
         baml.errors.ParseError => return e.message,
     };
     looped.length().to_string()
@@ -678,14 +690,14 @@ function LlmOutputExtractTicket_spec(text: string) -> ai.FunctionSpec<LlmOutputT
         spec_name: "LlmOutputExtractTicket",
         target_function: LlmOutputExtractTicket,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractTicket(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputTicket {
-    LlmOutputExtractTicket_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractTicket(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputTicket {
+    LlmOutputExtractTicket_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractTicket_parse(json: string) -> LlmOutputTicket {
@@ -697,8 +709,8 @@ function LlmOutputExtractTicket_render_prompt(text: string) -> ai.Prompt {
 }
 
 function llm_output_ticket() -> string {
-    let ticket = LlmOutputExtractTicket_parse(`{"title": "Bug", "priority": 7}`);
-    let schema = baml.json.schema(LlmOutputTicket.type());
+    own ticket = LlmOutputExtractTicket_parse(`{"title": "Bug", "priority": 7}`);
+    own schema = baml.json.schema(LlmOutputTicket.type());
     `${ticket.priority}|${baml.json.path<string>(schema, ".properties.priority.type")}`
 }
 
@@ -710,7 +722,7 @@ test "an enum can be written as its shape too" {
 // ─── a generic type ──────────────────────────────────────────────────────────
 
 @sap.Description(text = "Two items, written as a list")
-class LlmOutputPair<T> {
+class LlmOutputPair<T extends baml.Clone> {
     first: T,
     second: T,
 
@@ -721,7 +733,7 @@ class LlmOutputPair<T> {
             if (shape.length() != 2) {
                 throw baml.json.DecodeError { message: `a pair has two items, not ${shape.length()}`, path: "" }
             }
-            LlmOutputPair { first: shape[0], second: shape[1] }
+            LlmOutputPair { first: shape[0].clone(), second: shape[1].clone() }
         }
     }
 }
@@ -743,14 +755,14 @@ function LlmOutputExtractRange_spec(text: string) -> ai.FunctionSpec<LlmOutputRa
         spec_name: "LlmOutputExtractRange",
         target_function: LlmOutputExtractRange,
         args: { "text": text },
-        default_client: ai.clients.resolve(LlmOutputTestClient),
+        default_client: make_llm_output_test_client(),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${text}\n${ctx.output_format()}`,
     }
 }
 
-function LlmOutputExtractRange(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputRange {
-    LlmOutputExtractRange_spec(text = text).call(client = client, on_event = on_event)
+function LlmOutputExtractRange(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> LlmOutputRange {
+    LlmOutputExtractRange_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function LlmOutputExtractRange_parse(json: string) -> LlmOutputRange {
@@ -762,7 +774,7 @@ function LlmOutputExtractRange_render_prompt(text: string) -> ai.Prompt {
 }
 
 function llm_output_range(text: string) -> string {
-    let range = LlmOutputExtractRange_parse(text) catch (e) {
+    own range = LlmOutputExtractRange_parse(text) catch (e) {
         baml.errors.ParseError => return e.message,
     };
     [

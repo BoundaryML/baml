@@ -110,47 +110,47 @@ class BedrockClient {
     /// request is built.
     function new(
         model: string,
-        region: ai.Credential? = null,
-        profile: ai.Credential? = null,
-        access_key_id: ai.Credential? = null,
-        secret_access_key: ai.Credential? = null,
-        session_token: ai.Credential? = null,
-        endpoint_url: ai.Credential? = null,
+        own region: ai.Credential? = null,
+        own profile: ai.Credential? = null,
+        own access_key_id: ai.Credential? = null,
+        own secret_access_key: ai.Credential? = null,
+        own session_token: ai.Credential? = null,
+        own endpoint_url: ai.Credential? = null,
         max_tokens: int? = null,
         temperature: float? = null,
         top_p: float? = null,
-        stop_sequences: string[]? = null,
+        own stop_sequences: string[]? = null,
         tool_choice: string? = null,
         cache_system_prompt: bool = false,
         cache_tools: bool = false,
-        additional_model_request_fields: baml.json.json? = null,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own additional_model_request_fields: baml.json.json? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         capture_wire: bool = true,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
     ) -> BedrockClient {
         BedrockClient {
             model: model,
-            region: region,
-            profile: profile,
-            access_key_id: access_key_id,
-            secret_access_key: secret_access_key,
-            session_token: session_token,
-            endpoint_url: endpoint_url,
+            region: own region,
+            profile: own profile,
+            access_key_id: own access_key_id,
+            secret_access_key: own secret_access_key,
+            session_token: own session_token,
+            endpoint_url: own endpoint_url,
             max_tokens: max_tokens,
             temperature: temperature,
             top_p: top_p,
-            stop_sequences: stop_sequences,
+            stop_sequences: own stop_sequences,
             tool_choice: tool_choice,
             cache_system_prompt: cache_system_prompt,
             cache_tools: cache_tools,
-            additional_model_request_fields: additional_model_request_fields,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            additional_model_request_fields: own additional_model_request_fields,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             capture_wire: capture_wire,
-            timeout: timeout,
+            timeout: own timeout,
         }
     }
 
@@ -186,13 +186,13 @@ class BedrockClient {
         /// invocation concern and would read credentials during a snapshot.
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.build_request(self, input, preview = true) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }
@@ -202,7 +202,7 @@ class BedrockClient {
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
             root.internal.invoke_stream(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

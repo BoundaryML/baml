@@ -108,22 +108,24 @@ well_known_classes! {
     HostContractViolation = 14 => ("panics", "HostContractViolation"),
         ["message", "class_name", "language"];
     Todo = 15 => ("panics", "Todo"), ["message"];
-    InvalidArgument = 16 => ("errors", "InvalidArgument"), ["message"];
-    ErrorContext = 17 => ("errors", "Context"), ["error", "stack_trace", "cause"];
-    StackTrace = 18 => ("errors", "StackTrace"), ["frames"];
-    StackFrame = 19 => ("errors", "StackFrame"), ["file", "line", "function_name"];
-    JsonParseError = 20 => ("json", "ParseError"), ["message"];
-    JsonDecodeError = 21 => ("json", "DecodeError"), ["message", "path"];
-    JsonSerializationError = 22 => ("json", "SerializationError"),
+    ReentrantLock = 16 => ("panics", "ReentrantLock"), ["message"];
+    Deadlock = 17 => ("panics", "Deadlock"), ["message"];
+    InvalidArgument = 18 => ("errors", "InvalidArgument"), ["message"];
+    ErrorContext = 19 => ("errors", "Context"), ["error", "stack_trace", "cause"];
+    StackTrace = 20 => ("errors", "StackTrace"), ["frames"];
+    StackFrame = 21 => ("errors", "StackFrame"), ["file", "line", "function_name"];
+    JsonParseError = 22 => ("json", "ParseError"), ["message"];
+    JsonDecodeError = 23 => ("json", "DecodeError"), ["message", "path"];
+    JsonSerializationError = 24 => ("json", "SerializationError"),
         ["message", "path", "reason"];
-    DefaultHasher = 23 => ("hash", "DefaultHasher"), [];
-    OsThread = 24 => ("sys", "OsThread"), [];
+    DefaultHasher = 25 => ("hash", "DefaultHasher"), [];
+    OsThread = 26 => ("sys", "OsThread"), [];
 }
 
 impl WellKnownClass {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 27;
 
-    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(20).0;
+    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(22).0;
 
     #[inline]
     pub const fn index(self) -> usize {
@@ -132,7 +134,7 @@ impl WellKnownClass {
 
     #[inline]
     pub const fn is_panic(self) -> bool {
-        (self as u8) < 16
+        (self as u8) < 18
     }
 
     #[inline]
@@ -316,6 +318,7 @@ pub struct StaticFnParamTypeDesc {
     pub name: Option<String>,
     pub ty_idx: u32,
     pub mode: FunctionParamMode,
+    pub ownership: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -343,9 +346,11 @@ pub enum StaticTypeDesc {
     LiteralFloat(u64),
     LiteralBigInt(String),
     Function {
+        kind: u8,
         params: Vec<StaticFnParamTypeDesc>,
         ret: u32,
         throws: u32,
+        has_lends: bool,
     },
     Future(u32, u32),
     Resource,
@@ -367,6 +372,7 @@ pub enum StaticTypeDesc {
 pub struct StaticParamDesc {
     pub name: String,
     pub is_kwarg: bool,
+    pub ownership: u8,
     pub ty_idx: u32,
 }
 
@@ -385,6 +391,10 @@ pub struct StaticFuncDesc {
     pub is_free_export: bool,
     /// `true` iff this is a `macro function` (`RawFunctionObject::is_macro`).
     pub is_macro: bool,
+    /// Callable capability (`0 = Shared`, `1 = Mut`, `2 = Once`).
+    pub closure_kind: u8,
+    /// `true` iff this function has a `lends` clause.
+    pub has_lends: bool,
     /// Value parameters (`RawFunctionObject::value_args`).
     pub params: Vec<StaticParamDesc>,
     pub ret_ty_idx: Option<u32>,

@@ -6,7 +6,7 @@
 /// Exactly one message: the CLI runs one turn, and emits one result, per
 /// stdin message.
 function stdin_message(parts: ai.internal.HarnessPart[]) -> string {
-    let message: json = {
+    own message: json = {
         "type": "user",
         "message": { "role": "user", "content": content_blocks(parts) },
     };
@@ -14,29 +14,29 @@ function stdin_message(parts: ai.internal.HarnessPart[]) -> string {
 }
 
 function content_blocks(parts: ai.internal.HarnessPart[]) -> json[] {
-    let blocks: json[] = [];
-    let pending = "";
-    for (let part in parts) {
+    own blocks: json[] = [];
+    own pending = "";
+    for (borrow part in parts) {
         match (part) {
-            let text: string => {
+            borrow text: string => {
                 pending = pending + text;
                 null
             },
-            let media: ai.MediaPart => {
-                _push_text(blocks, pending);
+            borrow media: ai.MediaPart => {
+                _push_text(mut blocks, pending);
                 pending = "";
                 blocks.push(_media_block(media));
                 null
             },
         };
     }
-    _push_text(blocks, pending);
+    _push_text(mut blocks, pending);
     blocks
 }
 
 /// (internal) The API rejects empty and whitespace-only text blocks, and a
 /// rendered prompt routinely produces them around media parts.
-function _push_text(blocks: json[], text: string) -> void {
+function _push_text(mut blocks: json[], text: string) -> void {
     if (text.trim() != "") {
         blocks.push({ "type": "text", "text": text });
     }
@@ -47,20 +47,20 @@ function _push_text(blocks: json[], text: string) -> void {
 /// has no audio or video input, so those are a typed error, never a silent
 /// placeholder.
 function _media_block(media: ai.MediaPart) -> json {
-    let modality = ai.internal.modality(media);
-    let block_type = match (modality) {
+    own modality = ai.internal.modality(media);
+    own block_type = match (modality) {
         "image" => "image",
         "pdf" => "document",
         _ => {
             throw _reject(`claude-code does not support ${modality} prompt input`);
         },
     };
-    let resolved = ai.wire.resolve_media(media, false);
-    if let url: string = resolved.url {
+    own resolved = ai.wire.resolve_media(media, false);
+    if own url: string = resolved.url {
         return { "type": block_type, "source": { "type": "url", "url": url } };
     }
-    let media_type = if (block_type == "image") {
-        let lower = resolved.mime_type.to_lower_case();
+    own media_type = if (block_type == "image") {
+        own lower = resolved.mime_type.to_lower_case();
         if (!_supported_image_mime(lower)) {
             throw _reject(
                 `claude-code does not accept ${resolved.mime_type} images: it supports image/jpeg, image/png, image/gif and image/webp`,
@@ -83,7 +83,7 @@ function _media_block(media: ai.MediaPart) -> json {
 /// (internal) The four image media types the Messages API accepts on a
 /// base64 source; anything else is a 400 once the CLI sends it.
 function _supported_image_mime(mime: string) -> bool {
-    let m = mime.to_lower_case();
+    own m = mime.to_lower_case();
     m == "image/jpeg" || m == "image/png" || m == "image/gif" || m == "image/webp"
 }
 

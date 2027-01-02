@@ -37,12 +37,12 @@ use rustc_hash::FxHashMap;
 #[cfg(feature = "salsa")]
 use crate::DeclName;
 use crate::{
-    DefaultCompilerHead, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, Name,
-    ParamTy, Ty, TypeName,
+    ClosureKind, DefaultCompilerHead, FunctionParamMode, FunctionParamTy, Head, Interface,
+    LendsClauseTy, Literal, Name, ParamOwnership, ParamTy, Ty, TypeName,
 };
 
 /// The declarations the algebra special-cases by identity. Each is a
-/// language-fixed item of the `reflect` package; a context resolves it to
+/// language-fixed item of `reflect` or `baml`; a context resolves it to
 /// whatever head it represents that declaration by
 /// ([`TypeContext::well_known`]), so the algebra never spells one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,16 +50,69 @@ pub enum WellKnownHead {
     /// `reflect.AnyFunction`, whose associated-type pins are covariant unlike
     /// every other interface's.
     AnyFunction,
+    /// `reflect.SharedFunction`, shared callable subset of `AnyFunction`.
+    SharedFunction,
+    /// `reflect.MutFunction`, mutable callable subset of `AnyFunction`.
+    MutFunction,
+    /// `reflect.OnceFunction`, one-shot callable subset of `AnyFunction`.
+    OnceFunction,
     AnyClass,
+    /// `baml.sync.Mutex`.
+    Mutex,
+    /// `baml.sync.Channel`.
+    Channel,
+    /// `baml.Clone`.
+    Clone,
+    /// `reflect.BindingLifetime`.
+    BindingLifetime,
+    /// `reflect.BindingLevel`.
+    BindingLevel,
 }
 
 impl WellKnownHead {
-    pub const ALL: [Self; 2] = [Self::AnyFunction, Self::AnyClass];
+    pub const ALL: [Self; 10] = [
+        Self::AnyFunction,
+        Self::SharedFunction,
+        Self::MutFunction,
+        Self::OnceFunction,
+        Self::AnyClass,
+        Self::Mutex,
+        Self::Channel,
+        Self::Clone,
+        Self::BindingLifetime,
+        Self::BindingLevel,
+    ];
 
     pub const fn item(self) -> baml_base::LangItem {
+        const SHARED_FN_PATH: &[Name] = &[Name::new_static(baml_words::SHARED_FUNCTION)];
+        const MUT_FN_PATH: &[Name] = &[Name::new_static(baml_words::MUT_FUNCTION)];
+        const ONCE_FN_PATH: &[Name] = &[Name::new_static(baml_words::ONCE_FUNCTION)];
+        const MUTEX_PATH: &[Name] = &[
+            Name::new_static("sync"),
+            Name::new_static(baml_words::MUTEX),
+        ];
+        const CLONE_PATH: &[Name] = &[Name::new_static(baml_words::CLONE_INTERFACE)];
+        const BINDING_LIFETIME_PATH: &[Name] =
+            &[Name::new_static(baml_words::BINDING_LIFETIME_CLASS)];
         match self {
             Self::AnyFunction => baml_base::lang_item!(Reflect: AnyFunction),
+            Self::SharedFunction => {
+                baml_base::LangItem::new(baml_base::LangPackage::Reflect, SHARED_FN_PATH)
+            }
+            Self::MutFunction => {
+                baml_base::LangItem::new(baml_base::LangPackage::Reflect, MUT_FN_PATH)
+            }
+            Self::OnceFunction => {
+                baml_base::LangItem::new(baml_base::LangPackage::Reflect, ONCE_FN_PATH)
+            }
             Self::AnyClass => baml_base::lang_item!(Reflect: AnyClass),
+            Self::Mutex => baml_base::LangItem::new(baml_base::LangPackage::Baml, MUTEX_PATH),
+            Self::Channel => baml_base::lang_item!(Baml: sync.Channel),
+            Self::Clone => baml_base::LangItem::new(baml_base::LangPackage::Baml, CLONE_PATH),
+            Self::BindingLifetime => {
+                baml_base::LangItem::new(baml_base::LangPackage::Reflect, BINDING_LIFETIME_PATH)
+            }
+            Self::BindingLevel => baml_base::lang_item!(Reflect: BindingLevel),
         }
     }
 }
@@ -83,9 +136,50 @@ pub fn well_known_decl(lang: baml_base::LangRoots, head: WellKnownHead) -> Optio
     DeclName::of_lang_item(lang, head.item())
 }
 
-fn is_any_function<H: Head, C: TypeContext<H>>(head: &H, ctx: &C) -> bool {
-    ctx.well_known(WellKnownHead::AnyFunction)
-        .is_some_and(|any_function| *head == any_function)
+/// Which builtin function-capability interface (`reflect.AnyFunction`,
+/// `reflect.SharedFunction`, `reflect.MutFunction`, `reflect.OnceFunction`) a
+/// declaration names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FunctionInterfaceKind {
+    Any,
+    Exact(ClosureKind),
+}
+
+const FUNCTION_INTERFACE_KINDS: [(WellKnownHead, FunctionInterfaceKind); 4] = [
+    (WellKnownHead::AnyFunction, FunctionInterfaceKind::Any),
+    (
+        WellKnownHead::SharedFunction,
+        FunctionInterfaceKind::Exact(ClosureKind::Shared),
+    ),
+    (
+        WellKnownHead::MutFunction,
+        FunctionInterfaceKind::Exact(ClosureKind::Mut),
+    ),
+    (
+        WellKnownHead::OnceFunction,
+        FunctionInterfaceKind::Exact(ClosureKind::Once),
+    ),
+];
+
+#[cfg(feature = "salsa")]
+pub fn function_interface_kind_decl(
+    lang: baml_base::LangRoots,
+    decl: &DeclName,
+) -> Option<FunctionInterfaceKind> {
+    FUNCTION_INTERFACE_KINDS
+        .into_iter()
+        .find_map(|(wk, kind)| (well_known_decl(lang, wk).as_ref() == Some(decl)).then_some(kind))
+}
+
+fn function_interface_kind<H: Head, C: TypeContext<H>>(
+    head: &H,
+    ctx: &C,
+) -> Option<FunctionInterfaceKind> {
+    FUNCTION_INTERFACE_KINDS.into_iter().find_map(|(wk, kind)| {
+        ctx.well_known(wk)
+            .is_some_and(|h| *head == h)
+            .then_some(kind)
+    })
 }
 
 fn is_any_class<H: Head, C: TypeContext<H>>(head: &H, ctx: &C) -> bool {
@@ -474,7 +568,7 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     where
         Self: Sized,
     {
-        NormalTy::canonical(a, self).is_disjoint_from(&NormalTy::canonical(b, self))
+        NormalTy::canonical(a, self).is_disjoint_from(&NormalTy::canonical(b, self), self)
     }
 
     /// Whether a broad `==` between operands of types `a` and `b` is always `true`.
@@ -504,7 +598,7 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     {
         let a = NormalTy::canonical(a, self);
         let b = NormalTy::canonical(b, self);
-        if a.is_disjoint_from(&b) {
+        if a.is_disjoint_from(&b, self) {
             Some(false)
         } else if a.is_unoverridable_singleton() && a == b {
             Some(true)
@@ -868,6 +962,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.contains_mu())
                     || ret.contains_mu()
@@ -1004,6 +1099,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().all(|p| p.ty.is_ground()) && ret.is_ground() && throws.is_ground()
             }
@@ -1029,32 +1125,29 @@ impl<H: Head> NormalTy<H> {
             && !other.contains_mu()
     }
 
-    fn is_disjoint_from(&self, other: &NormalTy<H>) -> bool {
+    fn is_disjoint_from<C: TypeContext<H>>(&self, other: &NormalTy<H>, ctx: &C) -> bool {
         match (self, other) {
-            // A μ is its unfolding — expose the constructor head before the
-            // structural arms. Terminates without an assumption set because
-            // canonical μ bodies are constructor-headed (the automaton's
-            // ε-closure eliminated unguarded spines): after both sides are
-            // unfolded, every arm below is terminal (categories; invariant args
-            // compared by equality) except union decomposition into
-            // constructor-headed, non-union members — so the recursion is
-            // bounded by two unfolds plus one member decomposition per side.
-            //
-            // The read-back bail (`canonicalize_mu` falling back to the
-            // pre-automaton term) is the one path that hands this method a μ
-            // with an unguarded spine; unfolding such a μ re-injects it into
-            // its own union spine without ever crossing a constructor. Nothing
-            // is provable about it here — answer "not provably disjoint".
             (NormalTy::Mu { .. }, _) | (_, NormalTy::Mu { .. })
                 if self.has_unguarded_mu() || other.has_unguarded_mu() =>
             {
                 false
             }
-            (NormalTy::Mu { .. }, _) => self.unfold().is_disjoint_from(other),
-            (_, NormalTy::Mu { .. }) => self.is_disjoint_from(&other.unfold()),
+            (NormalTy::Mu { .. }, _) => self.unfold().is_disjoint_from(other, ctx),
+            (_, NormalTy::Mu { .. }) => self.is_disjoint_from(&other.unfold(), ctx),
 
-            (NormalTy::Union(members), rhs) => members.iter().all(|m| m.is_disjoint_from(rhs)),
-            (lhs, NormalTy::Union(members)) => members.iter().all(|m| lhs.is_disjoint_from(m)),
+            (NormalTy::Union(members), rhs) => members.iter().all(|m| m.is_disjoint_from(rhs, ctx)),
+            (lhs, NormalTy::Union(members)) => members.iter().all(|m| lhs.is_disjoint_from(m, ctx)),
+
+            (NormalTy::Interface(a, ..), NormalTy::Interface(b, ..)) => matches!(
+                (
+                    function_interface_kind(a, ctx),
+                    function_interface_kind(b, ctx)
+                ),
+                (
+                    Some(FunctionInterfaceKind::Exact(ka)),
+                    Some(FunctionInterfaceKind::Exact(kb))
+                ) if ka != kb
+            ),
 
             (NormalTy::Class(c, xa), NormalTy::Class(d, xb)) => {
                 c != d
@@ -1070,7 +1163,7 @@ impl<H: Head> NormalTy<H> {
             }
 
             (NormalTy::Tuple(xa), NormalTy::Tuple(xb)) => {
-                xa.len() != xb.len() || xa.iter().zip(xb).any(|(x, y)| x.is_disjoint_from(y))
+                xa.len() != xb.len() || xa.iter().zip(xb).any(|(x, y)| x.is_disjoint_from(y, ctx))
             }
 
             (NormalTy::Function { .. }, NormalTy::Function { .. }) => false,
@@ -1255,8 +1348,10 @@ enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     Union(Vec<NormalTy<H, P>>),
     Tuple(Vec<NormalTy<H, P>>),
     Function {
+        kind: ClosureKind,
         params: Vec<NormalParam<H, P>>,
         ret: Box<NormalTy<H, P>>,
+        lends: Option<LendsClauseTy>,
         throws: Box<NormalTy<H, P>>,
     },
     Future(Box<NormalTy<H, P>>, Box<NormalTy<H, P>>),
@@ -1282,6 +1377,7 @@ struct NormalParam<H: Head, P: MuPhase<H> = Canonical> {
     name: Option<Name>,
     ty: NormalTy<H, P>,
     mode: FunctionParamMode,
+    ownership: ParamOwnership,
 }
 
 /// Display payload of a canonical μ-binder ([`NormalTy::Mu`] at [`Canonical`]).
@@ -1400,20 +1496,24 @@ impl<H: Head> NormalTy<H, Named> {
             Ty::Union(members) => NormalTy::Union(Self::from_tys(members, ctx, expanding, fuel)),
             Ty::Tuple(elements) => NormalTy::Tuple(Self::from_tys(elements, ctx, expanding, fuel)),
             Ty::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => NormalTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| NormalParam {
                         name: p.name.clone(),
                         ty: Self::from_ty(&p.ty, ctx, expanding, fuel),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(Self::from_ty(ret, ctx, expanding, fuel)),
+                lends: lends.clone(),
                 throws: Box::new(Self::from_ty(throws, ctx, expanding, fuel)),
             },
             Ty::Future(value, error) => NormalTy::Future(
@@ -1492,6 +1592,7 @@ impl<H: Head> NormalTy<H, Named> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.mentions_rec_var(var))
                     || ret.mentions_rec_var(var)
@@ -1574,19 +1675,24 @@ impl<H: Head> NormalTy<H, Named> {
                 Ty::Tuple(elements.iter().map(NormalTy::legacy_render).collect())
             }
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => Ty::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| FunctionParamTy {
                         name: p.name.clone(),
                         ty: p.ty.legacy_render(),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.legacy_render()),
+                lends: lends.clone(),
                 throws: Box::new(throws.legacy_render()),
             },
             NormalTy::Future(value, error) => Ty::Future(
@@ -1699,19 +1805,24 @@ impl<H: Head> NormalTy<H, Named> {
                     .collect(),
             ),
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => NormalTy::Function {
+                kind,
                 params: params
                     .into_iter()
                     .map(|p| NormalParam {
                         name: p.name,
                         ty: p.ty.resolve_binders(stack, saw_mu),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.resolve_binders(stack, saw_mu)),
+                lends,
                 throws: Box::new(throws.resolve_binders(stack, saw_mu)),
             },
             NormalTy::Future(value, error) => NormalTy::Future(
@@ -1798,8 +1909,10 @@ impl<H: Head> NormalTy<H> {
                 member,
             },
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => {
                 // Required params are positional (names erased, order preserved);
@@ -1813,19 +1926,23 @@ impl<H: Head> NormalTy<H> {
                             name: None,
                             ty,
                             mode: FunctionParamMode::Required,
+                            ownership: p.ownership,
                         }),
                         FunctionParamMode::Optional => optional.push(NormalParam {
                             name: p.name,
                             ty,
                             mode: FunctionParamMode::Optional,
+                            ownership: p.ownership,
                         }),
                     }
                 }
                 optional.sort();
                 required.extend(optional);
                 NormalTy::Function {
+                    kind,
                     params: required,
                     ret: Box::new(ret.canonicalize(ctx, saw_mu, assumptions)),
+                    lends,
                     throws: Box::new(throws.canonicalize(ctx, saw_mu, assumptions)),
                 }
             }
@@ -2124,17 +2241,21 @@ impl<H: Head> NormalTy<H> {
                 matches!(sub, NormalTy::Class(..))
             }
 
-            // BEP-062: `reflect.AnyFunction` is a compiler builtin implemented by
-            // every function type, with the parameter list erased. Conformance
-            // is derived right here rather than from an `implements` block
-            // (function types are not impl subjects): the return type must fit
-            // the `Returns` pin and the throws type the `Throws` pin. Omitted
-            // pins were filled with their `unknown` defaults when the
-            // existential was lowered; a pin missing anyway degrades to that
-            // same top-type default (accepts everything).
-            (NormalTy::Function { ret, throws, .. }, NormalTy::Interface(qn, _, bindings))
-                if is_any_function(qn, ctx) =>
-            {
+            // BEP-062 + Ownership: `reflect.AnyFunction`, `reflect.SharedFunction`,
+            // `reflect.MutFunction`, and `reflect.OnceFunction` are compiler builtins
+            // implemented automatically by function types, with parameter lists erased
+            // and covariant `Returns`/`Throws` pins. `AnyFunction` accepts any closure
+            // kind; each capability interface accepts only its exact closure kind.
+            (
+                NormalTy::Function {
+                    kind, ret, throws, ..
+                },
+                NormalTy::Interface(qn, _, bindings),
+            ) if function_interface_kind(qn, ctx).is_some() => {
+                let expected = function_interface_kind(qn, ctx).expect("checked above");
+                if matches!(expected, FunctionInterfaceKind::Exact(ek) if *kind != ek) {
+                    return false;
+                }
                 let pin = |name: &str| {
                     bindings
                         .iter()
@@ -2144,22 +2265,22 @@ impl<H: Head> NormalTy<H> {
                     && pin("Throws").is_none_or(|t| throws.is_subtype_of(t, ctx, assumptions))
             }
 
-            // BEP-062: `AnyFunction`'s pins are covariant, unlike every other
-            // interface binding (`interface_requires` compares those
-            // invariantly): `AnyFunction<Returns = Label>` fits where
-            // `AnyFunction<Returns = json>` is expected, because every held
-            // function returning `Label` also returns a `json`. Sound because
-            // the pins only describe outputs of the held function (its return
-            // and error channels); the erased parameter list leaves no
-            // write-through position. A pin missing on the sub side reads as
-            // its declared `unknown` default (BEP-062: a bare `AnyFunction`
-            // holds SOME function whose channels are unconstrained - exactly
-            // the top type), so `AnyFunction <: AnyFunction<Returns = unknown>`
-            // holds without eager default-filling at the lowering layer.
+            // BEP-062 + Ownership: function-interface subtyping.
+            // - Each of `SharedFunction`, `MutFunction`, `OnceFunction` is a subtype of
+            //   `AnyFunction` (and of itself), with covariant `Returns`/`Throws` pins.
+            // - `SharedFunction`, `MutFunction`, and `OnceFunction` are pairwise disjoint
+            //   (none is a subtype of another).
             (
                 NormalTy::Interface(sub_qn, _, sub_bindings),
                 NormalTy::Interface(sup_qn, _, sup_bindings),
-            ) if is_any_function(sub_qn, ctx) && is_any_function(sup_qn, ctx) => {
+            ) if function_interface_kind(sub_qn, ctx).is_some()
+                && function_interface_kind(sup_qn, ctx).is_some() =>
+            {
+                let sub_k = function_interface_kind(sub_qn, ctx).expect("checked above");
+                let sup_k = function_interface_kind(sup_qn, ctx).expect("checked above");
+                if !(sup_k == FunctionInterfaceKind::Any || sub_k == sup_k) {
+                    return false;
+                }
                 sup_bindings.iter().all(|(name, sup_pin)| {
                     match sub_bindings.iter().find(|(n, _)| n == name) {
                         Some((_, sub_pin)) => sub_pin.is_subtype_of(sup_pin, ctx, assumptions),
@@ -2226,17 +2347,28 @@ impl<H: Head> NormalTy<H> {
 
             (
                 NormalTy::Function {
+                    kind: k1,
                     params: p1,
                     ret: r1,
+                    lends: l1,
                     throws: t1,
                 },
                 NormalTy::Function {
+                    kind: k2,
                     params: p2,
                     ret: r2,
+                    lends: l2,
                     throws: t2,
                 },
             ) => {
-                r1.is_subtype_of(r2, ctx, assumptions)
+                let ret_ok = if l1.as_ref().is_some_and(|l| l.ret_mut) {
+                    r1.invariant_compatible(r2, ctx, assumptions)
+                } else {
+                    r1.is_subtype_of(r2, ctx, assumptions)
+                };
+                k1 <= k2
+                    && l1 == l2
+                    && ret_ok
                     && t1.is_subtype_of(t2, ctx, assumptions)
                     && NormalParam::list_subtype(p1, p2, ctx, assumptions)
             }
@@ -2285,19 +2417,24 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) => Ty::Union(Self::into_tys(members)),
             NormalTy::Tuple(elements) => Ty::Tuple(Self::into_tys(elements)),
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => Ty::Function {
+                kind,
                 params: params
                     .into_iter()
                     .map(|p| FunctionParamTy {
                         name: p.name,
                         ty: p.ty.into_ty(),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.into_ty()),
+                lends,
                 throws: Box::new(throws.into_ty()),
             },
             NormalTy::Future(value, error) => {
@@ -2395,19 +2532,24 @@ impl<H: Head> NormalTy<H> {
             }
             NormalTy::Tuple(elements) => NormalTy::Tuple(all(elements)),
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => NormalTy::Function {
+                kind,
                 params: params
                     .into_iter()
                     .map(|param| NormalParam {
                         name: param.name,
                         ty: param.ty.order_unions(order),
                         mode: param.mode,
+                        ownership: param.ownership,
                     })
                     .collect(),
                 ret: boxed(ret),
+                lends,
                 throws: boxed(throws),
             },
             NormalTy::Future(value, error) => NormalTy::Future(boxed(value), boxed(error)),
@@ -2483,27 +2625,37 @@ impl<H: Head> NormalTy<H> {
             }
             (
                 NormalTy::Function {
+                    kind: a_kind,
                     params: a_params,
                     ret: a_ret,
+                    lends: a_lends,
                     throws: a_throws,
                 },
                 NormalTy::Function {
+                    kind: b_kind,
                     params: b_params,
                     ret: b_ret,
+                    lends: b_lends,
                     throws: b_throws,
                 },
-            ) => a_params
-                .iter()
-                .zip(b_params)
-                .map(|(a, b)| {
-                    a.name
-                        .cmp(&b.name)
-                        .then_with(|| a.ty.cmp_written(&b.ty, order))
-                        .then_with(|| a.mode.cmp(&b.mode))
+            ) => a_kind
+                .cmp(b_kind)
+                .then_with(|| {
+                    a_params
+                        .iter()
+                        .zip(b_params)
+                        .map(|(a, b)| {
+                            a.name
+                                .cmp(&b.name)
+                                .then_with(|| a.ty.cmp_written(&b.ty, order))
+                                .then_with(|| a.mode.cmp(&b.mode))
+                                .then_with(|| a.ownership.cmp(&b.ownership))
+                        })
+                        .find(|ordering| ordering.is_ne())
+                        .unwrap_or_else(|| a_params.len().cmp(&b_params.len()))
                 })
-                .find(|ordering| ordering.is_ne())
-                .unwrap_or_else(|| a_params.len().cmp(&b_params.len()))
                 .then_with(|| a_ret.cmp_written(b_ret, order))
+                .then_with(|| a_lends.cmp(b_lends))
                 .then_with(|| a_throws.cmp_written(b_throws, order)),
             (NormalTy::Future(a_value, a_error), NormalTy::Future(b_value, b_error)) => a_value
                 .cmp_written(b_value, order)
@@ -2736,6 +2888,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.has_unguarded_mu())
                     || ret.has_unguarded_mu()
@@ -2919,6 +3072,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.has_free_rec_var(depth))
                     || ret.has_free_rec_var(depth)
@@ -2991,19 +3145,24 @@ impl<H: Head> NormalTy<H> {
                     .collect(),
             ),
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => NormalTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| NormalParam {
                         name: p.name.clone(),
                         ty: p.ty.replace_rec_var(depth, replacement),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(ret.replace_rec_var(depth, replacement)),
+                lends: lends.clone(),
                 throws: Box::new(throws.replace_rec_var(depth, replacement)),
             },
             NormalTy::Future(value, error) => NormalTy::Future(
@@ -3061,7 +3220,15 @@ impl<H: Head> NormalParam<H> {
             return false;
         }
         for (sub, sup) in sub_required.iter().zip(sup_required.iter()) {
-            if !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
+            if sub.ownership != sup.ownership {
+                return false;
+            }
+            let ok = if sup.ownership == ParamOwnership::Mut {
+                sup.ty.invariant_compatible(&sub.ty, ctx, assumptions)
+            } else {
+                sup.ty.is_subtype_of(&sub.ty, ctx, assumptions)
+            };
+            if !ok {
                 return false;
             }
         }
@@ -3075,7 +3242,15 @@ impl<H: Head> NormalParam<H> {
             else {
                 return false;
             };
-            if !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
+            if sub.ownership != sup.ownership {
+                return false;
+            }
+            let ok = if sup.ownership == ParamOwnership::Mut {
+                sup.ty.invariant_compatible(&sub.ty, ctx, assumptions)
+            } else {
+                sup.ty.is_subtype_of(&sub.ty, ctx, assumptions)
+            };
+            if !ok {
                 return false;
             }
         }
@@ -3257,19 +3432,24 @@ impl NormalTy {
             NormalTy::Union(members) => K::Union(Self::into_interned_all(members)),
             NormalTy::Tuple(elements) => K::Tuple(Self::into_interned_all(elements)),
             NormalTy::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => K::Function {
+                kind,
                 params: params
                     .into_iter()
                     .map(|p| interned::InferFunctionParamTy {
                         name: p.name,
                         ty: p.ty.into_interned(),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: ret.into_interned(),
+                lends,
                 throws: throws.into_interned(),
             },
             NormalTy::Future(value, error) => {
@@ -3388,20 +3568,24 @@ impl NormalTy<DefaultCompilerHead, Named> {
                 NormalTy::Tuple(Self::from_interned_all(elements, ctx, expanding, fuel))
             }
             K::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => NormalTy::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| NormalParam {
                         name: p.name.clone(),
                         ty: Self::from_interned(&p.ty, ctx, expanding, fuel),
                         mode: p.mode,
+                        ownership: p.ownership,
                     })
                     .collect(),
                 ret: Box::new(Self::from_interned(ret, ctx, expanding, fuel)),
+                lends: lends.clone(),
                 throws: Box::new(Self::from_interned(throws, ctx, expanding, fuel)),
             },
             K::Future(value, error) => NormalTy::Future(

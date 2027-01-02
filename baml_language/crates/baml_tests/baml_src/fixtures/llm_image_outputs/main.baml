@@ -17,8 +17,8 @@ function GenerateImage_spec(prompt: string) -> ai.FunctionSpec<image> {
   }
 }
 
-function GenerateImage(prompt: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> image {
-  GenerateImage_spec(prompt = prompt).call(client = client, on_event = on_event)
+function GenerateImage(prompt: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
+  GenerateImage_spec(prompt = prompt).call(client = own client, on_event = own on_event)
 }
 
 function GenerateImageSet_spec(prompt: string) -> ai.FunctionSpec<image[]> {
@@ -35,8 +35,8 @@ function GenerateImageSet_spec(prompt: string) -> ai.FunctionSpec<image[]> {
   }
 }
 
-function GenerateImageSet(prompt: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> image[] {
-  GenerateImageSet_spec(prompt = prompt).call(client = client, on_event = on_event)
+function GenerateImageSet(prompt: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image[] {
+  GenerateImageSet_spec(prompt = prompt).call(client = own client, on_event = own on_event)
 }
 
 function GenerateMixedImageNarrative_spec(prompt: string) -> ai.FunctionSpec<(image | string)[]> {
@@ -55,6 +55,6 @@ function GenerateMixedImageNarrative_spec(prompt: string) -> ai.FunctionSpec<(im
   }
 }
 
-function GenerateMixedImageNarrative(prompt: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> (image | string)[] {
-  GenerateMixedImageNarrative_spec(prompt = prompt).call(client = client, on_event = on_event)
+function GenerateMixedImageNarrative(prompt: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> (image | string)[] {
+  GenerateMixedImageNarrative_spec(prompt = prompt).call(client = own client, on_event = own on_event)
 }

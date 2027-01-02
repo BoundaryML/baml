@@ -2,65 +2,65 @@
 // across Native (Cranelift) and WebAssembly AOT backends.
 
 test "dynamic package surfaces always-truthy condition warning with structured fields" {
-    let source = `function main() -> string { if (true) { "taken" } else { "unreachable" } }`;
-    let pkg = reflect.Package.compile({ "main.baml": source });
-    let diags = pkg.diagnostics();
+    own source = `function main() -> string { if (true) { "taken" } else { "unreachable" } }`;
+    own pkg = reflect.Package.compile({ "main.baml": source });
+    own diags = pkg.diagnostics();
     assert.equal(diags.length(), 1);
-    let d = diags[0];
+    borrow d = diags[0];
     assert.equal(d.code, "E0167");
     assert.equal(d.severity, "warning");
     assert.equal(d.phase, "type");
     assert.is_true(d.message.includes("always truthy"));
     assert.is_true(d.headline.includes("always truthy"));
-    let sp = d.span ?? baml.sys.panic("expected primary span on diagnostic");
+    borrow sp = d.span ?? baml.sys.panic("expected primary span on diagnostic");
     assert.equal(sp.file, "main.baml");
     assert.equal(source.slice(sp.start, sp.end), "true");
-    let primary = d.annotations.find((annotation) -> {
+    borrow primary = d.annotations.find((annotation) -> {
         annotation.is_primary
     })
         ?? baml.sys.panic("expected primary annotation");
     assert.equal(primary.span.file, "main.baml");
     assert.equal(source.slice(primary.span.start, primary.span.end), "true");
-    let secondary = d.annotations.find((annotation) -> {
+    borrow secondary = d.annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("expected secondary annotation");
     assert.equal(secondary.message, "this branch is unreachable");
     assert.is_true(source.slice(secondary.span.start, secondary.span.end).includes("unreachable"));
-    let main = pkg.get_function<() -> string>("root.main");
+    own main = pkg.get_function<() -> string>("root.main");
     assert.equal(main(), "taken");
 }
 
 test "dynamic package surfaces uncalled function warning with headline and label" {
-    let source = `
+    own source = `
         function condition() -> bool { false }
         function main() -> string {
             if (condition) { "taken" } else { "unreachable" }
         }
     `;
-    let pkg = reflect.Package.compile({ "main.baml": source });
-    let diags = pkg.diagnostics();
+    own pkg = reflect.Package.compile({ "main.baml": source });
+    own diags = pkg.diagnostics();
     assert.equal(diags.length(), 1);
-    let d = diags[0];
+    borrow d = diags[0];
     assert.equal(d.code, "E0167");
     assert.equal(d.severity, "warning");
     assert.equal(d.phase, "type");
     assert.equal(d.headline, "function `condition` is always truthy");
-    let label = d.primary_label ?? baml.sys.panic("expected primary label");
+    own label = d.primary_label ?? baml.sys.panic("expected primary label");
     assert.is_true(label.includes("did you mean to call this function?"));
     assert.equal(d.annotations.length(), 2);
     assert.equal(d.related_info.length(), 0);
 }
 
 test "dynamic package surfaces unreachable code warning" {
-    let source = `function main(flag: bool) -> int { while (flag || true) {} 0 }`;
-    let pkg = reflect.Package.compile({ "main.baml": source });
-    let diags = pkg.diagnostics();
+    own source = `function main(flag: bool) -> int { while (flag || true) {} 0 }`;
+    own pkg = reflect.Package.compile({ "main.baml": source });
+    own diags = pkg.diagnostics();
     assert.equal(diags.length(), 1);
-    let d = diags[0];
+    borrow d = diags[0];
     assert.equal(d.code, "E0146");
     assert.equal(d.severity, "warning");
-    let reason = d.annotations.find((annotation) -> {
+    borrow reason = d.annotations.find((annotation) -> {
         !annotation.is_primary
     })
         ?? baml.sys.panic("expected secondary annotation for never-ending loop");
@@ -72,7 +72,7 @@ test "dynamic package surfaces unreachable code warning" {
 }
 
 test "dynamic package current() reports its own diagnostics" {
-    let source = `
+    own source = `
         function own_warning_count() -> int throws never {
             reflect.Package.current().diagnostics().length()
         }
@@ -80,18 +80,18 @@ test "dynamic package current() reports its own diagnostics" {
             if (true) { "taken" } else { "unreachable" }
         }
     `;
-    let pkg = reflect.Package.compile({ "main.baml": source });
+    own pkg = reflect.Package.compile({ "main.baml": source });
     assert.equal(pkg.diagnostics().length(), 1);
-    let own_count = pkg.get_function<() -> int>("root.own_warning_count");
+    own own_count = pkg.get_function<() -> int>("root.own_warning_count");
     assert.equal(own_count(), 1);
 }
 
 test "clean dynamic package returns empty diagnostics" {
-    let pkg = reflect.Package.compile({
+    own pkg = reflect.Package.compile({
         "main.baml": `function add(a: int, b: int) -> int throws never { a + b }`,
     });
     assert.equal(pkg.diagnostics().length(), 0);
-    let add = pkg.get_function<(int, int) -> int>("root.add");
+    own add = pkg.get_function<(int, int) -> int>("root.add");
     assert.equal(add(20, 22), 42);
 }
 

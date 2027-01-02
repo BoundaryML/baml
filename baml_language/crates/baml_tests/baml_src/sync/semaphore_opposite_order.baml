@@ -9,27 +9,29 @@ function ord_semaphore(capacity: int) -> baml.sync.Semaphore {
 }
 
 function ord_opposite_orders() -> int {
-    let s1 = ord_semaphore(1);
-    let s2 = ord_semaphore(1);
-    let tasks: baml.future.Future<int, never>[] = [];
-    let j = 0;
-    while (j < 8) {
-        if (j % 2 == 0) {
-            tasks.push(spawn with s1, s2 {
-                baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
-                10
-            });
-        } else {
-            tasks.push(spawn with s2, s1 {
-                baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
-                20
-            });
+    own s1 = ord_semaphore(1);
+    own s2 = ord_semaphore(1);
+    own values = scope {
+        own tasks: baml.future.Future<int, never>[] = [];
+        own j = 0;
+        while (j < 8) {
+            if (j % 2 == 0) {
+                tasks.push(spawn with s1, s2 {
+                    baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
+                    10
+                });
+            } else {
+                tasks.push(spawn with s2, s1 {
+                    baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
+                    20
+                });
+            }
+            j += 1;
         }
-        j += 1;
-    }
-    let values = await baml.future.all(tasks);
-    let total = 0;
-    for (let v in values) {
+        await baml.future.all(own tasks)
+    };
+    own total = 0;
+    for (borrow v in values) {
         total += v;
     }
     total

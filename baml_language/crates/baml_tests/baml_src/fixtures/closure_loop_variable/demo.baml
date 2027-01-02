@@ -1,13 +1,18 @@
 function sum_array(arr: int[]) -> int {
-    let sum = 0;
-    let total = [];
-    for (let i in arr) {
-        total.push(() -> {
-        sum += i;
+    own sum = baml.sync.Mutex.new(0);
+    own total: (() -> void throws never)[] = [];
+    for (borrow i in arr) {
+        own s = sum.clone();
+        total.push(() -> |own s| {
+            s.with((g) -> {
+            g += i;
+            })
         })
     }
-    for (let cb in total) {
+    for (borrow cb in total) {
         cb();
     }
-    sum
+    sum.with((g) -> {
+    g
+    })
 }

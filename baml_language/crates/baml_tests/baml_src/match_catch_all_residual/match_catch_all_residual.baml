@@ -23,7 +23,7 @@ class McrHolder {
     function call(self, n: int) -> string {
         match (self.hook) {
             null => "none",
-            let hook => hook(n),
+            borrow hook => hook(n),
         }
     }
 }
@@ -33,54 +33,54 @@ function mcr_decimal(n: int) -> string throws never {
 }
 
 function mcr_call_with_hook() -> string {
-    let holder = McrHolder { hook: mcr_decimal, item: null };
+    own holder = McrHolder { hook: mcr_decimal, item: null };
     holder.call(7)
 }
 
 function mcr_call_without_hook() -> string {
-    let holder = McrHolder { hook: null, item: null };
+    own holder = McrHolder { hook: null, item: null };
     holder.call(7)
 }
 
 function mcr_parameter(item: McrA | McrB | null) -> string {
     match (item) {
         null => "none",
-        let a: McrA => "a",
-        let rest => rest.b,
+        borrow a: McrA => "a",
+        borrow rest => rest.b,
     }
 }
 
 function mcr_local(n: int) -> int {
-    let item: McrA? = if (n > 0) {
+    own item: McrA? = if (n > 0) {
         McrA { a: n }
     } else {
         null
     };
     match (item) {
         null => 0,
-        let found => found.a,
+        borrow found => found.a,
     }
 }
 
 function mcr_field_path(holder: McrHolder) -> string {
     match (holder.item) {
         null => "none",
-        let a: McrA => "a",
-        let rest => rest.b,
+        borrow a: McrA => "a",
+        borrow rest => rest.b,
     }
 }
 
 function mcr_function_parameter(hook: ((int) -> string throws never)?, n: int) -> string {
     match (hook) {
         null => "none",
-        let known => known(n),
+        borrow known => known(n),
     }
 }
 
 function mcr_string(text: string?) -> int {
     match (text) {
         null => -1,
-        let known => known.length(),
+        borrow known => known.length(),
     }
 }
 
@@ -88,10 +88,10 @@ function mcr_string(text: string?) -> int {
 // catch-all binding still holds every member.
 function mcr_after_guard(item: McrA | McrB) -> int {
     match (item) {
-        let a: McrA if a.a > 0 => 1,
-        let rest => match (rest) {
-            let a: McrA => 2,
-            let b: McrB => 3,
+        borrow a: McrA if a.a > 0 => 1,
+        borrow rest => match (rest) {
+            borrow a: McrA => 2,
+            borrow b: McrB => 3,
         },
     }
 }
@@ -100,16 +100,16 @@ function mcr_after_guard(item: McrA | McrB) -> int {
 function mcr_chain(item: McrA?) -> int {
     match (item) {
         null => 0,
-        let outer: let inner => outer.a + inner.a,
+        borrow outer: borrow inner => outer.a + inner.a,
     }
 }
 
 // The binding is a new local of the residual type: it can be assigned a
 // value of that type, and the scrutinee is not changed.
-function mcr_binding_is_a_local(item: McrA?) -> int {
-    match (item) {
+function mcr_binding_is_a_local(own item: McrA?) -> int {
+    match (own item) {
         null => 0,
-        let found => {
+        own found => {
             found = McrA { a: found.a + 1 };
             found.a
         },

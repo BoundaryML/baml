@@ -67,7 +67,7 @@ function tr_map(v: map<string, int>) -> string {
 }
 
 function tr_run_map_empty() -> string {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     tr_map(m)
 }
 
@@ -224,8 +224,8 @@ test "present_and_not_abstained_null_false" {
 // ============================================================================
 
 function tr_countdown(n: int) -> int {
-    let steps = 0;
-    let remaining = n;
+    own steps = 0;
+    own remaining = n;
     while (remaining) {
         remaining = remaining - 1;
         steps = steps + 1;
@@ -251,10 +251,10 @@ test "guard_empty_falsy" { assert.equal(tr_guard(3, ""), "3-plain") }
 // 6. Deferred decisions: conditions typed by an inference variable
 // ============================================================================
 
-function tr_id<T>(v: T) -> T { v }
+function tr_id<T>(own v: T) -> T { v }
 
 function tr_generic_conditions() -> string {
-    let r = "";
+    own r = "";
     if (tr_id(0)) { r = r + "i0-T;" } else { r = r + "i0-F;" }
     if (tr_id("")) { r = r + "s-T;" } else { r = r + "s-F;" }
     if (tr_id("x")) { r = r + "x-T;" } else { r = r + "x-F;" }

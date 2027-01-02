@@ -12,23 +12,25 @@
 ///
 /// An `http.Server` handler receives a `ServerRequest`, not this class.
 class Request {
-    method: string,
+    mut method: string,
     url: string,
-    headers: map<string, string>,
-    body: string,
+    mut headers: map<string, string>,
+    mut body: string,
     /// End-to-end limit for the whole exchange: connecting, sending the
     /// request, waiting for response headers and reading the body. `null` is
     /// the default of 5 minutes; a zero or negative duration is no limit.
-    timeout: root.time.Duration?,
+    mut timeout: root.time.Duration?,
     /// Limit for establishing the connection (TCP and TLS). `null` is the
     /// default of 10 seconds; a zero or negative duration is no limit.
-    connect_timeout: root.time.Duration?,
+    mut connect_timeout: root.time.Duration?,
+
+    implements root.Clone {}
 
     /// A request for `url` with no method, headers or body. Set the method with
     /// `set_method` before sending: a request with no method is rejected with
     /// `InvalidArgument`.
     function from_url(url: string | root.url.Url) -> Request throws never {
-        let raw_url = _url_as_str(url);
+        own raw_url = _url_as_str(url);
         Request {
             method: "",
             url: raw_url,
@@ -40,31 +42,31 @@ class Request {
     }
 
     /// Sets the HTTP method, e.g. `"GET"` or `"POST"`. Mutates and returns `self`.
-    function set_method(self, method: string) -> Request throws never {
+    function set_method(own self, method: string) -> Request throws never {
         self.method = method;
         self
     }
 
     /// Replaces all headers with `headers`. Mutates and returns `self`.
-    function set_headers(self, headers: map<string, string>) -> Request throws never {
+    function set_headers(own self, own headers: map<string, string>) -> Request throws never {
         self.headers = headers;
         self
     }
 
     /// Sets the request body. Mutates and returns `self`.
-    function set_body(self, body: string) -> Request throws never {
+    function set_body(own self, body: string) -> Request throws never {
         self.body = body;
         self
     }
 
     /// Sets the end-to-end limit (see `timeout`). Mutates and returns `self`.
-    function set_timeout(self, timeout: root.time.Duration?) -> Request throws never {
+    function set_timeout(own self, own timeout: root.time.Duration?) -> Request throws never {
         self.timeout = timeout;
         self
     }
 
     /// Sets the connection limit (see `connect_timeout`). Mutates and returns `self`.
-    function set_connect_timeout(self, connect_timeout: root.time.Duration?) -> Request
+    function set_connect_timeout(own self, own connect_timeout: root.time.Duration?) -> Request
         throws never
     {
         self.connect_timeout = connect_timeout;
@@ -94,6 +96,17 @@ class Response {
     /// The URL the response came from.
     url: string,
     _body: _ResponseBody,
+
+    implements root.Clone {
+        function clone(self) -> Self throws never {
+            Response {
+                status_code: self.status_code,
+                headers: self.headers.clone(),
+                url: self.url,
+                _body: root.internal.clone_handle(self._body),
+            }
+        }
+    }
 
     /// Returns the response body as a string. Live client responses are decoded
     /// lossily as UTF-8, replacing malformed bytes with U+FFFD. Buffered `Bytes`
@@ -240,8 +253,8 @@ function _render_url_single(url: string | root.url.Url) -> string throws never {
     `
         let _2: unknown[];
         bb0: {
-            _2 = array { copy _1 };
-            _0 = do_not_use_heap_call array_join(copy _2, const "") -> [bb1];
+            _2 = array { borrow _1 };
+            _0 = do_not_use_heap_call array_join(borrow _2, const "") -> [bb1];
         }
         bb1: {
             return;
@@ -255,7 +268,7 @@ function _render_url_single(url: string | root.url.Url) -> string throws never {
 /// `to_string` effect hole on `baml.http.fetch`.
 function _url_as_str(url: string | root.url.Url) -> string throws never {
     match (url) {
-        let s: string => s,
+        borrow s: string => s,
         _ => _render_url_single(url),
     }
 }
@@ -271,7 +284,7 @@ function _url_as_str(url: string | root.url.Url) -> string throws never {
 function fetch(url: string | root.url.Url, timeout: root.time.Duration? = null) -> Response
     throws root.errors.Io | root.errors.Timeout
 {
-    let raw_url = _url_as_str(url);
+    own raw_url = _url_as_str(url);
     // Thin wrapper resolving the default: async rust functions don't fill
     // omitted args, so `fetch` forwards to the all-required `_fetch` sys-op.
     _fetch(

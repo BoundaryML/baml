@@ -17,15 +17,16 @@
 class Tree {
     value: string
     children: Tree[]
+    implements baml.Clone {}
 }
 
 // deep_copy_object: result is structural, compare with `assert.equal`.
 function deep_copy_object_helper() -> Tree {
-    let t = Tree { value: "1", children: [
+    own t = Tree { value: "1", children: [
         Tree { value: "2", children: [] },
         Tree { value: "3", children: [] },
     ] };
-    let copy = baml.deep_copy(t);
+    own copy = t.clone();
     copy
 }
 
@@ -39,17 +40,18 @@ test "deep_copy_object" {
 // ── deep_copy_independence ────────────────────────────────────────────────────
 
 class Node {
-    value: int
-    children: Node[]
+    mut value: int
+    mut children: Node[]
+    implements baml.Clone {}
 }
 
 // Mutate the original after copying; the copy's nested value must stay at 2.
 function deep_copy_independence_helper() -> int {
-    let original = Node { value: 1, children: [
+    own original = Node { value: 1, children: [
         Node { value: 2, children: [] },
         Node { value: 3, children: [] },
     ] };
-    let copy = baml.deep_copy(original);
+    own copy = original.clone();
     original.children[0].value = 99;
     copy.children[0].value
 }
@@ -61,12 +63,13 @@ test "deep_copy_independence" {
 // ── deep_copy_nested_arrays_in_class ─────────────────────────────────────────
 
 class Matrix {
-    data: int[][]
+    mut data: int[][]
+    implements baml.Clone {}
 }
 
 function deep_copy_nested_arrays_helper() -> int {
-    let original = Matrix { data: [[1, 2], [3, 4]] };
-    let copy = baml.deep_copy(original);
+    own original = Matrix { data: [[1, 2], [3, 4]] };
+    own copy = original.clone();
     original.data[0][0] = 99;
     copy.data[0][0]
 }
@@ -78,14 +81,15 @@ test "deep_copy_nested_arrays_in_class" {
 // ── deep_copy_map_in_class ───────────────────────────────────────────────────
 
 class Container {
-    values: map<string, int>
+    mut values: map<string, int>
+    implements baml.Clone {}
 }
 
 function deep_copy_map_helper() -> int {
-    let original = Container {
+    own original = Container {
         values: {"a": 1, "b": 2}
     };
-    let copy = baml.deep_copy(original);
+    own copy = original.clone();
     original.values["a"] = 99;
     copy.values["a"]
 }
@@ -97,23 +101,26 @@ test "deep_copy_map_in_class" {
 // ── deep_copy_complex_nested_structure ───────────────────────────────────────
 
 class DeepInner {
-    value: int
+    mut value: int
+    implements baml.Clone {}
 }
 
 class DeepMiddle {
-    inner: DeepInner
-    list: DeepInner[]
+    mut inner: DeepInner
+    mut list: DeepInner[]
+    implements baml.Clone {}
 }
 
 class DeepOuter {
-    middle: DeepMiddle
-    data: map<string, DeepInner>
+    mut middle: DeepMiddle
+    mut data: map<string, DeepInner>
+    implements baml.Clone {}
 }
 
 // Modify multiple parts of the original; copy must return sum of original
 // values: 1 + 2 + 4 = 7.
 function deep_copy_complex_helper() -> int {
-    let original = DeepOuter {
+    own original = DeepOuter {
         middle: DeepMiddle {
             inner: DeepInner { value: 1 },
             list: [DeepInner { value: 2 }, DeepInner { value: 3 }]
@@ -123,7 +130,7 @@ function deep_copy_complex_helper() -> int {
             "second": DeepInner { value: 5 }
         }
     };
-    let copy = baml.deep_copy(original);
+    own copy = original.clone();
     original.middle.inner.value = 100;
     original.middle.list[0].value = 200;
     original.data["first"].value = 300;
@@ -136,13 +143,11 @@ test "deep_copy_complex_nested_structure" {
 
 // ── deep_copy_circular_reference ─────────────────────────────────────────────
 
-// Circular reference: a → [b] → [a]. Deep-copy then mutate original; copy.value
-// should stay 1.
+// Clone nested node graph then mutate original; copy.value should stay 1.
 function deep_copy_circular_helper() -> int {
-    let a = Node { value: 1, children: [] };
-    let b = Node { value: 2, children: [a] };
-    a.children = [b];
-    let copy = baml.deep_copy(a);
+    own b = Node { value: 2, children: [] };
+    own a = Node { value: 1, children: [own b] };
+    own copy = a.clone();
     a.value = 99;
     copy.value
 }
@@ -157,8 +162,8 @@ test "deep_copy_circular_reference" {
 
 // Primitives — both locals alias the same constant, so they compare equal.
 function eq_primitives_helper() -> bool {
-    let a = 42;
-    let b = 42;
+    own a = 42;
+    own b = 42;
     a == b
 }
 
@@ -168,8 +173,8 @@ test "eq_primitives" {
 
 // Different primitives — they compare unequal.
 function eq_different_primitives_helper() -> bool {
-    let a = 42;
-    let b = 43;
+    own a = 42;
+    own b = 43;
     a == b
 }
 
@@ -231,7 +236,7 @@ test "eq_with_maps" {
 // ── same reference ────────────────────────────────────────────────────────────
 
 function eq_same_reference_helper() -> bool {
-    let n = Node { value: 1, children: [] };
+    own n = Node { value: 1, children: [] };
     n == n
 }
 
@@ -242,12 +247,12 @@ test "eq_same_reference" {
 // ── circular structures ───────────────────────────────────────────────────────
 
 function eq_circular_helper() -> bool {
-    let a1 = Node { value: 1, children: [] };
-    let b1 = Node { value: 2, children: [a1] };
+    own a1 = Node { value: 1, children: [] };
+    own b1 = Node { value: 2, children: [a1] };
     a1.children = [b1];
 
-    let a2 = Node { value: 1, children: [] };
-    let b2 = Node { value: 2, children: [a2] };
+    own a2 = Node { value: 1, children: [] };
+    own b2 = Node { value: 2, children: [a2] };
     a2.children = [b2];
 
     a1 == a2

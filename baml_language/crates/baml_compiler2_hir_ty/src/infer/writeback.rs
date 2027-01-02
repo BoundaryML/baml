@@ -564,7 +564,6 @@ impl<'db> InferenceContext<'db> {
         if let Some(body) = body {
             reachability::add_diagnostics(&self, body, &result, &mut diags);
         }
-        self.drop_reference_diagnostics(&result, &mut diags);
         // By anchor for determinism; the check layer re-sorts globally by
         // span.
         let place = |d: &TirDiagnostic| match d.primary {
@@ -876,31 +875,6 @@ impl<'db> InferenceContext<'db> {
             value_type: self.materialize_ty(value),
             bound,
         })
-    }
-
-    /// Bans user calls of and references to `baml.Drop.drop` in every
-    /// dispatch form (direct, optional, bound method value, class-static
-    /// UFCS, interface-qualified, generic bound, intermediate path
-    /// segments). The garbage collector's own finalizer dispatch goes
-    /// through no expression.
-    fn drop_reference_diagnostics(
-        &self,
-        result: &WorkingResult<'db>,
-        diags: &mut Vec<TirDiagnostic<'db>>,
-    ) {
-        let members = result
-            .member_resolutions
-            .iter()
-            .map(|(expr, resolution)| (*expr, resolution));
-        let segments = result
-            .path_resolutions
-            .iter()
-            .flat_map(|(expr, path)| path.resolutions().map(|resolution| (*expr, resolution)));
-        for (expr, resolution) in members.chain(segments) {
-            if is_drop_method_resolution(self.db, resolution) {
-                diags.push(TirDiagnostic::error(expr, TirTypeError::ExplicitDropCall));
-            }
-        }
     }
 
     /// `pending` as the user sees it, judged on solved types; `None` when

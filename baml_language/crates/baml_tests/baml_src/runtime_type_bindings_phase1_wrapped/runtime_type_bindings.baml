@@ -703,28 +703,28 @@ function source_16() -> string {
 }
 
 test "scoped_type_binding_evaluates_once_types_contracts_and_leaves_as_unknown" {
-    let result = root.mixed_phase1_support.call(source_1(), "root.main");
+    own result = root.mixed_phase1_support.call(source_1(), "root.main");
     assert.equal(root.mixed_phase1_support.bool_result(result), true)
 }
 
 test "type_bindings_work_in_lambdas_and_nested_shadowing_uses_distinct_slots" {
-    let result = root.mixed_phase1_support.call(source_2(), "root.main");
+    own result = root.mixed_phase1_support.call(source_2(), "root.main");
     assert.equal(root.mixed_phase1_support.bool_result(result), true)
 }
 
 test "interface_impl_methods_keep_runtime_type_definitions" {
-    let result = root.mixed_phase1_support.call(source_3(), "root.main");
+    own result = root.mixed_phase1_support.call(source_3(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "RuntimeOutput|Pixel")
 }
 
 test "agent_run_parses_a_reflected_output_type" {
-    let result = root.mixed_phase1_support.call(source_4(), "root.main");
+    own result = root.mixed_phase1_support.call(source_4(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "Pixel|Pixel")
 }
 
 test "agent_runner_renders_reflected_output_schemas_on_the_wire" {
-    let result = root.mixed_phase1_support.call(source_5(), "root.main");
-    let prompts = root.mixed_phase1_support.string_result(result).split("~~");
+    own result = root.mixed_phase1_support.call(source_5(), "root.main");
+    own prompts = root.mixed_phase1_support.string_result(result).split("~~");
     assert.equal(prompts.length(), 4);
     assert.contains(prompts[0], "minted_field");
     assert.contains(prompts[1], "PENDING");
@@ -735,50 +735,50 @@ test "agent_runner_renders_reflected_output_schemas_on_the_wire" {
 }
 
 test "minted_type_identity_survives_interface_dispatch" {
-    let result = root.mixed_phase1_support.call(source_6(), "root.main");
+    own result = root.mixed_phase1_support.call(source_6(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|true|true")
 }
 
 test "interface_impl_methods_look_up_a_type_keyed_registry" {
-    let result = root.mixed_phase1_support.call(source_7(), "root.main");
+    own result = root.mixed_phase1_support.call(source_7(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "first|second")
 }
 
 test "dispatch_identity_separates_distinct_mints_and_leaves_static_generics_alone" {
-    let result = root.mixed_phase1_support.call(source_8(), "root.main");
+    own result = root.mixed_phase1_support.call(source_8(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|false|true|false")
 }
 
 test "runtime_package_declarations_keep_definitions_and_identity" {
-    let result = root.mixed_phase1_support.call(source_9(), "root.main");
+    own result = root.mixed_phase1_support.call(source_9(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|Item")
 }
 
 test "static_class_slots_are_not_answered_from_a_same_named_runtime_definition" {
-    let result = root.mixed_phase1_support.call(source_10(), "root.main");
+    own result = root.mixed_phase1_support.call(source_10(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|false")
 }
 
 test "same_named_declarations_from_two_packages_keep_separate_identities" {
-    let result = root.mixed_phase1_support.call(source_11(), "root.main");
+    own result = root.mixed_phase1_support.call(source_11(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|false")
 }
 
 test "dispatch_identity_covers_owner_and_method_slots_together" {
-    let result = root.mixed_phase1_support.call(source_12(), "root.main");
+    own result = root.mixed_phase1_support.call(source_12(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|true|false")
 }
 
 test "dispatch_identity_covers_a_runtime_enum_slot" {
-    let result = root.mixed_phase1_support.call(source_13(), "root.main");
+    own result = root.mixed_phase1_support.call(source_13(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "true|false")
 }
 
 test "a_package_declarations_identity_never_reaches_rendered_output" {
-    let result = root.mixed_phase1_support.call(source_14(), "root.main");
-    let rendered = root.mixed_phase1_support.string_result(result);
+    own result = root.mixed_phase1_support.call(source_14(), "root.main");
+    own rendered = root.mixed_phase1_support.string_result(result);
     assert.is_true(!rendered.includes("$dyn"));
-    let parts = rendered.split("~~");
+    own parts = rendered.split("~~");
     assert.equal(parts.length(), 4);
     assert.equal(parts[0], "Item");
     assert.equal(parts[1], "class Item {\n  value: string\n  next: Item?\n}");
@@ -788,15 +788,15 @@ test "a_package_declarations_identity_never_reaches_rendered_output" {
 }
 
 test "a_runtime_type_test_does_not_match_another_packages_same_named_class" {
-    let result = root.mixed_phase1_support.call(source_15(), "root.main");
+    own result = root.mixed_phase1_support.call(source_15(), "root.main");
     assert.equal(root.mixed_phase1_support.string_result(result), "yes|no")
 }
 
 test "an_output_format_schema_describes_each_packages_own_class" {
-    let result = root.mixed_phase1_support.call(source_16(), "root.main");
-    let rendered = root.mixed_phase1_support.string_result(result);
+    own result = root.mixed_phase1_support.call(source_16(), "root.main");
+    own rendered = root.mixed_phase1_support.string_result(result);
     assert.is_true(!rendered.includes("$dyn"));
-    let parts = rendered.split("~");
+    own parts = rendered.split("~");
     assert.equal(parts.length(), 2);
     assert.contains(parts[0], "alpha");
     assert.is_true(!parts[0].includes("beta"));

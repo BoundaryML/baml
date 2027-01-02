@@ -1,15 +1,15 @@
 function let_statements() -> int {
     // Inferred type let
-    let x = 1;
+    own x = 1;
 
     // Typed let
-    let y: int = 2;
+    own y: int = 2;
 
     // Array typed let
-    let z: int[] = [1, 2, 3];
+    own z: int[] = [1, 2, 3];
 
     // Object typed let
-    let point: Point = Point {
+    own point: Point = Point {
         x: 1,
         y: 2,
     };

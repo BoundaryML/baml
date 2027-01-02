@@ -1,7 +1,7 @@
 
 
 test "tuple_new_builds_slots_in_order" {
-    let pair = reflect.Tuple.new([int.type(), string.type()]);
+    own pair = reflect.Tuple.new([int.type(), string.type()]);
     assert.is_true(pair.as_type() == reflect.Type.of<(int, string)>());
     assert.is_true(pair.as_type() != reflect.Type.of<(string, int)>());
     assert.equal(pair.element_types().length(), 2);
@@ -9,19 +9,19 @@ test "tuple_new_builds_slots_in_order" {
 }
 
 test "tuple_new_singleton_stays_a_tuple" {
-    let single = reflect.Tuple.new([int.type()]);
+    own single = reflect.Tuple.new([int.type()]);
     assert.is_true(single.as_type() == reflect.Type.of<(int,)>());
     assert.is_true(single.as_type() != int.type())
 }
 
 test "tuple_new_nests_and_accepts_views" {
-    let inner = reflect.Tuple.new([int.type()]);
-    let outer = reflect.Tuple.new([inner, reflect.Union.new([string.type(), int.type()])]);
+    own inner = reflect.Tuple.new([int.type()]);
+    own outer = reflect.Tuple.new([inner, reflect.Union.new([string.type(), int.type()])]);
     assert.is_true(outer.as_type() == reflect.Type.of<((int,), string | int)>())
 }
 
 test "tuple_new_accepts_an_empty_list" {
-    let empty = reflect.Tuple.new([]);
+    own empty = reflect.Tuple.new([]);
     assert.equal(empty.element_types().length(), 0);
     assert.is_true(empty.as_type().as_tuple() != null);
     assert.is_true(empty.as_type() == reflect.Tuple.new([]).as_type());
@@ -30,7 +30,7 @@ test "tuple_new_accepts_an_empty_list" {
 
 
 function tr_view_string() -> string {
-    let view: reflect.Tuple = reflect.Type.of<(int, string)>().as_tuple() else {
+    own view: reflect.Tuple = reflect.Type.of<(int, string)>().as_tuple() else {
         return "not a tuple view";
     };
     view.to_string()
@@ -56,14 +56,14 @@ test "tuple_to_baml_spells_slots_in_order" {
 }
 
 test "tuple_to_baml_spells_nested_runtime_classes" {
-    let point = reflect.Class.new("TrPoint", { "x": int.type() });
-    let source = reflect.Tuple.new([point, reflect.Tuple.new([point.optional()])]).to_baml();
+    own point = reflect.Class.new("TrPoint", { "x": int.type() });
+    own source = reflect.Tuple.new([point, reflect.Tuple.new([point.optional()])]).to_baml();
     assert.equal(source, "class TrPoint {\n  x: int\n}\n\ntype RuntimeType = (TrPoint, (TrPoint?,))")
 }
 
 test "tuple_kind_matches_the_tuple_arm" {
-    let arity = match (reflect.Tuple.new([int.type(), bool.type(), string.type()]).kind()) {
-        let tuple: reflect.Tuple => tuple.element_types().length(),
+    own arity = match (reflect.Tuple.new([int.type(), bool.type(), string.type()]).kind()) {
+        borrow tuple: reflect.Tuple => tuple.element_types().length(),
         _ => -1,
     };
     assert.equal(arity, 3)
@@ -102,7 +102,7 @@ function tr_unit_rendered() -> string {
 
 function tr_unit_reflected() -> bool {
     let type Unit = tr_unit_type();
-    let unit = reflect.Tuple.instantiate<Unit>([]);
+    own unit = reflect.Tuple.instantiate<Unit>([]);
     reflect.Type.of_value(unit) == tr_unit_type() && unit == reflect.Tuple.instantiate<Unit>([])
 }
 
@@ -111,8 +111,8 @@ test "tuple_instantiate_builds_the_zero_length_tuple" {
     assert.is_true(tr_unit_reflected())
 }
 
-function tr_instantiate_error(values: unknown[]) -> string {
-    reflect.Tuple.instantiate<(int, string)>(values) catch (e) {
+function tr_instantiate_error(own values: unknown[]) -> string {
+    reflect.Tuple.instantiate<(int, string)>(own values) catch (e) {
         reflect.errors.InvalidArgument { message } => {
             return message;
         }
@@ -139,7 +139,7 @@ function tr_instantiate_nested(inner: (int,)) -> string {
 }
 
 function tr_instantiate_nested_exact() -> bool {
-    let inner: (int?,) = (1,);
+    own inner: (int?,) = (1,);
     reflect.Tuple.instantiate<((int?,),)>([inner]) == ((1,),)
 }
 
@@ -164,21 +164,34 @@ test "tuple_instantiate_rejects_bad_values" {
 }
 
 function tr_holds_types() -> bool {
-    let held = (int.type(), (reflect.Tuple.new([]).as_type(),));
+    own held = (int.type(), (reflect.Tuple.new([]).as_type(),));
     reflect.Type.of_value(held) == reflect.Type.of<(reflect.Type, (reflect.Type,))>()
         && held.1.0 == reflect.Tuple.new([]).as_type()
 }
 
-function tr_cyclic() -> bool {
-    let items: unknown[] = [];
-    let wrapped = (items, 1);
-    items.push(wrapped);
-    reflect.Type.of_value(wrapped) == reflect.Type.of<(unknown[], int)>()
+function tr_cyclic_rejected() -> bool {
+    // Under ownership, constructing a cyclic tuple/array graph is rejected at compile time.
+    {
+        own _ = reflect.Package.compile({ "main.baml": `
+            function f() -> bool throws never {
+                own items: unknown[] = [];
+                own wrapped = (items, 1);
+                items.push(own wrapped);
+                reflect.Type.of_value(wrapped) == reflect.Type.of<(unknown[], int)>()
+            }
+        ` });
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => e.diagnostics.some((d) -> bool {
+            d.message.includes("was given to")
+        }),
+        _ => false,
+    }
 }
 
 test "tuple_value_reflection_does_not_walk_slots" {
     assert.is_true(tr_holds_types());
-    assert.is_true(tr_cyclic())
+    assert.is_true(tr_cyclic_rejected())
 }
 
 
@@ -191,16 +204,16 @@ interface TrNestedPair<T> {
 }
 
 test "witness_substitutes_type_parameters_inside_tuple_fields" {
-    let witness = reflect.Interface.implementation<TrPair<string>>().field("pair");
-    let holder = reflect.Class.new(
+    own witness = reflect.Interface.implementation<TrPair<string>>().field("pair");
+    own holder = reflect.Class.new(
         "TrPairHolder",
         { "pair": reflect.Tuple.new([string.type(), int.type()]) },
         implementations = [witness],
     );
     assert.is_true(holder.implements(reflect.Type.of<TrPair<string>>()));
 
-    let nested = reflect.Interface.implementation<TrNestedPair<int>>().field("pair");
-    let nested_holder = reflect.Class.new(
+    own nested = reflect.Interface.implementation<TrNestedPair<int>>().field("pair");
+    own nested_holder = reflect.Class.new(
         "TrNestedHolder",
         { "pair": reflect.Type.of<((int,), int[])>() },
         implementations = [nested],
@@ -209,8 +222,8 @@ test "witness_substitutes_type_parameters_inside_tuple_fields" {
 }
 
 test "witness_rejects_a_mismatched_tuple_field" {
-    let witness = reflect.Interface.implementation<TrPair<string>>().field("pair");
-    let result = reflect.Class.new(
+    own witness = reflect.Interface.implementation<TrPair<string>>().field("pair");
+    own result = reflect.Class.new(
         "TrPairMismatch",
         { "pair": reflect.Tuple.new([int.type(), int.type()]) },
         implementations = [witness],
@@ -223,7 +236,7 @@ test "witness_rejects_a_mismatched_tuple_field" {
 }
 
 
-const TrClient = openai.ResponsesClient.new(
+global TrClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -234,14 +247,18 @@ function TrRender_spec<T>() -> ai.FunctionSpec<T> {
         spec_name: "TrRender",
         target_function: TrRender<T>,
         args: {},
-        default_client: ai.clients.resolve(TrClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function TrRender<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
-    TrRender_spec<T>().call(client = client, on_event = on_event)
+function TrRender<T>(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> T {
+    TrRender_spec<T>().call(client = own client, on_event = own on_event)
 }
 
 function TrRender_render_prompt<T>() -> ai.Prompt {
@@ -249,8 +266,8 @@ function TrRender_render_prompt<T>() -> ai.Prompt {
 }
 
 test "non_equivalent_same_name_classes_in_tuple_slots_fail_before_render" {
-    let left = reflect.Class.new("TrCollision", { "left": int.type() });
-    let right = reflect.Class.new("TrCollision", { "right": string.type() });
+    own left = reflect.Class.new("TrCollision", { "left": int.type() });
+    own right = reflect.Class.new("TrCollision", { "right": string.type() });
     let type Combined = reflect.Tuple.new([left, reflect.Tuple.new([right])]);
     assert.equal(
         TrRender_render_prompt<Combined>().text() catch (e) {
@@ -264,12 +281,12 @@ test "non_equivalent_same_name_classes_in_tuple_slots_fail_before_render" {
 }
 
 test "equivalent_same_name_classes_behind_tuple_fields_still_render" {
-    let left_inner = reflect.Class.new("TrInner", { "value": int.type() });
-    let right_inner = reflect.Class.new("TrInner", { "value": int.type() });
-    let left = reflect.Class.new("TrOuter", { "pair": reflect.Tuple.new([left_inner, int.type()]) });
-    let right = reflect.Class.new("TrOuter", { "pair": reflect.Tuple.new([right_inner, int.type()]) });
+    own left_inner = reflect.Class.new("TrInner", { "value": int.type() });
+    own right_inner = reflect.Class.new("TrInner", { "value": int.type() });
+    own left = reflect.Class.new("TrOuter", { "pair": reflect.Tuple.new([left_inner, int.type()]) });
+    own right = reflect.Class.new("TrOuter", { "pair": reflect.Tuple.new([right_inner, int.type()]) });
     let type Both = reflect.Union.new([left, right]);
-    let rendered = TrRender_render_prompt<Both>().text() catch (e) {
+    own rendered = TrRender_render_prompt<Both>().text() catch (e) {
         reflect.errors.CompilationError => {
             `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
         },
@@ -284,12 +301,12 @@ interface TrOpen {
 }
 
 test "open_interface_in_a_tuple_slot_is_rejected" {
-    let holder = reflect.Class.new(
+    own holder = reflect.Class.new(
         "TrOpenHolder",
         { "pair": reflect.Tuple.new([int.type(), reflect.Tuple.new([reflect.Type.of<TrOpen>()])]) },
     );
     let type Holder = holder;
-    let rendered = TrRender_render_prompt<Holder>().text() catch (e) {
+    own rendered = TrRender_render_prompt<Holder>().text() catch (e) {
         reflect.errors.CompilationError => {
             `${e.diagnostics[0].code}|${e.diagnostics[0].message}`
         },
@@ -309,15 +326,15 @@ function tr_get_error(value: unknown, index: int) -> string {
 }
 
 test "tuple_reflection_reads_runtime_selected_slots" {
-    let index = 1;
+    own index = 1;
     assert.equal(reflect.Tuple.get_element((1, "a"), index), "a")
     assert.equal(reflect.Tuple.get_element((1, "a"), 0), 1)
     assert.equal(tr_get_error((1, "a"), -1), "reflect.Tuple.get_element: slot -1 is out of range for a tuple of 2 slots")
     assert.equal(tr_get_error((1, "a"), 2), "reflect.Tuple.get_element: slot 2 is out of range for a tuple of 2 slots")
     assert.equal(tr_get_error([1, 2], 0), "reflect.Tuple.get_element expects a tuple value")
-    let child = [1];
-    let tuple = (child, "a");
-    let held = reflect.Tuple.get_element(tuple, 0);
-    if let items: int[] = held { items.push(2); }
-    assert.equal(tuple.0, [1, 2])
+    own child = [1];
+    own tuple = (child, "a");
+    borrow held = reflect.Tuple.get_element(tuple, 0);
+    if borrow items: int[] = held { assert.equal(items, [1]); }
+    assert.equal(tuple.0, [1])
 }

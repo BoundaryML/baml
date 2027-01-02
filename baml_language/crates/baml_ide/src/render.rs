@@ -290,6 +290,7 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
             params,
             ret,
             throws,
+            ..
         } => {
             let ps: Vec<String> = params
                 .iter()

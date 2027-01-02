@@ -32,7 +32,7 @@ class Failure { reason: string }
 // ── Group A: basic type & boolean semantics ───────────────────────────────────
 
 function is_type_match_true_fn() -> bool {
-    let v: int | string = 42
+    own v: int | string = 42
     v is int
 }
 
@@ -41,7 +41,7 @@ test "is_type_match_true" {
 }
 
 function is_type_match_false_fn() -> bool {
-    let v: int | string = "hi"
+    own v: int | string = "hi"
     v is int
 }
 
@@ -50,7 +50,7 @@ test "is_type_match_false" {
 }
 
 function is_pattern_disjoint_from_scrutinee_type_returns_false_fn() -> bool {
-    let v: int = 42
+    own v: int = 42
     v is string
 }
 
@@ -59,7 +59,7 @@ test "is_pattern_disjoint_from_scrutinee_type_returns_false" {
 }
 
 function is_with_not_fn() -> bool {
-    let v: int | string = "hi"
+    own v: int | string = "hi"
     !(v is int)
 }
 
@@ -71,7 +71,7 @@ test "is_with_not" {
 // The else branch of `is string?` must subtract the nested nullable-union member
 // so the residual narrows to `int` (otherwise `v + 1` fails to type-check).
 function is_else_narrows_nested_optional_member_fn() -> int {
-    let v: int | string? = 7
+    own v: int | string? = 7
     if (v is string?) {
         -1
     } else {
@@ -86,7 +86,7 @@ test "is_else_narrows_nested_optional_member" {
 // ── Group B: pattern shape catalog ───────────────────────────────────────────
 
 function is_null_pattern_on_null_fn() -> bool {
-    let v: int? = null
+    own v: int? = null
     v is null
 }
 
@@ -95,7 +95,7 @@ test "is_null_pattern_on_null" {
 }
 
 function is_null_pattern_on_non_null_fn() -> bool {
-    let v: int? = 7
+    own v: int? = 7
     v is null
 }
 
@@ -104,7 +104,7 @@ test "is_null_pattern_on_non_null" {
 }
 
 function is_wildcard_pattern_is_always_true_fn() -> bool {
-    let v: int = 42
+    own v: int = 42
     v is _
 }
 
@@ -113,7 +113,7 @@ test "is_wildcard_pattern_is_always_true" {
 }
 
 function is_wildcard_on_null_is_true_fn() -> bool {
-    let v: int? = null
+    own v: int? = null
     v is _
 }
 
@@ -122,7 +122,7 @@ test "is_wildcard_on_null_is_true" {
 }
 
 function is_string_literal_pattern_match_fn() -> bool {
-    let s: string = "hello"
+    own s: string = "hello"
     s is "hello"
 }
 
@@ -131,7 +131,7 @@ test "is_string_literal_pattern_match" {
 }
 
 function is_string_literal_pattern_mismatch_fn() -> bool {
-    let s: string = "world"
+    own s: string = "world"
     s is "hello"
 }
 
@@ -140,7 +140,7 @@ test "is_string_literal_pattern_mismatch" {
 }
 
 function is_bool_literal_pattern_true_fn() -> bool {
-    let b: bool = true
+    own b: bool = true
     b is true
 }
 
@@ -149,7 +149,7 @@ test "is_bool_literal_pattern_true" {
 }
 
 function is_bool_literal_pattern_false_fn() -> bool {
-    let b: bool = true
+    own b: bool = true
     b is false
 }
 
@@ -158,7 +158,7 @@ test "is_bool_literal_pattern_false" {
 }
 
 function is_int_literal_pattern_zero_fn() -> bool {
-    let n: int = 0
+    own n: int = 0
     n is 0
 }
 
@@ -167,7 +167,7 @@ test "is_int_literal_pattern_zero" {
 }
 
 function is_int_literal_pattern_mismatch_fn() -> bool {
-    let n: int = 5
+    own n: int = 5
     n is 0
 }
 
@@ -176,7 +176,7 @@ test "is_int_literal_pattern_mismatch" {
 }
 
 function is_enum_variant_pattern_match_fn() -> bool {
-    let s: Status = Status.Active
+    own s: Status = Status.Active
     s is Status.Active
 }
 
@@ -185,7 +185,7 @@ test "is_enum_variant_pattern_match" {
 }
 
 function is_enum_variant_pattern_mismatch_fn() -> bool {
-    let s: Status = Status.Inactive
+    own s: Status = Status.Inactive
     s is Status.Active
 }
 
@@ -194,7 +194,7 @@ test "is_enum_variant_pattern_mismatch" {
 }
 
 function is_class_destructure_pattern_match_fn() -> bool {
-    let u = User { name: "Ada", age: 36 }
+    own u = User { name: "Ada", age: 36 }
     u is User { name, age }
 }
 
@@ -203,7 +203,7 @@ test "is_class_destructure_pattern_match" {
 }
 
 function is_array_type_pattern_fn() -> bool {
-    let v: int | int[] = [1, 2, 3]
+    own v: int | int[] = [1, 2, 3]
     v is int[]
 }
 
@@ -212,7 +212,7 @@ test "is_array_type_pattern" {
 }
 
 function is_array_type_pattern_mismatch_fn() -> bool {
-    let v: int | int[] = 1
+    own v: int | int[] = 1
     v is int[]
 }
 
@@ -223,7 +223,7 @@ test "is_array_type_pattern_mismatch" {
 // ── Group C: or-patterns ──────────────────────────────────────────────────────
 
 function is_or_pattern_fn() -> bool {
-    let v: int | string | bool = true
+    own v: int | string | bool = true
     v is int | bool
 }
 
@@ -232,7 +232,7 @@ test "is_or_pattern" {
 }
 
 function is_or_pattern_first_alternative_fn() -> bool {
-    let v: int | string | bool = 7
+    own v: int | string | bool = 7
     v is int | bool
 }
 
@@ -241,7 +241,7 @@ test "is_or_pattern_first_alternative" {
 }
 
 function is_or_pattern_none_match_fn() -> bool {
-    let v: int | string | bool = "x"
+    own v: int | string | bool = "x"
     v is int | bool
 }
 
@@ -250,7 +250,7 @@ test "is_or_pattern_none_match" {
 }
 
 function is_or_pattern_with_literals_fn() -> bool {
-    let n: int = 2
+    own n: int = 2
     n is 1 | 2 | 3
 }
 
@@ -259,7 +259,7 @@ test "is_or_pattern_with_literals" {
 }
 
 function is_or_pattern_parenthesised_alternatives_fn() -> bool {
-    let v: int | string = 1
+    own v: int | string = 1
     v is (int) | (string)
 }
 
@@ -270,8 +270,8 @@ test "is_or_pattern_parenthesised_alternatives" {
 // ── Group D: binding patterns ─────────────────────────────────────────────────
 
 function is_bare_binding_pattern_matches_fn() -> bool {
-    let v: int = 7
-    v is let _
+    own v: int = 7
+    v is own _
 }
 
 test "is_bare_binding_pattern_matches" {
@@ -279,8 +279,8 @@ test "is_bare_binding_pattern_matches" {
 }
 
 function is_typed_binding_pattern_matches_fn() -> bool {
-    let v: int | string = 7
-    v is let x: int
+    own v: int | string = 7
+    v is own x: int
 }
 
 test "is_typed_binding_pattern_matches" {
@@ -288,8 +288,8 @@ test "is_typed_binding_pattern_matches" {
 }
 
 function is_typed_binding_pattern_mismatch_fn() -> bool {
-    let v: int | string = "hi"
-    v is let x: int
+    own v: int | string = "hi"
+    v is own x: int
 }
 
 test "is_typed_binding_pattern_mismatch" {
@@ -309,7 +309,7 @@ test "is_with_call_scrutinee" {
 }
 
 function is_with_field_access_scrutinee_fn() -> bool {
-    let w = Wrap { value: 7 }
+    own w = Wrap { value: 7 }
     w.value is int
 }
 
@@ -318,7 +318,7 @@ test "is_with_field_access_scrutinee" {
 }
 
 function is_with_optional_chain_scrutinee_fn() -> bool {
-    let w: WrapOpt? = null;
+    own w: WrapOpt? = null;
     (w?.value) is null
 }
 
@@ -337,8 +337,8 @@ test "is_with_parenthesised_arithmetic_scrutinee" {
 // ── Group F: precedence interactions ──────────────────────────────────────────
 
 function is_chained_with_and_fn() -> bool {
-    let a: int | string = 1
-    let b: int | string = 2
+    own a: int | string = 1
+    own b: int | string = 2
     a is int && b is int
 }
 
@@ -347,8 +347,8 @@ test "is_chained_with_and" {
 }
 
 function is_chained_with_or_fn() -> bool {
-    let a: int | string = "x"
-    let b: int | string = 2
+    own a: int | string = "x"
+    own b: int | string = 2
     a is int || b is int
 }
 
@@ -357,7 +357,7 @@ test "is_chained_with_or" {
 }
 
 function is_compared_with_eq_binds_tighter_fn() -> bool {
-    let v: int | string = 1;
+    own v: int | string = 1;
     (v is int) == true
 }
 
@@ -366,7 +366,7 @@ test "is_compared_with_eq_binds_tighter" {
 }
 
 function is_chained_on_itself_fn() -> bool {
-    let v: int | string = 1;
+    own v: int | string = 1;
     (v is int) is bool
 }
 
@@ -375,7 +375,7 @@ test "is_chained_on_itself" {
 }
 
 function is_chained_on_itself_without_parens_is_left_associative_fn() -> bool {
-    let v: int | string = 1
+    own v: int | string = 1
     v is int is bool
 }
 
@@ -384,7 +384,7 @@ test "is_chained_on_itself_without_parens_is_left_associative" {
 }
 
 function is_chained_on_itself_without_parens_negative_outer_fn() -> bool {
-    let v: int | string = 1
+    own v: int | string = 1
     v is string is bool
 }
 
@@ -393,7 +393,7 @@ test "is_chained_on_itself_without_parens_negative_outer" {
 }
 
 function is_in_if_condition_fn() -> string {
-    let v: int | string = 7
+    own v: int | string = 7
     if (v is int) { "number" } else { "text" }
 }
 
@@ -404,7 +404,7 @@ test "is_in_if_condition" {
 // ── Group G: use in unusual positions ────────────────────────────────────────
 
 function is_inside_array_literal_fn() -> bool[] {
-    let v: int | string = 1;
+    own v: int | string = 1;
     [v is int, v is string]
 }
 
@@ -413,7 +413,7 @@ test "is_inside_array_literal" {
 }
 
 function is_inside_lambda_body_fn() -> bool {
-    let check = (v: int | string) -> bool { v is int }
+    own check = (v: int | string) -> bool { v is int }
     check(42)
 }
 
@@ -434,9 +434,9 @@ test "is_as_return_value" {
 }
 
 function is_in_match_guard_fn() -> int {
-    let v: int | string = 5
+    own v: int | string = 5
     match (v) {
-        let n: int if n is int => n + 1,
+        borrow n: int if n is int => n + 1,
         _ => 0
     }
 }
@@ -446,8 +446,8 @@ test "is_in_match_guard" {
 }
 
 function is_in_let_initializer_fn() -> bool {
-    let v: int | string = 7
-    let result: bool = v is int
+    own v: int | string = 7
+    own result: bool = v is int
     result
 }
 
@@ -456,8 +456,8 @@ test "is_in_let_initializer" {
 }
 
 function is_inside_while_condition_fn() -> int {
-    let count = 0
-    let v: int | string = 0
+    own count = 0
+    own v: int | string = 0
     while (v is int && count < 3) {
         count = count + 1
         if (count == 3) {
@@ -474,12 +474,13 @@ test "is_inside_while_condition" {
 // ── Group H: scrutinee evaluated exactly once ─────────────────────────────────
 
 function is_evaluates_scrutinee_exactly_once_fn() -> int {
-    let count = 0
-    let get = () -> int {
+    own count = 0
+    borrow mut get = () -> int |mut count| {
         count += 1
         42
     }
-    let _ = get() is int | string | bool
+    own _ = get() is int | string | bool
+    drop get
     count
 }
 
@@ -490,7 +491,7 @@ test "is_evaluates_scrutinee_exactly_once" {
 // ── Group J: type narrowing in if/else branches ───────────────────────────────
 
 function narrowing_then_branch_picks_pattern_type_fn() -> int {
-    let v: int | string = 7
+    own v: int | string = 7
     if (v is int) { v + 1 } else { 0 }
 }
 
@@ -513,7 +514,7 @@ test "narrowing_then_branch_picks_or_pattern_type" {
 }
 
 function narrowing_else_branch_runs_for_non_matching_value_fn() -> string {
-    let v: int | string = "hi"
+    own v: int | string = "hi"
     if (v is int) { "number" } else { "text" }
 }
 
@@ -522,7 +523,7 @@ test "narrowing_else_branch_runs_for_non_matching_value" {
 }
 
 function narrowing_else_branch_subtracts_matched_type_fn() -> int {
-    let v: int | string = "hi"
+    own v: int | string = "hi"
     if (v is int) { 0 } else { v.length() }
 }
 
@@ -531,7 +532,7 @@ test "narrowing_else_branch_subtracts_matched_type" {
 }
 
 function narrowing_else_branch_subtracts_or_pattern_fn() -> int {
-    let v: int | string | bool = "hello"
+    own v: int | string | bool = "hello"
     if (v is int | bool) { 0 } else { v.length() }
 }
 
@@ -552,7 +553,7 @@ test "narrowing_else_branch_with_class_types" {
 }
 
 function narrowing_else_branch_with_literal_pattern_keeps_original_fn() -> int {
-    let n: int = 5
+    own n: int = 5
     if (n is 0) { 0 } else { n + 1 }
 }
 
@@ -561,7 +562,7 @@ test "narrowing_else_branch_with_literal_pattern_keeps_original" {
 }
 
 function narrowing_negation_subtracts_in_then_branch_fn() -> int {
-    let v: int | string = "abc"
+    own v: int | string = "abc"
     if (!(v is int)) { v.length() } else { 0 }
 }
 
@@ -570,7 +571,7 @@ test "narrowing_negation_subtracts_in_then_branch" {
 }
 
 function narrowing_through_negation_fn() -> int {
-    let v: int | string = 5
+    own v: int | string = 5
     if (!(v is int)) { 0 } else { v + 100 }
 }
 
@@ -603,10 +604,10 @@ test "narrowing_picks_class_type_in_then_branch" {
 }
 
 function narrowing_persists_across_multiple_uses_in_then_fn() -> int {
-    let v: int | string = 4
+    own v: int | string = 4
     if (v is int) {
-        let a = v + 1
-        let b = v + 2
+        own a = v + 1
+        own b = v + 2
         a + b
     } else {
         0
@@ -618,7 +619,7 @@ test "narrowing_persists_across_multiple_uses_in_then" {
 }
 
 function narrowing_skipped_for_non_path_scrutinee_fn() -> string {
-    let w = Wrap { value: 7 }
+    own w = Wrap { value: 7 }
     if (w.value is int) { "int" } else { "text" }
 }
 
@@ -627,7 +628,7 @@ test "narrowing_skipped_for_non_path_scrutinee" {
 }
 
 function narrowing_with_early_return_fn() -> int {
-    let v: int | string = 7
+    own v: int | string = 7
     if (v is string) { return 0 }
     if (v is int) { v * 2 } else { -1 }
 }
@@ -637,8 +638,8 @@ test "narrowing_with_early_return" {
 }
 
 function is_chained_negation_and_or_fn() -> bool {
-    let a: int | string = "x"
-    let b: int | string = 2
+    own a: int | string = "x"
+    own b: int | string = 2
     !(a is int) || (b is int)
 }
 
@@ -691,7 +692,7 @@ test "is_narrows_to_the_tested_interface_not_to_the_members_under_it" {
 
 function is_one_interface_the_other_fn(v: IsSwims) -> string {
     match (v) {
-        let w: IsWalks => w.walk(),
+        borrow w: IsWalks => w.walk(),
         _ => v.swim(),
     }
 }
@@ -699,8 +700,8 @@ function is_one_interface_the_other_fn(v: IsSwims) -> string {
 test "is_tests_a_value_of_one_interface_against_another" {
     assert.equal(is_one_interface_the_other_fn(IsDuck {}), "duck walks")
     assert.equal(is_one_interface_the_other_fn(IsFish {}), "fish swims")
-    let duck: IsSwims = IsDuck {}
-    let fish: IsSwims = IsFish {}
+    own duck: IsSwims = IsDuck {}
+    own fish: IsSwims = IsFish {}
     assert.is_true(duck is IsWalks)
     assert.is_true(!(fish is IsWalks))
 }

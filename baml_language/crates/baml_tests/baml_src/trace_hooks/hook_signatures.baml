@@ -30,7 +30,7 @@ function sig_zero() -> int { 1 }
 // A generic hook is checked in each target's environment: generic or concrete.
 function sig_generic_policy<T>(value: T, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
 /// baml:$trace=sig_generic_policy
-function sig_generic_target<T>(value: T) -> T { value }
+function sig_generic_target<T>(own value: T) -> T { value }
 /// baml:$trace=sig_generic_policy
 function sig_generic_concrete(value: int) -> int { value }
 
@@ -76,22 +76,22 @@ class SigHandler {
 function sig_static_hook_target(value: int) -> int { value }
 
 // A hook receives every argument of its target, defaulted ones included.
-const SigLocal = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
+global SigLocal = openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used");
 function sig_llm_policy(text: string, client: ai.Client?, on_event: ((ai.events.Event) -> void)?, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
 function SigDemo_spec(text: string) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "SigDemo",
         target_function: SigDemo,
         args: { "text": text },
-        default_client: ai.clients.resolve(SigLocal),
+        default_client: openai.ResponsesClient.new(model = "gpt-5.4-nano", api_key = "not-used"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${role("user")}Say hello: ${text}`,
     }
 }
 
 /// baml:$trace=sig_llm_policy
-function SigDemo(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    SigDemo_spec(text = text).call(client = client, on_event = on_event)
+function SigDemo(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    SigDemo_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 // `void` is the unit type `null`, which keeps the current settings.

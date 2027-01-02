@@ -12,12 +12,32 @@ function SchemaAttemptSpec_spec() -> ai.FunctionSpec<int> {
     }
 }
 
-function SchemaAttemptSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> int {
-    SchemaAttemptSpec_spec().call(client = client, on_event = on_event)
+function SchemaAttemptSpec(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> int {
+    SchemaAttemptSpec_spec().call(client = own client, on_event = own on_event)
 }
 
 class InvocationProbe {
-    count: int,
+    count: baml.sync.Mutex<int>,
+
+    function new() -> InvocationProbe throws never {
+        InvocationProbe { count: baml.sync.Mutex.new(0) }
+    }
+
+    function clone(self) -> InvocationProbe throws never {
+        InvocationProbe { count: self.count.clone() }
+    }
+
+    function inc(self) -> void throws never {
+        self.count.with((c) -> {
+        c += 1;
+        })
+    }
+
+    function get(self) -> int throws never {
+        self.count.with((c) -> {
+        c
+        })
+    }
 }
 
 class InvalidSchemaClient {
@@ -32,7 +52,7 @@ class InvalidSchemaClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/schema-attempts",
@@ -42,8 +62,8 @@ class InvalidSchemaClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
-            self.probe.count += 1;
+            borrow _ = input;
+            self.probe.inc();
             ai.ModelTurn { calls: [],
                 child_turns: [],
                 content: [ai.content.Text { text: "schema-mismatch" }],
@@ -54,72 +74,72 @@ class InvalidSchemaClient {
 }
 
 function run_invalid_schema(agent: ai.Agent) -> string {
-    let _ = agent.run(SchemaAttemptSpec_spec());
+    own _ = agent.run(SchemaAttemptSpec_spec());
     "accepted"
 }
 
 function schema_attempt_validation_message(schema_attempts: int) -> string {
-    let _ = ai.Agent.new(schema_attempts = schema_attempts);
+    own _ = ai.Agent.new(schema_attempts = schema_attempts);
     "accepted"
 }
 
 test "default Agent makes one total schema attempt" {
-    let probe = InvocationProbe { count: 0 };
-    let scripted = InvalidSchemaClient { probe: probe };
-    let agent = ai.Agent.new(client = scripted);
+    own probe = InvocationProbe.new();
+    own scripted = InvalidSchemaClient { probe: probe.clone() };
+    own agent = ai.Agent.new(client = own scripted);
 
-    let raw_output = run_invalid_schema(agent) catch (e) {
+    own raw_output = run_invalid_schema(agent) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
     };
 
     assert.equal(raw_output, "schema-mismatch");
-    assert.equal(probe.count, 1)
+    assert.equal(probe.get(), 1)
 }
 
 test "configured Agent makes one total schema attempt" {
-    let probe = InvocationProbe { count: 0 };
-    let scripted = InvalidSchemaClient { probe: probe };
-    let agent = ai.Agent.new(client = scripted, schema_attempts = 1);
+    own probe = InvocationProbe.new();
+    own scripted = InvalidSchemaClient { probe: probe.clone() };
+    own agent = ai.Agent.new(client = own scripted, schema_attempts = 1);
 
-    let raw_output = run_invalid_schema(agent) catch (e) {
+    own raw_output = run_invalid_schema(agent) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
     };
 
     assert.equal(raw_output, "schema-mismatch");
-    assert.equal(probe.count, 1)
+    assert.equal(probe.get(), 1)
 }
 
 test "configured Agent makes two total schema attempts" {
-    let probe = InvocationProbe { count: 0 };
-    let scripted = InvalidSchemaClient { probe: probe };
-    let agent = ai.Agent.new(client = scripted, schema_attempts = 2);
+    own probe = InvocationProbe.new();
+    own scripted = InvalidSchemaClient { probe: probe.clone() };
+    own agent = ai.Agent.new(client = own scripted, schema_attempts = 2);
 
-    let raw_output = run_invalid_schema(agent) catch (e) {
+    own raw_output = run_invalid_schema(agent) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
     };
 
     assert.equal(raw_output, "schema-mismatch");
-    assert.equal(probe.count, 2)
+    assert.equal(probe.get(), 2)
 }
 
 test "configured Agent makes three total schema attempts" {
-    let probe = InvocationProbe { count: 0 };
-    let scripted = InvalidSchemaClient { probe: probe };
-    let agent = ai.Agent.new(client = scripted, schema_attempts = 3);
+    own probe = InvocationProbe.new();
+    own scripted = InvalidSchemaClient { probe: probe.clone() };
+    own agent = ai.Agent.new(client = own scripted, schema_attempts = 3);
 
-    let raw_output = run_invalid_schema(agent) catch (e) {
+    own raw_output = run_invalid_schema(agent) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
     };
 
     assert.equal(raw_output, "schema-mismatch");
-    assert.equal(probe.count, 3)
+    assert.equal(probe.get(), 3)
 }
 
 test "Agent rejects a non-positive schema attempt count" {
-    let zero_message = schema_attempt_validation_message(0) catch (e) {
+    own zero_message = schema_attempt_validation_message(0) catch (e) {
         baml.errors.InvalidArgument => e.message,
     };
-    let negative_message = schema_attempt_validation_message(-1) catch (e) {
+    own negative_message = schema_attempt_validation_message(-1) catch (e) {
         baml.errors.InvalidArgument => e.message,
     };
 
@@ -128,23 +148,26 @@ test "Agent rejects a non-positive schema attempt count" {
 }
 
 test "Agent rejects a mutated schema attempt count before invoking" {
-    let probe = InvocationProbe { count: 0 };
-    let event_probe = InvocationProbe { count: 0 };
-    let scripted = InvalidSchemaClient { probe: probe };
-    let on_event = (event: ai.events.Event) -> void {
-        let _ = event;
-        event_probe.count += 1;
+    own probe = InvocationProbe.new();
+    own event_probe = InvocationProbe.new();
+    own scripted = InvalidSchemaClient { probe: probe.clone() };
+    own event_probe_cb = event_probe.clone();
+    own on_event = (event: ai.events.Event) -> void |own event_probe_cb| {
+        borrow _ = event;
+        event_probe_cb.inc();
     };
-    let agent = ai.Agent.new(client = scripted, on_event = on_event);
-    agent.schema_attempts = 0;
+    own agent = ai.Agent {
+        ...ai.Agent.new(client = own scripted, on_event = own on_event),
+        schema_attempts: 0,
+    };
 
-    let message = run_invalid_schema(agent) catch (e) {
+    own message = run_invalid_schema(agent) catch (e) {
         baml.errors.InvalidArgument => e.message,
     };
 
     assert.equal(message, "Agent schema_attempts must be at least 1");
-    assert.equal(probe.count, 0);
-    assert.equal(event_probe.count, 0)
+    assert.equal(probe.get(), 0);
+    assert.equal(event_probe.get(), 0)
 }
 
 // A plain call is the default Agent, so it never re-asks: one request, and the
@@ -164,7 +187,7 @@ class SequencedReplyClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/schema-attempts",
@@ -174,9 +197,9 @@ class SequencedReplyClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
-            let reply = self.replies.at(self.probe.count) ?? "out-of-replies";
-            self.probe.count += 1;
+            borrow _ = input;
+            own reply = self.replies.at(self.probe.get()) ?? "out-of-replies";
+            self.probe.inc();
             ai.ModelTurn {
                 calls: [],
                 child_turns: [],
@@ -189,45 +212,45 @@ class SequencedReplyClient {
 
 function sequenced_client(probe: InvocationProbe) -> SequencedReplyClient {
     SequencedReplyClient {
-        probe: probe,
+        probe: probe.clone(),
         replies: ["first-mismatch", "42"],
     }
 }
 
-function direct_call_raw_output(client: ai.Client) -> string {
-    let value = SchemaAttemptSpec(client = client);
+function direct_call_raw_output(own client: ai.Client) -> string {
+    own value = SchemaAttemptSpec(client = own client);
     `accepted ${value}`
 }
 
-function spec_call_raw_output(client: ai.Client) -> string {
-    let value = SchemaAttemptSpec_spec().call(client = client);
+function spec_call_raw_output(own client: ai.Client) -> string {
+    own value = SchemaAttemptSpec_spec().call(client = own client);
     `accepted ${value}`
 }
 
 test "a spec's `.call` makes one request and throws the first reply" {
-    let probe = InvocationProbe { count: 0 };
-    let raw_output = direct_call_raw_output(sequenced_client(probe)) catch (e) {
+    own probe = InvocationProbe.new();
+    own raw_output = direct_call_raw_output(sequenced_client(probe)) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
     };
 
     assert.equal(raw_output, "first-mismatch");
-    assert.equal(probe.count, 1)
+    assert.equal(probe.get(), 1)
 }
 
 test "spec call makes one request and throws the first reply" {
-    let probe = InvocationProbe { count: 0 };
-    let raw_output = spec_call_raw_output(sequenced_client(probe)) catch (e) {
+    own probe = InvocationProbe.new();
+    own raw_output = spec_call_raw_output(sequenced_client(probe)) catch (e) {
         ai.errors.ParseFailed => e.raw_output,
     };
 
     assert.equal(raw_output, "first-mismatch");
-    assert.equal(probe.count, 1)
+    assert.equal(probe.get(), 1)
 }
 
 test "opt-in re-ask on a spec recovers with the second reply" {
-    let probe = InvocationProbe { count: 0 };
-    let agent = ai.Agent.new(client = sequenced_client(probe), schema_attempts = 2);
+    own probe = InvocationProbe.new();
+    own agent = ai.Agent.new(client = sequenced_client(probe), schema_attempts = 2);
 
     assert.equal(agent.run(SchemaAttemptSpec_spec()).value, 42);
-    assert.equal(probe.count, 2)
+    assert.equal(probe.get(), 2)
 }

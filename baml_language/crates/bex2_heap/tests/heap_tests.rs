@@ -145,6 +145,8 @@ fn build_test_function_in_arena(
         capture_count,
         0,
         false,
+        0,
+        false,
     ));
 
     let arena = builder.finish();

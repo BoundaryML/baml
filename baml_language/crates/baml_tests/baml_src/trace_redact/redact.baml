@@ -15,7 +15,7 @@ class TraceRedactClient {
 }
 
 function trace_redact_log() -> string {
-    let account = TraceRedactClient {
+    own account = TraceRedactClient {
         name: "visible-name",
         token: "secret-in-a-redacted-field",
         credentials: TraceRedactCredentials { key: "secret-in-a-redacted-class" },
@@ -31,10 +31,10 @@ test "redaction_leaves_values_unchanged" {
 // A class built at run time from a redacted one keeps the redaction of the
 // fields it copies.
 function trace_redact_copied_log() -> string {
-    let source = TraceRedactClient.type().as_class() ?? baml.sys.panic("missing class");
-    let copy = reflect.Class.builder("TraceRedactCopy").fields_from(source).build();
+    own source = TraceRedactClient.type().as_class() ?? baml.sys.panic("missing class");
+    own copy = reflect.Class.builder("TraceRedactCopy").fields_from(source).build();
     let type T = copy.as_type();
-    let value = reflect.Class.instantiate<T>({
+    own value = reflect.Class.instantiate<T>({
         "name": "visible-name",
         "token": "secret-in-a-copied-field",
         "credentials": TraceRedactCredentials { key: "secret-in-a-redacted-class" },

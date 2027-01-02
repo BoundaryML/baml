@@ -7,16 +7,16 @@ interface Named {
 }
 
 test "builder_build_with_implementations_validates_then_freezes_atomically" {
-    let person = reflect.Class.builder("BuiltPerson");
-    let address = reflect.Class.builder("BuiltAddress");
-    let person_pending = person.type();
-    let address_pending = address.type();
+    own person = reflect.Class.builder("BuiltPerson");
+    own address = reflect.Class.builder("BuiltAddress");
+    own person_pending = person.type();
+    own address_pending = address.type();
     person.field("name", string.type());
     person.field("address", address_pending);
     address.field("owner", person_pending.optional());
 
-    let incomplete = reflect.Interface.implementation<Named>();
-    let failure_code = {
+    own incomplete = reflect.Interface.implementation<Named>();
+    own failure_code = {
         person.build(implementations = [incomplete]);
         "missing witness did not fail"
     } catch (e) {
@@ -26,11 +26,11 @@ test "builder_build_with_implementations_validates_then_freezes_atomically" {
     // Failed witness validation must not freeze any member of the group.
     address.field("zip", int.type());
 
-    let complete = incomplete.field("name");
-    let person_t = person.build(implementations = [complete]);
-    let address_t = address.build();
-    let person_again = person.build(implementations = [complete]);
-    let frozen_message = {
+    own complete = incomplete.field("name");
+    own person_t = person.build(implementations = [complete]);
+    own address_t = address.build();
+    own person_again = person.build(implementations = [complete]);
+    own frozen_message = {
         address.field("late", bool.type());
         "connected builder did not freeze"
     } catch (e) {
@@ -46,16 +46,16 @@ test "builder_build_with_implementations_validates_then_freezes_atomically" {
 }
 
 test "map_and_builder_witnessed_classes_are_definition_equal" {
-    let witness = reflect.Interface.implementation<Named>().field("name", class_field = "display_name");
-    let map_t = reflect.Class.new(
+    own witness = reflect.Interface.implementation<Named>().field("name", class_field = "display_name");
+    own map_t = reflect.Class.new(
         "Person",
         { "display_name": string.type() },
         implementations = [witness],
     );
 
-    let builder = reflect.Class.builder("Person");
+    own builder = reflect.Class.builder("Person");
     builder.field("display_name", string.type());
-    let builder_t = builder.build(implementations = [witness]);
+    own builder_t = builder.build(implementations = [witness]);
 
     assert.is_true(map_t.as_type() != builder_t.as_type());
     assert.equal(map_t.to_baml(), builder_t.to_baml());
@@ -64,14 +64,14 @@ test "map_and_builder_witnessed_classes_are_definition_equal" {
 }
 
 test "resolved_pending_from_frozen_group_is_accepted_by_another_builder" {
-    let child = reflect.Class.builder("ResolvedChild");
-    let child_pending = child.type();
+    own child = reflect.Class.builder("ResolvedChild");
+    own child_pending = child.type();
     child.field("value", string.type());
-    let child_t = child.build();
+    own child_t = child.build();
 
-    let parent = reflect.Class.builder("Parent");
+    own parent = reflect.Class.builder("Parent");
     parent.field("child", child_pending);
-    let parent_t = parent.build();
+    own parent_t = parent.build();
 
     assert.equal(child_pending.resolved(), child_t.as_type());
     assert.equal(parent_t.fields()[0].type, child_t.as_type())

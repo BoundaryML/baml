@@ -8,9 +8,9 @@ function ErrorDiagnostics(files: map<string, string>) -> reflect.Diagnostic[] th
 }
 
 function AssertHasAnyMessage(files: map<string, string>, needles: string[]) -> void throws never {
-    let diagnostics = ErrorDiagnostics(files);
-    for (let needle in needles) {
-        for (let diagnostic in diagnostics) {
+    own diagnostics = ErrorDiagnostics(files);
+    for (borrow needle in needles) {
+        for (borrow diagnostic in diagnostics) {
             if (diagnostic.message.includes(needle)) {
                 return;
             }
@@ -1508,9 +1508,9 @@ test "interface_default_method_self_referencing_bound_is_rejected" {
 // BEGIN CUSTOM DIAGNOSTIC PORTS
 
 test "generic_constructor_result_checked_against_interface_associated_binding" {
-    let found = false;
+    own found = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        borrow diagnostic in ErrorDiagnostics(
             {
                 "generic_constructor_result_checked_against_interface_associated_binding.baml": `
                     interface Value {
@@ -1555,9 +1555,9 @@ test "generic_constructor_result_checked_against_interface_associated_binding" {
 }
 
 test "own_generic_bound_after_associated_type_still_rejects_at_call" {
-    let found = false;
+    own found = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        borrow diagnostic in ErrorDiagnostics(
             {
                 "own_generic_bound_after_associated_type_still_rejects_at_call.baml": `
                     interface Tagged {

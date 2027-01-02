@@ -144,7 +144,7 @@ test "override_and_structural_siblings_stay_aligned" {
 }
 
 function nov_map_render() -> string {
-    let m: map<string, OvrPoint> = { "a": OvrPoint { x: 1, y: 2 } };
+    own m: map<string, OvrPoint> = { "a": OvrPoint { x: 1, y: 2 } };
     string.from(m)
 }
 
@@ -176,7 +176,7 @@ class DmcGreeter {
 }
 
 function dmc_render() -> string {
-    let g = DmcGreeter { name: "world" };
+    own g = DmcGreeter { name: "world" };
     g.to_string()
 }
 
@@ -206,6 +206,8 @@ test "direct_to_string_method_is_banned" {
 class MedMarker {
     n: int,
 
+    implements baml.Clone {}
+
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "MARKER"
@@ -220,19 +222,22 @@ class MedPicture {
     _mime_type: string?,
     _name: string?,
 
+    implements baml.Clone {}
     implements baml.media.Media {}
 }
 
 class MedPair {
     picture: MedPicture,
     marker: MedMarker,
+
+    implements baml.Clone {}
 }
 
-function MedDescribe_spec(pair: MedPair) -> ai.FunctionSpec<string> {
+function MedDescribe_spec(own pair: MedPair) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "MedDescribe",
         target_function: MedDescribe,
-        args: { "pair": pair },
+        args: { "pair": pair.clone() },
         default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -242,22 +247,24 @@ function MedDescribe_spec(pair: MedPair) -> ai.FunctionSpec<string> {
     }
 }
 
-function MedDescribe(pair: MedPair, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    MedDescribe_spec(pair = pair).call(client = client, on_event = on_event)
+function MedDescribe(own pair: MedPair, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MedDescribe_spec(pair = own pair).call(client = own client, on_event = own on_event)
 }
 
 test "an_override_after_a_media_value_is_still_used" {
     // A `baml.media` value shows as its class alone: the `uint8array` it
     // holds is not rendered, so it takes no override's place.
-    let image = baml.media.Image.from_bytes("hi".to_utf8(), null);
-    let marker = MedMarker { n: 1 };
-    assert.equal(string.from([image, marker]), "[Image, MARKER]");
-    assert.equal(string.from([marker, image]), "[MARKER, Image]");
+    own image = baml.media.Image.from_bytes("hi".to_utf8(), null);
+    own marker = MedMarker { n: 1 };
+    borrow a = [image, marker];
+    borrow b = [marker, image];
+    assert.equal(string.from(a), "[Image, MARKER]");
+    assert.equal(string.from(b), "[MARKER, Image]");
 }
 
 test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
     // A prompt renders any media value as a part of its own.
-    let pair = MedPair {
+    own pair = MedPair {
         picture: MedPicture {
             _url: null,
             _bytes: "hi".to_utf8(),
@@ -267,8 +274,8 @@ test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
         },
         marker: MedMarker { n: 1 },
     };
-    let spec = MedDescribe_spec(pair);
-    let request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
+    own spec = MedDescribe_spec(own pair);
+    own request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: spec.tools(),

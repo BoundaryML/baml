@@ -1,5 +1,5 @@
 test "interface conditions can contain falsy primitive values" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "main.baml": `
                 interface Marker {}
@@ -11,19 +11,19 @@ test "interface conditions can contain falsy primitive values" {
         },
     );
     assert.equal(package.diagnostics().length(), 0);
-    let check = package.get_function<(int) -> bool>("root.check");
+    own check = package.get_function<(int) -> bool>("root.check");
     assert.is_true(!check(0));
     assert.is_true(check(1));
 }
 
 test "captured nullable locals remain runtime conditions" {
     for (
-        let mutation in [
+        borrow mutation in [
             "let worker = spawn { value = null; }; await worker;",
             "let change = () -> void { value = null; }; change();",
         ]
     ) {
-        let diagnostics = root.compiler.CompileSuccessDiagnostics(
+        own diagnostics = root.compiler.CompileSuccessDiagnostics(
             {
                 "main.baml": `
                     function predicate() -> bool { true }
@@ -41,7 +41,7 @@ test "captured nullable locals remain runtime conditions" {
 
 test "shared collection entries remain runtime conditions after writes" {
     for (
-        let source in [
+        borrow source in [
             `
                 function predicate() -> bool { true }
                 function main(values: ((() -> bool throws never)?)[]) -> int {

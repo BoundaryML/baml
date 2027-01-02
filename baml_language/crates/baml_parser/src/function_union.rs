@@ -101,6 +101,16 @@ fn items(tokens: &[SigToken<'_>]) -> Option<Vec<Item>> {
                 items.push(Item::Throws);
                 i += 1;
             }
+            TokenKind::Mut | TokenKind::Once
+                if tokens.get(i + 1).map(|t| t.kind) == Some(TokenKind::LParen)
+                    && matching_close(tokens, i + 1).is_some_and(|end| {
+                        tokens.get(end + 1).map(|t| t.kind) == Some(TokenKind::Arrow)
+                    }) =>
+            {
+                let end = matching_close(tokens, i + 1)?;
+                items.push(Item::Head(text(tokens, i, end)));
+                i = end + 2;
+            }
             TokenKind::LParen
                 if matching_close(tokens, i).is_some_and(|end| {
                     tokens.get(end + 1).map(|t| t.kind) == Some(TokenKind::Arrow)
@@ -142,8 +152,16 @@ fn wraps_function(tokens: &[SigToken<'_>], mut start: usize, mut end: usize) -> 
         if start > end {
             return false;
         }
-        if tokens[start].kind == TokenKind::LParen
-            && matching_close(tokens, start).is_some_and(|close| {
+        let head = match tokens[start].kind {
+            TokenKind::Mut | TokenKind::Once
+                if start < end && tokens[start + 1].kind == TokenKind::LParen =>
+            {
+                start + 1
+            }
+            _ => start,
+        };
+        if tokens[head].kind == TokenKind::LParen
+            && matching_close(tokens, head).is_some_and(|close| {
                 tokens.get(close + 1).map(|t| t.kind) == Some(TokenKind::Arrow)
             })
         {

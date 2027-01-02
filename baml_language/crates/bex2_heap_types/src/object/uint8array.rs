@@ -1,7 +1,7 @@
 use core::{
     ffi::c_void,
     ptr::NonNull,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
 use crate::{AbiAtomicPtr, ObjectHeader, ObjectLayout, ThinArc};
@@ -77,8 +77,10 @@ impl BytesObject {
         let Some(nn) = NonNull::new(raw) else {
             return &[];
         };
+        // SAFETY: `self.len` is 8-byte aligned inside `BytesObject` (`align(16)`).
         #[expect(clippy::cast_possible_truncation)]
-        let len = self.len as usize;
+        let len =
+            unsafe { &*(&raw const self.len).cast::<AtomicU64>() }.load(Ordering::Acquire) as usize;
         // SAFETY: `nn` was produced by `ThinArc::<[u8]>::into_raw` for a slice
         // of `len` initialized `u8` bytes (same size/align as `AtomicU8`), and
         // STW-deferred retirement guarantees `nn` is not freed before the next
@@ -156,6 +158,27 @@ impl BytesObject {
             unsafe { ThinArc::<[u8]>::from_raw(nn) }
         })
     }
+
+    /// Empties `self` (`len = 0`, `text = null`) while holding `LOCKED` and
+    /// returns the previous [`ThinArc<[u8]>`] so the caller can return its
+    /// contents and defer retiring the old backing until after STW.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold `self.header`'s `LOCKED` bit.
+    #[inline]
+    #[expect(unsafe_code)]
+    pub unsafe fn take_arc_locked(&self) -> Option<ThinArc<[u8]>> {
+        // SAFETY: `self.len` is 8-byte aligned inside `BytesObject` (`align(16)`).
+        let len_atomic = unsafe { &*(&raw const self.len).cast::<AtomicU64>() };
+        len_atomic.store(0, Ordering::Release);
+        let old_ptr = self.text.swap(core::ptr::null_mut(), Ordering::AcqRel);
+        NonNull::new(old_ptr).map(|nn| {
+            // SAFETY: `old_ptr` was produced by `ThinArc::<[u8]>::into_raw`
+            // and ownership transfers to the caller.
+            unsafe { ThinArc::<[u8]>::from_raw(nn) }
+        })
+    }
 }
 
 impl Drop for BytesObject {
@@ -212,5 +235,27 @@ mod tests {
         drop(retired);
         assert_eq!(lease.strong_count(), 1);
         assert_eq!(&*lease, &[10, 25, 30, 40]);
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn bytes_object_take_arc_locked_empties_buffer() {
+        let obj = BytesObject::new(&[1, 2, 3]);
+        assert_eq!(obj.len, 3);
+        assert_eq!(obj.as_atomic_slice().len(), 3);
+
+        obj.header().lock();
+        // SAFETY: we hold `LOCKED`.
+        let taken = unsafe { obj.take_arc_locked() }.expect("non-empty bytes");
+        obj.header().unlock();
+
+        assert_eq!(&*taken, &[1, 2, 3]);
+        assert_eq!(obj.len, 0);
+        assert!(obj.as_atomic_slice().is_empty());
+
+        obj.header().lock();
+        // SAFETY: we hold `LOCKED`.
+        assert!(unsafe { obj.take_arc_locked() }.is_none());
+        obj.header().unlock();
     }
 }

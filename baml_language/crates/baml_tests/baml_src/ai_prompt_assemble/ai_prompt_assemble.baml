@@ -14,13 +14,14 @@ function apa_prompt(
         cache: (args?: baml.json.json) -> ai.CacheDelimiter throws never,
     ) -> baml.TaggedString,
 ) -> ai.Prompt {
-    let tagged = body(ai.internal.make_role, ai.internal.make_cache);
+    own tagged = body(ai.internal.make_role, ai.internal.make_cache);
     ai.internal.assemble_prompt(tagged.parts, tagged.values)
 }
 
 class ApaPoint {
     x: int
     y: int
+    implements baml.Clone {}
 }
 
 enum ApaCategory {
@@ -30,6 +31,7 @@ enum ApaCategory {
 
 class ApaLabeled {
     tag: string
+    implements baml.Clone {}
     implements baml.ToString {
         function to_string(self) -> string throws never {
             "LBL<" + self.tag + ">"
@@ -42,6 +44,7 @@ class ApaMediaBundle {
     sound: audio
     clip: video
     document: pdf
+    implements baml.Clone {}
 }
 
 class ApaMediaEnvelope {
@@ -75,7 +78,7 @@ test "text_renders_role_headed_prompt" {
 }
 
 test "to_string_is_readable_not_rust_debug" {
-    let rendered = string.from(apa_role_headed());
+    own rendered = string.from(apa_role_headed());
     assert.equal(rendered, "[system]\nYou are helpful.\n\n[user]\nHi World!");
     assert.is_true(!rendered.includes("Adt("));
     assert.is_true(!rendered.includes("String("));
@@ -85,8 +88,8 @@ test "to_string_is_readable_not_rust_debug" {
 }
 
 function apa_fold_messages(p: ai.Prompt) -> string {
-    let out = "";
-    for (let m in p.messages()) {
+    own out = "";
+    for (borrow m in p.messages()) {
         out += m.role + "=" + m.content + ";";
     }
     out
@@ -101,26 +104,26 @@ function apa_roleless_messages() -> ai.PromptMessage[] {
 }
 
 test "roleless_prompt_keeps_empty_role_and_whitespace" {
-    let msgs = apa_roleless_messages();
+    own msgs = apa_roleless_messages();
     assert.equal(msgs.length(), 1);
     assert.equal(msgs[0].role, "");
     assert.equal(msgs[0].content, "Just a system prompt.");
     assert.equal(apa_prompt`Just a system prompt.`.text(), "Just a system prompt.");
 
-    let padded = apa_prompt`  keep spaces  `;
+    own padded = apa_prompt`  keep spaces  `;
     assert.equal(padded.text(), "  keep spaces  ");
     assert.equal(padded.messages()[0].content, "  keep spaces  ")
 }
 
 test "empty_prompts_keep_single_empty_string_part" {
-    let empty = ai.internal.assemble_prompt([""], []);
+    own empty = ai.internal.assemble_prompt([""], []);
     assert.equal(empty.text(), "");
     assert.equal(empty.messages().length(), 1);
     assert.equal(empty.messages()[0].role, "");
     assert.equal(empty.messages()[0].parts.length(), 1);
     assert.equal(empty.messages()[0].parts[0], "");
 
-    let blank_role = apa_prompt`${role("user")}   `;
+    own blank_role = apa_prompt`${role("user")}   `;
     assert.equal(blank_role.text(), "[user]\n");
     assert.equal(blank_role.messages().length(), 1);
     assert.equal(blank_role.messages()[0].role, "user");
@@ -132,17 +135,17 @@ test "empty_prompts_keep_single_empty_string_part" {
 // ─── 2. role metadata preservation and isolation ──────────────────────────────
 
 function apa_metadata_survives() -> json {
-    let cached = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
-    let p = apa_prompt`${cached}Long shared preamble.${role("user")}Hi World!`;
-    let out: json[] = [];
-    for (let m in p.messages()) {
+    own cached = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
+    own p = apa_prompt`${cached}Long shared preamble.${role("user")}Hi World!`;
+    own out: json[] = [];
+    for (borrow m in p.messages()) {
         out.push({ "role": m.role, "metadata": baml.json.from(m.metadata) });
     }
     out
 }
 
 test "message_metadata_survives_prompt_assembly" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "metadata": { "cache_control": { "type": "ephemeral" } } },
         { "role": "user", "metadata": {} },
     ];
@@ -150,18 +153,18 @@ test "message_metadata_survives_prompt_assembly" {
 }
 
 function apa_each_role_metadata() -> json {
-    let system = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
-    let user = ai.Role { name: "user", metadata: { "priority": 3 } };
-    let p = apa_prompt`${system}Rules${user}Hello`;
-    let out: json[] = [];
-    for (let m in p.messages()) {
+    own system = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
+    own user = ai.Role { name: "user", metadata: { "priority": 3 } };
+    own p = apa_prompt`${system}Rules${user}Hello`;
+    own out: json[] = [];
+    for (borrow m in p.messages()) {
         out.push({ "role": m.role, "metadata": baml.json.from(m.metadata) });
     }
     out
 }
 
 test "each_role_keeps_its_metadata" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "metadata": { "cache_control": { "type": "ephemeral" } } },
         { "role": "user", "metadata": { "priority": 3 } },
     ];
@@ -169,18 +172,19 @@ test "each_role_keeps_its_metadata" {
 }
 
 function apa_messages_are_isolated() -> string {
-    let meta: map<string, json> = { "tag": "original" };
-    let r = ai.Role { name: "system", metadata: meta };
-    let p = apa_prompt`${r}Hello`;
+    own meta: map<string, json> = { "tag": "original" };
+    own r = ai.Role { name: "system", metadata: meta.clone() };
+    own p = apa_prompt`${r}Hello`;
     // Mutating caller metadata after assembly must not affect the assembled prompt.
     meta["tag"] = "mutated_caller";
     // Mutating returned messages/parts/metadata must not affect subsequent calls.
-    let first = p.messages();
-    first[0].parts.push("extra");
-    first[0].metadata["tag"] = "mutated_returned";
-    let second = p.messages();
-    let tag = match (second[0].metadata.get("tag")) {
-        let s: string => s,
+    own first = p.messages();
+    own ai.PromptMessage { parts, metadata } = first.remove(0);
+    parts.push("extra");
+    metadata["tag"] = "mutated_returned";
+    own second = p.messages();
+    own tag = match (second[0].metadata.get("tag")) {
+        borrow s: string => s,
         _ => "missing",
     };
     `${tag}|${second[0].parts.length()}`
@@ -193,14 +197,14 @@ test "prompt_messages_are_isolated_from_mutation" {
 // ─── 3. assemble_llm_prompt synthetic system role ─────────────────────────────
 
 function apa_llm_roleless() -> ai.Prompt {
-    let parts: string[] = ["  Hello, ", "! Age ", ".  "];
-    let values: unknown[] = ["Alice", 30];
+    own parts: string[] = ["  Hello, ", "! Age ", ".  "];
+    own values: unknown[] = ["Alice", 30];
     ai.internal.assemble_llm_prompt(parts, values)
 }
 
 test "assemble_llm_prompt_wraps_roleless_in_synthetic_system_without_trim" {
-    let p = apa_llm_roleless();
-    let msgs = p.messages();
+    own p = apa_llm_roleless();
+    own msgs = p.messages();
     assert.equal(msgs.length(), 1);
     assert.equal(msgs[0].role, "system");
     assert.equal(msgs[0].content, "  Hello, Alice! Age 30.  ");
@@ -209,14 +213,14 @@ test "assemble_llm_prompt_wraps_roleless_in_synthetic_system_without_trim" {
 }
 
 function apa_llm_leading_prelude_before_role() -> ai.Prompt {
-    let parts: string[] = ["  Leading prelude  ", "\n  User question  "];
-    let values: unknown[] = [ai.internal.make_role("user")];
+    own parts: string[] = ["  Leading prelude  ", "\n  User question  "];
+    own values: unknown[] = [ai.internal.make_role("user")];
     ai.internal.assemble_llm_prompt(parts, values)
 }
 
 test "assemble_llm_prompt_trims_all_messages_when_any_authored_role_exists" {
-    let p = apa_llm_leading_prelude_before_role();
-    let msgs = p.messages();
+    own p = apa_llm_leading_prelude_before_role();
+    own msgs = p.messages();
     assert.equal(msgs.length(), 2);
     assert.equal(msgs[0].role, "system");
     assert.equal(msgs[0].content, "Leading prelude");
@@ -227,14 +231,14 @@ test "assemble_llm_prompt_trims_all_messages_when_any_authored_role_exists" {
 }
 
 function apa_llm_leading_whitespace_before_explicit_role() -> ai.Prompt {
-    let parts: string[] = ["   \n  ", "\n  Rules  \n", "\n  Hi  \n"];
-    let values: unknown[] = [ai.internal.make_role("system"), ai.internal.make_role("user")];
+    own parts: string[] = ["   \n  ", "\n  Rules  \n", "\n  Hi  \n"];
+    own values: unknown[] = [ai.internal.make_role("system"), ai.internal.make_role("user")];
     ai.internal.assemble_llm_prompt(parts, values)
 }
 
 test "assemble_llm_prompt_skips_synthetic_system_for_leading_whitespace_role" {
-    let p = apa_llm_leading_whitespace_before_explicit_role();
-    let msgs = p.messages();
+    own p = apa_llm_leading_whitespace_before_explicit_role();
+    own msgs = p.messages();
     assert.equal(msgs.length(), 2);
     assert.equal(msgs[0].role, "system");
     assert.equal(msgs[0].content, "Rules");
@@ -245,20 +249,20 @@ test "assemble_llm_prompt_skips_synthetic_system_for_leading_whitespace_role" {
 // ─── 4. media parts & cache delimiters ────────────────────────────────────────
 
 function apa_all_media_parts() -> string {
-    let img = image.from_url("https://example.com/photo.png", "image/png");
-    let sound = audio.from_url("https://example.com/sound.mp3", "audio/mpeg");
-    let movie = video.from_url("https://example.com/movie.mp4", "video/mp4");
-    let document = pdf.from_url("https://example.com/document.pdf", "application/pdf");
-    let p = apa_prompt`before:${img}:${sound}:${movie}:${document}:after`;
-    let kinds: string[] = [];
-    for (let part in p.messages()[0].parts) {
+    own img = image.from_url("https://example.com/photo.png", "image/png");
+    own sound = audio.from_url("https://example.com/sound.mp3", "audio/mpeg");
+    own movie = video.from_url("https://example.com/movie.mp4", "video/mp4");
+    own document = pdf.from_url("https://example.com/document.pdf", "application/pdf");
+    own p = apa_prompt`before:${img}:${sound}:${movie}:${document}:after`;
+    own kinds: string[] = [];
+    for (borrow part in p.messages()[0].parts) {
         match (part) {
-            let text: string => kinds.push(`text=${text}`),
-            let i: baml.media.Image => kinds.push(`image=${i.url() ?? ""}`),
-            let a: baml.media.Audio => kinds.push(`audio=${a.url() ?? ""}`),
-            let v: baml.media.Video => kinds.push(`video=${v.url() ?? ""}`),
-            let d: baml.media.Pdf => kinds.push(`pdf=${d.url() ?? ""}`),
-            let delimiter: ai.CacheDelimiter => kinds.push(`cache=${baml.json.stringify(delimiter.args)}`),
+            borrow text: string => kinds.push(`text=${text}`),
+            borrow i: baml.media.Image => kinds.push(`image=${i.url() ?? ""}`),
+            borrow a: baml.media.Audio => kinds.push(`audio=${a.url() ?? ""}`),
+            borrow v: baml.media.Video => kinds.push(`video=${v.url() ?? ""}`),
+            borrow d: baml.media.Pdf => kinds.push(`pdf=${d.url() ?? ""}`),
+            borrow delimiter: ai.CacheDelimiter => kinds.push(`cache=${baml.json.stringify(delimiter.args)}`),
         }
     }
     kinds.join("|")
@@ -272,10 +276,10 @@ test "message_parts_preserve_all_media_structurally" {
 }
 
 function apa_media_base64_and_whitespace_drop() -> string {
-    let short_img = image.from_base64("YWJj", "image/png");
-    let long_img = image.from_base64("0123456789abcdef", "image/png");
-    let p = apa_prompt`  ${short_img}   ${long_img}  `;
-    let msgs = p.messages();
+    own short_img = image.from_base64("YWJj", "image/png");
+    own long_img = image.from_base64("0123456789abcdef", "image/png");
+    own p = apa_prompt`  ${short_img}   ${long_img}  `;
+    own msgs = p.messages();
     `${msgs[0].parts.length()}|${msgs[0].content}`
 }
 
@@ -287,21 +291,21 @@ test "media_base64_formatting_and_whitespace_between_media_dropped" {
 }
 
 function apa_cache_delimiter_parts() -> json {
-    let img = image.from_url("https://example.com/photo.png", "image/png");
-    let p = apa_prompt`${role("system")}
+    own img = image.from_url("https://example.com/photo.png", "image/png");
+    own p = apa_prompt`${role("system")}
         Be terse.
         ${role("user")}
         before ${img} after
         ${cache(args = { "type": "default", "ttl": "1h" })}
         question
     `;
-    let out: json[] = [];
-    for (let message in p.messages()) {
-        let parts: json[] = [];
-        for (let part in message.parts) {
+    own out: json[] = [];
+    for (borrow message in p.messages()) {
+        own parts: json[] = [];
+        for (borrow part in message.parts) {
             match (part) {
-                let text: string => parts.push({ "text": text }),
-                let delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args }),
+                borrow text: string => parts.push({ "text": text }),
+                borrow delimiter: ai.CacheDelimiter => parts.push({ "cache": delimiter.args.clone() }),
                 _ => parts.push("media"),
             }
         }
@@ -311,7 +315,7 @@ function apa_cache_delimiter_parts() -> json {
 }
 
 test "cache_delimiter_is_a_part_where_it_was_written" {
-    let expected: json = [
+    own expected: json = [
         { "role": "system", "parts": [{ "text": "Be terse." }] },
         {
             "role": "user",
@@ -328,8 +332,8 @@ test "cache_delimiter_is_a_part_where_it_was_written" {
 }
 
 function apa_cache_delimiter_text() -> string {
-    let marked = apa_prompt`${role("user")}stable ${cache(args = { "type": "default" })}variable ${cache(args = { "type": "default" })}`;
-    let plain = apa_prompt`${role("user")}stable variable `;
+    own marked = apa_prompt`${role("user")}stable ${cache(args = { "type": "default" })}variable ${cache(args = { "type": "default" })}`;
+    own plain = apa_prompt`${role("user")}stable variable `;
     [
         marked.text(),
         (marked.text() == plain.text()).to_string(),
@@ -345,11 +349,11 @@ test "cache_delimiter_holds_no_text" {
 // ─── 5. composites, ToString overrides, and nested media ──────────────────────
 
 function apa_composites_and_enum() -> string {
-    let pt = ApaPoint { x: 1, y: 2 };
-    let xs = [10, 20, 30];
-    let cat = ApaCategory.SPORTS;
-    let from_prompt = apa_prompt`Point ${pt} list ${xs} cat ${cat}`.text();
-    let from_string = `Point ${pt} list ${xs} cat ${cat}`;
+    own pt = ApaPoint { x: 1, y: 2 };
+    own xs = [10, 20, 30];
+    own cat = ApaCategory.SPORTS;
+    own from_prompt = apa_prompt`Point ${pt.clone()} list ${xs.clone()} cat ${cat}`.text();
+    own from_string = `Point ${pt} list ${xs} cat ${cat}`;
     from_prompt + " <=> " + from_string
 }
 
@@ -361,8 +365,8 @@ test "prompt_interpolates_class_array_and_enum_like_ordinary_string" {
 }
 
 function apa_tostring_override() -> string {
-    let v = ApaLabeled { tag: "hi" };
-    apa_prompt`${role("system")}head ${v}${role("user")}tail ${v}`.text()
+    own v = ApaLabeled { tag: "hi" };
+    apa_prompt`${role("system")}head ${v.clone()}${role("user")}tail ${v}`.text()
 }
 
 test "prompt_interpolation_honors_to_string_override" {
@@ -370,22 +374,22 @@ test "prompt_interpolation_honors_to_string_override" {
 }
 
 function apa_nested_media() -> string {
-    let bundle = ApaMediaBundle {
+    own bundle = ApaMediaBundle {
         picture: image.from_url("https://example.com/picture.png", "image/png"),
         sound: audio.from_url("https://example.com/sound.wav", "audio/wav"),
         clip: video.from_url("https://example.com/clip.mp4", "video/mp4"),
         document: pdf.from_url("https://example.com/document.pdf", "application/pdf"),
     };
-    let envelope = ApaMediaEnvelope {
-        primary: bundle,
-        gallery: [bundle],
+    own envelope = ApaMediaEnvelope {
+        primary: bundle.clone(),
+        gallery: [bundle.clone()],
         lookup: { "copy": bundle },
     };
     apa_prompt`${role("user")}Inspect ${envelope}`.text()
 }
 
 test "prompt_preserves_media_nested_in_classes_arrays_and_maps" {
-    let rendered = apa_nested_media();
+    own rendered = apa_nested_media();
     assert.contains(rendered, "[user]\nInspect ApaMediaEnvelope");
     assert.contains(rendered, "primary: ApaMediaBundle");
     assert.contains(rendered, "gallery: [ApaMediaBundle");
@@ -398,9 +402,9 @@ test "prompt_preserves_media_nested_in_classes_arrays_and_maps" {
 }
 
 function apa_nested_media_in_tuple() -> string {
-    let img = image.from_url("https://example.com/tuple.png", "image/png");
-    let pair = ("label", img);
-    let p = apa_prompt`${pair}`;
+    own img = image.from_url("https://example.com/tuple.png", "image/png");
+    own pair = ("label", img);
+    own p = apa_prompt`${pair}`;
     `${p.messages()[0].parts.length()}|${p.text()}`
 }
 
@@ -412,7 +416,7 @@ test "prompt_preserves_media_nested_in_tuple" {
 }
 
 function apa_nested_tostring_and_media() -> string {
-    let value = ApaLabeledMedia {
+    own value = ApaLabeledMedia {
         label: ApaLabeled { tag: "hi" },
         picture: image.from_url("https://example.com/picture.png", "image/png"),
     };
@@ -427,10 +431,10 @@ test "prompt_preserves_nested_tostring_overrides_beside_media" {
 }
 
 function apa_parent_tostring_owns_media() -> string {
-    let value = ApaRedactedMedia {
+    own value = ApaRedactedMedia {
         picture: image.from_url("https://example.com/secret.png", "image/png"),
     };
-    let p = apa_prompt`${value}`;
+    own p = apa_prompt`${value}`;
     `${p.messages()[0].parts.length()}|${p.text()}`
 }
 
@@ -441,9 +445,9 @@ test "prompt_parent_tostring_override_owns_media_subtree" {
 // ─── 6. dynamic control flow (${for}, ${if}) inside tagged prompt ─────────────
 
 function apa_dynamic_template() -> string {
-    let items = ["alpha", "beta"];
-    let include_note = true;
-    apa_prompt`${role("user")}Items:${for (let x in items)} [${x}]${endfor}${if (include_note)} (done)${endif}`.text()
+    own items = ["alpha", "beta"];
+    own include_note = true;
+    apa_prompt`${role("user")}Items:${for (borrow x in items)} [${x}]${endfor}${if (include_note)} (done)${endif}`.text()
 }
 
 test "prompt_supports_for_and_if_in_tagged_template" {
@@ -454,7 +458,7 @@ test "prompt_supports_for_and_if_in_tagged_template" {
 
 function apa_non_finite_cache_panic() -> string {
     {
-        let _ = apa_prompt`Hello.${cache(args = { "ttl": float.nan() })}`;
+        own _ = apa_prompt`Hello.${cache(args = { "ttl": float.nan() })}`;
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,
@@ -464,7 +468,7 @@ function apa_non_finite_cache_panic() -> string {
 
 function apa_non_finite_role_panic() -> string {
     {
-        let _ = apa_prompt`${role("user", metadata = { "weight": float.inf() })}Hello.`;
+        own _ = apa_prompt`${role("user", metadata = { "weight": float.inf() })}Hello.`;
         "rendered"
     } catch_all_panics (e) {
         baml.panics.UserPanic => e.message,
@@ -473,11 +477,11 @@ function apa_non_finite_role_panic() -> string {
 }
 
 test "non_json_prompt_metadata_and_cache_args_panic" {
-    let cache_msg = apa_non_finite_cache_panic();
+    own cache_msg = apa_non_finite_cache_panic();
     assert.contains(cache_msg, "the `args` of an `ai.CacheDelimiter`:");
     assert.contains(cache_msg, "NaN");
 
-    let role_msg = apa_non_finite_role_panic();
+    own role_msg = apa_non_finite_role_panic();
     assert.contains(role_msg, "the `metadata` of role `user`:");
     assert.contains(role_msg, "inf")
 }

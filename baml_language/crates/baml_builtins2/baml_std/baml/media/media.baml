@@ -10,8 +10,8 @@
 /// Implement it in the class body; the class declares the five fields.
 interface Media requires reflect.AnyClass {
     _url: string?,
-    _bytes: uint8array?,
-    _base64: string?,
+    mut _bytes: uint8array?,
+    mut _base64: string?,
     _mime_type: string?,
     _name: string?,
 
@@ -29,19 +29,20 @@ interface Media requires reflect.AnyClass {
     /// - `Timeout` if fetching the URL takes longer than 30 seconds.
     /// - `InvalidArgument` if the base64 text is invalid, or the value holds
     ///   no content at all.
-    function bytes(self) -> uint8array
+    function bytes(mut self) -> uint8array
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
-        if let text: string = self._base64 {
+        if (borrow text: string = self._base64) {
             return uint8array.from_base64(text);
         }
-        if let held: uint8array = self._bytes {
+        if (borrow held: uint8array = self._bytes) {
             return held.slice(0, held.length());
         }
-        let fetched = _fetch(self._url);
-        self._bytes = fetched;
+        own fetched = _fetch(self._url);
         // The kept array stays the value's own.
-        fetched.slice(0, fetched.length())
+        own copy = fetched.slice(0, fetched.length());
+        self._bytes = fetched;
+        copy
     }
 
     /// Returns the content as base64 text: the held text, else `bytes()`
@@ -50,7 +51,7 @@ interface Media requires reflect.AnyClass {
     /// # Throws
     ///
     /// As `bytes()`.
-    function base64(self) -> string
+    function base64(mut self) -> string
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
         self._base64 ?? self.bytes().to_base64()
@@ -64,7 +65,7 @@ interface Media requires reflect.AnyClass {
     /// - `Io` if the URL cannot be fetched or answers with an error status.
     /// - `Timeout` if fetching takes longer than 30 seconds.
     /// - `InvalidArgument` if the value has no URL.
-    function refresh(self) -> void
+    function refresh(mut self) -> void
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
         self._base64 = _fetch(self._url).to_base64();
@@ -98,19 +99,19 @@ interface Media requires reflect.AnyClass {
 function _fetch(url: string?) -> uint8array
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 {
-    let source = url
+    own source = url
         ?? throw root.errors.InvalidArgument {
             message: "media holds no URL, bytes or base64 content",
         };
     if (source.starts_with("data:")) {
-        if let marker: int = source.index_of(";base64,") {
+        if (own marker: int = source.index_of(";base64,")) {
             return uint8array.from_base64(source.slice(marker + 8, source.length()));
         }
         throw root.errors.InvalidArgument {
             message: "a data: URL with no ;base64, marker has no payload to read",
         };
     }
-    let response = root.http.fetch(source, timeout = root.time.Duration.from_seconds(30));
+    own response = root.http.fetch(source, timeout = root.time.Duration.from_seconds(30));
     if (!response.ok()) {
         throw root.errors.Io {
             message: `media URL ${source} returned HTTP ${response.status_code}`,
@@ -127,16 +128,16 @@ function _fetch(url: string?) -> uint8array
 /// Host media constructors run without the engine and keep a copy of this
 /// table, `mime_for` in `crates/bex_vm_types/src/media.rs`; change both.
 function mime_for(source: string, fallback: string) -> string throws never {
-    let path = source;
+    own path = source;
     if (source.includes("://")) {
-        if let query: int = path.index_of("?") {
+        if (own query: int = path.index_of("?")) {
             path = path.slice(0, query);
         }
-        if let fragment: int = path.index_of("#") {
+        if (own fragment: int = path.index_of("#")) {
             path = path.slice(0, fragment);
         }
     }
-    let extension = if let dot: int = path.last_index_of(".") {
+    own extension = if (own dot: int = path.last_index_of(".")) {
         path.slice(dot + 1, path.length())
     } else {
         ""
@@ -144,7 +145,7 @@ function mime_for(source: string, fallback: string) -> string throws never {
     if (extension.includes("/") || extension.includes("\\")) {
         return fallback;
     }
-    let audio = fallback.starts_with("audio/");
+    own audio = fallback.starts_with("audio/");
     match (extension.to_lower_case()) {
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
@@ -185,11 +186,11 @@ function mime_for(source: string, fallback: string) -> string throws never {
 }
 
 function _file_name(path: string) -> string? throws never {
-    let trimmed = path;
+    own trimmed = path;
     while (trimmed.length() > 1 && trimmed.ends_with("/")) {
         trimmed = trimmed.slice(0, trimmed.length() - 1);
     }
-    let base = if let slash: int = trimmed.last_index_of("/") {
+    own base = if (own slash: int = trimmed.last_index_of("/")) {
         trimmed.slice(slash + 1, trimmed.length())
     } else {
         trimmed
@@ -204,8 +205,8 @@ function _same(a: Media, b: Media) -> bool throws never {
     if (a._mime_type != b._mime_type) {
         return false;
     }
-    if let a_url: string = a._url {
-        if let b_url: string = b._url {
+    if (borrow a_url: string = a._url) {
+        if (borrow b_url: string = b._url) {
             return a_url == b_url;
         }
         return false;
@@ -213,7 +214,7 @@ function _same(a: Media, b: Media) -> bool throws never {
     if (b._url != null) {
         return false;
     }
-    let a_bytes = _held_bytes(a);
+    own a_bytes = _held_bytes(a);
     if (a_bytes == null && _held_bytes(b) == null) {
         return a._base64 == b._base64;
     }
@@ -221,44 +222,47 @@ function _same(a: Media, b: Media) -> bool throws never {
 }
 
 function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
-    if let url: string = m._url {
+    if (borrow url: string = m._url) {
         state.write(url.to_utf8());
         return;
     }
-    if let content: uint8array = _held_bytes(m) {
+    if (borrow content: uint8array = _held_bytes(m)) {
         state.write(content);
-    } else if let text: string = m._base64 {
+    } else if (borrow text: string = m._base64) {
         state.write(text.to_utf8());
     }
 }
 
 function _held_bytes(m: Media) -> uint8array? throws never {
-    if let text: string = m._base64 {
+    if (borrow text: string = m._base64) {
         return uint8array.from_base64(text) catch_all (_) {
             _ => null,
         };
     }
-    m._bytes
+    if (borrow held: uint8array = m._bytes) {
+        return held.slice(0, held.length());
+    }
+    null
 }
 
 function _to_json(m: Media, kind: string) -> root.json.json throws never {
-    let out: map<string, root.json.json> = map {};
+    own out: map<string, root.json.json> = map {};
     out["kind"] = kind;
-    if let url: string = m._url {
+    if (borrow url: string = m._url) {
         out["source"] = "url";
         out["value"] = url;
     } else {
         out["source"] = "base64";
-        out["value"] = if let text: string = m._base64 {
+        out["value"] = if (borrow text: string = m._base64) {
             text
-        } else if let bytes: uint8array = m._bytes {
+        } else if (borrow bytes: uint8array = m._bytes) {
             bytes.to_base64()
         } else {
             ""
         };
     }
     out["mime"] = m._mime_type;
-    if let name: string = m._name {
+    if (borrow name: string = m._name) {
         out["name"] = name;
     }
     out
@@ -276,65 +280,66 @@ class _Envelope {
 /// reading a path out of data would let any JSON name a file to read. A key
 /// that is not a string reads as absent.
 function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.json.DecodeError {
-    let object = match (j) {
-        let object: map<string, root.json.json> => object,
+    match (j) {
+        borrow object: map<string, root.json.json> => {
+            borrow text = (key: string) -> string? throws never {
+                if (borrow value: string = object.get(key)) {
+                    return value;
+                }
+                null
+            };
+            own tagged = text("kind")
+                ?? throw root.json.DecodeError {
+                    message: "media object missing `kind`",
+                    path: "",
+                };
+            if (tagged != kind) {
+                throw root.json.DecodeError {
+                    message: "media kind mismatch: expected `" + kind + "`, got `" + tagged + "`",
+                    path: "",
+                };
+            }
+            own source = text("source")
+                ?? throw root.json.DecodeError {
+                    message: "media object missing `source`",
+                    path: "",
+                };
+            own value = text("value")
+                ?? throw root.json.DecodeError {
+                    message: "media object missing `value`",
+                    path: "",
+                };
+            own mime = text("mime");
+            match (source) {
+                "url" => _Envelope {
+                    url: value,
+                    base64: null,
+                    mime: mime,
+                    name: null,
+                },
+                "base64" | "inline" => _Envelope {
+                    url: null,
+                    base64: value,
+                    mime: mime,
+                    name: text("name"),
+                },
+                "file" => {
+                    throw root.json.DecodeError {
+                        message: "media source `file` is not supported: a file is read when the value is built (use `from_file`), so JSON carries its content as `base64`",
+                        path: "",
+                    };
+                },
+                _ => {
+                    throw root.json.DecodeError {
+                        message: "unknown media source `" + source + "` (expected url|base64)",
+                        path: "",
+                    };
+                },
+            }
+        },
         _ => {
             throw root.json.DecodeError {
                 message: "expected tagged media object {kind, source, value, mime}",
-                path: "",
-            };
-        },
-    };
-    let text = (key: string) -> string? throws never {
-        if let value: string = object.get(key) {
-            return value;
-        }
-        null
-    };
-    let tagged = text("kind")
-        ?? throw root.json.DecodeError {
-            message: "media object missing `kind`",
-            path: "",
-        };
-    if (tagged != kind) {
-        throw root.json.DecodeError {
-            message: "media kind mismatch: expected `" + kind + "`, got `" + tagged + "`",
-            path: "",
-        };
-    }
-    let source = text("source")
-        ?? throw root.json.DecodeError {
-            message: "media object missing `source`",
-            path: "",
-        };
-    let value = text("value")
-        ?? throw root.json.DecodeError {
-            message: "media object missing `value`",
-            path: "",
-        };
-    let mime = text("mime");
-    match (source) {
-        "url" => _Envelope {
-            url: value,
-            base64: null,
-            mime: mime,
-            name: null,
-        },
-        "base64" | "inline" => _Envelope {
-            url: null,
-            base64: value,
-            mime: mime,
-            name: text("name"),
-        },
-        "file" => {
-            throw root.json.DecodeError {
-                message: "media source `file` is not supported: a file is read when the value is built (use `from_file`), so JSON carries its content as `base64`",
-                path: "",
-            };
-        },
-        _ => {
-            throw root.json.DecodeError {
-                message: "unknown media source `" + source + "` (expected url|base64)",
                 path: "",
             };
         },
@@ -347,10 +352,12 @@ function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.js
 /// value is built from it: the value holds its content, never its path.
 class Pdf {
     _url: string?,
-    _bytes: uint8array?,
-    _base64: string?,
+    mut _bytes: uint8array?,
+    mut _base64: string?,
     _mime_type: string?,
     _name: string?,
+
+    implements root.Clone {}
 
     implements Media {
         function effective_mime_type(self) -> string throws never {
@@ -375,8 +382,8 @@ class Pdf {
 
     implements root.FromJson {
         function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
-            let read = _from_json(j, "pdf");
-            if let name: string = read.name {
+            own read = _from_json(j, "pdf");
+            if (borrow name: string = read.name) {
                 return Pdf.from_file_content(name, read.base64 ?? "", read.mime);
             }
             Pdf {
@@ -436,9 +443,9 @@ class Pdf {
     function from_file(file: string, mime_type: string?) -> pdf
         throws root.errors.Io | root.errors.InvalidArgument
     {
-        let handle = root.fs.open(file, "r");
+        own handle = root.fs.open(file, "r");
         defer { handle.close() }
-        let base = _file_name(file);
+        own base = _file_name(file);
         Pdf {
             _url: null,
             _bytes: handle.bytes(),
@@ -454,7 +461,7 @@ class Pdf {
     function from_file_content(file: string, base64: string, mime_type: string?) -> pdf
         throws never
     {
-        let base = _file_name(file);
+        own base = _file_name(file);
         Pdf {
             _url: null,
             _bytes: null,
@@ -478,10 +485,12 @@ class Pdf {
 /// value is built from it: the value holds its content, never its path.
 class Audio {
     _url: string?,
-    _bytes: uint8array?,
-    _base64: string?,
+    mut _bytes: uint8array?,
+    mut _base64: string?,
     _mime_type: string?,
     _name: string?,
+
+    implements root.Clone {}
 
     implements Media {
         function effective_mime_type(self) -> string throws never {
@@ -506,8 +515,8 @@ class Audio {
 
     implements root.FromJson {
         function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
-            let read = _from_json(j, "audio");
-            if let name: string = read.name {
+            own read = _from_json(j, "audio");
+            if (borrow name: string = read.name) {
                 return Audio.from_file_content(name, read.base64 ?? "", read.mime);
             }
             Audio {
@@ -567,9 +576,9 @@ class Audio {
     function from_file(file: string, mime_type: string?) -> audio
         throws root.errors.Io | root.errors.InvalidArgument
     {
-        let handle = root.fs.open(file, "r");
+        own handle = root.fs.open(file, "r");
         defer { handle.close() }
-        let base = _file_name(file);
+        own base = _file_name(file);
         Audio {
             _url: null,
             _bytes: handle.bytes(),
@@ -585,7 +594,7 @@ class Audio {
     function from_file_content(file: string, base64: string, mime_type: string?) -> audio
         throws never
     {
-        let base = _file_name(file);
+        own base = _file_name(file);
         Audio {
             _url: null,
             _bytes: null,
@@ -609,10 +618,12 @@ class Audio {
 /// value is built from it: the value holds its content, never its path.
 class Video {
     _url: string?,
-    _bytes: uint8array?,
-    _base64: string?,
+    mut _bytes: uint8array?,
+    mut _base64: string?,
     _mime_type: string?,
     _name: string?,
+
+    implements root.Clone {}
 
     implements Media {
         function effective_mime_type(self) -> string throws never {
@@ -637,8 +648,8 @@ class Video {
 
     implements root.FromJson {
         function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
-            let read = _from_json(j, "video");
-            if let name: string = read.name {
+            own read = _from_json(j, "video");
+            if (borrow name: string = read.name) {
                 return Video.from_file_content(name, read.base64 ?? "", read.mime);
             }
             Video {
@@ -698,9 +709,9 @@ class Video {
     function from_file(file: string, mime_type: string?) -> video
         throws root.errors.Io | root.errors.InvalidArgument
     {
-        let handle = root.fs.open(file, "r");
+        own handle = root.fs.open(file, "r");
         defer { handle.close() }
-        let base = _file_name(file);
+        own base = _file_name(file);
         Video {
             _url: null,
             _bytes: handle.bytes(),
@@ -716,7 +727,7 @@ class Video {
     function from_file_content(file: string, base64: string, mime_type: string?) -> video
         throws never
     {
-        let base = _file_name(file);
+        own base = _file_name(file);
         Video {
             _url: null,
             _bytes: null,
@@ -740,10 +751,12 @@ class Video {
 /// value is built from it: the value holds its content, never its path.
 class Image {
     _url: string?,
-    _bytes: uint8array?,
-    _base64: string?,
+    mut _bytes: uint8array?,
+    mut _base64: string?,
     _mime_type: string?,
     _name: string?,
+
+    implements root.Clone {}
 
     implements Media {
         function effective_mime_type(self) -> string throws never {
@@ -768,8 +781,8 @@ class Image {
 
     implements root.FromJson {
         function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
-            let read = _from_json(j, "image");
-            if let name: string = read.name {
+            own read = _from_json(j, "image");
+            if (borrow name: string = read.name) {
                 return Image.from_file_content(name, read.base64 ?? "", read.mime);
             }
             Image {
@@ -829,9 +842,9 @@ class Image {
     function from_file(file: string, mime_type: string?) -> image
         throws root.errors.Io | root.errors.InvalidArgument
     {
-        let handle = root.fs.open(file, "r");
+        own handle = root.fs.open(file, "r");
         defer { handle.close() }
-        let base = _file_name(file);
+        own base = _file_name(file);
         Image {
             _url: null,
             _bytes: handle.bytes(),
@@ -847,7 +860,7 @@ class Image {
     function from_file_content(file: string, base64: string, mime_type: string?) -> image
         throws never
     {
-        let base = _file_name(file);
+        own base = _file_name(file);
         Image {
             _url: null,
             _bytes: null,

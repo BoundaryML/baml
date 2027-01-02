@@ -31,17 +31,16 @@ pub(crate) use baml_bcu::mir::passes::{
     terminator_defines, values::Liveness,
 };
 use baml_bcu::{
-    FuncKey, LocalTypeDecl, LocalTypeDef,
+    FuncId, FuncKey, LocalTypeDecl, LocalTypeDef,
     mir::{
-        AggregateKind, BlockId, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, Place,
-        RuntimeTy, Rvalue, StatementKind, Terminator,
+        AggregateKind, BlockId, MirFunction, MirFunctionBody, MirFunctionKind, OptLevel, RuntimeTy,
+        Rvalue, StatementKind, Terminator,
         memory::{ClobberModel, IndexTraps},
         passes::{
             cleanup::{
                 eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
                 propagate_copies, release_body_cells, reorder_blocks_rpo,
             },
-            keep_alive::simplify_keep_alives,
             redundancy, values,
         },
     },
@@ -106,11 +105,14 @@ pub fn optimize_with_active(
         .collect();
     let mut escape =
         (opt >= OptLevel::Two).then(|| crate::escape::ProgramEscape::without_summaries(program));
-    let well_known = if opt >= OptLevel::Two {
-        scalar_replace::WellKnownTypes::extract(program)
-    } else {
-        scalar_replace::WellKnownTypes::default()
-    };
+    let well_known = scalar_replace::WellKnownTypes::extract(&program.packages, &program.type_defs);
+
+    let derived_clone = devirtualize::DerivedCloneTargets::extract(
+        well_known,
+        &program.packages,
+        &program.type_defs,
+        &program.funcs,
+    );
 
     let LinkedMirProgram {
         packages,
@@ -121,8 +123,14 @@ pub fn optimize_with_active(
         has_stub_packages,
         ..
     } = program;
-    let impl_index =
-        devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts, *has_stub_packages);
+    let impl_index = devirtualize::ImplIndex::new(
+        impl_rules,
+        type_defs,
+        func_layouts,
+        *has_stub_packages,
+        well_known,
+        derived_clone,
+    );
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 
@@ -167,14 +175,62 @@ pub fn optimize_with_active(
     }
 }
 
+fn func_references_type_def(func: &MirFunction, target: baml_bcu::TypeDefId) -> bool {
+    use std::ops::ControlFlow;
+
+    use baml_bcu::mir::MirVisitor;
+
+    struct Finder {
+        target: baml_bcu::TypeDefId,
+    }
+
+    impl MirVisitor<'_, ()> for Finder {
+        fn visit_type_def(&mut self, id: &baml_bcu::TypeDefId) -> ControlFlow<()> {
+            if *id == self.target {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+
+    let mut finder = Finder { target };
+    finder.visit_function(func).is_break()
+}
+
 pub fn prune_inactive_function_bodies(
     program: &mut LinkedMirProgram,
     active_funcs: &[bool],
 ) -> usize {
+    // When `baml.Clone` is referenced by any active function, preserve
+    // `baml._clone_copy` and `baml._clone_tuple` so runtime virtual dispatch
+    // and post-inline devirtualization for derived enum/tuple `Clone` keep
+    // their bodies intact at O2.
+    let well_known = scalar_replace::WellKnownTypes::extract(&program.packages, &program.type_defs);
+    let keep_derived_clone_fns: [Option<usize>; 2] = devirtualize::DerivedCloneTargets::extract(
+        well_known,
+        &program.packages,
+        &program.type_defs,
+        &program.funcs,
+    )
+    .filter(|targets| {
+        program.funcs.iter().enumerate().any(|(fi, (_, lf))| {
+            active_funcs.get(fi).copied().unwrap_or(false)
+                && func_references_type_def(&lf.body, targets.iface)
+        })
+    })
+    .map_or([None, None], |targets| {
+        [
+            targets.copy_fn.map(FuncId::as_usize),
+            targets.tuple_fn.map(FuncId::as_usize),
+        ]
+    });
+
     let mut pruned = 0usize;
     for (fi, (_, lf)) in program.funcs.iter_mut().enumerate() {
         if fi < active_funcs.len()
             && !active_funcs[fi]
+            && !keep_derived_clone_fns.contains(&Some(fi))
             && !matches!(lf.key, FuncKey::PackageInit)
             && let MirFunctionKind::Bytecode(body) = &mut lf.body.kind
             && (!body.blocks.is_empty() || !body.locals.is_empty() || !lf.body.lambdas.is_empty())
@@ -190,144 +246,29 @@ pub fn prune_inactive_function_bodies(
     pruned
 }
 
-fn linked_ty_may_contain_drop_hook(
-    type_defs: &[(PackageIdx, LocalTypeDef)],
-    ty: &baml_bcu::mir::RuntimeTy,
-    type_vars_clean: bool,
-    visited: &mut rustc_hash::FxHashSet<usize>,
-) -> bool {
-    use baml_bcu::mir::RuntimeTy;
-    match ty {
-        RuntimeTy::Int
-        | RuntimeTy::Bigint
-        | RuntimeTy::Float
-        | RuntimeTy::String
-        | RuntimeTy::Bool
-        | RuntimeTy::Null
-        | RuntimeTy::Uint8Array
-        | RuntimeTy::Literal(..)
-        | RuntimeTy::Enum(_)
-        | RuntimeTy::EnumVariant(..)
-        | RuntimeTy::Type
-        | RuntimeTy::Resource
-        | RuntimeTy::PromptAst
-        | RuntimeTy::Never => false,
-        RuntimeTy::Function { .. } => true,
-        RuntimeTy::Future(val, err) => {
-            linked_ty_may_contain_drop_hook(type_defs, val, type_vars_clean, visited)
-                || linked_ty_may_contain_drop_hook(type_defs, err, type_vars_clean, visited)
-        }
-        RuntimeTy::Class(id, args) => {
-            if args
-                .iter()
-                .any(|a| linked_ty_may_contain_drop_hook(type_defs, a, type_vars_clean, visited))
-            {
-                return true;
-            }
-            let Some((_, td)) = type_defs.get(id.as_usize()) else {
-                return true;
-            };
-            let LocalTypeDecl::Class(cls) = &td.decl else {
-                return true;
-            };
-            if args.len() < cls.generic_param_count as usize {
-                return true;
-            }
-            if !visited.insert(id.as_usize()) {
-                return false;
-            }
-            if cls.drop_hook.is_some() {
-                return true;
-            }
-            // All type arguments in `args` were checked above and cannot hold
-            // `baml.Drop`, so any `TypeVar` in `cls.fields` referring to
-            // this class's own type parameters cannot reach a drop hook.
-            cls.fields
-                .iter()
-                .any(|f| linked_ty_may_contain_drop_hook(type_defs, &f.ty, true, visited))
-        }
-        RuntimeTy::List(elem) => {
-            linked_ty_may_contain_drop_hook(type_defs, elem, type_vars_clean, visited)
-        }
-        RuntimeTy::Map { key, value } => {
-            linked_ty_may_contain_drop_hook(type_defs, key, type_vars_clean, visited)
-                || linked_ty_may_contain_drop_hook(type_defs, value, type_vars_clean, visited)
-        }
-        RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
-            .iter()
-            .any(|e| linked_ty_may_contain_drop_hook(type_defs, e, type_vars_clean, visited)),
-        RuntimeTy::TypeVar(_) => !type_vars_clean,
-        RuntimeTy::Interface(..)
-        | RuntimeTy::TypeAlias(_)
-        | RuntimeTy::AssociatedTypeProjection { .. }
-        | RuntimeTy::Unknown => true,
-    }
-}
-
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
-/// and `IntrinsicOp::KeepAlive` barriers against the authoritative linked
-/// `LocalClassDecl::drop_hook` table so dead non-finalizable allocations and
-/// unneeded keep-alives can be discarded accurately.
+/// against the authoritative linked `LocalClassDecl::drop_hook` table so dead
+/// non-finalizable allocations can be discarded accurately.
 fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
-    let any_drop_hook = type_defs
-        .iter()
-        .any(|(_, td)| matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.drop_hook.is_some()));
-
     for block in &mut body.blocks {
         for stmt in &mut block.statements {
-            match &mut stmt.kind {
-                StatementKind::Assign {
-                    value:
-                        Rvalue::Aggregate {
-                            kind:
-                                AggregateKind::Class {
-                                    class, finalizable, ..
-                                },
-                            ..
-                        },
-                    ..
-                } if *finalizable => {
-                    if let Some((_, td)) = type_defs.get(class.as_usize())
-                        && let LocalTypeDecl::Class(cls) = &td.decl
-                        && cls.drop_hook.is_none()
-                    {
-                        *finalizable = false;
-                    }
-                }
-                StatementKind::Intrinsic {
-                    op: baml_bcu::mir::IntrinsicOp::KeepAlive,
-                    args,
-                } => {
-                    let drop_keep_alive = if !any_drop_hook {
-                        true
-                    } else if let [
-                        baml_bcu::mir::Operand::Copy(place) | baml_bcu::mir::Operand::Move(place),
-                    ] = args.as_slice()
-                    {
-                        let local = match place {
-                            Place::Local(l) => Some(*l),
-                            Place::Deref(cell) => cell.local(),
-                            _ => None,
-                        };
-                        if let Some(local) = local {
-                            let mut visited = rustc_hash::FxHashSet::default();
-                            !linked_ty_may_contain_drop_hook(
-                                type_defs,
-                                &body.locals[local.0].ty,
-                                false,
-                                &mut visited,
-                            )
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if drop_keep_alive {
-                        stmt.kind = StatementKind::Nop;
-                    }
-                }
-                _ => {}
+            if let StatementKind::Assign {
+                value:
+                    Rvalue::Aggregate {
+                        kind:
+                            AggregateKind::Class {
+                                class, finalizable, ..
+                            },
+                        ..
+                    },
+                ..
+            } = &mut stmt.kind
+                && *finalizable
+                && let Some((_, td)) = type_defs.get(class.as_usize())
+                && let LocalTypeDecl::Class(cls) = &td.decl
+                && cls.drop_hook.is_none()
+            {
+                *finalizable = false;
             }
         }
     }
@@ -398,7 +339,6 @@ fn optimize_body(
         }
         values::eliminate_dead_stores(body, arity, opt);
         propagate_copies(body, arity);
-        simplify_keep_alives(body, arity);
         refine_finalizable_flags(type_defs, body);
         cleanup::strip_nops(body);
         if let Some(o2) = o2 {
@@ -442,6 +382,7 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     match term {
         Terminator::Call { unwind, .. }
         | Terminator::CallValue { unwind, .. }
+        | Terminator::CallDynamic { unwind, .. }
         | Terminator::VirtualCall { unwind, .. }
         | Terminator::Await { unwind, .. }
         | Terminator::HeapCall { unwind, .. } => *unwind,
@@ -454,6 +395,7 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
         | Terminator::Spawn { .. }
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => None,
+        Terminator::Phase(never) => match *never {},
     }
 }
 

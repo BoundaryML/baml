@@ -1,6 +1,6 @@
 use std::ptr::NonNull;
 
-use baml_type::TyTemplate;
+use baml_type::{ClosureKind, ParamOwnership, TyTemplate};
 
 use crate::{
     AbiSlot, CellObject, ClassObject, FnPtr, ImplRuleObject, InterfaceBound, InterfaceObject,
@@ -14,6 +14,11 @@ pub struct CalleeLayout([u8; 6]);
 
 impl CalleeLayout {
     pub const EMPTY: Self = Self([0; 6]);
+    /// Marker stored in byte 2 when bytes `0..=1` hold the bound type-arg count.
+    pub const BOUND_TAS_TAG: u8 = 1;
+    /// Byte 3 flags closures whose last captured cell holds a drop thunk.
+    pub const DROP_THUNK_BYTE: usize = 3;
+    pub const HAS_DROP_THUNK: u8 = 1;
 
     pub const fn new(raw: [u8; 6]) -> Self {
         Self(raw)
@@ -21,6 +26,50 @@ impl CalleeLayout {
 
     pub const fn raw(self) -> [u8; 6] {
         self.0
+    }
+
+    /// Encodes `bound` type arguments in bytes `0..=2` while preserving bytes `3..=5`
+    /// (including [`Self::DROP_THUNK_BYTE`]).
+    #[inline]
+    #[must_use]
+    pub const fn with_bound_tas(mut self, bound: usize) -> Self {
+        #[allow(clippy::cast_possible_truncation)]
+        let [lo, hi] = (if bound > u16::MAX as usize {
+            u16::MAX
+        } else {
+            bound as u16
+        })
+        .to_le_bytes();
+        self.0[0] = lo;
+        self.0[1] = hi;
+        self.0[2] = Self::BOUND_TAS_TAG;
+        self
+    }
+
+    #[inline]
+    pub const fn from_bound_tas(bound: usize) -> Self {
+        Self::EMPTY.with_bound_tas(bound)
+    }
+
+    #[inline]
+    pub const fn bound_tas(self) -> Option<usize> {
+        if self.0[2] == Self::BOUND_TAS_TAG {
+            Some(u16::from_le_bytes([self.0[0], self.0[1]]) as usize)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub const fn has_drop_thunk(self) -> bool {
+        self.0[Self::DROP_THUNK_BYTE] == Self::HAS_DROP_THUNK
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn with_drop_thunk(mut self) -> Self {
+        self.0[Self::DROP_THUNK_BYTE] = Self::HAS_DROP_THUNK;
+        self
     }
 }
 
@@ -43,6 +92,53 @@ impl EntryPoint {
 
     pub const fn as_ptr(self) -> NonNull<u8> {
         self.0.get().as_ptr()
+    }
+}
+
+pub const CLOSURE_KIND_SHARED: u8 = 0;
+pub const CLOSURE_KIND_MUT: u8 = 1;
+pub const CLOSURE_KIND_ONCE: u8 = 2;
+
+pub const PARAM_OWNERSHIP_LOOK: u8 = 0;
+pub const PARAM_OWNERSHIP_MUT: u8 = 1;
+pub const PARAM_OWNERSHIP_OWN: u8 = 2;
+pub const PARAM_OWNERSHIP_LAST: u8 = 3;
+
+#[inline]
+pub const fn closure_kind_to_u8(kind: ClosureKind) -> u8 {
+    match kind {
+        ClosureKind::Shared => CLOSURE_KIND_SHARED,
+        ClosureKind::Mut => CLOSURE_KIND_MUT,
+        ClosureKind::Once => CLOSURE_KIND_ONCE,
+    }
+}
+
+#[inline]
+pub const fn closure_kind_from_u8(raw: u8) -> ClosureKind {
+    match raw {
+        CLOSURE_KIND_MUT => ClosureKind::Mut,
+        CLOSURE_KIND_ONCE => ClosureKind::Once,
+        _ => ClosureKind::Shared,
+    }
+}
+
+#[inline]
+pub const fn param_ownership_to_u8(ownership: ParamOwnership) -> u8 {
+    match ownership {
+        ParamOwnership::Look => PARAM_OWNERSHIP_LOOK,
+        ParamOwnership::Mut => PARAM_OWNERSHIP_MUT,
+        ParamOwnership::Own => PARAM_OWNERSHIP_OWN,
+        ParamOwnership::Last => PARAM_OWNERSHIP_LAST,
+    }
+}
+
+#[inline]
+pub const fn param_ownership_from_u8(raw: u8) -> ParamOwnership {
+    match raw {
+        PARAM_OWNERSHIP_MUT => ParamOwnership::Mut,
+        PARAM_OWNERSHIP_OWN => ParamOwnership::Own,
+        PARAM_OWNERSHIP_LAST => ParamOwnership::Last,
+        _ => ParamOwnership::Look,
     }
 }
 
@@ -84,6 +180,10 @@ pub struct RawFunctionObject {
     /// A `macro function`. Code compiled at run time links to it, and reflection
     /// does not show it.
     pub is_macro: bool,
+    /// Callable capability (`0 = Shared`, `1 = Mut`, `2 = Once`).
+    pub closure_kind: u8,
+    /// `true` iff this function has a `lends` clause and cannot be called dynamically.
+    pub has_lends: bool,
 }
 const _: () = assert!(::core::mem::offset_of!(RawFunctionObject, entry) == 8);
 
@@ -103,6 +203,8 @@ impl RawFunctionObject {
         capture_count: u32,
         body_required_type_args: u16,
         is_macro: bool,
+        closure_kind: u8,
+        has_lends: bool,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::RawFunction),
@@ -119,6 +221,8 @@ impl RawFunctionObject {
             capture_count,
             body_required_type_args,
             is_macro,
+            closure_kind,
+            has_lends,
         }
     }
 }
@@ -136,6 +240,8 @@ pub struct RawFunctionValueParam {
     pub name: SharedStr,
     /// If `true`, then `OmittedArg` may be passed here
     pub is_kwarg: bool,
+    /// Parameter ownership (`0 = Look`, `1 = Mut`, `2 = Own`, `3 = Last`).
+    pub ownership: u8,
     pub ty: TyTemplate<TypeHead>,
 }
 

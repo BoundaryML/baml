@@ -3,8 +3,8 @@ function add(x: int, y: int) -> int throws never {
 }
 
 function main() -> int throws never {
-    let f: reflect.AnyFunction<Returns = int, Throws = never> = add;
-    return reflect.call_any(f, { "x": 20, "y": 22 }) catch (e) {
+    own f: reflect.SharedFunction<Returns = int, Throws = never> = add;
+    return f.call_dynamic({ "x": 20, "y": 22 }) catch (e) {
         _ => -1
     };
 }

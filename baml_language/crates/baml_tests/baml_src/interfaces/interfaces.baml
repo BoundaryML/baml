@@ -38,8 +38,8 @@ class IfccServer {
     implements IfccConfig {}
 }
 function ifcc_main() -> bool {
-    let s = IfccServer { host: "localhost", port: 8080, max_connections: 50 }
-    let c: IfccConfig = s
+    own s = IfccServer { host: "localhost", port: 8080, max_connections: 50 }
+    borrow c: IfccConfig = s
     return c.host == "localhost"
         && c.port == 8080
         && s.host == "localhost"
@@ -61,8 +61,8 @@ class CofsServer {
     }
 }
 function cofs_main() -> bool {
-    let s = CofsServer { host: 0, config_host: "localhost" }
-    let c: CofsConfig = s
+    own s = CofsServer { host: 0, config_host: "localhost" }
+    borrow c: CofsConfig = s
     return s.host == 0 && c.host == "localhost"
 }
 test "class_own_field_shadowing_interface_field_is_separate_at_runtime" {
@@ -79,9 +79,9 @@ class TisfItem {
     implements TisfLabeled { name as labeled_name }
 }
 function tisf_main() -> bool {
-    let i = TisfItem { named_name: "widget", labeled_name: "WIDGET-001" }
-    let n: TisfNamed = i
-    let l: TisfLabeled = i
+    own i = TisfItem { named_name: "widget", labeled_name: "WIDGET-001" }
+    borrow n: TisfNamed = i
+    borrow l: TisfLabeled = i
     return n.name == "widget" && l.name == "WIDGET-001"
 }
 test "two_interfaces_same_field_not_merged_runtime" {
@@ -98,9 +98,9 @@ class SfndThing {
     implements SfndHasNumId { id as numeric_id }
 }
 function sfnd_main() -> bool {
-    let t = SfndThing { text_id: "abc", numeric_id: 42 }
-    let text: SfndHasId = t
-    let numeric: SfndHasNumId = t
+    own t = SfndThing { text_id: "abc", numeric_id: 42 }
+    borrow text: SfndHasId = t
+    borrow numeric: SfndHasNumId = t
     return text.id == "abc" && numeric.id == 42
 }
 test "same_field_name_different_interface_types_not_conflicting_runtime" {
@@ -122,9 +122,9 @@ class SgifPair {
     }
 }
 function sgif_main() -> bool {
-    let p = SgifPair { int_value: 7, string_value: "seven" }
-    let i: SgifSlot<int> = p
-    let s: SgifSlot<string> = p
+    own p = SgifPair { int_value: 7, string_value: "seven" }
+    borrow i: SgifSlot<int> = p
+    borrow s: SgifSlot<string> = p
     return i.value == 7 && s.value == "seven"
 }
 test "same_generic_interface_field_links_select_matching_type_args_runtime" {
@@ -135,11 +135,11 @@ test "same_generic_interface_field_links_select_matching_type_args_runtime" {
 // The view is the frame's `T`, not anything on the receiver: both calls pass the
 // SAME object, so no runtime test of the receiver can tell the two links apart.
 // Only carrying the requested view to the resolver discriminates them.
-function sgif_read<T>(g: SgifSlot<T>) -> T {
-    g.value
+function sgif_read<T extends baml.Clone>(g: SgifSlot<T>) -> T {
+    g.value.clone()
 }
 function sgif_symbolic_main() -> bool {
-    let p = SgifPair { int_value: 7, string_value: "seven" }
+    own p = SgifPair { int_value: 7, string_value: "seven" }
     return sgif_read<int>(p) == 7 && sgif_read<string>(p) == "seven"
 }
 test "symbolic_interface_view_selects_per_instantiation_link_runtime" {
@@ -148,19 +148,25 @@ test "symbolic_interface_view_selects_per_instantiation_link_runtime" {
 
 // interface_field_write_through_existential_runtime
 interface IfwCounter {
-    count: int
+    mut count: int
 }
 class IfwBox {
     label: string
-    count: int
+    mut count: int
     implements IfwCounter {}
 }
 function ifw_main() -> bool {
-    let b = IfwBox { label: "b", count: 1 }
-    let c: IfwCounter = b
-    c.count = 10
-    let after_assign = b.count == 10
-    c.count += 5
+    own b: IfwCounter = IfwBox { label: "b", count: 1 }
+    own after_assign = {
+        borrow mut c: IfwCounter = b
+        c.count = 10
+        drop c
+        b.count == 10
+    }
+    {
+        borrow mut c: IfwCounter = b
+        c.count += 5
+    }
     return after_assign && b.count == 15
 }
 test "interface_field_write_through_existential_runtime" {
@@ -168,12 +174,12 @@ test "interface_field_write_through_existential_runtime" {
 }
 
 // interface_field_write_through_bounded_type_var_runtime
-function ifw_bump<T extends IfwCounter>(t: T) -> void {
+function ifw_bump<T extends IfwCounter>(mut t: T) -> void {
     t.count += 100
 }
 function ifw_typevar_main() -> bool {
-    let b = IfwBox { label: "b", count: 1 }
-    ifw_bump<IfwBox>(b)
+    own b = IfwBox { label: "b", count: 1 }
+    ifw_bump<IfwBox>(mut b)
     return b.count == 101
 }
 test "interface_field_write_through_bounded_type_var_runtime" {
@@ -197,8 +203,8 @@ function gif_read(h: GifHolder) -> string {
     h.held
 }
 function gif_main() -> bool {
-    let a = GifBox<int> { payload: 1, held: "one" }
-    let b = GifBox<string> { payload: "x", held: "ex" }
+    own a = GifBox<int> { payload: 1, held: "one" }
+    own b = GifBox<string> { payload: "x", held: "ex" }
     return gif_read(a) == "one" && gif_read(b) == "ex"
 }
 test "generic_implementor_field_resolves_from_receiver_runtime" {
@@ -221,8 +227,8 @@ class IfvrEmployee {
     implements IfvrPerson {}
 }
 function ifvr_main() -> int {
-    let e = IfvrEmployee { name: "Dan", age: 35, occupation: "PM", salary: 1.0 }
-    let a: IfvrAged = e
+    own e = IfvrEmployee { name: "Dan", age: 35, occupation: "PM", salary: 1.0 }
+    own a: IfvrAged = e
     return a.age
 }
 test "interface_field_via_requires_chain_runtime" {
@@ -246,7 +252,7 @@ class DcfoTimestampLogger {
     }
 }
 function dcfo_main() -> string {
-    let tl = DcfoTimestampLogger { prefix: "X" }
+    own tl = DcfoTimestampLogger { prefix: "X" }
     return tl.log("test")
 }
 test "default_call_from_override_returns_string" {
@@ -267,7 +273,7 @@ class DrtcX {
     implements DrtcB {}
 }
 function drtc_main() -> string {
-    let x = DrtcX {}
+    own x = DrtcX {}
     return x.upcast<DrtcA>().tag()
 }
 test "default_resolves_to_current_block" {
@@ -292,7 +298,7 @@ class ApssHybrid {
     }
 }
 function apss_main() -> string {
-    let h = ApssHybrid {}
+    own h = ApssHybrid {}
     return h.upcast<ApssSerializer>().encode()
 }
 test "as_projection_same_signature_runtime" {
@@ -309,7 +315,7 @@ class ApwuDog {
     }
 }
 function apwu_main() -> string {
-    let d = ApwuDog {}
+    own d = ApwuDog {}
     return d.upcast<ApwuAnimal>().speak()
 }
 test "as_projection_works_when_unambiguous_runtime" {
@@ -337,7 +343,7 @@ class SapcPolite {
     }
 }
 function sapc_main() -> string {
-    let p = SapcPolite { name: "Alice" }
+    own p = SapcPolite { name: "Alice" }
     return p.bye()
 }
 test "self_as_projection_call_inside_unrelated_block" {
@@ -360,7 +366,7 @@ class DapcD {
     implements DapcRight {}
 }
 function dapc_main() -> string {
-    let d = DapcD {}
+    own d = DapcD {}
     return d.upcast<DapcLeft>().foo() + ":" + d.upcast<DapcRight>().foo()
 }
 test "diamond_as_projection_call_runtime" {
@@ -387,10 +393,10 @@ class UmnShadow {
     }
 }
 function umn_main() -> string {
-    let c = UmnCounter { upcast: 2 }
-    let s = UmnShadow {}
-    let below = if (c.upcast < 3) { "below" } else { "not below" }
-    let twice = if (c.upcast + c.upcast == 4) { "field" } else { "not a field" }
+    own c = UmnCounter { upcast: 2 }
+    own s = UmnShadow {}
+    own below = if (c.upcast < 3) { "below" } else { "not below" }
+    own twice = if (c.upcast + c.upcast == 4) { "field" } else { "not a field" }
     return s.upcast(1) + ":" + s.upcast<UmnNamed>().name() + ":" + twice + ":" + below
 }
 test "upcast_is_a_member_name_without_type_arguments" {
@@ -409,7 +415,7 @@ class ItvdCat {
     }
 }
 function itvd_main() -> string {
-    let a: ItvdAnimal = ItvdCat {}
+    own a: ItvdAnimal = ItvdCat {}
     return a.speak()
 }
 test "interface_typed_var_dispatches_to_concrete" {
@@ -431,7 +437,7 @@ class HiadCat {
     }
 }
 function hiad_main() -> string {
-    let animals: HiadAnimal[] = [HiadDog {}, HiadCat {}]
+    own animals: HiadAnimal[] = [HiadDog {}, HiadCat {}]
     return animals[0].speak() + animals[1].speak()
 }
 test "heterogeneous_interface_array_dispatches" {
@@ -451,8 +457,8 @@ class CtpiEmployee {
     }
 }
 function ctpi_main() -> string {
-    let e = CtpiEmployee { name: "Alice" }
-    let n: CtpiNamed = e
+    own e = CtpiEmployee { name: "Alice" }
+    own n: CtpiNamed = e
     return n.name
 }
 test "cast_to_parent_interface_via_requires_runtime" {
@@ -474,7 +480,7 @@ class DmdtDog {
     }
 }
 function dmdt_main() -> string {
-    let a: DmdtAnimal = DmdtDog { name: "Rex" }
+    own a: DmdtAnimal = DmdtDog { name: "Rex" }
     return a.describe()
 }
 test "default_method_dispatch_through_interface_var" {
@@ -559,7 +565,7 @@ class BsmvAcc {
     }
 }
 function bsmv_combine<T extends BsmvAdder>(x: T, y: T) -> int {
-    let f = x.addOne
+    own f = x.addOne
     return f(y)
 }
 function bsmv_main() -> int {
@@ -579,8 +585,8 @@ class IdmrThing {
     implements IdmrDescribable {}
 }
 function idmr_main() -> string {
-    let t = IdmrThing {}
-    let describe = IdmrDescribable.describe
+    own t = IdmrThing {}
+    own describe = IdmrDescribable.describe
     return describe(t)
 }
 test "interface_default_method_reference_accepts_explicit_receiver" {
@@ -602,9 +608,9 @@ class TiduWorker {
     }
 }
 function tidu_main() -> string {
-    let f: TiduFallible = TiduWorker {}
+    own f: TiduFallible = TiduWorker {}
     return f.run() catch (e) {
-        let err: TiduBoom => err.message
+        own err: TiduBoom => err.message
     }
 }
 test "throwing_interface_dispatch_uses_active_catch" {
@@ -627,7 +633,7 @@ class OdndCat {
     }
 }
 function odnd_main() -> string {
-    let a: OdndAnimal = OdndCat { name: "Luna" }
+    own a: OdndAnimal = OdndCat { name: "Luna" }
     return a.describe()
 }
 test "override_dispatched_not_default" {
@@ -647,9 +653,9 @@ class MntcDog {
     }
 }
 function mntc_main() -> string {
-    let a: MntcAnimal = MntcDog { breed: "Lab" }
+    own a: MntcAnimal = MntcDog { breed: "Lab" }
     return match (a) {
-        let d: MntcDog => d.breed
+        borrow d: MntcDog => d.breed
         _ => "other"
     }
 }
@@ -669,9 +675,9 @@ class MdifDog {
     }
 }
 function mdif_main() -> string {
-    let a: MdifAnimal = MdifDog { name: "Rex" }
+    own a: MdifAnimal = MdifDog { name: "Rex" }
     return match (a) {
-        let d: MdifDog => d.name
+        borrow d: MdifDog => d.name
         _ => "other"
     }
 }
@@ -703,8 +709,8 @@ function mdid_describe(a: MdidAnimal) -> string {
     }
 }
 function mdid_main() -> string {
-    let dog: MdidAnimal = MdidDog { name: "Rex" }
-    let cat: MdidAnimal = MdidCat { nickname: "Luna" }
+    own dog: MdidAnimal = MdidDog { name: "Rex" }
+    own cat: MdidAnimal = MdidCat { nickname: "Luna" }
     return mdid_describe(dog) + " / " + mdid_describe(cat)
 }
 test "match_destructures_interface_fields_directly" {
@@ -726,7 +732,7 @@ function midr_describe(s: MidrSwitch) -> string {
     }
 }
 function midr_main() -> string {
-    let s: MidrSwitch = MidrLamp { active: false }
+    own s: MidrSwitch = MidrLamp { active: false }
     return midr_describe(s)
 }
 test "match_interface_destructure_respects_field_subpatterns" {
@@ -759,7 +765,7 @@ function mdci_describe(a: MdciAnimal) -> string {
     }
 }
 function mdci_main() -> string {
-    let a: MdciAnimal = MdciDog { name: "Rex", breed: "Lab" }
+    own a: MdciAnimal = MdciDog { name: "Rex", breed: "Lab" }
     return mdci_describe(a)
 }
 test "match_destructures_concrete_implementor_fields" {
@@ -781,9 +787,9 @@ class MoiwDuck {
     }
 }
 function moiw_main() -> string {
-    let a: MoiwAnimal = MoiwDuck {}
+    own a: MoiwAnimal = MoiwDuck {}
     return match (a) {
-        let d: MoiwDog => "dog"
+        borrow d: MoiwDog => "dog"
         _ => "other"
     }
 }
@@ -795,14 +801,14 @@ test "match_open_interface_with_wildcard_works" {
 
 // generic_interface_concrete_type_param_runtime
 interface GictContainer<T> {
-    function add(self, item: T) -> void throws never
+    function add(mut self, item: T) -> void throws never
     function get(self, index: int) -> T? throws never
     function size(self) -> int throws never
 }
 class GictIntStack {
-    items: int[]
+    mut items: int[]
     implements GictContainer<int> {
-        function add(self, item: int) -> void {
+        function add(mut self, item: int) -> void {
             self.items.push(item);
         }
         function get(self, index: int) -> int? {
@@ -814,7 +820,7 @@ class GictIntStack {
     }
 }
 function gict_main() -> int {
-    let s = GictIntStack { items: [] }
+    own s = GictIntStack { items: [] }
     s.add(10)
     s.add(20)
     return s.size()
@@ -843,7 +849,7 @@ function sgid_read_float<T extends SgidConverter<float>>(m: T) -> float {
     return m.upcast<SgidConverter<float>>().convert()
 }
 function sgid_main() -> bool {
-    let m = SgidMultiFormat { data: "payload" }
+    own m = SgidMultiFormat { data: "payload" }
     return sgid_read_int<SgidMultiFormat>(m) == 42
         && sgid_read_float<SgidMultiFormat>(m) == 42.5
 }
@@ -861,9 +867,9 @@ function gbr_first_name<T extends GbrNamed>(items: T[]) -> string {
     return items[0].name
 }
 function gbr_main() -> string {
-    let mydog = GbrDog { name: "Rex" }
+    own mydog = GbrDog { name: "Rex" }
     mydog.name // works
-    let dogs: GbrDog[] = [GbrDog { name: "Rex" }, GbrDog { name: "Buddy" }]
+    own dogs: GbrDog[] = [GbrDog { name: "Rex" }, GbrDog { name: "Buddy" }]
     return gbr_first_name<GbrDog>(dogs)
 }
 test "generic_bound_runtime" {
@@ -923,8 +929,8 @@ class RibiDog {
     }
 }
 function ribi_main() -> bool {
-    let direct = RibiDog.type().implements(reflect.Type.of<RibiAnimal>())
-    let reverse = reflect.Type.of<RibiAnimal>().implemented_by(RibiDog.type())
+    own direct = RibiDog.type().implements(reflect.Type.of<RibiAnimal>())
+    own reverse = reflect.Type.of<RibiAnimal>().implemented_by(RibiDog.type())
     return direct == reverse
 }
 test "reflect_implemented_by_inverse_runtime" {
@@ -1000,7 +1006,7 @@ class ComcServer {
     }
 }
 function comc_main() -> string {
-    let s = ComcServer { host: "localhost" }
+    own s = ComcServer { host: "localhost" }
     return s.configure()
 }
 test "class_own_method_callable_from_implements_block" {
@@ -1023,7 +1029,7 @@ class CimdPerson {
     }
 }
 function cimd_main() -> string {
-    let greeter: CimdGreeter = CimdPerson { name: "Ada" }
+    own greeter: CimdGreeter = CimdPerson { name: "Ada" }
     return greeter.greet()
 }
 test "class_inherent_method_does_not_override_interface_default_through_existential" {
@@ -1042,7 +1048,7 @@ function gben_first_name<T extends GbenNamed>(items: T[]) -> string {
     return items[0].name
 }
 function gben_main() -> string {
-    let dogs: GbenDog[] = [GbenDog { name: "Rex" }, GbenDog { name: "Buddy" }]
+    own dogs: GbenDog[] = [GbenDog { name: "Rex" }, GbenDog { name: "Buddy" }]
     return gben_first_name<GbenDog>(dogs)
 }
 test "generic_bound_extends_named_runtime" {
@@ -1094,17 +1100,17 @@ test "generic_bound_direct_method_call_dispatches_through_interface" {
 
 // generic_interface_method_preserves_method_type_param
 interface GimpEcho<T> {
-    function echo<U>(self, value: U) -> U throws never
+    function echo<U>(self, own value: U) -> U throws never
 }
 class GimpEchoer {
     implements GimpEcho<int> {
-        function echo<U>(self, value: U) -> U {
+        function echo<U>(self, own value: U) -> U {
             return value
         }
     }
 }
 function gimp_main() -> string {
-    let e: GimpEcho<int> = GimpEchoer {}
+    own e: GimpEcho<int> = GimpEchoer {}
     return e.echo<string>("ok")
 }
 test "generic_interface_method_preserves_method_type_param" {
@@ -1126,7 +1132,7 @@ function gbte_greet<T extends GbtePerson>(p: T) -> string {
     return "Hi, " + p.name + " the " + p.occupation
 }
 function gbte_main() -> string {
-    let e = GbteEmployee { name: "Alice", occupation: "PM" }
+    own e = GbteEmployee { name: "Alice", occupation: "PM" }
     return gbte_greet<GbteEmployee>(e)
 }
 test "generic_bound_through_extends_chain" {
@@ -1148,8 +1154,8 @@ class SrtcBox {
     }
 }
 function srtc_main() -> int {
-    let b = SrtcBox { value: 42 }
-    let c = b.clone()
+    own b = SrtcBox { value: 42 }
+    own c = b.clone()
     return c.value
 }
 test "self_return_type_carries_concrete_class" {
@@ -1170,8 +1176,8 @@ class SritBox {
     }
 }
 function srit_main() -> int {
-    let c: SritCloneable = SritBox { value: 42 }
-    let cloned = c.clone()
+    own c: SritCloneable = SritBox { value: 42 }
+    own cloned = c.clone()
     return cloned.value
 }
 test "self_return_on_interface_typed_receiver_collapses_to_interface" {
@@ -1191,8 +1197,8 @@ class MsmaBox {
     }
 }
 function msma_main() -> bool {
-    let a = MsmaBox { value: 7 }
-    let b = MsmaBox { value: 7 }
+    own a = MsmaBox { value: 7 }
+    own b = MsmaBox { value: 7 }
     return a.same(b)
 }
 test "multi_self_method_accepts_concrete_receiver" {
@@ -1260,11 +1266,11 @@ class IticDog {
     }
 }
 function itic_main() -> string {
-    let a: IticAnimal = IticDog {}
-    let value: unknown = a
+    own a: IticAnimal = IticDog {}
+    own value: unknown = a
     return match (value) {
-        let d: IticDog => {
-            let s: IticSwimmer = d
+        borrow d: IticDog => {
+            borrow s: IticSwimmer = d
             s.swim()
         }
         _ => "not a swimmer"
@@ -1284,7 +1290,7 @@ class AusiItem {
     implements AusiLabeled { name as labeled_name }
 }
 function ausi_main() -> bool {
-    let i = AusiItem { named_name: "widget", labeled_name: "WIDGET-001" }
+    own i = AusiItem { named_name: "widget", labeled_name: "WIDGET-001" }
     return i.upcast<AusiNamed>().name == "widget"
         && i.upcast<AusiLabeled>().name == "WIDGET-001"
 }
@@ -1325,7 +1331,7 @@ class DtaiCat {
     }
 }
 function dtai_main() -> string {
-    let animals: DtaiAnimal[] = [DtaiCat { name: "Luna" }]
+    own animals: DtaiAnimal[] = [DtaiCat { name: "Luna" }]
     return animals[0].name
 }
 test "dispatch_through_array_index_with_field_access" {
@@ -1345,7 +1351,7 @@ class DtfaWrapper {
     animal: DtfaAnimal
 }
 function dtfa_main() -> string {
-    let w = DtfaWrapper { animal: DtfaCat {} }
+    own w = DtfaWrapper { animal: DtfaCat {} }
     return w.animal.speak()
 }
 test "dispatch_through_field_access_chain" {
@@ -1366,7 +1372,7 @@ class RcflLeaf {
     implements RcflD {}
 }
 function rcfl_main() -> string {
-    let l: RcflA = RcflLeaf {}
+    own l: RcflA = RcflLeaf {}
     return l.tag()
 }
 test "requires_chain_four_levels_deep" {
@@ -1383,8 +1389,8 @@ class DctiD {
     implements DctiRight {}
 }
 function dcti_main() -> string {
-    let l: DctiLeft = DctiD {}
-    let r: DctiRight = DctiD {}
+    own l: DctiLeft = DctiD {}
+    own r: DctiRight = DctiD {}
     return l.foo() + ":" + r.foo()
 }
 test "diamond_call_through_interface_typed_var" {
@@ -1405,7 +1411,7 @@ class DctfCat {
 function dctf_fresh() -> DctfAnimal {
     return DctfCat {}
 }
-function dctf_rebox(a: DctfAnimal) -> DctfAnimal {
+function dctf_rebox(own a: DctfAnimal) -> DctfAnimal {
     return a
 }
 function dctf_main() -> string {
@@ -1418,7 +1424,7 @@ test "dispatch_chained_three_function_calls_returning_interfaces" {
 // dispatch_chained_methods_returning_interface_each_level
 interface DcmrAnimal {
     function speak(self) -> string throws never
-    function next(self) -> DcmrAnimal throws never { return self }
+    function next(own self) -> DcmrAnimal throws never { return self }
 }
 class DcmrCat {
     implements DcmrAnimal {
@@ -1426,8 +1432,8 @@ class DcmrCat {
     }
 }
 function dcmr_main() -> string {
-    let c = DcmrCat {}
-    let a: DcmrAnimal = c
+    own c = DcmrCat {}
+    own a: DcmrAnimal = c
     return a.next().next().next().speak()
 }
 test "dispatch_chained_methods_returning_interface_each_level" {
@@ -1451,7 +1457,7 @@ class DtnaCat {
     }
 }
 function dtna_main() -> string {
-    let pack: DtnaAnimal[][] = [
+    own pack: DtnaAnimal[][] = [
         [DtnaDog {}, DtnaCat {}],
         [DtnaCat {}, DtnaDog {}],
     ]
@@ -1479,7 +1485,7 @@ class DtfoWrapper {
     pets: DtfoAnimal[]
 }
 function dtfo_main() -> string {
-    let w = DtfoWrapper { pets: [DtfoDog {}, DtfoCat {}] }
+    own w = DtfoWrapper { pets: [DtfoDog {}, DtfoCat {}] }
     return w.pets[1].speak()
 }
 test "dispatch_through_field_of_array_of_interface" {
@@ -1501,7 +1507,7 @@ class DtflL3 { c: DtflL2 }
 class DtflL4 { b: DtflL3 }
 class DtflL5 { a: DtflL4 }
 function dtfl_main() -> string {
-    let r = DtflL5 { a: DtflL4 { b: DtflL3 { c: DtflL2 { d: DtflL1 { e: DtflCat {} } } } } }
+    own r = DtflL5 { a: DtflL4 { b: DtflL3 { c: DtflL2 { d: DtflL1 { e: DtflCat {} } } } } }
     return r.a.b.c.d.e.speak()
 }
 test "dispatch_through_five_level_field_chain" {
@@ -1518,7 +1524,7 @@ class DtmvCat {
     }
 }
 function dtmv_main() -> string {
-    let directory: map<string, DtmvAnimal> = { "luna": DtmvCat {} }
+    own directory: map<string, DtmvAnimal> = { "luna": DtmvCat {} }
     return directory["luna"].speak()
 }
 test "dispatch_through_map_value_field_then_method" {
@@ -1575,9 +1581,9 @@ class DfloDuck {
     }
 }
 function dflo_main() -> string {
-    let zoo: DfloAnimal[] = [DfloDog {}, DfloCat {}, DfloDuck {}, DfloCat {}, DfloDog {}]
-    let acc: string = ""
-    for (let a in zoo) {
+    own zoo: DfloAnimal[] = [DfloDog {}, DfloCat {}, DfloDuck {}, DfloCat {}, DfloDog {}]
+    own acc: string = ""
+    for (borrow a in zoo) {
         acc = acc + a.speak() + ","
     }
     return acc
@@ -1604,12 +1610,12 @@ class DslrDeep {
     implements DslrF {}
 }
 function dslr_main() -> string {
-    let a: DslrA = DslrDeep {}
-    let b: DslrB = DslrDeep {}
-    let c: DslrC = DslrDeep {}
-    let d: DslrD = DslrDeep {}
-    let e: DslrE = DslrDeep {}
-    let f: DslrF = DslrDeep {}
+    own a: DslrA = DslrDeep {}
+    own b: DslrB = DslrDeep {}
+    own c: DslrC = DslrDeep {}
+    own d: DslrD = DslrDeep {}
+    own e: DslrE = DslrDeep {}
+    own f: DslrF = DslrDeep {}
     return a.tag() + b.tag() + c.tag() + d.tag() + e.tag() + f.tag()
 }
 test "diamond_six_level_requires_chain" {
@@ -1626,9 +1632,9 @@ class DwoaConcrete {
     implements DwoaTip {}
 }
 function dwoa_main() -> string {
-    let b: DwoaBase = DwoaConcrete {}
-    let m: DwoaMid = DwoaConcrete {}
-    let t: DwoaTip = DwoaConcrete {}
+    own b: DwoaBase = DwoaConcrete {}
+    own m: DwoaMid = DwoaConcrete {}
+    own t: DwoaTip = DwoaConcrete {}
     return b.name() + ":" + m.name() + ":" + t.name()
 }
 test "diamond_with_overrides_at_each_level" {
@@ -1659,7 +1665,7 @@ class DdtiHub {
     }
 }
 function ddti_main() -> string {
-    let h = DdtiHub {}
+    own h = DdtiHub {}
     return h.left_tag() + h.right_tag() + h.x_note() + h.y_note()
 }
 test "double_diamond_two_independent_inheritance_paths" {
@@ -1683,7 +1689,7 @@ class DctioDoubleLogger {
     }
 }
 function dctio_main() -> string {
-    let dl = DctioDoubleLogger { prefix: "PRE-" }
+    own dl = DctioDoubleLogger { prefix: "PRE-" }
     return dl.log("hi")
 }
 test "default_called_twice_in_one_override_body" {
@@ -1705,7 +1711,7 @@ class DcwcStamp {
     }
 }
 function dcwc_main() -> string {
-    let s = DcwcStamp { mark: "OK" }
+    own s = DcwcStamp { mark: "OK" }
     return s.decorate("hi")
 }
 test "default_call_with_computed_argument_expression" {
@@ -1719,13 +1725,13 @@ interface DkslLogger {
 class DkslL {
     implements DkslLogger {
         function log(self, msg: string) -> string {
-            let default: string = "shadow"
+            own default: string = "shadow"
             return default
         }
     }
 }
 function dksl_main() -> string {
-    let l = DkslL {}
+    own l = DkslL {}
     return l.log("ignored")
 }
 test "default_keyword_shadowed_by_local_variable_resolves_to_local" {
@@ -1746,7 +1752,7 @@ class RcepEmployee {
     implements RcepPerson {}
 }
 function rcep_main() -> string {
-    let p: RcepPerson = RcepEmployee { name: "Alice", occupation: "PM" }
+    own p: RcepPerson = RcepEmployee { name: "Alice", occupation: "PM" }
     return p.name
 }
 test "requires_chain_exposes_parent_fields" {
@@ -1768,7 +1774,7 @@ class RcpfEmployee {
     implements RcpfPerson {}
 }
 function rcpf_main() -> string {
-    let p: RcpfPerson = RcpfEmployee { name: "Alice", occupation: "PM" }
+    own p: RcpfPerson = RcpfEmployee { name: "Alice", occupation: "PM" }
     return p.introduce()
 }
 test "requires_chain_parent_field_in_default_method" {
@@ -1802,8 +1808,8 @@ implements OobpDebuggable for int {
     function debugOobp(self) -> string { return "int" }
 }
 function oobp_main() -> string {
-    let myInteger: int = 1
-    let asDebuggable: OobpDebuggable = myInteger
+    own myInteger: int = 1
+    own asDebuggable: OobpDebuggable = myInteger
     return myInteger.upcast<OobpDebuggable>().debugOobp() + ":" + asDebuggable.debugOobp()
 }
 test "out_of_body_implements_for_primitive_as_projection_runtime" {
@@ -1825,7 +1831,7 @@ implements DcobLogger for DcobPrefixLogger {
     }
 }
 function dcob_main() -> string {
-    let logger: DcobLogger = DcobPrefixLogger { prefix: "P:" }
+    own logger: DcobLogger = DcobPrefixLogger { prefix: "P:" }
     return logger.log("hi")
 }
 test "default_call_from_out_of_body_override_runtime" {
@@ -1848,7 +1854,7 @@ implements<T> DcgoLogger for DcgoBox<T> {
     }
 }
 function dcgo_main() -> string {
-    let logger: DcgoLogger = DcgoBox<int> { prefix: "P:", value: 1 }
+    own logger: DcgoLogger = DcgoBox<int> { prefix: "P:", value: 1 }
     return logger.log("hi")
 }
 test "default_call_from_generic_out_of_body_override_runtime" {
@@ -1868,7 +1874,7 @@ implements<T> GoopDescriber<T> for GoopBox<T> {
     }
 }
 function goop_main() -> string {
-    let d: GoopDescriber<int> = GoopBox<int> { value: 1 }
+    own d: GoopDescriber<int> = GoopBox<int> { value: 1 }
     return d.describe<string>("ok")
 }
 test "generic_out_of_body_override_preserves_method_type_args_runtime" {
@@ -1887,7 +1893,7 @@ class GrpaBox {
     implements GrpaChild<int> {}
 }
 function grpa_main() -> string {
-    let child: GrpaChild<int> = GrpaBox {}
+    own child: GrpaChild<int> = GrpaBox {}
     return child.describe()
 }
 test "generic_requires_parent_args_dispatch_on_class_implementor" {
@@ -1905,7 +1911,7 @@ class GrpfBox {
     implements GrpfChild<int> {}
 }
 function grpf_main() -> int {
-    let child: GrpfChild<int> = GrpfBox { value: 42 }
+    own child: GrpfChild<int> = GrpfBox { value: 42 }
     return child.value
 }
 test "generic_requires_parent_field_args_runtime" {
@@ -1925,7 +1931,7 @@ class GrplBox {
     implements GrplChild<int> {}
 }
 function grpl_main() -> int {
-    let child: GrplChild<int> = GrplBox { stored: 42 }
+    own child: GrplChild<int> = GrplBox { stored: 42 }
     return child.value
 }
 test "generic_requires_parent_field_alias_runtime" {
@@ -1943,7 +1949,7 @@ implements GrptParent<int> for int {
 }
 implements GrptChild<int> for int {}
 function grpt_main() -> string {
-    let child: GrptChild<int> = 1
+    own child: GrptChild<int> = 1
     return child.describeGrpt()
 }
 test "generic_requires_parent_args_dispatch_on_type_implementor" {
@@ -1969,7 +1975,7 @@ class RcpmBox {
     implements RcpmBoth {}
 }
 function rcpm_main() -> bool {
-    let both: RcpmBoth = RcpmBox {}
+    own both: RcpmBoth = RcpmBox {}
     return both.upcast<RcpmParent<int>>().describe() == "int"
         && both.upcast<RcpmParent<string>>().describe() == "string"
 }
@@ -1996,9 +2002,9 @@ class ItampBoth {
     }
 }
 function itamp_main() -> bool {
-    let p = ItampBoth {}
-    let forward: ItampConv<int, string> = p
-    let reverse: ItampConv<string, int> = p
+    own p = ItampBoth {}
+    borrow forward: ItampConv<int, string> = p
+    borrow reverse: ItampConv<string, int> = p
     return forward.tag() == "int->string" && reverse.tag() == "string->int"
 }
 test "interface_type_args_match_positionally_runtime" {

@@ -7,24 +7,24 @@ class Holder<T> { label: string }
 
 class Wrapper<T> { inner: T }
 
-function wrap<T>(v: T) -> Wrapper<T> throws never { Wrapper<T> { inner: v } }
+function wrap<T>(own v: T) -> Wrapper<T> throws never { Wrapper<T> { inner: v } }
 
-function ident<T>(v: T) -> T throws never { v }
+function ident<T>(own v: T) -> T throws never { v }
 
 // A value of a rigid `T` comes from an explicit `match` downcast, never from
 // a literal.
-function as_t<T>(v: unknown) -> T throws string {
-    match (v) {
-        let x: T => x,
+function as_t<T>(own v: unknown) -> T throws string {
+    match (own v) {
+        own x: T => x,
         _ => throw "not a T",
     }
 }
 
 test "the bound name works in every position the inline spelling had" {
-    let t = int.type()
+    own t = int.type()
     let type Out = t;
-    let literal = Holder<Out> { label: "h" }
-    let wrapped = wrap<Out>(as_t<Out>(1))
+    own literal = Holder<Out> { label: "h" }
+    own wrapped = wrap<Out>(as_t<Out>(1))
     assert.equal(literal.label, "h")
     assert.is_true(reflect.Type.of_value(wrapped.inner) == t)
     assert.is_true(reflect.Type.of<Out>() == t)
@@ -33,7 +33,7 @@ test "the bound name works in every position the inline spelling had" {
 // `reflect.Type.of<Wrapper<T>>()` over a scoped `T` loads the frame slot the
 // binding filled, so it is the same type as the static spelling.
 test "type.of over a scoped binding realizes the bound type" {
-    let t = string.type()
+    own t = string.type()
     let type T = t;
     assert.is_true(reflect.Type.of<Wrapper<T>>() == Wrapper<string>.type())
 }
@@ -49,10 +49,10 @@ test "a statically known operand realizes its template" {
 // A scoped `T` in a type pattern is a membership test against the bound type,
 // through the ordinary `is`/`match` road.
 test "a scoped binding in a pattern tests membership against the bound type" {
-    let t = string.type()
+    own t = string.type()
     let type T = t;
-    let value: unknown = Wrapper<string> { inner: "ok" }
-    let text: unknown = "plain"
+    own value: unknown = Wrapper<string> { inner: "ok" }
+    own text: unknown = "plain"
     assert.is_true(value is Wrapper<T>)
     assert.is_true(!(text is Wrapper<T>))
     assert.is_true(text is T)
@@ -63,21 +63,21 @@ test "a scoped binding in a pattern tests membership against the bound type" {
 }
 
 class Source {
-    function pick<T>(self, v: T) -> T throws never { v }
+    function pick<T>(self, own v: T) -> T throws never { v }
 }
 
 // Every construct that transports a call's result, on one scoped runtime
 // type, asking each value what class it actually carries: the tag rides on
 // the value, so all five agree.
 function transports() -> string {
-    let t = string.type()
+    own t = string.type()
     let type T = t;
-    let src = Source {}
-    let direct = ident<T>(as_t<T>("a"))
-    let awaited = await spawn { ident<T>(as_t<T>("b")) }
-    let caught = ident<T>(as_t<T>("c")) catch (e) { _ => 0 }
-    let collected = [ident<T>(as_t<T>("d"))]
-    let chained = src?.pick<T>(as_t<T>("e"))
+    own src = Source {}
+    own direct = ident<T>(as_t<T>("a"))
+    own awaited = scope { await spawn { ident<T>(as_t<T>("b")) } }
+    own caught = ident<T>(as_t<T>("c")) catch (e) { _ => 0 }
+    own collected = [ident<T>(as_t<T>("d"))]
+    own chained = src?.pick<T>(as_t<T>("e"))
     `${reflect.Type.of_value(direct).to_string()} ${reflect.Type.of_value(awaited).to_string()} ${reflect.Type.of_value(caught).to_string()} ${reflect.Type.of_value(collected[0]).to_string()} ${reflect.Type.of_value(chained).to_string()}`
 }
 
@@ -89,7 +89,7 @@ test "every transport of a result keeps the runtime type" {
 // runs with a caller that declares no clause of its own.
 class Boom<T> { payload: T }
 
-function risky<T>(v: T, fail: bool) -> int throws Boom<T> {
+function risky<T>(own v: T, fail: bool) -> int throws Boom<T> {
     if (fail) { throw Boom<T> { payload: v } }
     0
 }
@@ -97,9 +97,9 @@ function risky<T>(v: T, fail: bool) -> int throws Boom<T> {
 // A test body's own `throws` clause is inferred, so a `Boom<Out>` it would
 // publish is caught inside the block instead.
 test "a scoped runtime type in the error channel runs" {
-    let t = string.type()
+    own t = string.type()
     let type Out = t;
-    let outcome = risky<Out>(as_t<Out>("x"), false) catch (e) {
+    own outcome = risky<Out>(as_t<Out>("x"), false) catch (e) {
         Boom<Out> => -1,
         string => -2,
     }
@@ -117,16 +117,16 @@ function throws_boom(t: reflect.Type) -> int throws unknown {
 
 function throws_list(t: reflect.Type) -> string throws unknown {
     let type T = t;
-    let v: T = as_t<T>(1)
-    let a: T[] = [v]
+    own v: T = as_t<T>(1)
+    own a: T[] = [v]
     throw a
 }
 
 test "a declared throws unknown covers a scoped thrown type" {
-    let string_t = string.type()
-    let int_t = int.type()
-    let boomed = throws_boom(string_t) catch (e) { _ => e }
-    let listed = throws_list(int_t) catch (e) { _ => e }
+    own string_t = string.type()
+    own int_t = int.type()
+    own boomed = throws_boom(string_t) catch (e) { _ => e }
+    own listed = throws_list(int_t) catch (e) { _ => e }
     assert.is_true(reflect.Type.of_value(boomed) == Boom<string>.type())
     assert.is_true(reflect.Type.of_value(listed) == reflect.Type.of<int[]>())
 }
@@ -141,7 +141,7 @@ function leaves_as_unknown(t: reflect.Type) -> unknown {
 }
 
 function published_through_an_annotation(t: reflect.Type) -> reflect.Type {
-    let boxed: unknown = {
+    own boxed: unknown = {
         let type T = t;
         as_t<T>("a")
     }
@@ -162,8 +162,8 @@ function narrowing_ends_with_the_block(t: reflect.Type, v: unknown) -> bool {
     {
         let type T = t;
         if (v is T) {
-            let narrowed: T = v
-            let _ = narrowed
+            borrow narrowed: T = v
+            borrow _ = narrowed
         }
     }
     v is string
@@ -180,7 +180,7 @@ function returns_through_the_declared_type(t: reflect.Type, early: bool) -> unkn
 // An annotated `unknown[]` gives the list literal its element type before
 // the block closes, so the `T`-typed element is stored as an `unknown`.
 function collected_as_unknown_list(t: reflect.Type) -> unknown[] {
-    let vs: unknown[] = {
+    own vs: unknown[] = {
         let type T = t;
         [ident(as_t<T>(42))]
     }
@@ -199,7 +199,7 @@ function binding_named_like_an_effect_param(t: reflect.Type) -> reflect.Type {
 // decided, never erased into the frame.
 function bind_narrowed(x: unknown) -> string {
     match (x) {
-        let t: reflect.Type => {
+        borrow t: reflect.Type => {
             let type T = t;
             reflect.Type.of<T>().to_string()
         },
@@ -208,7 +208,7 @@ function bind_narrowed(x: unknown) -> string {
 }
 
 test "an operand is narrowed to a type before it binds" {
-    let erased: unknown = int.type()
+    own erased: unknown = int.type()
     assert.equal(bind_narrowed(erased), "int")
     assert.equal(bind_narrowed(1), "not a type")
 }
@@ -237,7 +237,7 @@ test "a scoped binding does not shadow a same-named associated type" {
 // `let _ = { … }` binds nothing, so a `T`-typed value there is discarded
 // exactly as a statement's would be.
 function discarded_by_a_wildcard(t: reflect.Type) -> int {
-    let _ = {
+    own _ = {
         let type T = t;
         as_t<T>(1)
     }
@@ -245,15 +245,15 @@ function discarded_by_a_wildcard(t: reflect.Type) -> int {
 }
 
 test "values and effects leave a block only through binding-free types" {
-    let int_t = int.type()
-    let string_t = string.type()
+    own int_t = int.type()
+    own string_t = string.type()
     assert.is_true(reflect.Type.of_value(leaves_as_unknown(int_t)) == int_t)
     assert.is_true(published_through_an_annotation(string_t) == string_t)
     assert.equal(caught_inside(string_t), 1)
     assert.is_true(narrowing_ends_with_the_block(string_t, "s"))
     assert.is_true(reflect.Type.of_value(returns_through_the_declared_type(int_t, true)) == int_t)
     assert.is_true(reflect.Type.of_value(returns_through_the_declared_type(int_t, false)) == int_t)
-    let collected = collected_as_unknown_list(int_t)
+    own collected = collected_as_unknown_list(int_t)
     assert.is_true(reflect.Type.of_value(collected) == reflect.Type.of<unknown[]>())
     assert.is_true(reflect.Type.of_value(collected[0]) == int_t)
     assert.is_true(binding_named_like_an_effect_param(int_t) == int_t)
@@ -277,13 +277,13 @@ function the_same_name_bound_twice(t: reflect.Type, u: reflect.Type) -> reflect.
 // The shape the emit fix exists for: a closure built under one binding is
 // called after a sibling block rebound the same frame slot.
 function closure_outlives_a_sibling_rebinding(a: reflect.Type, b: reflect.Type) -> reflect.Type throws never {
-    let f: () -> reflect.Type throws never = {
+    own f: () -> reflect.Type throws never = {
         let type T = a;
         () -> { reflect.Type.of<T>() }
     }
     {
         let type U = b;
-        let _ = reflect.Type.of<U>()
+        own _ = reflect.Type.of<U>()
     }
     f()
 }
@@ -292,17 +292,17 @@ function closure_outlives_a_sibling_rebinding(a: reflect.Type, b: reflect.Type) 
 // `unknown` and a declared `throws unknown` is precise for it.
 function throws_a_union_naming_the_binding(t: reflect.Type) -> int throws unknown {
     let type T = t;
-    let v: T | int = as_t<T>(1)
+    own v: T | int = as_t<T>(1)
     throw v
 }
 
 test "spec rules with no other pin" {
-    let int_t = int.type()
-    let string_t = string.type()
+    own int_t = int.type()
+    own string_t = string.type()
     assert.equal(binding_in_a_parameter_default(), 4)
     assert.is_true(the_same_name_bound_twice(int_t, string_t) == string_t)
     assert.is_true(closure_outlives_a_sibling_rebinding(int_t, string_t) == int_t)
-    let thrown = throws_a_union_naming_the_binding(int_t) catch (e) { _ => e }
+    own thrown = throws_a_union_naming_the_binding(int_t) catch (e) { _ => e }
     assert.is_true(reflect.Type.of_value(thrown) == int_t)
 }
 
@@ -311,15 +311,17 @@ test "spec rules with no other pin" {
 // `() -> T` is a function type, and a function type only survives a union when
 // the union parenthesizes it - this is the printed clause, pasted back.
 function advised_clause_applied(t: reflect.Type) -> int throws string | (() -> unknown throws never) {
-    let type T = t;
-    let v: T = as_t<T>(1)
-    throw () -> { ident<T>(v) }
+    let type T extends baml.Clone = t else {
+        throw "not clone"
+    };
+    own v: T = as_t<T>(1)
+    throw () -> |own v| { ident<T>(v.clone()) }
 }
 
 test "the clause E0097 prints compiles and keeps the thrown value" {
-    let thrown = advised_clause_applied(int.type()) catch (e) { _ => e }
-    let called = match (thrown) {
-        let f: () -> unknown throws never => f(),
+    own thrown = advised_clause_applied(int.type()) catch (e) { _ => e }
+    own called = match (thrown) {
+        borrow f: () -> unknown throws never => f(),
         _ => null,
     }
     assert.is_true(reflect.Type.of_value(called) == int.type())
@@ -339,11 +341,11 @@ function partial_clause_publishes_a_scoped_throw(t: reflect.Type, plain: bool) -
 }
 
 test "a partial clause publishes a scoped throw through the name it wrote" {
-    let int_t = int.type()
-    let boomed = partial_clause_publishes_a_scoped_throw(int_t, false) catch (e) { _ => e }
+    own int_t = int.type()
+    own boomed = partial_clause_publishes_a_scoped_throw(int_t, false) catch (e) { _ => e }
     assert.is_true(reflect.Type.of_value(boomed) == Boom<int>.type())
     // The `_` half still carries what the body infers.
-    let plain = partial_clause_publishes_a_scoped_throw(int_t, true) catch (e) { _ => e }
+    own plain = partial_clause_publishes_a_scoped_throw(int_t, true) catch (e) { _ => e }
     assert.is_true(reflect.Type.of_value(plain) == string.type())
 }
 
@@ -357,9 +359,9 @@ function takes_a_parameterized_field<T>(v: Wrapper<T>) -> reflect.Type throws ne
 }
 
 test "a declaration reaches a bound runtime type through a type parameter" {
-    let t = int.type()
+    own t = int.type()
     let type T = t;
-    let site = ParameterizedField<T> { value: Wrapper<T> { inner: as_t<T>(1) } }
+    own site = ParameterizedField<T> { value: Wrapper<T> { inner: as_t<T>(1) } }
     assert.is_true(takes_a_parameterized_field<T>(site.value) == t)
 }
 
@@ -368,11 +370,11 @@ test "a declaration reaches a bound runtime type through a type parameter" {
 // that refusal belongs to the attempt, not to the program: the `int` arm
 // fits, so this compiles and the lambda still works afterwards.
 function probed_union_arm_names_the_binding(t: reflect.Type) -> int throws never {
-    let f = (a) -> { a }
+    own f = (a) -> { a }
     {
         let type T = t;
-        let h: ((a: int) -> int throws never) | ((a: T) -> T throws never) = f
-        let _ = h
+        borrow h: ((a: int) -> int throws never) | ((a: T) -> T throws never) = f
+        borrow _ = h
     }
     f(7)
 }
@@ -386,11 +388,11 @@ test "a speculatively probed arm naming the binding is not an escape" {
 // consumed, even after the second block has rebound the slot and even when
 // the consumer sits on a later branch.
 function sibling_bindings(a: reflect.Type, b: reflect.Type, both: bool) -> reflect.Type[] {
-    let first: reflect.Type = {
+    own first: reflect.Type = {
         let type T = a;
         reflect.Type.of<Wrapper<T>>()
     }
-    let second: reflect.Type = {
+    own second: reflect.Type = {
         let type U = b;
         let type V = reflect.Type.of<Wrapper<U>>();
         reflect.Type.of<V[]>()
@@ -403,12 +405,12 @@ function sibling_bindings(a: reflect.Type, b: reflect.Type, both: bool) -> refle
 }
 
 test "a descriptor keeps its own binding past a sibling rebinding" {
-    let int_t = int.type()
-    let string_t = string.type()
-    let pair = sibling_bindings(int_t, string_t, true)
+    own int_t = int.type()
+    own string_t = string.type()
+    own pair = sibling_bindings(int_t, string_t, true)
     assert.is_true(pair[0] == Wrapper<int>.type())
     assert.is_true(pair[1] == reflect.Type.of<Wrapper<string>[]>())
-    let single = sibling_bindings(int_t, string_t, false)
+    own single = sibling_bindings(int_t, string_t, false)
     assert.is_true(single[0] == reflect.Type.of<Wrapper<string>[]>())
 }
 
@@ -416,7 +418,7 @@ test "a descriptor keeps its own binding past a sibling rebinding" {
 // dispatches through the inherent `Agent.run<Out>` and parses the reflected
 // output type. A scripted `ai.Client` answers with a fixed payload, so the
 // loop runs end to end without a network or an API key.
-const DefaultClient = openai.ResponsesClient.new(
+global DefaultClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -434,12 +436,12 @@ class ProbeClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request { method: "POST", url: "https://probe.invalid", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn {
                 child_turns: [],
                 calls: [],
@@ -455,22 +457,26 @@ function DynamicOutput_spec<T>() -> ai.FunctionSpec<T> {
         spec_name: "DynamicOutput",
         target_function: DynamicOutput<T>,
         args: {},
-        default_client: ai.clients.resolve(DefaultClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
     }
 }
 
-function DynamicOutput<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
-    DynamicOutput_spec<T>().call(client = client, on_event = on_event)
+function DynamicOutput<T>(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> T {
+    DynamicOutput_spec<T>().call(client = own client, on_event = own on_event)
 }
 
 test "an agent spec takes a scoped runtime type" {
-    let output_type = reflect.Class.new("RuntimeOutput", {
+    own output_type = reflect.Class.new("RuntimeOutput", {
         "name": string.type(),
     }).as_type()
     let type Out = output_type;
-    let run = ai.Agent.new(
+    own run = ai.Agent.new(
         client = ProbeClient { reply: `{"name":"Pixel"}` },
     ).run(DynamicOutput_spec<Out>())
     assert.equal(reflect.Class.get_field<string>(run.value, "name"), "Pixel")
@@ -480,7 +486,7 @@ test "an agent spec takes a scoped runtime type" {
 // it is written — the scoped binding inside its block, the function's
 // parameter outside — by identity, not by which same-named parameter was
 // bound most recently.
-function written_args_under_a_shadow<T>(log: string[], t: reflect.Type) -> void {
+function written_args_under_a_shadow<T>(mut log: string[], t: reflect.Type) -> void {
     {
         let type T = t;
         log.push(reflect.Type.of<T>().to_string())
@@ -491,7 +497,7 @@ function written_args_under_a_shadow<T>(log: string[], t: reflect.Type) -> void 
 }
 
 test "a written type argument names the parameter visible where it is written" {
-    let log: string[] = []
-    written_args_under_a_shadow<string>(log, int.type())
+    own log: string[] = []
+    written_args_under_a_shadow<string>(mut log, int.type())
     assert.equal(log, ["int", "int[]", "string", "string[]"])
 }

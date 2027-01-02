@@ -609,6 +609,8 @@ pub enum RtPanic<'a> {
         language: Option<&'a str>,
     },
     Todo(&'a str),
+    ReentrantLock(&'a str),
+    Deadlock(&'a str),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -787,6 +789,12 @@ impl OSWorker {
                 &[Some(message), class_name, language],
             ),
             RtPanic::Todo(msg) => self.alloc_well_known_strs(WellKnownClass::Todo, &[Some(msg)]),
+            RtPanic::ReentrantLock(msg) => {
+                self.alloc_well_known_strs(WellKnownClass::ReentrantLock, &[Some(msg)])
+            }
+            RtPanic::Deadlock(msg) => {
+                self.alloc_well_known_strs(WellKnownClass::Deadlock, &[Some(msg)])
+            }
         }
     }
 

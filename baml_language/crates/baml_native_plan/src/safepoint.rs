@@ -14,6 +14,7 @@ pub fn terminator_is_call(term: &Terminator) -> bool {
         term,
         Terminator::Call { .. }
             | Terminator::CallValue { .. }
+            | Terminator::CallDynamic { .. }
             | Terminator::VirtualCall { .. }
             | Terminator::Spawn { .. }
             | Terminator::Await { .. }

@@ -46,7 +46,7 @@ test "hash compiler accepts unknown nested variables after inference" {
 }
 
 test "hash compiler unresolved nested variables retain inference diagnostics" {
-    let files = {
+    own files = {
         "main.baml": `
             class Box<T> { values: T[] }
             function accept<T extends baml.ops.Equals>(value: T) -> void throws never {}

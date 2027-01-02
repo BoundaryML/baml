@@ -37,8 +37,8 @@ class Uint8Array {
     /// b"abc".at(99)  // null
     /// ```
     function at(self, index: int) -> int? throws never {
-        let len = self.length();
-        let i = if (index < 0) { len + index } else { index };
+        own len = self.length();
+        own i = if (index < 0) { len + index } else { index };
         if (i < 0 || i >= len) {
             null
         } else {
@@ -57,7 +57,7 @@ class Uint8Array {
     function concat(self, other: uint8array) -> uint8array throws never {
         `
             bb0: {
-                _0 = heap.bytes_concat(copy _1, copy _2);
+                _0 = heap.bytes_concat(borrow _1, borrow _2);
                 return;
             }
         `
@@ -89,8 +89,8 @@ class Uint8Array {
         if (item < 0 || item > 255) {
             return null;
         }
-        let len = self.length();
-        let i = 0;
+        own len = self.length();
+        own i = 0;
         while (i < len) {
             if (self[i] == item) {
                 return i;
@@ -111,11 +111,11 @@ class Uint8Array {
     /// b"abc".reverse()  // b"cba"
     /// ```
     function reverse(self) -> uint8array throws never {
-        let len = self.length();
-        let out = uint8array.zeroes(len) catch (e) {
+        own len = self.length();
+        own out = uint8array.zeroes(len) catch (e) {
             _ => b"",
         };
-        let i = 0;
+        own i = 0;
         while (i < len) {
             out[i] = self[len - 1 - i];
             i += 1;
@@ -138,7 +138,7 @@ class Uint8Array {
     function slice(self, start: int, end: int) -> uint8array throws never {
         `
             bb0: {
-                _0 = heap.bytes_slice(copy _1, copy _2, copy _3);
+                _0 = heap.bytes_slice(borrow _1, copy _2, copy _3);
                 return;
             }
         `
@@ -187,11 +187,11 @@ class Uint8Array {
     /// uint8array.from_array([256])                      // throws — out of range
     /// ```
     function from_array(array: int[]) -> uint8array throws root.errors.InvalidArgument {
-        let len = array.length();
-        let out = uint8array.zeroes(len);
-        let i = 0;
+        own len = array.length();
+        own out = uint8array.zeroes(len);
+        own i = 0;
         while (i < len) {
-            let n = array[i];
+            own n = array[i];
             if (n < 0 || n > 255) {
                 throw root.errors.InvalidArgument {
                     message: `Value ${n} at index ${i} is out of range 0..=255`,
@@ -211,9 +211,9 @@ class Uint8Array {
     /// b"hi".to_array()  // [104, 105]
     /// ```
     function to_array(self) -> int[] throws never {
-        let len = self.length();
-        let out: int[] = [];
-        let i = 0;
+        own len = self.length();
+        own out: int[] = [];
+        own i = 0;
         while (i < len) {
             out.push(self[i]);
             i += 1;
@@ -298,18 +298,18 @@ class Uint8Array {
     function _to_string_impl(self) -> string throws never {
         `
             bb0: {
-                _0 = heap.bytes_to_string(copy _1);
+                _0 = heap.bytes_to_string(borrow _1);
                 return;
             }
         `
     }
 
     function _eq(self, other: uint8array) -> bool throws never {
-        let len = self.length();
+        own len = self.length();
         if (len != other.length()) {
             return false;
         }
-        let i = 0;
+        own i = 0;
         while (i < len) {
             if (self[i] != other[i]) {
                 return false;
@@ -319,12 +319,24 @@ class Uint8Array {
         true
     }
 
-    /// Sorts the bytes in place, ascending.
+    /// Removes every byte and returns them in a new `uint8array`, leaving
+    /// `length() == 0`.
     //baml:trust_me_bro
-    function sort(self) -> null throws never {
+    function take_all(mut self) -> uint8array throws never {
         `
             bb0: {
-                _0 = heap.bytes_sort(copy _1);
+                _0 = heap.bytes_take_all(borrow mut _1);
+                return;
+            }
+        `
+    }
+
+    /// Sorts the bytes in place, ascending.
+    //baml:trust_me_bro
+    function sort(mut self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.bytes_sort(borrow mut _1);
                 return;
             }
         `

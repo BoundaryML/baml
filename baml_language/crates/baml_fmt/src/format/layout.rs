@@ -35,6 +35,7 @@ pub(super) fn braced(id: AnyNodeId) -> bool {
             | AnyId::CatchExpr(_)
             | AnyId::LambdaExpr(_)
             | AnyId::SpawnExpr(_)
+            | AnyId::GlobalSpawnExpr(_)
             | AnyId::ScopeExpr(_)
     )
 }

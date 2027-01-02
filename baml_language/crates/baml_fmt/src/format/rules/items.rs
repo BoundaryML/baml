@@ -2,17 +2,17 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef, DefaultValue,
-        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList,
-        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name,
-        Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause,
-        TypeAliasDef, TypeAscription, WithClause,
+        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList, GlobalDef,
+        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LendsClause, LendsEntry,
+        LetItem, MethodSig, Name, Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef,
+        ThrowsClause, TypeAliasDef, TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
     tree::{AnyNodeId, Id, List, NodeUnion},
 };
 
 use crate::{
-    format::{FormatNode, Formatter},
+    format::{FormatNode, Formatter, layout::ListItem},
     ir::{Doc, GroupId},
 };
 
@@ -51,6 +51,7 @@ struct Signature {
     generics: Option<Id<GenericParamList>>,
     params: Id<ParamList>,
     ret: Id<ReturnType>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
 }
 
@@ -65,6 +66,7 @@ impl Signature {
             f.trailing_of(params),
             d.concat([f.leading_of(ret), f.bare(ret)]),
             f.trailing_of(ret),
+            self.lends,
             self.throws,
         );
         let head = self
@@ -103,9 +105,24 @@ pub(super) fn signature<'a>(
     params_trailing: Doc<'a>,
     ret: Doc<'a>,
     ret_trailing: Doc<'a>,
+    lends: Option<Id<LendsClause>>,
     throws: Option<Id<ThrowsClause>>,
 ) -> (Doc<'a>, GroupId<'a>) {
     let d = f.docs;
+    let lends = match lends {
+        None => Doc::NIL,
+        Some(lends) => {
+            let id = AnyNodeId::of(lends);
+            d.concat([
+                d.group(d.indent(d.concat([
+                    Doc::SOFT_LINE_OR_SPACE,
+                    f.leading_of(id),
+                    f.bare(id),
+                ]))),
+                f.trailing_of(id),
+            ])
+        }
+    };
     let throws = match throws {
         None => Doc::NIL,
         Some(throws) => {
@@ -125,7 +142,7 @@ pub(super) fn signature<'a>(
         d.concat([
             d.group(params),
             params_trailing,
-            d.indent(d.concat([ret, ret_trailing, throws])),
+            d.indent(d.concat([ret, ret_trailing, lends, throws])),
         ])
     } else if ret.will_break() {
         // A comment inside the return type ends a line: grouped with it,
@@ -134,12 +151,14 @@ pub(super) fn signature<'a>(
             d.group(d.concat([params, params_trailing])),
             ret,
             ret_trailing,
+            lends,
             throws,
         ])
     } else {
         d.concat([
             d.group(d.concat([params, params_trailing, ret])),
             ret_trailing,
+            lends,
             throws,
         ])
     };
@@ -160,6 +179,7 @@ impl FormatNode for FunctionDef {
             generics: node.generics,
             params: f.tree.present(node.params),
             ret: f.tree.present(node.ret),
+            lends: node.lends,
             throws: node.throws,
         };
         let Some(body) = node.body else {
@@ -187,6 +207,7 @@ impl FormatNode for MethodSig {
             generics: node.generics,
             params: f.tree.present(node.params),
             ret: f.tree.present(node.ret),
+            lends: node.lends,
             throws: node.throws,
         };
         f.docs
@@ -200,6 +221,52 @@ impl FormatNode for ReturnType {
         f.docs.concat([
             f.spelled("->", node.arrow.idx),
             f.after_operator([node.arrow.idx], f.tree.present(node.ty)),
+        ])
+    }
+}
+
+impl FormatNode for LendsClause {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        let d = f.docs;
+        let items: Vec<ListItem<'a>> = f
+            .tree
+            .list(node.entries)
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                f.list_item(
+                    AnyNodeId::of(entry.item),
+                    entry.sep.map(|comma| comma.idx),
+                    i == 0,
+                )
+            })
+            .collect();
+        d.concat([
+            f.token(node.kw),
+            node.mut_kw
+                .map_or(Doc::NIL, |mut_kw| d.concat([Doc::SPACE, f.token(mut_kw)])),
+            Doc::SPACE,
+            d.group(f.list_parts(
+                AnyNodeId::of(id),
+                f.tree.present(node.l).idx,
+                &items,
+                f.tree.present(node.r).idx,
+                true,
+                f.heuristics.object_fields,
+            )),
+        ])
+    }
+}
+
+impl FormatNode for LendsEntry {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            node.mut_kw.map_or(Doc::NIL, |mut_kw| {
+                f.docs.concat([f.token(mut_kw), Doc::SPACE])
+            }),
+            f.node(node.path),
         ])
     }
 }
@@ -240,6 +307,8 @@ impl FormatNode for Param {
             f.continuation(before_default, f.node(default))
         });
         f.docs.concat([
+            node.modifier
+                .map_or(Doc::NIL, |m| f.docs.concat([f.token(m), Doc::SPACE])),
             f.node(name),
             f.continuation(
                 AnyNodeId::of(name),
@@ -309,20 +378,26 @@ impl FormatNode for Field {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
-        let name = f.tree.get(node.name).token.idx;
+        let first = node
+            .mut_kw
+            .map_or_else(|| f.tree.get(node.name).token.idx, |mut_kw| mut_kw.idx);
         let colon = f.tree.present(node.colon);
         d.concat([
-            f.docs(node.docs, name),
-            d.group(d.concat([
-                f.node(node.name),
-                f.continuation(
-                    AnyNodeId::of(node.name),
-                    d.concat([
-                        f.token(colon),
-                        f.after_operator([colon.idx], f.tree.present(node.ty)),
-                    ]),
-                ),
-            ])),
+            f.docs(node.docs, first),
+            d.group(
+                d.concat([
+                    node.mut_kw
+                        .map_or(Doc::NIL, |mut_kw| d.concat([f.token(mut_kw), Doc::SPACE])),
+                    f.node(node.name),
+                    f.continuation(
+                        AnyNodeId::of(node.name),
+                        d.concat([
+                            f.token(colon),
+                            f.after_operator([colon.idx], f.tree.present(node.ty)),
+                        ]),
+                    ),
+                ]),
+            ),
             f.separator(node.sep, ","),
         ])
     }
@@ -630,6 +705,35 @@ pub(super) fn with_clause<'a>(f: &Formatter<'a>, id: Id<WithClause>) -> (Doc<'a>
 impl FormatNode for WithClause {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         with_clause(f, id).0
+    }
+}
+
+impl FormatNode for GlobalDef {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        let d = f.docs;
+        let name = f.tree.present(node.name);
+        let eq = f.tree.present(node.eq);
+        let after_head = node
+            .ascription
+            .map_or_else(|| AnyNodeId::of(name), AnyNodeId::of);
+        d.concat([
+            f.docs(node.docs, node.kw.idx),
+            f.token(node.kw),
+            Doc::SPACE,
+            f.node(name),
+            node.ascription
+                .map_or(Doc::NIL, |ascription| f.node(ascription)),
+            f.continuation(
+                after_head,
+                d.concat([
+                    Doc::SPACE,
+                    f.token(eq),
+                    f.assigned([eq.idx], f.tree.present(node.init)),
+                ]),
+            ),
+            f.separator(node.semi, ";"),
+        ])
     }
 }
 

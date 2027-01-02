@@ -31,7 +31,7 @@ implement DomainPanic for BadInput {
     function code(self) -> int throws never { 400 }
 }
 
-function raise_domain<T extends DomainPanic>(p: T) -> never throws never {
+function raise_domain<T extends DomainPanic>(own p: T) -> never throws never {
     throw p;
 }
 
@@ -68,7 +68,7 @@ function raise_mixed(cond: bool) -> int throws MyError {
     }
 }
 
-function raise_generic<T extends baml.panics.Panic>(p: T) -> never throws never {
+function raise_generic<T extends baml.panics.Panic>(own p: T) -> never throws never {
     throw p;
 }
 
@@ -81,8 +81,8 @@ function throw_my_error() -> int throws MyError {
 function via_interface() -> int throws never {
     throw_my_error() catch_all_panics (e) {
         MyError => 1,
-        let p: baml.panics.Panic => {
-            let _ = p;
+        own p: baml.panics.Panic => {
+            own _ = p;
             2
         }
     }

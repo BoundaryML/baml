@@ -85,7 +85,7 @@ test "map compiler accepts custom Equals with matching eq and hash" {
 }
 
 test "map compiler accepts previously restricted key types universally" {
-    for (let key_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "(int, int)"]) {
+    for (borrow key_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "(int, int)"]) {
         root.compiler.AssertCompiles({
             "universal.baml": `
                 function good<T>(values: map<${key_type}, int>) -> int throws never {
@@ -97,7 +97,7 @@ test "map compiler accepts previously restricted key types universally" {
 }
 
 test "map compiler rejects custom Equals missing hash via interface completeness" {
-    let declaration = `
+    own declaration = `
         class Key {
             value: int,
             implements baml.ops.Equals {

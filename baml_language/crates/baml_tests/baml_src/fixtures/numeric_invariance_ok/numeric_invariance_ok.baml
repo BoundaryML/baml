@@ -12,13 +12,13 @@ function EmptyBigintArray() -> bigint[] {
 
 // An empty evolving list is retyped by its first typed use.
 function EvolvingRetype() -> bigint[] {
-    let a = [];
+    own a = [];
     a
 }
 
 // `int[]` is assignable to `int[]` (reflexive).
 function IntArrayIdentity() -> int[] {
-    let a = [1, 2];
+    own a = [1, 2];
     a
 }
 

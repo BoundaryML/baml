@@ -35,7 +35,7 @@ use bex2_heap_types::{FUTURE_ERROR, FUTURE_READY, Value};
 use crate::{
     future::{future_settle, value_as_future},
     scheduler::Scheduler,
-    task::{BexTask, BexTaskRef, BexTaskSlab},
+    task::{BexTask, BexTaskRef},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -117,8 +117,8 @@ impl PackageInitTable {
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) unsafe fn claim_static_init_for_root(
         &self,
+        scheduler: &Scheduler,
         worker: &mut OSWorker,
-        tasks: &BexTaskSlab,
     ) -> Option<*mut BexTask> {
         enum ClaimAction {
             Done,
@@ -127,6 +127,8 @@ impl PackageInitTable {
             Wait,
             Failed(Value, Value),
         }
+
+        let tasks = &scheduler.tasks;
 
         let current_thread = std::thread::current().id();
         let mut prealloc_future: Option<Value> = None;
@@ -146,6 +148,7 @@ impl PackageInitTable {
                                 owner_thread: current_thread,
                                 future: future_val,
                             };
+                            scheduler.begin_static_init();
                             ClaimAction::Claimed(root_task)
                         } else {
                             ClaimAction::NeedAlloc
@@ -213,6 +216,10 @@ impl PackageInitTable {
             }
             prev_future
         };
+
+        // Release queued `global_spawn` tasks once `$init` succeeds (or cancel
+        // and free them cleanly if `$init` threw an exception).
+        scheduler.finish_static_init(!has_exc);
 
         if let Some(future_ptr) = value_as_future(future_val) {
             if !has_exc {

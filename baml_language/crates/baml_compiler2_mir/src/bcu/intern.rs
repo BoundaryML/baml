@@ -12,7 +12,7 @@ use baml_compiler2_hir::{
         file_tagged_functions, file_type_aliases, function_data, interface_data,
         is_required_interface_method, let_data, method_owner, type_alias_data,
     },
-    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     package::{DependencyTable, owns_no_slot, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::{
@@ -66,6 +66,10 @@ pub(super) enum LocalFuncSpec<'db> {
     FunctionTagThunk {
         function: FunctionLoc<'db>,
         index: u32,
+    },
+    AutoClone {
+        impl_loc: ImplLoc<'db>,
+        class_loc: ClassLoc<'db>,
     },
 }
 
@@ -199,7 +203,9 @@ fn replay<T, I: PartialEq>(
 /// `GlobalId`, `FuncId`, and `BcuFileId` before any import is interned,
 /// upholding `SymbolTable`'s local-first layout invariant by construction.
 pub struct ModuleInterner<'db> {
-    pub(super) db: &'db dyn crate::Db,
+    pub(super) db: &'db dyn baml_compiler2_hir::Db,
+    pub(super) mir_db: Option<&'db dyn crate::Db>,
+    pub(super) lazy_locals: bool,
     pub(super) root: SourceRoot,
     pub(super) deps: DependencyTable,
 
@@ -234,6 +240,7 @@ pub struct ModuleInterner<'db> {
     pub(super) init_func: Option<FuncId>,
     local_tag_thunk_ids: FxHashMap<(TypeDefId, Option<u32>, u32), FuncId>,
     local_function_tag_thunk_ids: FxHashMap<(FunctionLoc<'db>, u32), FuncId>,
+    local_auto_clone_by_impl: FxHashMap<ImplLoc<'db>, FuncId>,
     func_import_by_ref: FxHashMap<FunctionRef<'db>, FuncId>,
     func_import_by_key: FxHashMap<FuncKey, FuncId>,
     pub(super) func_imports: Vec<FuncKey>,
@@ -242,6 +249,64 @@ pub struct ModuleInterner<'db> {
 impl<'db> ModuleInterner<'db> {
     pub fn new(db: &'db dyn crate::Db, root: SourceRoot) -> Self {
         Self::new_with_slotless(db, root, true)
+    }
+
+    /// Lightweight body-local interner for pure borrow checking (`check_body_borrows`)
+    /// without pre-scanning every file in the package.
+    pub(crate) fn for_borrow_check(db: &'db dyn baml_compiler2_hir::Db, root: SourceRoot) -> Self {
+        Self {
+            db,
+            mir_db: None,
+            lazy_locals: true,
+            root,
+            deps: DependencyTable::new(root),
+            files: Vec::new(),
+            file_line_starts: Vec::new(),
+            foreign_file_owners: Vec::new(),
+            file_sources: Vec::new(),
+            file_by_id: FxHashMap::default(),
+            file_by_root_path: FxHashMap::default(),
+            known_files: FxHashMap::default(),
+            local_type_specs: Vec::new(),
+            type_def_decls: Vec::new(),
+            local_type_by_head: FxHashMap::default(),
+            type_import_by_head: FxHashMap::default(),
+            type_imports: Vec::new(),
+            local_lets: Vec::new(),
+            global_decls: Vec::new(),
+            global_refs: Vec::new(),
+            local_global_by_let: FxHashMap::default(),
+            local_global_by_head: FxHashMap::default(),
+            global_import_by_head: FxHashMap::default(),
+            global_imports: Vec::new(),
+            local_func_specs: Vec::new(),
+            func_targets: Vec::new(),
+            local_func_by_loc: FxHashMap::default(),
+            local_init_by_let: FxHashMap::default(),
+            init_func: None,
+            local_tag_thunk_ids: FxHashMap::default(),
+            local_function_tag_thunk_ids: FxHashMap::default(),
+            local_auto_clone_by_impl: FxHashMap::default(),
+            func_import_by_ref: FxHashMap::default(),
+            func_import_by_key: FxHashMap::default(),
+            func_imports: Vec::new(),
+        }
+    }
+
+    pub(crate) fn hir_db(&self) -> &'db dyn baml_compiler2_hir::Db {
+        self.db
+    }
+
+    pub(crate) fn resolve_runtime_ty_hir(
+        &self,
+        ty: &bcu_mir::RuntimeTy,
+    ) -> baml_type::RuntimeTy<DeclName> {
+        ty.map_heads(&mut |id| {
+            self.type_def_decls
+                .get(id.as_usize())
+                .cloned()
+                .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
+        })
     }
 
     fn new_with_slotless(
@@ -523,8 +588,28 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
+        // 4d. Auto-derived `implements Clone {}` methods on local non-rust classes.
+        let mut local_auto_clone_by_impl = FxHashMap::default();
+        for impl_loc in baml_compiler2_hir_ty::package_interface::sorted_package_impl_locs(db, root)
+        {
+            if let Some(class_loc) = crate::impl_rules::is_auto_clone_impl(db, impl_loc) {
+                let id = FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
+                local_auto_clone_by_impl.insert(impl_loc, id);
+                func_targets.push(ResolvedFunc::AutoClone {
+                    impl_loc,
+                    class_loc,
+                });
+                local_func_specs.push(LocalFuncSpec::AutoClone {
+                    impl_loc,
+                    class_loc,
+                });
+            }
+        }
+
         Self {
             db,
+            mir_db: Some(db),
+            lazy_locals: false,
             root,
             deps: DependencyTable::new(root),
             files,
@@ -553,6 +638,7 @@ impl<'db> ModuleInterner<'db> {
             init_func,
             local_tag_thunk_ids,
             local_function_tag_thunk_ids,
+            local_auto_clone_by_impl,
             func_import_by_ref: FxHashMap::default(),
             func_import_by_key: FxHashMap::default(),
             func_imports: Vec::new(),
@@ -965,7 +1051,7 @@ impl<'db> ModuleInterner<'db> {
     }
 
     pub(crate) fn intern_type_def(&mut self, head: &DeclName) -> TypeDefId {
-        if head.root() == self.root {
+        if head.root() == self.root && !self.lazy_locals {
             return *self.local_type_by_head.get(head).unwrap_or_else(|| {
                 panic!(
                     "local type `{}` was not pre-registered in ModuleInterner",
@@ -973,10 +1059,17 @@ impl<'db> ModuleInterner<'db> {
                 )
             });
         }
+        if let Some(&id) = self.local_type_by_head.get(head) {
+            return id;
+        }
         if let Some(&id) = self.type_import_by_head.get(head) {
             return id;
         }
-        let slot = self.deps.slot(self.db, head.root());
+        let slot = if head.root() == self.root {
+            DepSlot::SELF
+        } else {
+            self.deps.slot(self.db, head.root())
+        };
         let wire = WireName::qualified(slot, head.namespace().clone(), head.name().clone());
         let raw = u32::try_from(self.local_type_specs.len() + self.type_imports.len())
             .expect("type_defs fit u32");
@@ -1023,7 +1116,7 @@ impl<'db> ModuleInterner<'db> {
     }
 
     fn intern_global_by_head(&mut self, head: &DeclName, global: HirGlobalRef<'db>) -> GlobalId {
-        if head.root() == self.root {
+        if head.root() == self.root && !self.lazy_locals {
             return *self.local_global_by_head.get(head).unwrap_or_else(|| {
                 panic!(
                     "local global `{}` was not pre-registered in ModuleInterner",
@@ -1031,10 +1124,17 @@ impl<'db> ModuleInterner<'db> {
                 )
             });
         }
+        if let Some(&id) = self.local_global_by_head.get(head) {
+            return id;
+        }
         if let Some(&id) = self.global_import_by_head.get(head) {
             return id;
         }
-        let slot = self.deps.slot(self.db, head.root());
+        let slot = if head.root() == self.root {
+            DepSlot::SELF
+        } else {
+            self.deps.slot(self.db, head.root())
+        };
         let wire = WireName::qualified(slot, head.namespace().clone(), head.name().clone());
         let raw = u32::try_from(self.local_lets.len() + self.global_imports.len())
             .expect("globals fit u32");
@@ -1058,7 +1158,8 @@ impl<'db> ModuleInterner<'db> {
         let key = match func {
             DeclRef::Source(func_loc) => {
                 debug_assert!(
-                    file_package(self.db, func_loc.file(self.db)).root != self.root,
+                    self.lazy_locals
+                        || file_package(self.db, func_loc.file(self.db)).root != self.root,
                     "local function `{}` was not pre-registered in ModuleInterner",
                     function_data(self.db, func_loc).name
                 );
@@ -1144,6 +1245,24 @@ impl<'db> ModuleInterner<'db> {
                     name,
                 }
             }
+        }
+    }
+
+    pub(crate) fn auto_clone_func_id(&self, impl_loc: ImplLoc<'db>) -> Option<FuncId> {
+        self.local_auto_clone_by_impl.get(&impl_loc).copied()
+    }
+
+    pub(crate) fn auto_clone_func_key(&mut self, impl_loc: ImplLoc<'db>) -> FuncKey {
+        let db = self.db;
+        let body_root = file_package(db, impl_loc.file(db)).root;
+        let slot = self.deps.slot(db, body_root);
+        let decl_key = decl_impl_key_for_source_block(db, impl_loc)
+            .unwrap_or_else(|| unreachable!("an accepted `implements` block has resolved facts"));
+        let impl_key = self.intern_decl_impl_key(&decl_key);
+        FuncKey::ImplMethod {
+            slot,
+            impl_key: Box::new(impl_key),
+            name: Name::new(baml_words::CLONE_METHOD),
         }
     }
 
@@ -1646,6 +1765,11 @@ impl<'db> ModuleInterner<'db> {
 
 impl<'db> BcuLookup<'db> for ModuleInterner<'db> {
     fn db(&self) -> &'db dyn crate::Db {
+        self.mir_db
+            .expect("BcuLookup::db requires a ModuleInterner constructed with mir::Db")
+    }
+
+    fn hir_db(&self) -> &'db dyn baml_compiler2_hir::Db {
         self.db
     }
 

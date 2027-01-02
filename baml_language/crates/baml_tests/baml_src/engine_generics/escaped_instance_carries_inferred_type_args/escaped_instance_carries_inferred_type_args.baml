@@ -8,13 +8,13 @@ class Box<T> {
     v: T,
 }
 
-function mk<T>(x: T) -> Box<T> {
-    let b: Box<T> = Box { v: x };
+function mk<T>(own x: T) -> Box<T> {
+    own b: Box<T> = Box { v: x };
     b
 }
 
 function main() -> int {
-    let b = mk("hi");
+    own b = mk("hi");
     if (b is Box<string>) {
         1
     } else {

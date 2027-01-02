@@ -189,6 +189,67 @@ impl<'a> FnCx<'_, 'a> {
                     Ok(())
                 })?;
             }
+            MirTerminator::CallDynamic {
+                callee,
+                kind,
+                destination,
+                target,
+                unwind,
+            } => {
+                let eu = self.eff_unwind(*unwind)?;
+                self.with_unwind(eu, |s| {
+                    let cv = s.lower_operand(callee)?;
+                    let r = match kind {
+                        baml_bcu::mir::DynamicCallKind::Named {
+                            args_map,
+                            allow_coercion,
+                            ret_ty,
+                        } => {
+                            let av = s.lower_operand(args_map)?;
+                            let coerce = s.lower_operand(allow_coercion)?;
+                            s.get(coerce.payload);
+                            s.i(I::I32WrapI64);
+                            let c_i32 = s.pop_i32();
+                            let rtv = match ret_ty {
+                                Some(op) => s.lower_operand(op)?,
+                                None => s.null_val(),
+                            };
+                            let ret = s.prepare_and_call_trampoline(
+                                RtImport::CallDynamicPrepare,
+                                &[
+                                    A::W,
+                                    A::V(cv),
+                                    A::V(av),
+                                    A::I32(Operand::Local(c_i32)),
+                                    A::V(rtv),
+                                ],
+                            )?;
+                            if ret_ty.is_some() {
+                                let _ = s.rt_call(
+                                    RtImport::CallAnyCheckRet,
+                                    &[A::W, A::V(ret), A::V(rtv)],
+                                    true,
+                                )?;
+                            }
+                            ret
+                        }
+                        baml_bcu::mir::DynamicCallKind::Positional {
+                            args_array,
+                            marks_array,
+                        } => {
+                            let av = s.lower_operand(args_array)?;
+                            let mv = s.lower_operand(marks_array)?;
+                            s.prepare_and_call_trampoline(
+                                RtImport::CallDynamicPositionalPrepare,
+                                &[A::W, A::V(cv), A::V(av), A::V(mv)],
+                            )?
+                        }
+                    };
+                    s.write_place(destination, r)?;
+                    s.jump_mir(bb, target.0);
+                    Ok(())
+                })?;
+            }
             MirTerminator::VirtualCall {
                 has_trace,
                 layout,
@@ -280,7 +341,8 @@ impl<'a> FnCx<'_, 'a> {
                 plan,
                 future,
                 resume,
-            } => self.lower_spawn(bb, plan, future, *resume)?,
+                is_global,
+            } => self.lower_spawn(bb, plan, future, *resume, *is_global)?,
             MirTerminator::Await {
                 future,
                 destination,
@@ -361,6 +423,7 @@ impl<'a> FnCx<'_, 'a> {
                 })?;
                 self.jump_mir(bb, target.0);
             }
+            MirTerminator::Phase(never) => match *never {},
         }
         Ok(())
     }
@@ -1168,11 +1231,7 @@ impl<'a> FnCx<'_, 'a> {
         if self.m.is_foreign_func(fid)
             && !matches!(
                 self.m.reach.builtins.get(&fid),
-                Some(
-                    BuiltinCallee::NativeIntrinsic
-                        | BuiltinCallee::ReflectRenderCause
-                        | BuiltinCallee::LogEmit
-                )
+                Some(BuiltinCallee::ReflectRenderCause | BuiltinCallee::LogEmit)
             )
         {
             let fn_idx = self.foreign_func_entry_idx(fid);
@@ -1243,9 +1302,6 @@ impl<'a> FnCx<'_, 'a> {
                     ));
                 };
                 match callee {
-                    BuiltinCallee::NativeIntrinsic => {
-                        self.lower_reflect_call_any(type_args, vals).map(Some)
-                    }
                     BuiltinCallee::ReflectRenderCause => {
                         let Some(&val) = vals.first() else {
                             return Err(self
@@ -1303,27 +1359,6 @@ impl<'a> FnCx<'_, 'a> {
             RtImport::UnimplementedNativeStdlib,
             &[A::W, A::P(a), A::P(Operand::I32(len32(name.len())))],
         )
-    }
-
-    fn lower_reflect_call_any(
-        &mut self,
-        type_args: &[ValueLocal],
-        args: &[ValueLocal],
-    ) -> R<ValueLocal> {
-        let (Some(&f), Some(&map)) = (args.first(), args.get(1)) else {
-            return Err(self.unsupported("reflect.call_any", "missing callee or args argument"));
-        };
-        let expected = match type_args.first() {
-            Some(&t) => t,
-            None => self.unknown_type_val(),
-        };
-        let ret = self
-            .prepare_and_call_trampoline(RtImport::CallAnyPrepare, &[A::W, A::V(f), A::V(map)])?;
-        self.rt_check(
-            RtImport::CallAnyCheckRet,
-            &[A::W, A::V(ret), A::V(expected)],
-        )?;
-        Ok(ret)
     }
 
     fn lower_bep092_call(

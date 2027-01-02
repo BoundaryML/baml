@@ -55,6 +55,12 @@ impl ExprBody {
             }
             Expr::Throw { value } => out.push(BodyNode::Expr(*value)),
             Expr::Scope { body, .. } => out.push(BodyNode::Expr(*body)),
+            Expr::GlobalSpawn { lambda, name, with } => {
+                out.extend(name.map(BodyNode::Expr));
+                out.extend(with.iter().copied().map(BodyNode::Expr));
+                out.push(BodyNode::Expr(*lambda));
+            }
+            Expr::BindingLifetime { target } => out.push(BodyNode::Expr(*target)),
             Expr::Await { future } => out.push(BodyNode::Expr(*future)),
             Expr::Return { value } => out.extend(value.map(BodyNode::Expr)),
             Expr::If {
@@ -146,7 +152,11 @@ impl ExprBody {
     pub fn stmt_children(&self, id: StmtId, out: &mut Vec<BodyNode>) {
         match &self.stmts[id] {
             Stmt::Break | Stmt::Continue | Stmt::Missing => {}
-            Stmt::Expr(expr) | Stmt::Throw { value: expr } | Stmt::Defer { body: expr } => {
+            Stmt::Expr(expr)
+            | Stmt::Throw { value: expr }
+            | Stmt::Defer { body: expr }
+            | Stmt::Drop { target: expr }
+            | Stmt::Lend { value: expr } => {
                 out.push(BodyNode::Expr(*expr));
             }
             Stmt::TypeBinding {

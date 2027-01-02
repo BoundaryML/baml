@@ -272,3 +272,166 @@ fn tree_invariants_hold_on_every_corpus_file() {
     );
     assert!(report.is_empty(), "tree invariants violated:\n{report}");
 }
+
+#[test]
+fn tree_invariants_hold_on_ownership_syntax() {
+    let cases = [
+        // All ownership constructs: globals, mut fields, param modifiers, lends, FunctionType modifiers,
+        // drop/lend, captures, spawn/global_spawn, binding_lifetime, pass modifiers, patterns,
+        // parenthesized if-let, c-for borrow step, and error recovery cases.
+        r#"
+global MAX_ITEMS = 7;
+global CURRENCIES: string[] = ["USD", "EUR"];
+
+class Item {
+  mut name: string
+  customer: string
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print(self.name);
+    }
+  }
+}
+
+interface Store {
+  mut count: int
+  function item(mut self, index: int) -> Item lends mut { mut self.items } throws Err;
+}
+
+type F1 = mut (int) -> void;
+type F2 = once () -> void;
+type F3 = (mut r: Cart, int) -> Item lends mut { mut r.items } throws Err;
+type F4 = (mut Cart, own Item) -> void;
+
+function renamer(mut cart: Cart) -> mut (string) -> void lends mut { mut cart } {
+  borrow mut f = (name: string) -> |mut cart| { cart.rename(0, name); };
+  lend f
+}
+
+function demo(own item: Item, mut cart: Cart) -> void {
+  own prices = [1, 2, 3];
+  borrow items = cart.items;
+  borrow mut first = cart.items[0];
+  drop first;
+  own Cart { items } = cart;
+  borrow Zip { first, second, mut curr } = z;
+  if (borrow [mut a, .., mut b] = cart.items) {
+    a.name = "Lamp";
+  } else if (borrow c: Circle = shape) {
+    print(c);
+  }
+  while borrow mut x = iter.next() { print(x); }
+  for (borrow (a, b) in z) { print(a, b); }
+  for (borrow node = list; node != null; borrow node = node.next) { print(node); }
+  match (new_items) {
+    own [head, ..rest] => { print(head, rest); },
+    borrow (p, q) => { print(p, q); },
+    borrow mut c: Circle => { c.points.push(1); },
+    _ => {}
+  }
+  own f = (x: int) -> int | string |mut total| { total += x; total };
+  scope {
+    own j = spawn |mut prices| { prices.push(1); };
+    print(await j);
+  }
+  global_spawn |own prices, own tx| { tx.send(own prices); };
+  print((binding_lifetime cart.items).level);
+  own c = Cart.new(own item);
+  add_freebie(mut prices);
+  borrow lists = [own prices, mut sale, ...rest];
+  borrow mut writer = Writer { list: mut prices, at: 0 };
+  borrow shorthand = Holder { own x, mut y };
+  borrow m = { "a": own prices, "b": mut sale };
+}
+"#,
+        // Recovery cases with missing pieces.
+        "global X =\nfunction f(mut x: int) -> int lends mut { mut x {\n  borrow mut = ;\n  spawn |mut x { }\n  drop x\n  lend\n}\n",
+    ];
+
+    let mut report = String::new();
+    for (i, text) in cases.iter().enumerate() {
+        let parsed = parse(text);
+        let tree = &parsed.tree;
+        let w = walk(tree);
+        let label = format!("ownership_case_{i}");
+        if i == 0 {
+            assert!(
+                parsed.errors.is_empty(),
+                "expected no parse errors in case 0: {:?}",
+                parsed.errors
+            );
+        }
+
+        let reachable: BTreeSet<AnyNodeId> = w.refs.keys().copied().collect();
+        for id in tree.arenas().all_ids() {
+            if !reachable.contains(&id) {
+                let _ = writeln!(report, "{label}: unreferenced {:?}", id.kind());
+            }
+        }
+        for (id, n) in &w.refs {
+            if *n > 1 {
+                let _ = writeln!(report, "{label}: {:?} referenced {n} times", id.kind());
+            }
+        }
+        for (idx, n) in &w.owners {
+            if *n > 1 {
+                let range = tree.tokens().range(*idx);
+                let _ = writeln!(
+                    report,
+                    "{label}: token {:?} at {range:?} owned {n} times",
+                    tree.tokens().kind(*idx)
+                );
+            }
+        }
+        for id in &w.disordered {
+            let _ = writeln!(
+                report,
+                "{label}: {:?} at {:?} has children out of order",
+                id.kind(),
+                tree.arenas().span(*id)
+            );
+        }
+        if !parsed.errors.is_empty() {
+            continue;
+        }
+        for idx in tree.tokens().iter() {
+            if !tree.tokens().kind(idx).is_trivia() && !w.owners.contains_key(&idx) {
+                let range = tree.tokens().range(idx);
+                let _ = writeln!(
+                    report,
+                    "{label}: token {:?} at {range:?} is owned by no node",
+                    tree.tokens().kind(idx)
+                );
+            }
+        }
+        for id in &w.missing {
+            let _ = writeln!(
+                report,
+                "{label}: {:?} has a Missing child in an error-free parse",
+                id.kind()
+            );
+        }
+        for id in &w.bogus {
+            let _ = writeln!(
+                report,
+                "{label}: Bogus at {:?} in an error-free parse",
+                tree.arenas().span(*id)
+            );
+        }
+        for (id, stored, derived) in &w.misspanned {
+            let _ = writeln!(
+                report,
+                "{label}: {:?} stores span {stored:?} but its children span {derived:?}",
+                id.kind()
+            );
+        }
+        for (id, field) in &w.unseparated {
+            let _ = writeln!(
+                report,
+                "{label}: {:?}.{field} has an item after one with no separator",
+                id.kind()
+            );
+        }
+    }
+    assert!(report.is_empty(), "tree invariants violated:\n{report}");
+}

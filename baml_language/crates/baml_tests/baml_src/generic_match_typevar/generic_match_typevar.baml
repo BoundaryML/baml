@@ -26,8 +26,8 @@
 // unreachable.)
 function pick<T>(x: T | string) -> string {
     match (x) {
-        let t: T => "T",
-        let s: string => "string",
+        borrow t: T => "T",
+        borrow s: string => "string",
     }
 }
 
@@ -62,8 +62,8 @@ test "typevar_arm_dynamic_first_match_capture" {
 // wildcard after them is rejected as unreachable.)
 function pick_list<T>(x: T[] | string[]) -> string {
     match (x) {
-        let t: T[] => "T[]",
-        let s: string[] => "string[]",
+        borrow t: T[] => "T[]",
+        borrow s: string[] => "string[]",
     }
 }
 
@@ -98,13 +98,13 @@ test "typevar_list_arm_dynamic_first_match_capture" {
 // wildcard after them is rejected as unreachable.)
 function pick_map<T>(x: map<string, T> | map<string, string>) -> string {
     match (x) {
-        let t: map<string, T> => "map<T>",
-        let s: map<string, string> => "map<string>",
+        borrow t: map<string, T> => "map<T>",
+        borrow s: map<string, string> => "map<string>",
     }
 }
 
 function pick_map_int_fn() -> string {
-    let m: map<string, int> = { "k": 1 };
+    own m: map<string, int> = { "k": 1 };
     pick_map<int>(m)
 }
 
@@ -113,7 +113,7 @@ test "typevar_map_arm_matches_realized_value_type" {
 }
 
 function pick_map_string_fn() -> string {
-    let m: map<string, string> = { "k": "v" };
+    own m: map<string, string> = { "k": "v" };
     pick_map<int>(m)
 }
 

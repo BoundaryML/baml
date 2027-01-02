@@ -379,8 +379,11 @@ fn verify_bcu_module(db: &BridgeTestDb, root: SourceRoot, pkg_label: &str, modul
             | FuncKey::DefaultImplMethod { .. }
             | FuncKey::ImplMethod { .. } => {
                 assert!(
-                    matches!(resolved, ResolvedFunc::Function(_)),
-                    "[{pkg_label}] FuncId({idx}) expected Function, got {resolved:?}"
+                    matches!(
+                        resolved,
+                        ResolvedFunc::Function(_) | ResolvedFunc::AutoClone { .. }
+                    ),
+                    "[{pkg_label}] FuncId({idx}) expected Function or AutoClone, got {resolved:?}"
                 );
             }
             FuncKey::GlobalInit(_) => {
@@ -596,7 +599,7 @@ class Resource<T> {
   }
 
   implements baml.Drop {
-    function drop(self) -> null throws never {
+    function drop(last self) -> null throws never {
       null
     }
   }
@@ -645,26 +648,26 @@ const BASE_COUNT: int = 10;
 const DERIVED_COUNT: int = BASE_COUNT + 5;
 
 function apply_closure(x: int) -> int {
-  let factor = 2;
-  let f = (v: int) -> int { v * factor + DERIVED_COUNT };
+  own factor = 2;
+  own f = (v: int) -> int { v * factor + DERIVED_COUNT };
   f(x)
 }
 
 function run_all() -> string {
-  let r = Resource<string> { id: 1, secret: "shh", payload: "ok", note: null };
-  let e = Entry { label: r.payload };
-  let t = lib.wrap_tag(e.banner());
-  let tags = [t.tag];
-  let arr = [1, 2, 3];
-  let doubled = arr.map((n: int) -> int { n * 2 });
-  let _n = doubled.length() + apply_closure(r.get_id());
-  let _s = Status.Active;
-  let _j: JsonNode = [1, "two", [3]];
-  e.fmt_loud() + " " + tags[0].label
+  own r = Resource<string> { id: 1, secret: "shh", payload: "ok", note: null };
+  own e = Entry { label: r.payload };
+  own t = lib.wrap_tag(e.banner());
+  own tags = [own t];
+  own arr = [1, 2, 3];
+  own doubled = arr.map((n: int) -> int { n * 2 });
+  own _n = doubled.length() + apply_closure(r.get_id());
+  own _s = Status.Active;
+  own _j: JsonNode = [1, "two", [3]];
+  e.fmt_loud() + " " + tags[0].tag.label
 }
 
 test "smoke_test" {
-  let out = run_all();
+  own out = run_all();
   assert.is_true(out.length() > 0)
 }
 "#,
@@ -902,7 +905,7 @@ function small_add(x: int, y: int) -> int {
                 0 => format!(
                     r#"
 function fn_{n}(x: int) -> int {{
-  let w = lib.wrap_pair(x + {n}, "s{n}");
+  own w = lib.wrap_pair(x + {n}, "s{n}");
   small_add(w.alpha.a, APP_TOTAL)
 }}
 "#
@@ -910,10 +913,10 @@ function fn_{n}(x: int) -> int {{
                 1 => format!(
                     r#"
 function fn_{n}(flag: bool) -> int {{
-  let _u = lib.pick_union(flag);
-  let b = lib.pick_box(flag);
+  own _u = lib.pick_union(flag);
+  own b = lib.pick_box(flag);
   match (b) {{
-    let a: lib.BoxA => a.x + {n}
+    borrow a: lib.BoxA => a.x + {n}
     _ => {n}
   }}
 }}
@@ -922,8 +925,8 @@ function fn_{n}(flag: bool) -> int {{
                 2 => format!(
                     r#"
 function fn_{n}(arr: int[]) -> int {{
-  let bias = {n};
-  let mapped = arr.map((v: int) -> int {{ small_add(v, bias) }});
+  own bias = {n};
+  own mapped = arr.map((v: int) -> int {{ small_add(v, bias) }});
   mapped.length()
 }}
 "#
@@ -931,8 +934,8 @@ function fn_{n}(arr: int[]) -> int {{
                 3 => format!(
                     r#"
 function fn_{n}(k: int) -> string {{
-  let item = LocalItem {{ name: "n{n}", count: k + {n} }};
-  let _t = lib.pick_triple(k);
+  own item = LocalItem {{ name: "n{n}", count: k + {n} }};
+  own _t = lib.pick_triple(k);
   item.tagged()
 }}
 "#
@@ -940,8 +943,8 @@ function fn_{n}(k: int) -> string {{
                 4 => format!(
                     r#"
 function fn_{n}(x: int) -> int {{
-  let item = LocalItem {{ name: "m{n}", count: x }};
-  let f = (d: int) -> int {{ item.score() + d + {n} }};
+  own item = LocalItem {{ name: "m{n}", count: x }};
+  own f = (d: int) -> int |own item| {{ item.score() + d + {n} }};
   f(lib.LIB_OFFSET)
 }}
 "#
@@ -949,16 +952,16 @@ function fn_{n}(x: int) -> int {{
                 _ => format!(
                     r#"
 function fn_{n}(a: int, b: int) -> int {{
-  let u: lib.BoxB | lib.BoxA | int = if (a > b) {{
+  own u: lib.BoxB | lib.BoxA | int = if (a > b) {{
     lib.BoxB {{ y: "hi" }}
   }} else if (a < b) {{
     lib.BoxA {{ x: b }}
   }} else {{
     a + b + {n}
   }};
-  let _t = lib.pick_triple(a);
+  own _t = lib.pick_triple(a);
   match (u) {{
-    let i: int => i
+    borrow i: int => i
     _ => {n}
   }}
 }}
@@ -1253,8 +1256,8 @@ fn nb132_for_empty_condition_lowers_cleanly() {
         "nb132",
         r#"
 function main() -> int {
-    let n = 0;
-    for (let i = 0; ; i += 1) {
+    own n = 0;
+    for (own i = 0; ; i += 1) {
         n += 1;
         if (i == 2) {
             break;
@@ -1271,17 +1274,17 @@ fn nb133_interface_default_nested_field_assign_lowers_cleanly() {
     assert_lowers_cleanly(
         "nb133",
         r#"
-class Var { x: int }
+class Var { mut x: int }
 interface HasOut {
-    output: Var
-    function bump(self) -> void throws never { self.output.x = 5; }
+    mut output: Var
+    function bump(mut self) -> void throws never { self.output.x = 5; }
 }
 class C {
-    output: Var
+    mut output: Var
     implements HasOut {}
 }
 function main() -> int {
-    let c = C { output: Var { x: 1 } };
+    own c = C { output: Var { x: 1 } };
     c.bump();
     c.output.x
 }
@@ -1294,15 +1297,16 @@ fn nb134_never_call_narrows_like_return() {
     assert_lowers_cleanly(
         "nb134",
         r#"
-function pick(xs: int[][]) -> int {
-    let x = xs.pop();
+function pick(mut xs: int[][]) -> int {
+    own x = xs.pop();
     if (x == null) {
         baml.sys.panic("non-empty");
     }
     x.length()
 }
 function main() -> int {
-    pick([[1, 2, 3]])
+    own xs = [[1, 2, 3]];
+    pick(mut xs)
 }
 "#,
     );
@@ -1401,7 +1405,7 @@ fn two_packages_with_one_interface_are_told_apart_by_their_routes() {
     let app_file = db.add_file(
         app,
         "app.baml",
-        "function run() -> int { let token = mid.make(); token.value }\n",
+        "function run() -> int { own token = mid.make(); token.value }\n",
     );
     assert_no_type_errors(&db, "", &[app_file]);
 
@@ -1663,4 +1667,498 @@ fn transit_inferred_global_type_reaches_its_package() {
     let meta = export_interface(&db, app);
     assert_every_entry_reached("app interface", &meta.dependencies);
     import_interface(&db, app, &meta).expect("app's interface reimports");
+}
+
+#[test]
+fn mutex_with_pure_lends_and_inline_once_drop_cleanup() {
+    let (mut db, _std) = BridgeTestDb::new_with_stdlib();
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![]);
+    let src = r#"
+class Log {
+    mut entries: int[],
+    implements baml.Drop {
+        function drop(last self) -> void throws never {
+            self.entries.push(99);
+        }
+    }
+}
+
+class Cart {
+    mut items: string[],
+    implements baml.Drop {
+        function drop(last self) -> void throws never {
+            self.items.clear();
+        }
+    }
+}
+
+function bump(mut x: int) -> void {
+    x += 1;
+}
+
+function add_item(mut cart: Cart) -> void {
+    cart.items.push("named");
+}
+
+function first_item(cart: Cart) -> string lends { cart.items } {
+    lend cart.items[0]
+}
+
+function first_item_mut(mut cart: Cart) -> string lends mut { mut cart.items } {
+    lend cart.items[0]
+}
+
+function exercise(own m_int: baml.sync.Mutex<int>, own m_cart: baml.sync.Mutex<Cart>) -> string {
+    m_int.with((mut count) -> { count += 1; });
+    m_int.with((count) -> { count += 2; });
+    m_int.with(bump);
+
+    m_cart.with((mut cart) -> { cart.items.push("inline"); });
+    m_cart.with(add_item);
+
+    own log = Log { entries: [1] };
+    m_cart.with((mut cart) -> |own log| {
+        own taken = log;
+        taken.entries.push(2);
+        cart = Cart { items: ["replaced"] };
+    });
+
+    own c = Cart { items: ["a", "b"] };
+    borrow s = first_item(c);
+    own out = s;
+    borrow mut sm = first_item_mut(mut c);
+    sm = "z";
+    out
+}
+"#;
+    let file = db.add_file(app, "main.baml", src);
+    for &f in file_functions(&db, file) {
+        let res =
+            crate::check_body_borrows(&db, baml_compiler2_hir::body::BodyOwnerId::Function(f));
+        assert!(
+            res.diagnostics.is_empty(),
+            "borrowck failed for `{}`: {:?}",
+            function_data(&db, f).name,
+            res.diagnostics
+        );
+    }
+
+    for opt in [OptLevel::Zero, OptLevel::One] {
+        let unit = lower_package(&db, app, opt).as_ref().expect(
+            "app lowers cleanly with Mutex.with, pure lends, and drop-thunked once closure",
+        );
+
+        // 1. Pure `lends` returns `string` directly (NO 2-tuple!), and `lends mut` returns `Unknown` (SlotRef) directly (NO 2-tuple!).
+        let find_fn = |name: &str| {
+            unit.funcs
+                .locals()
+                .iter()
+                .find(|f| matches!(&f.key, FuncKey::Free(wn) if wn.name().as_str() == name))
+                .map(|f| &f.body)
+                .unwrap_or_else(|| panic!("missing function `{name}`"))
+        };
+        let bcu_mir::MirFunctionKind::Bytecode(first_body) = &find_fn("first_item").kind else {
+            panic!("first_item should be bytecode");
+        };
+        assert_eq!(
+            first_body.locals[0].ty,
+            bcu_mir::RuntimeTy::String,
+            "pure `lends` must return `Ret` directly, not a 2-tuple"
+        );
+
+        let bcu_mir::MirFunctionKind::Bytecode(first_mut_body) = &find_fn("first_item_mut").kind
+        else {
+            panic!("first_item_mut should be bytecode");
+        };
+        assert_eq!(
+            first_mut_body.locals[0].ty,
+            bcu_mir::RuntimeTy::Unknown,
+            "pure `lends mut` must return `SlotRef` (`Unknown`) directly, not a 2-tuple"
+        );
+
+        // 2. Verify `exercise` emits `ClosureTakeDropThunk` for the inline `|own log|` `Mutex.with` closure.
+        let bcu_mir::MirFunctionKind::Bytecode(ex_body) = &find_fn("exercise").kind else {
+            panic!("exercise should be bytecode");
+        };
+        let has_take_drop_thunk = ex_body.blocks.iter().any(|bb| {
+            bb.statements.iter().any(|stmt| {
+                matches!(
+                    &stmt.kind,
+                    bcu_mir::StatementKind::Assign {
+                        value: bcu_mir::Rvalue::Heap {
+                            op: bcu_mir::InlineHeapOp::InPlaceMut(
+                                bcu_mir::InPlaceMutHeapOp::ClosureTakeDropThunk
+                            ),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(
+            has_take_drop_thunk,
+            "inline non-escaping `once` closure with `baml.Drop` capture must emit call-site `ClosureTakeDropThunk` cleanup"
+        );
+    }
+}
+
+#[test]
+fn clean_c1_borrowed_flags_drop_finish_reflect_is_owned_and_nll_drops() {
+    let (mut db, _) = BridgeTestDb::new_with_stdlib();
+    let app = db.add_package(SourceRootKind::Workspace, None, vec![]);
+    let src = r#"
+class Ticket {
+    id: int,
+    implements baml.Drop {
+        function drop(last self) -> void {
+        }
+    }
+}
+
+class Holder {
+    ticket: Ticket,
+    count: int,
+}
+
+class Pair2 {
+    a: Ticket,
+    b: Ticket,
+}
+
+function inspect_pair(p: Pair2) -> bool {
+    reflect.is_owned(p)
+}
+
+function inspect_mut(mut t: Ticket) -> bool {
+    reflect.is_owned(t)
+}
+
+function make_holder(t: Ticket) -> Holder lends { t } {
+    borrow h = Holder { ticket: t, count: 1 };
+    lend h;
+}
+
+function pick_or_make(t: Ticket, flag: bool) -> Ticket lends { t } {
+    if (flag) {
+        lend t;
+    } else {
+        lend Ticket { id: 99 };
+    }
+}
+
+function pick_mut(mut a: Ticket, mut b: Ticket, flag: bool) -> Ticket lends mut { mut a, mut b } {
+    if (flag) {
+        lend a;
+    } else {
+        lend b;
+    }
+}
+
+function make_mut_fresh(mut a: Ticket, flag: bool) -> Ticket lends mut { mut a } {
+    if (flag) {
+        lend a;
+    } else {
+        lend Ticket { id: 77 };
+    }
+}
+
+function exercise_clean_c1(flag: bool) -> bool {
+    own t1 = Ticket { id: 1 };
+    own t2 = Ticket { id: 2 };
+    own r_own = reflect.is_owned(t1);
+
+    borrow b1 = t1;
+    own r_bor = reflect.is_owned(b1);
+
+    borrow mut m1 = t1;
+    own r_alias = reflect.is_owned(m1);
+
+    // View literal with mixed borrowed + own fields, plus inline call-arg view.
+    borrow p = Pair2 { a: t1, b: own t2 };
+    own r_view = reflect.is_owned(p);
+    own r_view_a = reflect.is_owned(p.a);
+    own r_view_b = reflect.is_owned(p.b);
+    own r_inline = inspect_pair(Pair2 { a: t1, b: Ticket { id: 3 } });
+
+    // NLL release of `p` before mutating `t1`!
+    own r_mut = inspect_mut(mut t1);
+
+    // Dynamic `lends` and `lends mut` bindings.
+    borrow dyn_t = pick_or_make(t1, flag);
+    own r_dyn = reflect.is_owned(dyn_t);
+
+    own t3 = Ticket { id: 30 };
+    borrow mut dyn_m = make_mut_fresh(mut t3, flag);
+    own r_dyn_m = reflect.is_owned(dyn_m);
+    dyn_m = Ticket { id: 31 };
+
+    // Short-circuit unnamed `lends` call!
+    if (flag && make_holder(t1).count > 0) {
+        own _ = 1;
+    }
+
+    r_own && !r_bor && !r_alias && r_view && !r_view_a && r_view_b && !r_inline && !r_mut && r_dyn && r_dyn_m
+}
+"#;
+    let file = db.add_file(app, "main.baml", src);
+    for &f in file_functions(&db, file) {
+        let res =
+            crate::check_body_borrows(&db, baml_compiler2_hir::body::BodyOwnerId::Function(f));
+        assert!(
+            res.diagnostics.is_empty(),
+            "borrowck failed for `{}`: {:?}",
+            function_data(&db, f).name,
+            res.diagnostics
+        );
+    }
+
+    for opt in [OptLevel::Zero, OptLevel::One] {
+        let unit = lower_package(&db, app, opt)
+            .as_ref()
+            .expect("Clean C1 Wave 2 exercise lowers and verifies cleanly");
+        let find_body = |name: &str| {
+            let f = unit
+                .funcs
+                .locals()
+                .iter()
+                .find(|f| matches!(&f.key, FuncKey::Free(wn) if wn.name().as_str() == name))
+                .unwrap_or_else(|| panic!("missing function `{name}`"));
+            let bcu_mir::MirFunctionKind::Bytecode(body) = &f.body.kind else {
+                panic!("{name} should be bytecode");
+            };
+            body
+        };
+        let has_heap_op = |body: &bcu_mir::MirFunctionBody, target: bcu_mir::InlineHeapOp| {
+            body.blocks.iter().any(|bb| {
+                bb.statements.iter().any(|stmt| {
+                    matches!(
+                        &stmt.kind,
+                        bcu_mir::StatementKind::Assign {
+                            value: bcu_mir::Rvalue::Heap { op, .. },
+                            ..
+                        } if *op == target
+                    )
+                })
+            })
+        };
+
+        let ex_body = find_body("exercise_clean_c1");
+        assert!(
+            has_heap_op(
+                ex_body,
+                bcu_mir::InlineHeapOp::Pure(bcu_mir::PureHeapOp::MarkBorrowed)
+            ),
+            "exercise_clean_c1 must emit PureHeapOp::MarkBorrowed"
+        );
+        assert!(
+            has_heap_op(
+                ex_body,
+                bcu_mir::InlineHeapOp::Pure(bcu_mir::PureHeapOp::IsOwned)
+            ),
+            "exercise_clean_c1 must emit PureHeapOp::IsOwned"
+        );
+        assert!(
+            has_heap_op(
+                ex_body,
+                bcu_mir::InlineHeapOp::InPlaceMut(bcu_mir::InPlaceMutHeapOp::DropFinish)
+            ),
+            "exercise_clean_c1 must emit InPlaceMutHeapOp::DropFinish for Ticket drops"
+        );
+
+        let pick_mut_body = find_body("pick_mut");
+        assert!(
+            has_heap_op(
+                pick_mut_body,
+                bcu_mir::InlineHeapOp::Pure(bcu_mir::PureHeapOp::MarkBorrowed)
+            ),
+            "pick_mut must mark lent BorrowPlace SlotRef with MarkBorrowed"
+        );
+
+        let pick_or_make_body = find_body("pick_or_make");
+        assert!(
+            has_heap_op(
+                pick_or_make_body,
+                bcu_mir::InlineHeapOp::Pure(bcu_mir::PureHeapOp::MarkBorrowed)
+            ),
+            "pick_or_make must mark lent BorrowPlace with MarkBorrowed"
+        );
+    }
+}
+
+#[test]
+fn phase_a3_overwrite_drops_map_set_defer_maybe_assigned_and_pending_drains() {
+    let (mut db, _) = BridgeTestDb::new_with_stdlib();
+    let app = db.add_package(SourceRootKind::Workspace, None, vec![]);
+    let src = r#"
+class Ticket {
+    id: int,
+    implements baml.Drop {
+        function drop(last self) -> void throws never {}
+    }
+}
+
+class Holder {
+    mut item: Ticket,
+}
+
+function make_ticket(id: int) -> Ticket throws never {
+    Ticket { id: id }
+}
+
+function get_key() -> string throws never {
+    "k"
+}
+
+function maybe_throw(flag: bool) -> null {
+    if (flag) {
+        throw "boom";
+    }
+    null
+}
+
+function run_once(cb: once () -> void throws never, do_call: bool) -> void throws never {
+    if (do_call) {
+        cb();
+    }
+}
+
+function test_overwrites_and_map_set(mut h: Holder, mut arr: Ticket[], mut m: map<string, Ticket>) -> void {
+    // Field overwrite (assign + call dest)
+    h.item = Ticket { id: 1 };
+    h.item = make_ticket(2);
+
+    // Array index overwrite (assign + call dest)
+    arr[0] = Ticket { id: 3 };
+    arr[0] = make_ticket(4);
+
+    // Impure map index assign + MutPlaceAlias map assign -> MUST lower via MapSet!
+    m[get_key()] = Ticket { id: 5 };
+    m[get_key()] = make_ticket(6);
+    borrow mut slot = m["k"];
+    slot = Ticket { id: 7 };
+}
+
+function test_defer_overwrite_nested_try_and_maybe_assigned(cond: bool, fail: bool) -> null {
+    own x = Ticket { id: 1 };
+    defer {
+        x = Ticket { id: 2 };
+    };
+    defer {
+        x = make_ticket(3);
+        maybe_throw(fail);
+    };
+    maybe_throw(fail) catch (e) {
+        _ => {
+            maybe_throw(fail) catch (e2) {
+                _ => null,
+            }
+        },
+    };
+
+    if (cond) {
+        own maybe_t = Ticket { id: 9 };
+        maybe_throw(fail);
+        let _ = maybe_t.id;
+    }
+    maybe_throw(fail)
+}
+
+function test_non_escaping_once_post_call_drop(do_call: bool) -> void throws never {
+    own t = Ticket { id: 10 };
+    own f: once () -> void throws never = () -> |own t| { let _ = t.id; };
+    run_once(f, do_call);
+}
+"#;
+    let file = db.add_file(app, "main.baml", src);
+    for &f in file_functions(&db, file) {
+        let res =
+            crate::check_body_borrows(&db, baml_compiler2_hir::body::BodyOwnerId::Function(f));
+        assert!(
+            res.diagnostics.is_empty(),
+            "borrowck failed for `{}`: {:?}",
+            function_data(&db, f).name,
+            res.diagnostics
+        );
+    }
+
+    for opt in [OptLevel::Zero, OptLevel::One] {
+        let unit = lower_package(&db, app, opt)
+            .as_ref()
+            .expect("Phase A3 MIR lowering and verification must succeed");
+        let find_body = |name: &str| {
+            let f = unit
+                .funcs
+                .locals()
+                .iter()
+                .find(|f| matches!(&f.key, FuncKey::Free(wn) if wn.name().as_str() == name))
+                .unwrap_or_else(|| panic!("missing function `{name}`"));
+            let bcu_mir::MirFunctionKind::Bytecode(body) = &f.body.kind else {
+                panic!("{name} should be bytecode");
+            };
+            body
+        };
+
+        let ow_body = find_body("test_overwrites_and_map_set");
+        let has_raw_map_store = ow_body.blocks.iter().any(|bb| {
+            bb.statements.iter().any(|stmt| {
+                matches!(
+                    stmt.kind,
+                    bcu_mir::StatementKind::Assign {
+                        destination: bcu_mir::Place::Index {
+                            kind: bcu_mir::IndexKind::Map,
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(
+            !has_raw_map_store,
+            "test_overwrites_and_map_set must NEVER emit raw Place::Index(Map) store (opt={opt:?})"
+        );
+        let has_pending_drops_check = ow_body.blocks.iter().any(|bb| {
+            bb.statements.iter().any(|stmt| {
+                matches!(
+                    stmt.kind,
+                    bcu_mir::StatementKind::Assign {
+                        value: bcu_mir::Rvalue::Heap {
+                            op: bcu_mir::InlineHeapOp::InPlaceMut(
+                                bcu_mir::InPlaceMutHeapOp::HasPendingDrops
+                            ),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(
+            has_pending_drops_check,
+            "test_overwrites_and_map_set must emit HasPendingDrops drain checks (opt={opt:?})"
+        );
+
+        let once_body = find_body("test_non_escaping_once_post_call_drop");
+        let has_closure_drop_thunk = once_body.blocks.iter().any(|bb| {
+            bb.statements.iter().any(|stmt| {
+                matches!(
+                    stmt.kind,
+                    bcu_mir::StatementKind::Assign {
+                        value: bcu_mir::Rvalue::Heap {
+                            op: bcu_mir::InlineHeapOp::InPlaceMut(
+                                bcu_mir::InPlaceMutHeapOp::ClosureTakeDropThunk
+                            ),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(
+            has_closure_drop_thunk,
+            "test_non_escaping_once_post_call_drop must emit post-call guarded closure drop thunk (opt={opt:?})"
+        );
+    }
 }

@@ -34,9 +34,9 @@ use super::call_destination;
 use crate::{
     TypeDefId,
     mir::{
-        AggregateKind, BlockId, Constant, Declared, IntrinsicOp, Local, LocalDecl, LocalUse,
-        MirFunctionBody, MirVisitorMut, Operand, Place, PlaceUse, RealizedTy, RuntimeTy, Rvalue,
-        Statement, StatementKind, Terminator,
+        AggregateKind, AllocHeapOp, BlockId, CallHeapOp, Constant, Declared, FallibleHeapOp,
+        InlineHeapOp, Local, LocalDecl, LocalUse, MirFunctionBody, MirVisitorMut, Operand, Place,
+        PlaceUse, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind, Terminator,
     },
 };
 
@@ -150,6 +150,93 @@ impl Groups {
             defs[landing.error_local.0] += 1;
             defs[landing.context_local.0] += 1;
         }
+        // Locals that may hold a `SlotRefObject` (constructed via `SlotRefNew*`,
+        // passed as an `unknown` parameter, or unpacked from a `lends mut` tuple).
+        // A class aggregate storing a `SlotRef` in a field must NOT be scalar-replaced,
+        // because Cranelift's `TAG_OBJ_SLOT_REF` dereference runs on `Place::Field`
+        // accesses, not on scalarized locals.
+        let mut maybe_slot_ref = vec![false; n];
+        for (i, decl) in body.locals.iter().enumerate() {
+            if i >= 1 && i <= arity && matches!(decl.ty, RuntimeTy::Unknown) {
+                maybe_slot_ref[i] = true;
+            }
+        }
+        loop {
+            let mut propagated = false;
+            for block in &body.blocks {
+                for statement in &block.statements {
+                    let StatementKind::Assign {
+                        destination: Place::Local(local),
+                        value,
+                    } = &statement.kind
+                    else {
+                        continue;
+                    };
+                    if maybe_slot_ref[local.0] {
+                        continue;
+                    }
+                    let is_sr = match value {
+                        Rvalue::Heap {
+                            op:
+                                InlineHeapOp::Alloc(
+                                    AllocHeapOp::SlotRefNewCell
+                                    | AllocHeapOp::SlotRefNewField
+                                    | AllocHeapOp::SlotRefNewMapEntry
+                                    | AllocHeapOp::SlotRefNewMutex,
+                                ),
+                            ..
+                        } => true,
+                        Rvalue::Use(
+                            Operand::Copy(Place::Field { .. }) | Operand::Move(Place::Field { .. }),
+                        ) if matches!(body.locals[local.0].ty, RuntimeTy::Unknown) => true,
+                        Rvalue::Use(
+                            Operand::Copy(Place::Deref(_)) | Operand::Move(Place::Deref(_)),
+                        ) => true,
+                        other => other.moved_local().is_some_and(|src| maybe_slot_ref[src.0]),
+                    };
+                    if is_sr {
+                        maybe_slot_ref[local.0] = true;
+                        propagated = true;
+                    }
+                }
+                let term_sr_local = match &block.terminator {
+                    Some(Terminator::HeapCall {
+                        op: CallHeapOp::Fallible(FallibleHeapOp::SlotRefNewArrayElem),
+                        destination: Place::Local(local),
+                        ..
+                    }) => Some(*local),
+                    Some(
+                        Terminator::Call {
+                            destination: Place::Local(local),
+                            ..
+                        }
+                        | Terminator::CallValue {
+                            destination: Place::Local(local),
+                            ..
+                        }
+                        | Terminator::VirtualCall {
+                            destination: Place::Local(local),
+                            ..
+                        }
+                        | Terminator::CallDynamic {
+                            destination: Place::Local(local),
+                            ..
+                        },
+                    ) if matches!(body.locals[local.0].ty, RuntimeTy::Unknown) => Some(*local),
+                    _ => None,
+                };
+                if let Some(local) = term_sr_local
+                    && !maybe_slot_ref[local.0]
+                {
+                    maybe_slot_ref[local.0] = true;
+                    propagated = true;
+                }
+            }
+            if !propagated {
+                break;
+            }
+        }
+
         for block in &body.blocks {
             for statement in &block.statements {
                 match &statement.kind {
@@ -166,12 +253,20 @@ impl Groups {
                                         type_arg_templates,
                                         finalizable: may_finalize,
                                     },
-                                ..
+                                fields,
                             } => {
                                 built[local.0] += 1;
-                                one_class[local.0] &= class[local.0]
-                                    .replace(*built_as)
-                                    .is_none_or(|c| c == *built_as);
+                                let stores_slot_ref = fields.iter().any(|op| match op {
+                                    Operand::Copy(Place::Local(f))
+                                    | Operand::Move(Place::Local(f)) => maybe_slot_ref[f.0],
+                                    Operand::Copy(Place::Deref(_))
+                                    | Operand::Move(Place::Deref(_)) => true,
+                                    _ => false,
+                                });
+                                one_class[local.0] &= !stores_slot_ref
+                                    && class[local.0]
+                                        .replace(*built_as)
+                                        .is_none_or(|c| c == *built_as);
                                 finalizable[local.0] |= *may_finalize;
                                 let concrete: Option<Vec<RuntimeTy>> = type_arg_templates
                                     .iter()
@@ -387,15 +482,6 @@ impl Groups {
                         destination: Place::Local(local),
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) => {}
-                    StatementKind::Intrinsic {
-                        op: IntrinsicOp::KeepAlive,
-                        args,
-                    } if matches!(
-                        args.as_slice(),
-                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
-                            if self.root[local.0].is_some()
-                                && (!self.is_alias(*local) || valid[local.0])
-                    ) => {}
                     kind => visit_statement(kind, &mut |place, access| {
                         self.mention(place, Some(access), &valid);
                     }),
@@ -559,6 +645,7 @@ impl Groups {
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown,
+                    meta: (),
                 });
             }
         }
@@ -623,31 +710,6 @@ impl Groups {
                         destination: Place::Local(local),
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) && replaced[local.0].is_some() => {}
-                    StatementKind::Intrinsic {
-                        op: IntrinsicOp::KeepAlive,
-                        args,
-                    } if matches!(
-                        args.as_slice(),
-                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
-                            if replaced[local.0].is_some()
-                    ) =>
-                    {
-                        let (Operand::Copy(Place::Local(local))
-                        | Operand::Move(Place::Local(local))) = &args[0]
-                        else {
-                            unreachable!()
-                        };
-                        let root = replaced[local.0].expect("checked above");
-                        for &slot in &slots[root.0] {
-                            block.statements.push(Statement {
-                                kind: StatementKind::Intrinsic {
-                                    op: IntrinsicOp::KeepAlive,
-                                    args: vec![Operand::Copy(Place::Local(slot))],
-                                },
-                                span,
-                            });
-                        }
-                    }
                     kind => {
                         let mut replaced_any = false;
                         visit_statement(kind, &mut |place, _| {

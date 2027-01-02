@@ -5,19 +5,19 @@
 /// `cache` in scope: `prompt_template: root.spec_support.prompt_template` + the template.
 //baml:tagged_string
 function prompt_template(
-    body: (
+    own body: (
         role: (name: string, metadata?: map<string, json>) -> ai.Role throws never,
         cache: (args?: json) -> ai.CacheDelimiter throws never,
         ctx: ai.internal.SpecCtx,
     ) -> baml.TaggedString,
 ) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    let render = (output_format: ai.OutputFormat) -> {
-        let ctx = ai.internal.SpecCtx { _output_format: output_format };
-        let tagged = body(ai.internal.make_role, ai.internal.make_cache, ctx) catch_all (e) {
+    own render = (output_format: ai.OutputFormat) -> |own body| {
+        borrow ctx = ai.internal.SpecCtx { _output_format: output_format };
+        own tagged = body(ai.internal.make_role, ai.internal.make_cache, ctx) catch_all (e) {
             _ => {
                 throw ai.errors.PromptRenderError {
                     message: "prompt template rendering threw",
-                    cause: e,
+                    cause: own e,
                 };
             },
         };

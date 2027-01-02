@@ -1,8 +1,8 @@
 use baml_syntax::{
     nodes::{
-        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, LetElse, LetStmt, ParenForInHeader,
-        TypeBindingStmt, WhileLetStmt, WhileStmt,
+        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, BindingIntroducer,
+        Block, CForHeader, DeferStmt, DropStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt,
+        LendStmt, LetElse, LetStmt, ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
     },
     token::TokenIdx,
     tree::{Id, NodeUnion as _},
@@ -118,11 +118,20 @@ fn initialiser<'a>(
     }
 }
 
+pub(super) fn binding_introducer<'a>(f: &Formatter<'a>, intro: BindingIntroducer) -> Doc<'a> {
+    f.docs.concat([
+        f.token(intro.kw),
+        intro.mut_kw.map_or(Doc::NIL, |mut_kw| {
+            f.docs.concat([Doc::SPACE, f.token(mut_kw)])
+        }),
+    ])
+}
+
 fn let_stmt<'a>(f: &Formatter<'a>, id: Id<LetStmt>, semi: Doc<'a>) -> Doc<'a> {
     let node = f.tree.get(id);
     let pattern = f.tree.present(node.pattern);
     f.docs.concat([
-        f.token(node.introducer),
+        binding_introducer(f, node.introducer),
         Doc::SPACE,
         f.alt(pattern),
         f.continuation(
@@ -147,6 +156,30 @@ impl FormatNode for LetStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let semi = f.separator(f.tree.get(id).semi, ";");
         let_stmt(f, id, semi)
+    }
+}
+
+impl FormatNode for DropStmt {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            f.token(node.kw),
+            Doc::SPACE,
+            f.alt(f.tree.present(node.target)),
+            f.separator(node.semi, ";"),
+        ])
+    }
+}
+
+impl FormatNode for LendStmt {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        let node = f.tree.get(id);
+        f.docs.concat([
+            f.token(node.kw),
+            Doc::SPACE,
+            f.alt(f.tree.present(node.value)),
+            f.separator(node.semi, ";"),
+        ])
     }
 }
 
@@ -236,7 +269,7 @@ impl FormatNode for WhileLetStmt {
         let header = d.group(d.concat([
             f.token(node.kw),
             Doc::SPACE,
-            f.token(node.introducer),
+            binding_introducer(f, node.introducer),
             Doc::SPACE,
             f.alt(pattern),
             f.continuation(
@@ -280,7 +313,7 @@ impl FormatNode for ForInHeader {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         f.docs.concat([
-            f.token(node.introducer),
+            binding_introducer(f, node.introducer),
             Doc::SPACE,
             f.alt(f.tree.present(node.pattern)),
             Doc::SPACE,
@@ -314,6 +347,10 @@ impl FormatNode for CForHeader {
             None => Doc::NIL,
         };
         let step = match node.step {
+            Some(AnyForStep::Let(stmt)) => d.concat([
+                Doc::SOFT_LINE_OR_SPACE,
+                f.with_comments(stmt, let_stmt(f, stmt, Doc::NIL)),
+            ]),
             Some(AnyForStep::Assign(stmt)) => d.concat([
                 Doc::SOFT_LINE_OR_SPACE,
                 f.with_comments(stmt, assign(f, stmt, Doc::NIL)),

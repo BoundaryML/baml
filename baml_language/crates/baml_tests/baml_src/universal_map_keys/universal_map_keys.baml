@@ -25,28 +25,28 @@ class UmCustomEqHash {
     }
 }
 
-function um_put_and_get<K, V>(m: map<K, V>, k: K, v: V) -> V throws never {
+function um_put_and_get<K, V extends baml.Clone>(mut m: map<K, V>, own k: K, lookup: K, own v: V) -> V throws never {
     m[k] = v;
-    m[k]
+    m[lookup].clone()
 }
 
-function um_id_fn<T>(x: T) -> T throws never { x }
+function um_id_fn<T>(own x: T) -> T throws never { x }
 
 function um_hash_any(v: unknown) -> int throws never {
-    let h = baml.hash.DefaultHasher.new();
+    own h = baml.hash.DefaultHasher.new();
     baml._hash_structural_default(v, h);
     h.finish()
 }
 
 test "tuple_keys_through_an_unbounded_generic_map" {
-    let tm: map<(int, string), int> = {};
-    assert.equal(um_put_and_get(tm, (1, "a"), 10), 10);
+    own tm: map<(int, string), int> = {};
+    assert.equal(um_put_and_get(mut tm, (1, "a"), (1, "a"), 10), 10);
     assert.equal(tm[(1, "a")], 10);
     assert.is_true(!tm.has((1, "b")))
 }
 
 test "type_keys_equal_up_to_union_order_and_alias" {
-    let tym: map<reflect.Type, string> = {};
+    own tym: map<reflect.Type, string> = {};
     tym[reflect.Type.of<UmIntOrStr>()] = "union";
     tym[reflect.Type.of<int>()] = "int";
     assert.equal(tym[reflect.Type.of<UmStrOrInt>()], "union");
@@ -59,49 +59,59 @@ test "type_keys_equal_up_to_union_order_and_alias" {
 }
 
 test "closure_keys_hit_by_identity_across_collections" {
-    let base = 7;
-    let c1 = (x: int) -> int throws never { x + base };
-    let c2 = (x: int) -> int throws never { x + base };
-    let cm: map<(int) -> int throws never, string> = {};
+    own base = 7;
+    own c1 = (x: int) -> int throws never { x + base };
+    own c2 = (x: int) -> int throws never { x + base };
+    own before = um_hash_any(c1);
+    own cm: map<(int) -> int throws never, string> = {};
     cm[c1] = "c1";
-    let before = um_hash_any(c1);
     baml.sys.collect_garbage();
-    assert.equal(cm[c1], "c1");
     assert.is_true(!cm.has(c2));
-    assert.equal(um_hash_any(c1), before)
+    own checked = false;
+    for (borrow (k, _) in cm) {
+        assert.equal(cm[k], "c1");
+        assert.equal(um_hash_any(k), before);
+        checked = true;
+    }
+    assert.is_true(checked)
 }
 
 test "rust_instance_keys_hit_by_identity_across_collections" {
-    let r1 = baml.hash.DefaultHasher.new();
-    let r2 = baml.hash.DefaultHasher.new();
-    let rm: map<baml.hash.DefaultHasher, int> = {};
+    own r1 = baml.hash.DefaultHasher.new();
+    own r2 = baml.hash.DefaultHasher.new();
+    own before = um_hash_any(r1);
+    own rm: map<baml.hash.DefaultHasher, int> = {};
     rm[r1] = 101;
-    let before = um_hash_any(r1);
     baml.sys.collect_garbage();
-    assert.equal(rm[r1], 101);
     assert.is_true(!rm.has(r2));
-    assert.equal(um_hash_any(r1), before)
+    own checked = false;
+    for (borrow (k, _) in rm) {
+        assert.equal(rm[k], 101);
+        assert.equal(um_hash_any(k), before);
+        checked = true;
+    }
+    assert.is_true(checked)
 }
 
 test "generic_function_values_and_bound_methods_as_keys" {
-    let fm: map<unknown, string> = {};
+    own fm: map<unknown, string> = {};
     fm[um_id_fn<UmIntOrStr>] = "gen_union";
     fm[um_id_fn<int>] = "gen_int";
-    let p1 = UmPair { x: 1, y: "a" };
-    let p2 = UmPair { x: 1, y: "a" };
-    let bm1 = p1.get_x;
-    let bm2 = p1.get_x;
-    let bm3 = p2.get_x;
-    fm[bm1] = "bm_p1";
+    own p1 = UmPair { x: 1, y: "a" };
+    own p2 = UmPair { x: 1, y: "a" };
+    borrow bm1 = p1.get_x;
+    borrow bm2 = p1.get_x;
+    borrow bm3 = p2.get_x;
+    borrow bmm: map<unknown, string> = { (bm1): "bm_p1" };
     baml.sys.collect_garbage();
     assert.equal(fm[um_id_fn<UmStrOrInt>], "gen_union");
     assert.equal(fm[um_id_fn<int>], "gen_int");
-    assert.equal(fm[bm2], "bm_p1");
-    assert.is_true(!fm.has(bm3))
+    assert.equal(bmm[bm2], "bm_p1");
+    assert.is_true(!bmm.has(bm3))
 }
 
 test "nan_and_negative_zero_normalize_in_an_unknown_keyed_map" {
-    let um: map<unknown, int> = {};
+    own um: map<unknown, int> = {};
     um[-0.0] = 11;
     um[float.nan()] = 22;
     um[UmCustomEqHash { id: 5, note: "first" }] = 33;
@@ -111,13 +121,22 @@ test "nan_and_negative_zero_normalize_in_an_unknown_keyed_map" {
 }
 
 test "future_keys_hit_by_identity_across_collections" {
-    let fut1 = spawn { 1 };
-    let fut2 = spawn { 1 };
-    let fut_map: map<baml.future.Future<int, never>, string> = {};
-    fut_map[fut1] = "f1";
-    baml.sys.collect_garbage();
-    assert.equal(fut_map[fut1], "f1");
-    assert.is_true(!fut_map.has(fut2));
-    let _ = await fut1;
-    let _ = await fut2;
+    scope {
+        own fut1 = spawn { 1 };
+        own fut2 = spawn { 1 };
+        own fut_map: map<baml.future.Future<int, never>, string> = {};
+        fut_map[fut1] = "f1";
+        baml.sys.collect_garbage();
+        own checked = false;
+        for (borrow (k, _) in fut_map) {
+            assert.equal(fut_map[k], "f1");
+            checked = true;
+        }
+        assert.is_true(checked);
+        assert.is_true(!fut_map.has(fut2));
+        for (own (f, _) in fut_map) {
+            own _ = await f;
+        }
+        own _ = await fut2;
+    }
 }

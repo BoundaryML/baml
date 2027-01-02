@@ -430,7 +430,7 @@ implement Remainder<bigint> for int {
 function __dispatch_binary(op_tag: int, a: unknown, b: unknown) -> unknown throws never {
     `
         bb0: {
-            _0 = do_not_use_heap_call dispatch_binary_op(copy _1, copy _2, copy _3) -> [bb1];
+            _0 = do_not_use_heap_call dispatch_binary_op(copy _1, borrow _2, borrow _3) -> [bb1];
         }
         bb1: {
             return;

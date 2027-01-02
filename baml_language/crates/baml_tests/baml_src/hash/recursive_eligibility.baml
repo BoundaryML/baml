@@ -31,7 +31,7 @@ function specialized_equals_source() -> string {
 }
 
 test "recursive conditional Equals membership succeeds universally" {
-    let package = reflect.Package.compile({
+    own package = reflect.Package.compile({
         "main.baml": cycle_equals_source() + `
             function run() -> bool {
                 let value: unknown = CycleNode { child: null };
@@ -39,7 +39,7 @@ test "recursive conditional Equals membership succeeds universally" {
             }
         `,
     });
-    let run = package.get_function<() -> bool>("root.run");
+    own run = package.get_function<() -> bool>("root.run");
     assert.equal(run(), true)
 }
 
@@ -82,7 +82,7 @@ test "specialized Equals allows both disjoint closed and symbolic hash calls" {
 }
 
 test "ordinary recursive classes and aliases retain Equals and hash" {
-    let source = `
+    own source = `
         class Node { child: NodeAlias? }
         type NodeAlias = Node
         function accept<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void {
@@ -99,7 +99,7 @@ test "ordinary recursive classes and aliases retain Equals and hash" {
         }
     `;
     root.compiler.AssertCompiles({ "main.baml": source })
-    let package = reflect.Package.compile({ "main.baml": source });
-    let run = package.get_function<() -> bool>("root.run");
+    own package = reflect.Package.compile({ "main.baml": source });
+    own run = package.get_function<() -> bool>("root.run");
     assert.is_true(run())
 }

@@ -13,8 +13,10 @@ use crate::{
     alloc_abi::*,
     native_abi::*,
     ops::*,
+    owned_value::*,
     reflect::{callable::*, package::*},
     resumable::*,
+    slot_ref::*,
 };
 
 pub fn runtime_symbol_address(symbol: RuntimeSymbol) -> usize {
@@ -34,6 +36,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::CollectGarbage => baml_rt_collect_garbage as *const (),
         RuntimeFunctionId::SemaphoreWaitPermit => baml_rt_semaphore_wait_permit as *const (),
         RuntimeFunctionId::ChannelWait => baml_rt_channel_wait as *const (),
+        RuntimeFunctionId::MutexWait => baml_rt_mutex_wait as *const (),
         RuntimeFunctionId::UnimplementedNativeStdlib => {
             baml_rt_unimplemented_native_stdlib as *const ()
         }
@@ -81,6 +84,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::BytesSlice => baml_rt_bytes_slice as *const (),
         RuntimeFunctionId::BytesToStringLossy => baml_rt_bytes_to_string_lossy as *const (),
         RuntimeFunctionId::BytesSort => baml_rt_bytes_sort as *const (),
+        RuntimeFunctionId::BytesTakeAll => baml_rt_bytes_take_all as *const (),
 
         RuntimeFunctionId::ArrayGet => baml_rt_array_get as *const (),
         RuntimeFunctionId::ArraySet => baml_rt_array_set as *const (),
@@ -95,10 +99,22 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::ArraySlice => baml_rt_array_slice as *const (),
         RuntimeFunctionId::ArrayJoin => baml_rt_array_join_start as *const (),
         RuntimeFunctionId::ArrayReverse => baml_rt_array_reverse as *const (),
+        RuntimeFunctionId::ArrayReverseInPlace => baml_rt_array_reverse_in_place as *const (),
         RuntimeFunctionId::ArrayConcat => baml_rt_array_concat as *const (),
         RuntimeFunctionId::ArrayFilled => baml_rt_array_filled as *const (),
         RuntimeFunctionId::ArrayIsPrimitive => baml_rt_array_is_primitive as *const (),
         RuntimeFunctionId::DropBegin => baml_rt_drop_begin as *const (),
+        RuntimeFunctionId::MarkBorrowed => baml_rt_mark_borrowed as *const (),
+        RuntimeFunctionId::ClearBorrowed => baml_rt_clear_borrowed as *const (),
+        RuntimeFunctionId::IsOwned => baml_rt_is_owned as *const (),
+        RuntimeFunctionId::FieldIsOwned => baml_rt_field_is_owned as *const (),
+        RuntimeFunctionId::DropFinish => baml_rt_drop_finish as *const (),
+        RuntimeFunctionId::AssertNotDropped => baml_rt_assert_not_dropped as *const (),
+        RuntimeFunctionId::ClosureMarkDropThunk => baml_rt_closure_mark_drop_thunk as *const (),
+        RuntimeFunctionId::ClosureTakeDropThunk => baml_rt_closure_take_drop_thunk as *const (),
+        RuntimeFunctionId::DropStep => baml_rt_drop_step as *const (),
+        RuntimeFunctionId::HasPendingDrops => baml_rt_has_pending_drops as *const (),
+        RuntimeFunctionId::PopPendingDrop => baml_rt_pop_pending_drop as *const (),
         RuntimeFunctionId::ArrayPrimitiveSort => baml_rt_array_primitive_sort as *const (),
         RuntimeFunctionId::ArrayRemoveAt => baml_rt_array_remove_at as *const (),
         RuntimeFunctionId::ArrayInsert => baml_rt_array_insert as *const (),
@@ -130,7 +146,10 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::IsType => baml_rt_is_type as *const (),
         RuntimeFunctionId::EvalTypeTemplate => baml_rt_eval_type_template as *const (),
         RuntimeFunctionId::CurrentPackage => baml_rt_current_package as *const (),
-        RuntimeFunctionId::CallAnyPrepare => baml_rt_call_any_prepare as *const (),
+        RuntimeFunctionId::CallDynamicPrepare => baml_rt_call_dynamic_prepare as *const (),
+        RuntimeFunctionId::CallDynamicPositionalPrepare => {
+            baml_rt_call_dynamic_positional_prepare as *const ()
+        }
         RuntimeFunctionId::CallValuePrepare => baml_rt_call_value_prepare as *const (),
         RuntimeFunctionId::VirtualCallPrepare => baml_rt_virtual_call_prepare as *const (),
         RuntimeFunctionId::CallAnyCheckRet => baml_rt_call_any_check_ret as *const (),
@@ -169,6 +188,8 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
 
         RuntimeFunctionId::SpawnClosure => baml_rt_spawn_closure_typed as *const (),
         RuntimeFunctionId::SpawnPlanDirect => baml_rt_spawn_plan_direct as *const (),
+        RuntimeFunctionId::GlobalSpawnClosure => baml_rt_global_spawn_closure_typed as *const (),
+        RuntimeFunctionId::GlobalSpawnPlanDirect => baml_rt_global_spawn_plan_direct as *const (),
 
         RuntimeFunctionId::FutureCancel => baml_rt_future_cancel as *const (),
         RuntimeFunctionId::FutureState => baml_rt_future_state as *const (),
@@ -189,9 +210,12 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::PermitRelease => baml_rt_permit_release as *const (),
 
         RuntimeFunctionId::ChannelNew => baml_rt_channel_new as *const (),
+        RuntimeFunctionId::ChannelClone => baml_rt_channel_clone as *const (),
         RuntimeFunctionId::ChannelTrySendFast => baml_rt_channel_try_send_fast as *const (),
         RuntimeFunctionId::ChannelTryRecvFast => baml_rt_channel_try_recv_fast as *const (),
         RuntimeFunctionId::ChannelClose => baml_rt_channel_close as *const (),
+        RuntimeFunctionId::ChannelSenderInc => baml_rt_channel_sender_inc as *const (),
+        RuntimeFunctionId::ChannelSenderDec => baml_rt_channel_sender_dec as *const (),
         RuntimeFunctionId::ChannelIsClosed => baml_rt_channel_is_closed as *const (),
         RuntimeFunctionId::ChannelLen => baml_rt_channel_len as *const (),
         RuntimeFunctionId::ChannelCapacity => baml_rt_channel_capacity as *const (),
@@ -210,6 +234,20 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::OsThreadIsCurrent => baml_rt_os_thread_baml_is_current as *const (),
         RuntimeFunctionId::OsThreadEq => baml_rt_os_thread_baml_eq as *const (),
         RuntimeFunctionId::OsThreadHash => baml_rt_os_thread_baml_hash as *const (),
+
+        RuntimeFunctionId::SlotRefNewCell => baml_rt_slot_ref_new_cell as *const (),
+        RuntimeFunctionId::SlotRefNewField => baml_rt_slot_ref_new_field as *const (),
+        RuntimeFunctionId::SlotRefNewArrayElem => baml_rt_slot_ref_new_array_elem as *const (),
+        RuntimeFunctionId::SlotRefNewMapEntry => baml_rt_slot_ref_new_map_entry as *const (),
+        RuntimeFunctionId::SlotRefNewMutex => baml_rt_slot_ref_new_mutex as *const (),
+        RuntimeFunctionId::SlotRefLoad => baml_rt_slot_ref_load as *const (),
+        RuntimeFunctionId::SlotRefStore => baml_rt_slot_ref_store as *const (),
+
+        RuntimeFunctionId::MutexNew => baml_rt_mutex_new as *const (),
+        RuntimeFunctionId::MutexClone => baml_rt_mutex_clone as *const (),
+        RuntimeFunctionId::MutexTryLockFast => baml_rt_mutex_try_lock_fast as *const (),
+        RuntimeFunctionId::MutexLock => baml_rt_mutex_lock as *const (),
+        RuntimeFunctionId::MutexUnlock => baml_rt_mutex_unlock as *const (),
 
         #[cfg(not(stackless))]
         RuntimeFunctionId::RtMain => crate::cli_entry::baml_rt_main as *const (),

@@ -2,7 +2,7 @@
 // identity across every access path.
 
 test "compiled_package_declarations_share_one_identity_across_all_access_paths" {
-    let pkg = reflect.Package.compile(
+    own pkg = reflect.Package.compile(
         {
             "pkg.baml": `
                 class Item { value: int }
@@ -13,12 +13,14 @@ test "compiled_package_declarations_share_one_identity_across_all_access_paths" 
         },
     );
 
-    let item = pkg.get_class("root.Item");
-    let state = pkg.get_enum("root.State");
-    let listed_item = pkg.classes().get("root.Item") ?? throw "Item not enumerated";
-    let listed_state = pkg.enums().get("root.State") ?? throw "State not enumerated";
-    let reflected_item = pkg.get_function<() -> reflect.Type>("root.ReflectedItem");
-    let reflected_state = pkg.get_function<() -> reflect.Type>("root.ReflectedState");
+    own item = pkg.get_class("root.Item");
+    own state = pkg.get_enum("root.State");
+    own classes = pkg.classes();
+    own enums = pkg.enums();
+    borrow listed_item = classes.get("root.Item") ?? throw "Item not enumerated";
+    borrow listed_state = enums.get("root.State") ?? throw "State not enumerated";
+    own reflected_item = pkg.get_function<() -> reflect.Type>("root.ReflectedItem");
+    own reflected_state = pkg.get_function<() -> reflect.Type>("root.ReflectedState");
 
     assert.equal(item.as_type(), reflected_item());
     assert.equal(item.as_type(), listed_item.as_type());

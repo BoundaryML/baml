@@ -1,21 +1,3 @@
-/// Returns a deep copy of `value`: nested arrays, maps, and class instances
-/// are cloned recursively.
-///
-/// Sharing and cycles survive the copy. Two references to the same nested
-/// object still point at one copied object afterward, rather than becoming
-/// independent copies. `Future` is the exception — a future is a handle onto
-/// live async state the runtime owns, not a value with contents to clone, so a
-/// future nested inside `value` is shared, not duplicated.
-//baml:trust_me_bro
-function deep_copy<T>(value: T) -> T throws never {
-    `
-        bb0: {
-            _0 = heap.deep_copy(copy _1);
-            return;
-        }
-    `
-}
-
 /// Implemented by all concrete types.
 ///
 /// Use it to test whether a type is concrete, or as a bound restricting a type
@@ -47,7 +29,7 @@ implement<T> Concrete for T {}
 /// class TempFile {
 ///     path: string,
 ///     implements baml.Drop {
-///         function drop(self) -> void throws never {
+///         function drop(last self) -> void throws never {
 ///             baml.fs.remove(self.path) catch_all (_) { _ => null };
 ///         }
 ///     }
@@ -55,7 +37,7 @@ implement<T> Concrete for T {}
 /// ```
 //baml:in_class_only
 interface Drop {
-    function drop(self) -> void throws never;
+    function drop(last self) -> void throws never;
 }
 
 /// The structured value a tagged template literal produces.

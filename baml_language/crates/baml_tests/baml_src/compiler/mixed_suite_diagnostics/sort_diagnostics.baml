@@ -104,7 +104,7 @@ test "projection-valued error requires handling at a concrete callsite" {
 }
 
 test "non-qualifying projection reaches diagnostics without panicking" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "main.baml": spike_1a(
                 `
@@ -267,7 +267,7 @@ test "class without Compare reports one typed missing-sort diagnostic" {
 }
 
 test "generic array match arms remain reachable without refining T" {
-    let files = {
+    own files = {
         "main.baml": `
             function fast_g<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never { xs }
             function dispatch_f<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {

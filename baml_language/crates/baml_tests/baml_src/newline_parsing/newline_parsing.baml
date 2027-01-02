@@ -6,7 +6,7 @@ class Memory {
 }
 
 function subtraction_key(s: Memory) -> int {
-    let key = (s: Memory) -> int {
+    own key = (s: Memory) -> int {
         (
             if (s.suggest) { 0 } else { 1000000 }
         )
@@ -17,7 +17,7 @@ function subtraction_key(s: Memory) -> int {
 }
 
 function grouped_subtraction_key(s: Memory) -> int {
-    let key = (s: Memory) -> int {
+    own key = (s: Memory) -> int {
         (
             if (s.suggest) { 0 } else { 1000000 }
         )
@@ -28,7 +28,7 @@ function grouped_subtraction_key(s: Memory) -> int {
 }
 
 function negation_key(s: Memory) -> int {
-    let key = (s: Memory) -> int {
+    own key = (s: Memory) -> int {
         (
             if (s.suggest) { 0 } else { 1000000 }
         )
@@ -44,7 +44,7 @@ function guard(x: int?) -> int {
 }
 
 function match_initializer(x: int) -> int {
-    let y = match (x) {
+    own y = match (x) {
         0 => 10,
         _ => 20,
     }
@@ -83,13 +83,13 @@ function pick(c: bool) -> int[] {
 }
 
 function initializer(c: bool) -> int {
-    let n = if (c) { 10 } else { 20 }
+    own n = if (c) { 10 } else { 20 }
         - 3
     n
 }
 
 function assignment(c: bool) -> int {
-    let n = 0;
+    own n = 0;
     n = if (c) { 10 } else { 20 }
         - 3
     n
@@ -120,9 +120,9 @@ function negative_arm(x: int) -> int {
 }
 
 function verify(c: bool) -> bool {
-    let s = Memory { suggest: c, sessions: 1, people: 1 };
-    let expected = if (c) { -1001 } else { 998999 };
-    let smaller = if (c) { 7 } else { 17 };
+    own s = Memory { suggest: c, sessions: 1, people: 1 };
+    own expected = if (c) { -1001 } else { 998999 };
+    own smaller = if (c) { 7 } else { 17 };
     subtraction_key(s) == expected
         && grouped_subtraction_key(s) == expected
         && negation_key(s) == -1001

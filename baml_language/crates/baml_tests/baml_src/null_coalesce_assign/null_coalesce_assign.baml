@@ -7,20 +7,20 @@
 // the target (`a = n ?? a`, `s.a = n ?? s.a`).
 
 class NcaBox {
-    a: int?,
+    mut a: int?,
     b: int?,
 }
 
 // ─── local self-assignment ──────────────────────────────────────────────────
 
 function nca_local_int(seed: int?, incoming: int?) -> int? {
-    let a = seed;
+    own a = seed;
     a = incoming ?? a;
     a
 }
 
 function nca_local_string(seed: string?, incoming: string?) -> string? {
-    let a = seed;
+    own a = seed;
     a = incoming ?? a;
     a
 }
@@ -28,7 +28,7 @@ function nca_local_string(seed: string?, incoming: string?) -> string? {
 // ─── field self-assignment ──────────────────────────────────────────────────
 
 function nca_field_self(seed: int?, incoming: int?) -> int? {
-    let s = NcaBox { a: seed, b: 99 };
+    own s = NcaBox { a: seed, b: 99 };
     s.a = incoming ?? s.a;
     s.a
 }
@@ -36,7 +36,7 @@ function nca_field_self(seed: int?, incoming: int?) -> int? {
 // ─── cross-field: never broken, must stay working ───────────────────────────
 
 function nca_cross_field(a: int?, b: int?) -> int? {
-    let s = NcaBox { a: a, b: b };
+    own s = NcaBox { a: a, b: b };
     s.a = s.a ?? s.b;
     s.a
 }
@@ -44,7 +44,7 @@ function nca_cross_field(a: int?, b: int?) -> int? {
 // ─── nested coalesce with the target as innermost fallback ──────────────────
 
 function nca_nested(seed: int?, outer: int?, inner: int?) -> int? {
-    let a = seed;
+    own a = seed;
     a = outer ?? (inner ?? a);
     a
 }
@@ -52,7 +52,7 @@ function nca_nested(seed: int?, outer: int?, inner: int?) -> int? {
 // ─── method-call left operand ───────────────────────────────────────────────
 
 function nca_method_lhs(seed: int?, xs: int[]) -> int? {
-    let a = seed;
+    own a = seed;
     a = xs.at(0) ?? a;
     a
 }
@@ -60,8 +60,8 @@ function nca_method_lhs(seed: int?, xs: int[]) -> int? {
 // ─── via-temp equivalence: the spelling that always worked ──────────────────
 
 function nca_via_temp(seed: int?, incoming: int?) -> int? {
-    let a = seed;
-    let next = incoming ?? a;
+    own a = seed;
+    own next = incoming ?? a;
     a = next;
     a
 }
@@ -79,8 +79,8 @@ function nca_plain_chain(x: int?, y: int?, z: int) -> int {
 // ─── the right operand must run only when the left is null ──────────────────
 
 function nca_rhs_not_evaluated(seed: int?, incoming: int?) -> int {
-    let calls = 0;
-    let a = seed;
+    own calls = 0;
+    own a = seed;
     a = incoming ?? {
         calls = calls + 1;
         a

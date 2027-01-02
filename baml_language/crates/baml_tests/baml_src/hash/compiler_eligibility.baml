@@ -72,7 +72,7 @@ test "hash compiler accepts explicit Equals providing both eq and hash" {
 }
 
 test "hash compiler accepts opaque, callable, type, generic, and rust_type fields" {
-    for (let field_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "baml.regex.Regex", "baml.sync.Semaphore"]) {
+    for (borrow field_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "baml.regex.Regex", "baml.sync.Semaphore"]) {
         root.compiler.AssertCompiles({
             "universal.baml": `
                 class Box<T> { value: ${field_type} }
@@ -118,7 +118,7 @@ test "hash compiler rejects custom Equals missing hash or missing eq (all-or-not
 }
 
 test "hash compiler accepts types from mounted packages universally" {
-    let dependency = root.compiler.CompileFixturePackage({
+    own dependency = root.compiler.CompileFixturePackage({
         "models.baml": `
             class Structural {
                 value: int,

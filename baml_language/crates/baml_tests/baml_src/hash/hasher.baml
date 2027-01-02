@@ -1,15 +1,35 @@
+class RecordingHasherState {
+    mut bytes: uint8array
+    mut writes: int
+}
+
 class RecordingHasher {
-    bytes: uint8array
-    writes: int
+    state: baml.sync.Mutex<RecordingHasherState>
+
+    function bytes(self) -> uint8array throws never {
+        self.state.with((g) -> {
+        g.bytes.clone()
+        })
+    }
+
+    function writes(self) -> int throws never {
+        self.state.with((g) -> {
+        g.writes
+        })
+    }
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
-            self.bytes = self.bytes.concat(bytes);
-            self.writes += 1;
+            self.state.with((g) -> {
+            g.bytes = g.bytes.concat(bytes);
+            g.writes += 1;
+            })
         }
 
         function finish(self) -> int throws never {
-            self.bytes.length()
+            self.state.with((g) -> {
+            g.bytes.length()
+            })
         }
     }
 }
@@ -29,7 +49,9 @@ class ManualHash {
 }
 
 function new_recording_hasher() -> RecordingHasher throws never {
-    RecordingHasher { bytes: b"", writes: 0 }
+    RecordingHasher {
+        state: baml.sync.Mutex.new(RecordingHasherState { bytes: b"", writes: 0 }),
+    }
 }
 
 function feed<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void throws never {
@@ -42,9 +64,9 @@ function write_through_interface(state: baml.hash.Hasher, bytes: uint8array) -> 
 }
 
 test "default hasher streams bytes independently of chunking" {
-    let whole = baml.hash.DefaultHasher.new();
+    own whole = baml.hash.DefaultHasher.new();
     whole.write("abcdef".to_utf8())
-    let chunks = baml.hash.DefaultHasher.new();
+    own chunks = baml.hash.DefaultHasher.new();
     chunks.write("ab".to_utf8())
     chunks.write("".to_utf8())
     chunks.write("cdef".to_utf8())
@@ -52,44 +74,44 @@ test "default hasher streams bytes independently of chunking" {
 }
 
 test "finish is repeatable and does not reset" {
-    let state = baml.hash.DefaultHasher.new();
+    own state = baml.hash.DefaultHasher.new();
     state.write("abc".to_utf8())
-    let first = state.finish();
+    own first = state.finish();
     assert.equal(state.finish(), first)
     state.write("def".to_utf8())
-    let expected = baml.hash.DefaultHasher.new();
+    own expected = baml.hash.DefaultHasher.new();
     expected.write("abcdef".to_utf8())
     assert.equal(state.finish(), expected.finish())
 }
 
 test "hasher references share the same state" {
-    let state = baml.hash.DefaultHasher.new();
-    let alias: baml.hash.Hasher = state;
+    own state = baml.hash.DefaultHasher.new();
+    borrow alias: baml.hash.Hasher = state;
     alias.write("shared".to_utf8())
-    let expected = baml.hash.DefaultHasher.new();
+    own expected = baml.hash.DefaultHasher.new();
     expected.write("shared".to_utf8())
     assert.equal(state.finish(), expected.finish())
 }
 
 test "users can implement Hasher and use its methods as values" {
-    let state = new_recording_hasher();
+    own state = new_recording_hasher();
     assert.equal(write_through_interface(state, "abc".to_utf8()), 3)
-    let view: baml.hash.Hasher = state;
-    let write = view.write;
-    let finish = view.finish;
+    borrow view: baml.hash.Hasher = state;
+    borrow write = view.write;
+    borrow finish = view.finish;
     write("de".to_utf8())
     assert.equal(finish(), 5)
-    assert.equal(state.bytes, "abcde".to_utf8())
+    assert.equal(state.bytes(), "abcde".to_utf8())
 }
 
 test "custom Hash feeds the caller's Hasher without extra encoding" {
-    let state = new_recording_hasher();
+    own state = new_recording_hasher();
     feed(ManualHash { value: "hello" }, state)
-    let expected = new_recording_hasher();
+    own expected = new_recording_hasher();
     "hello".hash(expected)
-    assert.equal(state.bytes, expected.bytes)
-    assert.is_true(state.writes > 0)
-    assert.equal(state.finish(), state.bytes.length())
+    assert.equal(state.bytes(), expected.bytes())
+    assert.is_true(state.writes() > 0)
+    assert.equal(state.finish(), state.bytes().length())
 }
 
 interface HashableItem requires baml.ops.Equals {}
@@ -108,22 +130,34 @@ class AbstractHashField {
 }
 
 test "Hash requirements remain visible through abstract fields" {
-    let first = baml.hash.DefaultHasher.new();
-    let second = baml.hash.DefaultHasher.new();
+    own first = baml.hash.DefaultHasher.new();
+    own second = baml.hash.DefaultHasher.new();
     AbstractHashField { item: HashableNumber { value: 17 } }.hash(first)
     AbstractHashField { item: HashableNumber { value: 17 } }.hash(second)
     assert.equal(first.finish(), second.finish())
 }
 
+class ScratchCell {
+    mut value: int[]
+}
+
 class AllocatingHasher {
     delegate: baml.hash.DefaultHasher
-    scratch: int[]
+    scratch: baml.sync.Mutex<ScratchCell>
+
+    function scratch_snapshot(self) -> int[] throws never {
+        self.scratch.with((g) -> {
+        g.value.clone()
+        })
+    }
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array) -> void throws never {
-            let index = 0;
+            own index = 0;
             while (index < 4096) {
-                self.scratch = [index, index + 1];
+                self.scratch.with((g) -> {
+                    g.value = [index, index + 1];
+                });
                 index += 1;
             }
             self.delegate.write(bytes)
@@ -136,20 +170,20 @@ class AllocatingHasher {
 }
 
 test "structural hashing retains pending values across allocation callbacks" {
-    let values = [
+    own values = [
         ManualHash { value: "first" },
         ManualHash { value: "second" },
         ManualHash { value: "third" },
     ];
-    let expected = baml.hash.DefaultHasher.new();
+    own expected = baml.hash.DefaultHasher.new();
     values.hash(expected)
-    let allocating = AllocatingHasher {
+    own allocating = AllocatingHasher {
         delegate: baml.hash.DefaultHasher.new(),
-        scratch: [],
+        scratch: baml.sync.Mutex.new(ScratchCell { value: [] }),
     };
     values.hash(allocating)
     assert.equal(allocating.finish(), expected.finish())
-    assert.equal(allocating.scratch, [4095, 4096])
+    assert.equal(allocating.scratch_snapshot(), [4095, 4096])
 }
 
 class FailingHasher {
@@ -165,16 +199,16 @@ class FailingHasher {
 }
 
 test "hasher callback panics propagate and leave the caller usable" {
-    let caught = {
+    own caught = {
         [1, 2].hash(FailingHasher {});
         false
     } catch (error) {
-        let error: baml.panics.AssertionFailed => true
+        own error: baml.panics.AssertionFailed => true
     };
     assert.is_true(caught)
-    let state = baml.hash.DefaultHasher.new();
+    own state = baml.hash.DefaultHasher.new();
     1.hash(state)
-    let expected = baml.hash.DefaultHasher.new();
+    own expected = baml.hash.DefaultHasher.new();
     1.hash(expected)
     assert.equal(state.finish(), expected.finish())
 }
@@ -193,14 +227,26 @@ class OptionalHash {
     }
 }
 
+class ObservedCell {
+    mut value: int
+}
+
 class OptionalWriter {
     delegate: baml.hash.DefaultHasher
-    observed: int
+    observed: baml.sync.Mutex<ObservedCell>
+
+    function observed_value(self) -> int throws never {
+        self.observed.with((g) -> {
+        g.value
+        })
+    }
 
     implements baml.hash.Hasher {
         function write(self, bytes: uint8array, marker: int = 17) -> void throws never {
-            self.observed = marker;
+            self.observed.with((g) -> {
+            g.value = marker;
             self.delegate.write(bytes)
+            })
         }
 
         function finish(self) -> int throws never {
@@ -210,10 +256,13 @@ class OptionalWriter {
 }
 
 test "Hash and Hasher callbacks preserve optional implementation parameters" {
-    let state = OptionalWriter { delegate: baml.hash.DefaultHasher.new(), observed: 0 };
+    own state = OptionalWriter {
+        delegate: baml.hash.DefaultHasher.new(),
+        observed: baml.sync.Mutex.new(ObservedCell { value: 0 }),
+    };
     feed(OptionalHash { value: 1 }, state)
-    let expected = baml.hash.DefaultHasher.new();
+    own expected = baml.hash.DefaultHasher.new();
     8.hash(expected)
     assert.equal(state.finish(), expected.finish())
-    assert.equal(state.observed, 17)
+    assert.equal(state.observed_value(), 17)
 }

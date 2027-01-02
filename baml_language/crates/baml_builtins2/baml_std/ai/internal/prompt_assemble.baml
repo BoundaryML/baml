@@ -1,82 +1,101 @@
 function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never {
-    let pending: _PendingMessage[] = [];
-    let current_role: _PendingRole? = null;
-    let content: root.PromptPart[] = [];
+    _assemble_prompt_impl(parts, values, false)
+}
 
-    let parts_len = parts.length();
-    let values_len = values.length();
-    let index = 0;
+function _assemble_prompt_impl(
+    parts: string[],
+    values: unknown[],
+    prepend_system: bool,
+) -> root.Prompt throws never {
+    own pending: _PendingMessage[] = [];
+    own current_role: _PendingRole[] = [];
+    if (prepend_system) {
+        current_role.push(_PendingRole {
+            name: "system",
+            metadata: {},
+            synthetic: true,
+        });
+    }
+    own content: root.PromptPart[] = [];
+
+    own parts_len = parts.length();
+    own values_len = values.length();
+    own index = 0;
     while (index < values_len) {
         if (index < parts_len) {
-            _push_text(content, parts[index]);
+            _push_text(mut content, parts[index]);
         }
 
-        let value = values[index];
-        if let role: root.Role = value {
-            let validated = _validate_and_clone_role_metadata(role.name, role.metadata);
-            let next_role = _PendingRole {
+        borrow value = values[index];
+        if borrow role: root.Role = value {
+            own (meta, synthetic) = _validate_and_clone_role_metadata(role.name, role.metadata);
+            own next_role = _PendingRole {
                 name: role.name,
-                metadata: validated.0,
-                synthetic: validated.1,
+                metadata: own meta,
+                synthetic: synthetic,
             };
-            if let prev_role: _PendingRole = current_role {
+            if own prev_role: _PendingRole = current_role.pop() {
+                own flushed = content.take_all();
                 pending.push(_PendingMessage {
-                    role: prev_role,
-                    parts: content,
+                    role: own prev_role,
+                    parts: own flushed,
                 });
-                content = [];
             }
-            current_role = next_role;
+            current_role.push(own next_role);
         } else {
-            let active: unknown[] = [];
-            _render_value_to_parts(value, false, content, active, 0);
+            _render_value_to_parts(value, false, mut content, 0);
         }
 
         index += 1;
     }
 
     if (values_len < parts_len) {
-        _push_text(content, parts[values_len]);
+        _push_text(mut content, parts[values_len]);
     }
 
-    let out_messages: root.PromptMessage[] = [];
-    if let last_role: _PendingRole = current_role {
+    own out_messages: root.PromptMessage[] = [];
+    if own last_role: _PendingRole = current_role.pop() {
+        own flushed = content.take_all();
         pending.push(_PendingMessage {
-            role: last_role,
-            parts: content,
+            role: own last_role,
+            parts: own flushed,
         });
         // Legacy renderer parity: when the prompt carries ANY authored role
         // marker, every message's content is edge-trimmed — including a
         // leading synthetic system chunk. A prompt with only the assembler's
         // synthetic system role keeps its rendered bytes untouched.
-        let trim = false;
-        for (let pm in pending) {
+        own trim = false;
+        for (borrow pm in pending) {
             if (!pm.role.synthetic) {
                 trim = true;
                 break;
             }
         }
-        for (let pm in pending) {
-            let final_parts = _finalize_parts(pm.parts, trim);
+        for (own pm in pending) {
+            own _PendingMessage { role, parts } = pm;
+            own _PendingRole { name, metadata, synthetic: _ } = role;
+            own final_parts = _finalize_parts(own parts, trim);
+            own rendered_content = _parts_to_text(final_parts);
             out_messages.push(root.PromptMessage {
-                role: pm.role.name,
-                content: _parts_to_text(final_parts),
-                parts: final_parts,
-                metadata: pm.role.metadata,
+                role: name,
+                content: rendered_content,
+                parts: own final_parts,
+                metadata: own metadata,
             });
         }
     } else {
-        let final_parts = _finalize_parts(content, false);
+        own final_parts = _finalize_parts(own content, false);
+        own rendered_content = _parts_to_text(final_parts);
         out_messages.push(root.PromptMessage {
             role: "",
-            content: _parts_to_text(final_parts),
-            parts: final_parts,
+            content: rendered_content,
+            parts: own final_parts,
             metadata: {},
         });
     }
 
     root.Prompt {
-        _messages: out_messages,
+        _messages: own out_messages,
     }
 }
 
@@ -92,7 +111,7 @@ class _PendingMessage {
 }
 
 function _clone_opt_bytes(bytes: uint8array?) -> uint8array? throws never {
-    if let b: uint8array = bytes {
+    if borrow b: uint8array = bytes {
         b.slice(0, b.length())
     } else {
         null
@@ -101,28 +120,28 @@ function _clone_opt_bytes(bytes: uint8array?) -> uint8array? throws never {
 
 function _clone_media_part(media: root.MediaPart) -> root.MediaPart throws never {
     match (media) {
-        let m: baml.media.Image => baml.media.Image {
+        borrow m: baml.media.Image => baml.media.Image {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
             _mime_type: m._mime_type,
             _name: m._name,
         },
-        let m: baml.media.Audio => baml.media.Audio {
+        borrow m: baml.media.Audio => baml.media.Audio {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
             _mime_type: m._mime_type,
             _name: m._name,
         },
-        let m: baml.media.Video => baml.media.Video {
+        borrow m: baml.media.Video => baml.media.Video {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
             _mime_type: m._mime_type,
             _name: m._name,
         },
-        let m: baml.media.Pdf => baml.media.Pdf {
+        borrow m: baml.media.Pdf => baml.media.Pdf {
             _url: m._url,
             _bytes: _clone_opt_bytes(m._bytes),
             _base64: m._base64,
@@ -133,56 +152,61 @@ function _clone_media_part(media: root.MediaPart) -> root.MediaPart throws never
 }
 
 function _clone_prompt_message(msg: root.PromptMessage) -> root.PromptMessage throws never {
-    let parts: root.PromptPart[] = [];
-    for (let part in msg.parts) {
-        if let delim: root.CacheDelimiter = part {
+    own parts: root.PromptPart[] = [];
+    for (borrow part in msg.parts) {
+        if borrow delim: root.CacheDelimiter = part {
             parts.push(root.CacheDelimiter {
                 args: _clone_json(delim.args),
             });
-        } else if let media: root.MediaPart = part {
+        } else if borrow media: root.MediaPart = part {
             parts.push(_clone_media_part(media));
-        } else {
-            parts.push(part);
+        } else if borrow text: string = part {
+            parts.push(text);
         }
     }
-    let metadata: map<string, baml.json.json> = {};
-    for (let (let k, let v) in msg.metadata.entries()) {
-        let _ = metadata.set(k, _clone_json(v));
+    own metadata: map<string, baml.json.json> = {};
+    for (own (k, v) in msg.metadata.entries()) {
+        own _ = metadata.set(k, _clone_json(v));
     }
     root.PromptMessage {
         role: msg.role,
         content: msg.content,
-        parts: parts,
-        metadata: metadata,
+        parts: own parts,
+        metadata: own metadata,
     }
 }
 
 function _clone_json(value: baml.json.json) -> baml.json.json throws never {
     match (value) {
-        let obj: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let k, let v) in obj.entries()) {
-                let _ = out.set(k, _clone_json(v));
+        borrow obj: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (k, v) in obj.entries()) {
+                own _ = out.set(k, _clone_json(v));
             }
             out
         },
-        let arr: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in arr) {
+        borrow arr: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (borrow item in arr) {
                 out.push(_clone_json(item));
             }
             out
         },
-        _ => value,
+        null => null,
+        borrow b: bool => b,
+        borrow i: int => i,
+        borrow bi: bigint => bi,
+        borrow f: float => f,
+        borrow s: string => s,
     }
 }
 
 function _validate_and_clone_json(value: baml.json.json, what: string) -> baml.json.json
     throws never
 {
-    let encoded = baml.json.stringify(value) catch (_) {
+    own encoded = baml.json.stringify(value) catch (_) {
         baml.json.SerializationError { message, path } => {
-            let detail = if (path == "") {
+            own detail = if (path == "") {
                 message
             } else {
                 message + ", at `" + path + "`"
@@ -202,16 +226,16 @@ function _validate_and_clone_role_metadata(
     if (metadata.length() == 0) {
         return ({}, false);
     }
-    let what = "the `metadata` of role `" + role_name + "`";
-    let cloned = _validate_and_clone_json(metadata, what);
-    let out: map<string, baml.json.json> = {};
-    let synthetic = false;
-    if let obj: map<string, baml.json.json> = cloned {
-        for (let (let k, let v) in obj.entries()) {
+    own what = "the `metadata` of role `" + role_name + "`";
+    own cloned = _validate_and_clone_json(metadata, what);
+    own out: map<string, baml.json.json> = {};
+    own synthetic = false;
+    if borrow obj: map<string, baml.json.json> = cloned {
+        for (own (k, v) in obj.entries()) {
             if (k == "__baml_synthetic_role") {
                 synthetic = true;
             } else {
-                let _ = out.set(k, v);
+                own _ = out.set(k, own v);
             }
         }
     }
@@ -225,98 +249,102 @@ function _validate_and_clone_cache_args(args: baml.json.json) -> baml.json.json 
     _validate_and_clone_json(args, "the `args` of an `ai.CacheDelimiter`")
 }
 
-function _push_text(parts: root.PromptPart[], text: string) -> void throws never {
+function _push_text(mut parts: root.PromptPart[], text: string) -> void throws never {
     if (text == "") {
         return;
     }
-    let n = parts.length();
+    own n = parts.length();
     if (n > 0) {
-        if let prev: string = parts[n - 1] {
-            parts[n - 1] = prev + text;
+        own merged: string? = if borrow prev: string = parts[n - 1] {
+            prev + text
+        } else {
+            null
+        };
+        if own combined: string = merged {
+            parts[n - 1] = combined;
             return;
         }
     }
     parts.push(text);
 }
 
-function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
-    let out: root.PromptPart[] = [];
-    let done = false;
-    for (let part in parts) {
+function _trim_leading_text(own parts: root.PromptPart[]) -> root.PromptPart[] throws never {
+    own out: root.PromptPart[] = [];
+    own done = false;
+    for (own part in parts) {
         if (done) {
-            out.push(part);
+            out.push(own part);
             continue;
         }
-        if let text: string = part {
-            let trimmed = text.trim_start();
+        if borrow text: string = part {
+            own trimmed = text.trim_start();
             if (trimmed != "") {
                 out.push(trimmed);
                 done = true;
             }
-        } else if let delim: root.CacheDelimiter = part {
-            out.push(delim);
+        } else if own delim: root.CacheDelimiter = part {
+            out.push(own delim);
         } else {
-            out.push(part);
+            out.push(own part);
             done = true;
         }
     }
     out
 }
 
-function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
-    let rev: root.PromptPart[] = [];
-    let done = false;
-    let i = parts.length() - 1;
-    while (i >= 0) {
-        let part = parts[i];
-        i -= 1;
-        if (done) {
-            rev.push(part);
-            continue;
-        }
-        if let text: string = part {
-            let trimmed = text.trim_end();
-            if (trimmed != "") {
-                rev.push(trimmed);
+function _trim_trailing_text(own parts: root.PromptPart[]) -> root.PromptPart[] throws never {
+    own rev: root.PromptPart[] = [];
+    own done = false;
+    while (parts.length() > 0) {
+        if own part: root.PromptPart = parts.pop() {
+            if (done) {
+                rev.push(own part);
+                continue;
+            }
+            if borrow text: string = part {
+                own trimmed = text.trim_end();
+                if (trimmed != "") {
+                    rev.push(trimmed);
+                    done = true;
+                }
+            } else if own delim: root.CacheDelimiter = part {
+                rev.push(own delim);
+            } else {
+                rev.push(own part);
                 done = true;
             }
-        } else if let delim: root.CacheDelimiter = part {
-            rev.push(delim);
-        } else {
-            rev.push(part);
-            done = true;
         }
     }
-    let out: root.PromptPart[] = [];
-    let j = rev.length() - 1;
-    while (j >= 0) {
-        out.push(rev[j]);
-        j -= 1;
-    }
-    out
-}
-
-function _merge_adjacent_parts(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
-    let out: root.PromptPart[] = [];
-    for (let part in parts) {
-        if let text: string = part {
-            _push_text(out, text);
-        } else {
-            out.push(part);
+    own out: root.PromptPart[] = [];
+    while (rev.length() > 0) {
+        if own item: root.PromptPart = rev.pop() {
+            out.push(own item);
         }
     }
     out
 }
 
-function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[] throws never {
-    let parts = if (trim) {
-        _trim_trailing_text(_trim_leading_text(raw))
+function _merge_adjacent_parts(own parts: root.PromptPart[]) -> root.PromptPart[] throws never {
+    own out: root.PromptPart[] = [];
+    for (own part in parts) {
+        if borrow text: string = part {
+            _push_text(mut out, text);
+        } else {
+            out.push(own part);
+        }
+    }
+    out
+}
+
+function _finalize_parts(own raw: root.PromptPart[], trim: bool) -> root.PromptPart[] throws never {
+    own parts = if (trim) {
+        _trim_trailing_text(_trim_leading_text(own raw))
     } else {
         raw
     };
 
-    let has_media = false;
-    for (let part in parts) {
+    own has_media = false;
+    for (borrow part in parts) {
         if (part is root.MediaPart) {
             has_media = true;
             break;
@@ -324,28 +352,31 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
     }
 
     if (has_media) {
-        let trimmed: root.PromptPart[] = [];
-        let run: root.PromptPart[] = [];
-        for (let part in parts) {
+        own trimmed: root.PromptPart[] = [];
+        own run: root.PromptPart[] = [];
+        for (own part in parts) {
             if (part is root.MediaPart) {
-                let cleaned = _trim_trailing_text(_trim_leading_text(run));
-                for (let item in cleaned) {
-                    trimmed.push(item);
+                own cleaned = _trim_trailing_text(_trim_leading_text(run.take_all()));
+                for (own item in cleaned) {
+                    trimmed.push(own item);
                 }
-                run = [];
-                trimmed.push(part);
+                trimmed.push(own part);
             } else {
-                run.push(part);
+                run.push(own part);
             }
         }
-        let tail = _trim_trailing_text(_trim_leading_text(run));
-        for (let item in tail) {
-            trimmed.push(item);
+        own tail = _trim_trailing_text(_trim_leading_text(own run));
+        for (own item in tail) {
+            trimmed.push(own item);
         }
-        parts = trimmed;
+        own merged = _merge_adjacent_parts(own trimmed);
+        if (merged.length() == 0) {
+            return [""];
+        }
+        return merged;
     }
 
-    let merged = _merge_adjacent_parts(parts);
+    own merged = _merge_adjacent_parts(own parts);
     if (merged.length() == 0) {
         return [""];
     }
@@ -353,11 +384,11 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
 }
 
 function _parts_to_text(parts: root.PromptPart[]) -> string throws never {
-    let chunks: string[] = [];
-    for (let part in parts) {
-        if let text: string = part {
+    own chunks: string[] = [];
+    for (borrow part in parts) {
+        if borrow text: string = part {
             chunks.push(text);
-        } else if let media: root.MediaPart = part {
+        } else if borrow media: root.MediaPart = part {
             chunks.push(_format_media_part(media));
         }
     }
@@ -365,55 +396,55 @@ function _parts_to_text(parts: root.PromptPart[]) -> string throws never {
 }
 
 function _format_media_part(media: root.MediaPart) -> string throws never {
-    let kind = match (media) {
-        let _img: baml.media.Image => "image",
-        let _aud: baml.media.Audio => "audio",
-        let _vid: baml.media.Video => "video",
-        let _pdf: baml.media.Pdf => "pdf",
+    own kind = match (media) {
+        borrow _img: baml.media.Image => "image",
+        borrow _aud: baml.media.Audio => "audio",
+        borrow _vid: baml.media.Video => "video",
+        borrow _pdf: baml.media.Pdf => "pdf",
     };
-    let url: string? = match (media) {
-        let m: baml.media.Image => m._url,
-        let m: baml.media.Audio => m._url,
-        let m: baml.media.Video => m._url,
-        let m: baml.media.Pdf => m._url,
+    own url: string? = match (media) {
+        borrow m: baml.media.Image => m._url,
+        borrow m: baml.media.Audio => m._url,
+        borrow m: baml.media.Video => m._url,
+        borrow m: baml.media.Pdf => m._url,
     };
-    if let u: string = url {
+    if own u: string = url {
         return kind + "::url(" + u + ", loaded=false)";
     }
-    let held_b64: string? = match (media) {
-        let m: baml.media.Image => m._base64,
-        let m: baml.media.Audio => m._base64,
-        let m: baml.media.Video => m._base64,
-        let m: baml.media.Pdf => m._base64,
+    own held_b64: string? = match (media) {
+        borrow m: baml.media.Image => m._base64,
+        borrow m: baml.media.Audio => m._base64,
+        borrow m: baml.media.Video => m._base64,
+        borrow m: baml.media.Pdf => m._base64,
     };
-    let held_bytes: uint8array? = match (media) {
-        let m: baml.media.Image => m._bytes,
-        let m: baml.media.Audio => m._bytes,
-        let m: baml.media.Video => m._bytes,
-        let m: baml.media.Pdf => m._bytes,
+    own held_bytes: uint8array? = match (media) {
+        borrow m: baml.media.Image => _clone_opt_bytes(m._bytes),
+        borrow m: baml.media.Audio => _clone_opt_bytes(m._bytes),
+        borrow m: baml.media.Video => _clone_opt_bytes(m._bytes),
+        borrow m: baml.media.Pdf => _clone_opt_bytes(m._bytes),
     };
-    let b64 = if let text: string = held_b64 {
+    own b64 = if own text: string = held_b64 {
         text
-    } else if let bytes: uint8array = held_bytes {
+    } else if borrow bytes: uint8array = held_bytes {
         bytes.to_base64()
     } else {
         ""
     };
-    let byte_len = b64.byte_length();
+    own byte_len = b64.byte_length();
     if (byte_len <= 10) {
         kind + "::base64(" + b64 + ", len=" + string.from(byte_len) + ")"
     } else {
-        let char_len = b64.length();
-        let start = b64.slice(0, 5);
-        let end = b64.slice(char_len - 5, char_len);
+        own char_len = b64.length();
+        own start = b64.slice(0, 5);
+        own end = b64.slice(char_len - 5, char_len);
         kind + "::base64(" + start + "..." + end + ", len=" + string.from(byte_len) + ")"
     }
 }
 
 function _extract_user_media_part(value: unknown) -> root.MediaPart? throws never {
-    if let media: baml.media.Media = value {
-        if let raw_mime: string = media._mime_type {
-            let mime = raw_mime.trim().to_lower_case();
+    if borrow media: baml.media.Media = value {
+        if borrow raw_mime: string = media._mime_type {
+            own mime = raw_mime.trim().to_lower_case();
             if (mime == "application/pdf") {
                 return baml.media.Pdf {
                     _url: media._url,
@@ -455,17 +486,8 @@ function _extract_user_media_part(value: unknown) -> root.MediaPart? throws neve
     null
 }
 
-function _in_active(active: unknown[], value: unknown) -> bool throws never {
-    for (let item in active) {
-        if (item == value) {
-            return true;
-        }
-    }
-    false
-}
-
 function _quote_nested_string(text: string) -> string throws never {
-    let wrapped = string.from([text]);
+    own wrapped = string.from([text]);
     if (wrapped != "[<...>]" && wrapped.length() >= 2) {
         return wrapped.slice(1, wrapped.length() - 1);
     }
@@ -475,19 +497,19 @@ function _quote_nested_string(text: string) -> string throws never {
 }
 
 function _nested_string(value: unknown) -> string throws never {
-    if let text: string = value {
+    if borrow text: string = value {
         return _quote_nested_string(text);
     }
     string.from(value)
 }
 
 function _short_class_name(qualified: string) -> string throws never {
-    let base = if let lt: int = qualified.index_of("<") {
+    own base = if own lt: int = qualified.index_of("<") {
         qualified.slice(0, lt)
     } else {
         qualified
     };
-    if let dot: int = base.last_index_of(".") {
+    if own dot: int = base.last_index_of(".") {
         base.slice(dot + 1, base.length())
     } else {
         base
@@ -502,32 +524,34 @@ function _matches_structural_class_string(
     actual: string,
     short_name: string,
     fields: reflect.class.Field[],
-    field_vals: unknown[],
 ) -> bool throws never {
-    let n = fields.length();
+    own n = fields.length();
     if (n == 0) {
         return actual == short_name;
     }
-    let prefix = short_name + " { ";
+    own prefix = short_name + " { ";
     if (!actual.starts_with(prefix) || !actual.ends_with(" }")) {
         return false;
     }
-    let chunks: string[] = [prefix];
-    let i = 0;
+    own chunks: string[] = [prefix];
+    own i = 0;
     while (i < n) {
         if (i > 0) {
             chunks.push(", ");
         }
         chunks.push(fields[i].name);
         chunks.push(": ");
-        chunks.push(_nested_string(field_vals[i]));
+        borrow fv: unknown = fields[i].value<unknown>() catch (_) {
+            reflect.errors.TypeMismatch => null,
+        };
+        chunks.push(_nested_string(fv));
         i += 1;
     }
     chunks.push(" }");
     actual == chunks.join("")
 }
 
-function _contains_special(value: unknown, active: unknown[], depth: int) -> bool throws never {
+function _contains_special(value: unknown, depth: int) -> bool throws never {
     if (
         value == null
             || value is bool
@@ -545,34 +569,22 @@ function _contains_special(value: unknown, active: unknown[], depth: int) -> boo
     if (_extract_user_media_part(value) != null) {
         return true;
     }
-    if (_in_active(active, value)) {
+    if (depth > 64) {
         return false;
     }
 
-    let ty = reflect.Type.of_value(value);
-    if let arr_ty: reflect.Array = ty.as_array() {
-        active.push(value);
-        let found = _contains_special_array(arr_ty, value, active, depth);
-        let _ = active.pop();
-        return found;
+    own ty = reflect.Type.of_value(value);
+    if borrow arr_ty: reflect.Array = ty.as_array() {
+        return _contains_special_array(arr_ty, value, depth);
     }
-    if let map_ty: reflect.Map = ty.as_map() {
-        active.push(value);
-        let found = _contains_special_map(map_ty, value, active, depth);
-        let _ = active.pop();
-        return found;
+    if borrow map_ty: reflect.Map = ty.as_map() {
+        return _contains_special_map(map_ty, value, depth);
     }
-    if let tuple_ty: reflect.Tuple = ty.as_tuple() {
-        active.push(value);
-        let found = _contains_special_tuple(tuple_ty, value, active, depth);
-        let _ = active.pop();
-        return found;
+    if borrow tuple_ty: reflect.Tuple = ty.as_tuple() {
+        return _contains_special_tuple(tuple_ty, value, depth);
     }
-    if let cls: reflect.AnyClass = value {
-        active.push(value);
-        let found = _contains_special_class(cls, active, depth);
-        let _ = active.pop();
-        return found;
+    if borrow cls: reflect.AnyClass = value {
+        return _contains_special_class(cls, depth);
     }
     false
 }
@@ -580,16 +592,15 @@ function _contains_special(value: unknown, active: unknown[], depth: int) -> boo
 function _contains_special_array(
     arr_ty: reflect.Array,
     value: unknown,
-    active: unknown[],
     depth: int,
 ) -> bool throws never {
     let type E = arr_ty.element_type();
-    if let arr: E[] = value {
-        let n = arr.length();
-        let i = 0;
+    if borrow arr: E[] = value {
+        own n = arr.length();
+        own i = 0;
         while (i < n) {
-            let elem: unknown = arr[i];
-            if (_contains_special(elem, active, depth + 1)) {
+            borrow elem: unknown = arr[i];
+            if (_contains_special(elem, depth + 1)) {
                 return true;
             }
             i += 1;
@@ -598,20 +609,18 @@ function _contains_special_array(
     false
 }
 
-function _contains_special_map_typed<K, V>(value: unknown, active: unknown[], depth: int) -> bool
-    throws never
-{
-    if let m: map<K, V> = value {
-        let n = m.length();
-        let i = 0;
+function _contains_special_map_typed<K, V>(
+    value: unknown,
+    depth: int,
+) -> bool throws never {
+    if borrow m: map<K, V> = value {
+        own n = m.length();
+        own i = 0;
         while (i < n) {
-            if let pair: (K, V) = m._entry_at(i) {
-                let k: unknown = pair.0;
-                let v: unknown = pair.1;
-                if (
-                    _contains_special(k, active, depth + 1)
-                        || _contains_special(v, active, depth + 1)
-                ) {
+            if borrow pair: (K, V) = m._entry_at(i) {
+                borrow k: unknown = pair.0;
+                borrow v: unknown = pair.1;
+                if (_contains_special(k, depth + 1) || _contains_special(v, depth + 1)) {
                     return true;
                 }
             }
@@ -624,27 +633,25 @@ function _contains_special_map_typed<K, V>(value: unknown, active: unknown[], de
 function _contains_special_map(
     map_ty: reflect.Map,
     value: unknown,
-    active: unknown[],
     depth: int,
 ) -> bool throws never {
     let type K = map_ty.key_type();
     let type V = map_ty.value_type();
-    _contains_special_map_typed<K, V>(value, active, depth)
+    _contains_special_map_typed<K, V>(value, depth)
 }
 
 function _contains_special_tuple(
     tuple_ty: reflect.Tuple,
     value: unknown,
-    active: unknown[],
     depth: int,
 ) -> bool throws never {
-    let n = tuple_ty.element_types().length();
-    let i = 0;
+    own n = tuple_ty.element_types().length();
+    own i = 0;
     while (i < n) {
-        let elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
+        borrow elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
             reflect.errors.InvalidArgument => null,
         };
-        if (_contains_special(elem, active, depth + 1)) {
+        if (_contains_special(elem, depth + 1)) {
             return true;
         }
         i += 1;
@@ -652,17 +659,18 @@ function _contains_special_tuple(
     false
 }
 
-function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth: int) -> bool
-    throws never
-{
-    let fields = cls.list_fields();
-    let n = fields.length();
-    let i = 0;
+function _contains_special_class(
+    cls: reflect.AnyClass,
+    depth: int,
+) -> bool throws never {
+    borrow fields = cls.list_fields();
+    own n = fields.length();
+    own i = 0;
     while (i < n) {
-        let field_val: unknown = fields[i].value<unknown>() catch (_) {
+        borrow field_val: unknown = fields[i].value<unknown>() catch (_) {
             reflect.errors.TypeMismatch => null,
         };
-        if (_contains_special(field_val, active, depth + 1)) {
+        if (_contains_special(field_val, depth + 1)) {
             return true;
         }
         i += 1;
@@ -673,15 +681,14 @@ function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth
 function _render_value_to_parts(
     value: unknown,
     nested: bool,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
     depth: int,
 ) -> void throws never {
-    if let text: string = value {
+    if borrow text: string = value {
         if (nested) {
-            _push_text(parts, _quote_nested_string(text));
+            _push_text(mut parts, _quote_nested_string(text));
         } else {
-            _push_text(parts, text);
+            _push_text(mut parts, text);
         }
         return;
     }
@@ -693,190 +700,172 @@ function _render_value_to_parts(
             || value is bigint
             || value is uint8array
     ) {
-        _push_text(parts, string.from(value));
+        _push_text(mut parts, string.from(value));
         return;
     }
-    if let media: root.MediaPart = value {
+    if borrow media: root.MediaPart = value {
         parts.push(_clone_media_part(media));
         return;
     }
-    if let delim: root.CacheDelimiter = value {
+    if borrow delim: root.CacheDelimiter = value {
         parts.push(root.CacheDelimiter {
             args: _validate_and_clone_cache_args(delim.args),
         });
         return;
     }
 
-    if (!_contains_special(value, active, depth)) {
-        _push_text(parts, string.from(value));
+    if (!_contains_special(value, depth)) {
+        _push_text(mut parts, string.from(value));
         return;
     }
 
-    if (_in_active(active, value)) {
-        _push_text(parts, "…");
+    if (depth > 64) {
+        _push_text(mut parts, "…");
         return;
     }
 
-    let ty = reflect.Type.of_value(value);
-    if let arr_ty: reflect.Array = ty.as_array() {
-        active.push(value);
-        _render_array_to_parts(arr_ty, value, parts, active, depth);
-        let _ = active.pop();
+    own ty = reflect.Type.of_value(value);
+    if borrow arr_ty: reflect.Array = ty.as_array() {
+        _render_array_to_parts(arr_ty, value, mut parts, depth);
         return;
     }
-    if let map_ty: reflect.Map = ty.as_map() {
-        active.push(value);
-        _render_map_to_parts(map_ty, value, parts, active, depth);
-        let _ = active.pop();
+    if borrow map_ty: reflect.Map = ty.as_map() {
+        _render_map_to_parts(map_ty, value, mut parts, depth);
         return;
     }
-    if let tuple_ty: reflect.Tuple = ty.as_tuple() {
-        active.push(value);
-        _render_tuple_to_parts(tuple_ty, value, parts, active, depth);
-        let _ = active.pop();
+    if borrow tuple_ty: reflect.Tuple = ty.as_tuple() {
+        _render_tuple_to_parts(tuple_ty, value, mut parts, depth);
         return;
     }
-    if let class_ty: reflect.Class = ty.as_class() {
-        if let cls: reflect.AnyClass = value {
-            let short_name = _short_class_name(class_ty.name());
-            let fields = cls.list_fields();
-            let field_vals: unknown[] = [];
-            let n = fields.length();
-            let i = 0;
-            while (i < n) {
-                let fv: unknown = fields[i].value<unknown>() catch (_) {
-                    reflect.errors.TypeMismatch => null,
-                };
-                field_vals.push(fv);
-                i += 1;
-            }
+    if borrow class_ty: reflect.Class = ty.as_class() {
+        if borrow cls: reflect.AnyClass = value {
+            own short_name = _short_class_name(class_ty.name());
+            borrow fields = cls.list_fields();
+            own n = fields.length();
 
             if (ty.implements(reflect.Type.of<baml.ToString>())) {
-                let actual = string.from(value);
-                if (!_matches_structural_class_string(actual, short_name, fields, field_vals)) {
-                    _push_text(parts, actual);
+                own actual = string.from(value);
+                if (!_matches_structural_class_string(actual, short_name, fields)) {
+                    _push_text(mut parts, actual);
                     return;
                 }
             }
 
-            if let media: root.MediaPart = _extract_user_media_part(value) {
-                parts.push(media);
+            if own media: root.MediaPart = _extract_user_media_part(value) {
+                parts.push(own media);
                 return;
             }
 
-            active.push(value);
             if (n == 0) {
-                _push_text(parts, short_name);
+                _push_text(mut parts, short_name);
             } else {
-                _push_text(parts, short_name + " { ");
-                let j = 0;
+                _push_text(mut parts, short_name + " { ");
+                own j = 0;
                 while (j < n) {
                     if (j > 0) {
-                        _push_text(parts, ", ");
+                        _push_text(mut parts, ", ");
                     }
-                    _push_text(parts, fields[j].name + ": ");
-                    _render_value_to_parts(field_vals[j], true, parts, active, depth + 1);
+                    _push_text(mut parts, fields[j].name + ": ");
+                    borrow fv: unknown = fields[j].value<unknown>() catch (_) {
+                        reflect.errors.TypeMismatch => null,
+                    };
+                    _render_value_to_parts(fv, true, mut parts, depth + 1);
                     j += 1;
                 }
-                _push_text(parts, " }");
+                _push_text(mut parts, " }");
             }
-            let _ = active.pop();
             return;
         }
     }
 
-    _push_text(parts, string.from(value));
+    _push_text(mut parts, string.from(value));
 }
 
 function _render_array_to_parts(
     arr_ty: reflect.Array,
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
     depth: int,
 ) -> void throws never {
     let type E = arr_ty.element_type();
-    if let arr: E[] = value {
-        _push_text(parts, "[");
-        let n = arr.length();
-        let i = 0;
+    if borrow arr: E[] = value {
+        _push_text(mut parts, "[");
+        own n = arr.length();
+        own i = 0;
         while (i < n) {
             if (i > 0) {
-                _push_text(parts, ", ");
+                _push_text(mut parts, ", ");
             }
-            let elem: unknown = arr[i];
-            _render_value_to_parts(elem, true, parts, active, depth + 1);
+            borrow elem: unknown = arr[i];
+            _render_value_to_parts(elem, true, mut parts, depth + 1);
             i += 1;
         }
-        _push_text(parts, "]");
+        _push_text(mut parts, "]");
     } else {
-        _push_text(parts, string.from(value));
+        _push_text(mut parts, string.from(value));
     }
 }
 
 function _render_map_to_parts_typed<K, V>(
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
     depth: int,
 ) -> void throws never {
-    if let m: map<K, V> = value {
-        _push_text(parts, "{");
-        let n = m.length();
-        let i = 0;
+    if borrow m: map<K, V> = value {
+        _push_text(mut parts, "{");
+        own n = m.length();
+        own i = 0;
         while (i < n) {
-            if let pair: (K, V) = m._entry_at(i) {
+            if borrow pair: (K, V) = m._entry_at(i) {
                 if (i > 0) {
-                    _push_text(parts, ", ");
+                    _push_text(mut parts, ", ");
                 }
-                let k: unknown = pair.0;
-                let v: unknown = pair.1;
-                _render_value_to_parts(k, true, parts, active, depth + 1);
-                _push_text(parts, ": ");
-                _render_value_to_parts(v, true, parts, active, depth + 1);
+                borrow k: unknown = pair.0;
+                borrow v: unknown = pair.1;
+                _render_value_to_parts(k, true, mut parts, depth + 1);
+                _push_text(mut parts, ": ");
+                _render_value_to_parts(v, true, mut parts, depth + 1);
             }
             i += 1;
         }
-        _push_text(parts, "}");
+        _push_text(mut parts, "}");
     } else {
-        _push_text(parts, string.from(value));
+        _push_text(mut parts, string.from(value));
     }
 }
 
 function _render_map_to_parts(
     map_ty: reflect.Map,
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
     depth: int,
 ) -> void throws never {
     let type K = map_ty.key_type();
     let type V = map_ty.value_type();
-    _render_map_to_parts_typed<K, V>(value, parts, active, depth)
+    _render_map_to_parts_typed<K, V>(value, mut parts, depth)
 }
 
 function _render_tuple_to_parts(
     tuple_ty: reflect.Tuple,
     value: unknown,
-    parts: root.PromptPart[],
-    active: unknown[],
+    mut parts: root.PromptPart[],
     depth: int,
 ) -> void throws never {
-    let n = tuple_ty.element_types().length();
-    _push_text(parts, "(");
-    let i = 0;
+    own n = tuple_ty.element_types().length();
+    _push_text(mut parts, "(");
+    own i = 0;
     while (i < n) {
         if (i > 0) {
-            _push_text(parts, ", ");
+            _push_text(mut parts, ", ");
         }
-        let elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
+        borrow elem: unknown = reflect.Tuple.get_element(value, i) catch (_) {
             reflect.errors.InvalidArgument => null,
         };
-        _render_value_to_parts(elem, true, parts, active, depth + 1);
+        _render_value_to_parts(elem, true, mut parts, depth + 1);
         i += 1;
     }
     if (n == 1) {
-        _push_text(parts, ",");
+        _push_text(mut parts, ",");
     }
-    _push_text(parts, ")");
+    _push_text(mut parts, ")");
 }

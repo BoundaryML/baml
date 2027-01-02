@@ -50,13 +50,13 @@ class ProcessExit {
 /// replaced with U+FFFD.
 class ReadPipeLines {
     pipe: ReadPipe,
-    _pending: uint8array,
+    mut _pending: uint8array,
 
     implements root.iter.Iterable {
         type Item = string;
         type Error = root.errors.Io;
 
-        function iter(self) -> root.iter.Iterator<Item = string, Error = root.errors.Io>
+        function iter(own self) -> root.iter.Iterator<Item = string, Error = root.errors.Io>
             throws never
         {
             self
@@ -68,26 +68,26 @@ class ReadPipeLines {
         type Error = root.errors.Io;
 
         /// Wait for and return the next line, or `Done` at EOF.
-        function next(self) -> string | root.iter.Done throws root.errors.Io {
-            let line: string | root.iter.Done = root.iter.Done {};
-            let framing = true;
+        function next(mut self) -> string | root.iter.Done throws root.errors.Io {
+            own line: string | root.iter.Done = root.iter.Done {};
+            own framing = true;
             while (framing) {
                 match (self._pending.index_of(10)) {
-                    let index: int => {
-                        let bytes = self._pending.slice(0, index);
+                    borrow index: int => {
+                        own bytes = self._pending.slice(0, index);
                         self._pending = self._pending.slice(index + 1, self._pending.length());
-                        line = _strip_carriage_return(bytes).to_string();
+                        line = _strip_carriage_return(own bytes).to_string();
                         framing = false;
                     },
                     null => {
-                        match (self.pipe.read(65536)) {
-                            let chunk: uint8array => {
+                        match (own self.pipe.read(65536)) {
+                            own chunk: uint8array => {
                                 self._pending = self._pending.concat(chunk);
                             },
                             null => {
                                 if (self._pending.length() > 0) {
-                                    line = _strip_carriage_return(self._pending).to_string();
-                                    self._pending = b"";
+                                    own rem = self._pending.take_all();
+                                    line = _strip_carriage_return(own rem).to_string();
                                 }
                                 framing = false;
                             },
@@ -100,7 +100,7 @@ class ReadPipeLines {
     }
 }
 
-function _strip_carriage_return(line: uint8array) -> uint8array throws never {
+function _strip_carriage_return(own line: uint8array) -> uint8array throws never {
     match (line.at(line.length() - 1)) {
         13 => line.slice(0, line.length() - 1),
         _ => line,
@@ -145,7 +145,7 @@ class Subprocess {
 
     implements root.Drop {
         /// Release the process handle; also invoked by GC. Termination stays explicit.
-        function drop(self) -> void throws never {
+        function drop(last self) -> void throws never {
             self.close();
         }
     }
@@ -173,7 +173,7 @@ rust "std_process" class ReadPipe {
     /// Return a line-oriented view over this pipe.
     function lines(self) -> ReadPipeLines throws never {
         ReadPipeLines {
-            pipe: self,
+            pipe: root.internal.clone_handle(self),
             _pending: b"",
         }
     }
@@ -242,23 +242,18 @@ function run(
     capture_output: bool = false,
     forward_signals: bool = false,
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-    let options = _ProcessOptions {
+    _run(program, args, _ProcessOptions {
         cwd: cwd,
         env: env,
         inherit_env: inherit_env,
         timeout: timeout,
         input: input,
         stdin: stdin,
-        stdout: stdout,
-        stderr: stderr,
+        stdout: if (capture_output) { "pipe" } else { stdout },
+        stderr: if (capture_output) { "pipe" } else { stderr },
         detached: false,
         forward_signals: forward_signals,
-    };
-    if (capture_output) {
-        options.stdout = "pipe";
-        options.stderr = "pipe";
-    }
-    _run(program, args, options)
+    })
 }
 
 //rust:async
@@ -286,23 +281,18 @@ function shell(
     capture_output: bool = false,
     forward_signals: bool = false,
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-    let options = _ProcessOptions {
+    _shell(command, _ProcessOptions {
         cwd: cwd,
         env: env,
         inherit_env: inherit_env,
         timeout: timeout,
         input: input,
         stdin: stdin,
-        stdout: stdout,
-        stderr: stderr,
+        stdout: if (capture_output) { "pipe" } else { stdout },
+        stderr: if (capture_output) { "pipe" } else { stderr },
         detached: false,
         forward_signals: forward_signals,
-    };
-    if (capture_output) {
-        options.stdout = "pipe";
-        options.stderr = "pipe";
-    }
-    _shell(command, options)
+    })
 }
 
 //rust:async
@@ -483,7 +473,7 @@ rust "baml_runtime" class OsThread {
     function is_current(self) -> bool throws never {
         `
             bb0: {
-                _0 = heap.os_thread_is_current(copy _1);
+                _0 = heap.os_thread_is_current(borrow _1);
                 return;
             }
         `
@@ -497,7 +487,15 @@ rust "baml_runtime" class OsThread {
         if (self.is_current()) {
             return body();
         }
-        await (spawn with self { body() })
+        scope {
+            await (spawn with self { body() })
+        }
+    }
+
+    implements root.Clone {
+        function clone(self) -> Self throws never {
+            root.internal.clone_handle(self)
+        }
     }
 
     implements root.ops.Equals {
@@ -515,7 +513,7 @@ rust "baml_runtime" class OsThread {
 function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
     `
         bb0: {
-            _0 = heap.os_thread_eq(copy _1, copy _2);
+            _0 = heap.os_thread_eq(borrow _1, borrow _2);
             return;
         }
     `
@@ -525,7 +523,7 @@ function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
 function _os_thread_hash(thread: OsThread) -> uint8array throws never {
     `
         bb0: {
-            _0 = heap.os_thread_hash(copy _1);
+            _0 = heap.os_thread_hash(borrow _1);
             return;
         }
     `
@@ -537,7 +535,7 @@ function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
 {
     `
         bb0: {
-            _0 = do_not_use_heap_call os_thread_spawn(copy _1, copy _2) -> [bb1];
+            _0 = do_not_use_heap_call os_thread_spawn(borrow _1, copy _2) -> [bb1];
         }
         bb1: {
             return;
@@ -546,10 +544,10 @@ function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
 }
 
 implement<T, E> root.spawn.Modifier<T, E> for OsThread {
-    function apply(self, plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
+    function apply(self, own plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
         root.spawn.Plan {
             ...plan,
-            os_thread: self,
+            os_thread: root.internal.clone_handle(self),
         }
     }
 }

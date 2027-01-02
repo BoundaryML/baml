@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use baml_base::{LangPackage, Name};
+use baml_base::Name;
 use baml_bcu::{
     LocalClassDecl, LocalGlobal, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
@@ -28,36 +28,54 @@ use super::{
     devirtualize::{ImplIndex, ReducedProjection},
     substitute_and_reduce,
 };
-use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
+use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct WellKnownTypes {
-    any_class: Option<TypeDefId>,
-    any_function: Option<TypeDefId>,
+    by_head: [Option<TypeDefId>; WellKnownHead::ALL.len()],
 }
 
 impl WellKnownTypes {
-    pub(crate) fn extract(program: &LinkedMirProgram) -> Self {
-        let mut out = Self::default();
-        for pkg in &program.packages {
-            if pkg.kind != PackageKind::Language(LangPackage::Reflect) {
+    pub(crate) fn extract(
+        packages: &[LinkedPackage],
+        type_defs: &[(PackageIdx, LocalTypeDef)],
+    ) -> Self {
+        let mut by_head = [None; WellKnownHead::ALL.len()];
+        for pkg in packages {
+            let PackageKind::Language(lang) = pkg.kind else {
+                continue;
+            };
+            if !WellKnownHead::ALL
+                .iter()
+                .any(|head| head.item().package() == lang)
+            {
                 continue;
             }
             let start = pkg.type_def_range.start as usize;
             let end = pkg.type_def_range.end as usize;
-            for (offset, (_, td)) in program.type_defs[start..end].iter().enumerate() {
-                if !td.namespace.is_empty() {
-                    continue;
-                }
-                let id = TypeDefId::new(u32::try_from(start + offset).expect("type id fits u32"));
-                if td.name == *WellKnownHead::AnyClass.item().name() {
-                    out.any_class = Some(id);
-                } else if td.name == *WellKnownHead::AnyFunction.item().name() {
-                    out.any_function = Some(id);
+            for (offset, (_, td)) in type_defs[start..end].iter().enumerate() {
+                for (slot, &head) in WellKnownHead::ALL.iter().enumerate() {
+                    let item = head.item();
+                    if item.package() == lang
+                        && td.namespace.as_slice() == item.namespace()
+                        && td.name == *item.name()
+                    {
+                        by_head[slot] = Some(TypeDefId::new(
+                            u32::try_from(start + offset).expect("type id fits u32"),
+                        ));
+                    }
                 }
             }
         }
-        out
+        Self { by_head }
+    }
+
+    pub(crate) fn get(self, head: WellKnownHead) -> Option<TypeDefId> {
+        let idx = WellKnownHead::ALL
+            .iter()
+            .position(|&h| h == head)
+            .expect("every WellKnownHead variant is in WellKnownHead::ALL");
+        self.by_head[idx]
     }
 }
 
@@ -70,10 +88,7 @@ pub(crate) struct LinkedTypeEnv<'a> {
 
 impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
     fn well_known(&self, head: WellKnownHead) -> Option<TypeDefId> {
-        match head {
-            WellKnownHead::AnyClass => self.well_known.any_class,
-            WellKnownHead::AnyFunction => self.well_known.any_function,
-        }
+        self.well_known.get(head)
     }
 
     fn alias_def(&self, name: &TypeDefId) -> Option<Ty<TypeDefId>> {

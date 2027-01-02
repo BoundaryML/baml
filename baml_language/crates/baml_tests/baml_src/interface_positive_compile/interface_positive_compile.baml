@@ -2,7 +2,7 @@
 // Each source stays isolated because the fixtures intentionally reuse declaration names.
 
 function AssertNoInterfaceErrors(files: map<string, string>) -> void throws never {
-    let interface_codes = [
+    own interface_codes = [
         "E0112",
         "E0113",
         "E0114",
@@ -25,8 +25,8 @@ function AssertNoInterfaceErrors(files: map<string, string>) -> void throws neve
         "E0131",
         "E0132",
     ];
-    let diagnostics = root.compiler.CompileDiagnostics(files);
-    let interface_diagnostics = diagnostics.filter((diagnostic) -> bool {
+    own diagnostics = root.compiler.CompileDiagnostics(files);
+    own interface_diagnostics = diagnostics.filter((diagnostic) -> bool {
         interface_codes.includes(diagnostic.code)
     });
     assert.equal(interface_diagnostics.length(), 0)

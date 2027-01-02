@@ -33,10 +33,10 @@ type Item = Table
 /// let text = config.to_string();
 /// ```
 class Table {
-    items: map<string, Item>,
+    mut items: map<string, Item>,
     _source: string?,
     /// (internal) Source keys for edited entries; null marks a newly inserted key.
-    _renamed: map<string, string?>?,
+    mut _renamed: map<string, string?>?,
 
     /// Creates an empty table. Values can also be edited directly through `items`.
     function new() -> Table throws never {
@@ -44,38 +44,52 @@ class Table {
     }
 
     /// Returns a value, or null when the key is absent.
-    function get(self, key: string) -> Item? throws never {
-        self.items.get(key)
+    function get(self, key: string) -> Item? lends { self } throws never {
+        lend self.items.get(key)
     }
 
     /// Sets any TOML value: scalars, datetimes, arrays, or nested tables.
-    function set(self, key: string, value: Item) -> void throws never {
+    function set(mut self, key: string, own value: Item) -> void throws never {
         if (!self.items.has(key)) {
-            let renamed: map<string, string?> = self._renamed ?? map {};
-            renamed[key] = null;
-            self._renamed = renamed;
+            if (self._renamed == null) {
+                self._renamed = map {};
+            }
+            match (borrow mut self._renamed) {
+                borrow mut renamed: map<string, string?> => {
+                    renamed[key] = null;
+                },
+                null => {},
+            }
         }
         self.items[key] = value;
     }
 
     /// Removes and returns a value, or null when the key is absent.
-    function remove(self, key: string) -> Item? throws never {
-        let removed = self.items.delete(key);
-        let renamed: map<string, string?> = self._renamed ?? map {};
-        renamed.delete(key);
-        self._renamed = renamed;
+    function remove(mut self, key: string) -> Item? throws never {
+        own removed = self.items.delete(key);
+        if (self._renamed == null) {
+            self._renamed = map {};
+        }
+        match (borrow mut self._renamed) {
+            borrow mut renamed: map<string, string?> => {
+                renamed.delete(key);
+            },
+            null => {},
+        }
         removed
     }
 
     /// Returns a child table, creating it when absent. Throws if the existing
     /// value is not a table. Chain calls to work with nested configuration.
-    function table(self, key: string) -> Table throws root.errors.InvalidArgument {
-        match (self.items.get(key)) {
-            let child: Table => child,
-            null => {
-                let child = Table.new();
-                self.set(key, child);
-                child
+    function table(mut self, key: string) -> Table lends mut { mut self }
+        throws root.errors.InvalidArgument
+    {
+        if (!self.items.has(key)) {
+            self.set(key, own Table.new());
+        }
+        match (borrow mut self.items[key]) {
+            borrow mut child: Table => {
+                lend child
             },
             _ => throw root.errors.InvalidArgument {
                 message: "Expected TOML table: " + key,
@@ -86,7 +100,7 @@ class Table {
     /// Renames a key together with its value and comments. Returns false when
     /// absent; throws if the destination already exists. Renaming to the same
     /// name is a no-op. No comments move implicitly when removing/adding keys.
-    function rename(self, from: string, to: string) -> bool throws root.errors.InvalidArgument {
+    function rename(mut self, from: string, to: string) -> bool throws root.errors.InvalidArgument {
         if (!self.items.has(from)) {
             return false;
         }
@@ -98,16 +112,22 @@ class Table {
                 message: "TOML key already exists: " + to,
             };
         }
-        let value = self.items.delete(from) ?? root.sys.panic("TOML key disappeared during rename");
+        own value = self.items.delete(from) ?? root.sys.panic("TOML key disappeared during rename");
         self.items[to] = value;
-        let renamed: map<string, string?> = self._renamed ?? map {};
-        let original = if (renamed.has(from)) {
-            renamed.delete(from)
-        } else {
-            from
-        };
-        renamed[to] = original;
-        self._renamed = renamed;
+        if (self._renamed == null) {
+            self._renamed = map {};
+        }
+        match (borrow mut self._renamed) {
+            borrow mut renamed: map<string, string?> => {
+                own original = if (renamed.has(from)) {
+                    renamed.delete(from)
+                } else {
+                    from
+                };
+                renamed[to] = original;
+            },
+            null => {},
+        }
         true
     }
 
@@ -183,14 +203,14 @@ class Table {
 ///   appears as an array element anywhere beneath it.
 function table_from_json(j: root.json.json) -> Table throws root.json.DecodeError {
     match (j) {
-        map<string, root.json.json> => {
-            let items: map<string, Item> = map {};
-            for (let (let key, let entry_value) in j.entries()) {
+        borrow m: map<string, root.json.json> => {
+            own items: map<string, Item> = map {};
+            for (own (key, entry_value) in m.entries()) {
                 items[key] = match (entry_value) {
                     null => {
                         continue;
                     },
-                    let item => item_from_json(item),
+                    borrow item => item_from_json(item),
                 };
             }
             Table { items: items }
@@ -215,13 +235,13 @@ function table_from_json(j: root.json.json) -> Table throws root.json.DecodeErro
 ///   `ZonedDateTime` naming an IANA zone the host does not know.
 function item_to_json(item: Item) -> root.json.json throws root.json.SerializationError {
     match (item) {
-        bool | int | float | string => item,
-        Table => item.to_json(),
-        Item[] => item.map(item_to_json),
-        root.time.ZonedDateTime => item.to_json(),
-        root.time.PlainDateTime => item.to_json(),
-        root.time.PlainDate => item.to_json(),
-        root.time.PlainTime => item.to_json(),
+        borrow v: bool | int | float | string => v,
+        borrow t: Table => t.to_json(),
+        borrow arr: Item[] => arr.map((x) -> { item_to_json(x) }),
+        borrow z: root.time.ZonedDateTime => z.to_json(),
+        borrow pdt: root.time.PlainDateTime => pdt.to_json(),
+        borrow pd: root.time.PlainDate => pd.to_json(),
+        borrow pt: root.time.PlainTime => pt.to_json(),
     }
 }
 
@@ -239,7 +259,7 @@ function item_to_json(item: Item) -> root.json.json throws root.json.Serializati
 ///   are skipped by the `Table.from_json` this recurses through.
 function item_from_json(json: root.json.json) -> Item throws root.json.DecodeError {
     match (json) {
-        bool | int | float | string => json,
+        borrow v: bool | int | float | string => v,
         null => throw root.json.DecodeError {
             message: "TOML does not support null",
             path: "",
@@ -248,8 +268,8 @@ function item_from_json(json: root.json.json) -> Item throws root.json.DecodeErr
             message: "TOML does not support bigint",
             path: "",
         },
-        map<string, root.json.json> => Table.from_json(json),
-        root.json.json[] => json.map(item_from_json),
+        borrow m: map<string, root.json.json> => Table.from_json(m),
+        borrow arr: root.json.json[] => arr.map((x) -> { item_from_json(x) }),
     }
 }
 

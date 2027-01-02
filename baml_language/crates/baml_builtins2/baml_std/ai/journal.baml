@@ -1,10 +1,12 @@
 /// The COMPLETE record. Repair attempts, feedback, failures — everything that
 /// happened is an event.
 class Journal {
-    log: root.events.Event[],
+    mut log: root.events.Event[],
 
-    function entries(self) -> root.events.Event[] {
-        self.log
+    implements baml.Clone {}
+
+    function entries(self) -> root.events.Event[] lends { self } {
+        lend self.log
     }
 
     /// A journal for one run of a spec, with RunStarted appended.
@@ -20,9 +22,9 @@ class Journal {
     }
 
     /// The driving runner is the only writer; clients and tools never append.
-    function append_all(self, events: root.events.Event[]) -> void {
-        for (let e in events) {
-            self.log.push(e);
+    function append_all(mut self, own events: root.events.Event[]) -> void {
+        for (own e in events) {
+            self.log.push(own e);
         }
     }
 }

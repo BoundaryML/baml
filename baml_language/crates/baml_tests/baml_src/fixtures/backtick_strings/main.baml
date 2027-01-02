@@ -95,7 +95,7 @@ function BacktickInterpFloat(x: float) -> string {
 
 // BEP §4: ${...} is a block expression — statements + optional trailing expr.
 function BacktickInterpBlockBody(items: int[]) -> string {
-    `head: ${ let first = items[0]; first }`
+    `head: ${ own first = items[0]; first }`
 }
 
 // Interpolation calling another function.
@@ -124,7 +124,7 @@ function BacktickEscapedInterpStaysLiteral() -> string {
 // ─── M3: ${for}/${if} block control flow ─────────────────────────────────
 
 function BacktickM3ForLoop(xs: string[]) -> string {
-    `${for (let x in xs)}- ${x}
+    `${for (borrow x in xs)}- ${x}
 ${endfor}`
 }
 

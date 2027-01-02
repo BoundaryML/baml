@@ -30,7 +30,10 @@ use crate::{
     future::{AwaitAnyGroup, WaiterNode},
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
-    sync::{CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
+    sync::{
+        CancelNode, ChannelInner, ChannelWaiter, MutexInner, MutexWaiter, PermitHold,
+        SemaphoreInner,
+    },
 };
 
 pub const TASK_FREE: u32 = 0;
@@ -75,6 +78,7 @@ pub const PARK_OP_NET_WAIT: u32 = 12;
 pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
 pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
 pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
+pub const PARK_OP_MUTEX_WAIT: u32 = 16;
 
 /// Return statuses written into `BexTask::park_arg` for recv waits (and returned
 /// directly as `Value::int(status)` for send waits).
@@ -981,6 +985,11 @@ pub enum ActiveWait {
         timer: Option<TimerHandle>,
         shielded: bool,
     },
+    MutexWait {
+        mutex: Arc<MutexInner>,
+        waiter: Arc<MutexWaiter>,
+        shielded: bool,
+    },
 }
 
 // SAFETY: Every pointer in `ActiveWait` (`WaiterNode`, `AwaitAnyGroup`, `op_ptr`,
@@ -1092,6 +1101,16 @@ pub struct BexTask {
     /// `true` iff `self.sp` currently points to a valid `SwitchFrame` (task is NOT on CPU).
     pub has_switch_frame: bool,
     pub is_root: bool,
+    /// `true` for process-scope background tasks started by `global_spawn`.
+    /// Detached from parent cancellation; main worker waits for all live
+    /// `is_global_bg` tasks to finish before exiting.
+    pub is_global_bg: bool,
+    /// Set by deadlock / stuck-task detection to break this task out of its
+    /// current wait (even if shielded) with a deadlock error.
+    pub stuck_error: bool,
+    /// Set when a stuck process-scope background task is cancelled at process
+    /// exit (quietly cancels rather than reporting a deadlock panic).
+    pub stuck_exit: bool,
     pub is_finalizer: bool,
     /// `true` for `run_finalizer_queue` and any descendant task spawned (transitively) inside a
     /// `baml.Drop` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
@@ -1121,6 +1140,10 @@ pub struct BexTask {
     pub handling_ctx: Value,
     pub transfer_target: Value,
     pub transfer_ctx: Value,
+    /// Task-local `DropSink` queue swapped O(1) with `WorkerRuntimeHeader::pending_drops`
+    /// on every task switch so suspended tasks retain their pending drops across worker
+    /// migrations and GC traces each `Value` exactly once.
+    pub pending_drops: Vec<Value>,
     pub cancel: CancelNode,
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
     pub active_wait: ActiveWait,
@@ -1212,6 +1235,9 @@ impl BexTask {
             has_started: false,
             has_switch_frame: false,
             is_root: false,
+            is_global_bg: false,
+            stuck_error: false,
+            stuck_exit: false,
             is_finalizer: false,
             in_finalizer_scope: false,
             active_finalizer_epoch: 0,
@@ -1234,6 +1260,7 @@ impl BexTask {
             handling_ctx: Value::NULL,
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
+            pending_drops: Vec::new(),
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
             active_wait: ActiveWait::None,
@@ -1408,6 +1435,9 @@ impl BexTask {
         self.has_started = false;
         self.has_switch_frame = false;
         self.is_root = false;
+        self.is_global_bg = false;
+        self.stuck_error = false;
+        self.stuck_exit = false;
         self.is_finalizer = false;
         self.in_finalizer_scope = false;
         self.active_finalizer_epoch = 0;
@@ -1429,6 +1459,8 @@ impl BexTask {
         self.handling_ctx = Value::NULL;
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
+        assert_pending_drops_empty(&self.pending_drops, "BexTask::reset_for_reuse");
+        self.pending_drops.clear();
         self.held_semaphores.clear();
         self.active_wait = ActiveWait::None;
         self.cached_channel_waiter = None;
@@ -1841,6 +1873,9 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).handling_ctx, false);
         visitor.visit_value(&raw mut (*task).transfer_target, false);
         visitor.visit_value(&raw mut (*task).transfer_ctx, false);
+        for v in &mut (*task).pending_drops {
+            visitor.visit_value(ptr::from_mut(v), false);
+        }
         bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
         if let ActiveWait::ChannelWait {
             channel, waiter, ..
@@ -2164,3 +2199,31 @@ unsafe fn walk_compiled_segment(
 }
 
 const _: () = assert!(VALUE_SIZE == 16);
+
+/// Fails loudly at task teardown if any `DropSink` values were left undrained.
+///
+/// Always active under `debug_assertions` (including `fasttest`) and when either
+/// `bex2_scheduler/verify-drops` or `bex2_heap/verify-drops` is enabled.
+#[inline]
+pub(crate) fn assert_pending_drops_empty(pending_drops: &[Value], site: &'static str) {
+    if cfg!(any(debug_assertions, feature = "verify-drops")) || bex2_heap::verify_drops_enabled() {
+        assert!(
+            pending_drops.is_empty(),
+            "bex2_scheduler: {site} found {} undrained pending_drops value(s) at teardown",
+            pending_drops.len(),
+        );
+    }
+}
+
+#[cfg(all(test, any(debug_assertions, feature = "verify-drops")))]
+mod pending_drops_tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "undrained pending_drops")]
+    fn reset_for_reuse_panics_on_undrained_pending_drops() {
+        let mut task = BexTask::new_free(0);
+        task.pending_drops.push(Value::int(1));
+        task.reset_for_reuse();
+    }
+}

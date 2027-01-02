@@ -19,7 +19,7 @@ class StackTrace {
     function _to_string_impl(self) -> string throws never {
         `
             bb0: {
-                _0 = do_not_use_heap_call stack_trace_to_string(copy _1) -> [bb1];
+                _0 = do_not_use_heap_call stack_trace_to_string(borrow _1) -> [bb1];
             }
             bb1: {
                 return;

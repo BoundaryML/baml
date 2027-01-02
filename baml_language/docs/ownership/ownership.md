@@ -1924,39 +1924,41 @@ scope {
 
 ### 7.3 Sharing with a `Mutex`
 
-**You really do want two tasks to change the same thing.** Put it in a `Mutex`. Tasks can all look at it, so they can all lock it. For a background task, give it `sold.clone()`, which is another handle to the same box. `lock()` lends you what's inside, and the lock opens when that borrow ends.
+**You really do want two tasks to change the same thing.** Put it in a `Mutex`. Tasks can all look at it, so they can all call `with(...)`. For a background task, give it `sold.clone()`, which is another handle to the same box. `with` acquires the lock, lends your closure `mut` access to what's inside, and releases the lock when the closure finishes.
 
 ```baml
 own sold = Mutex.new(0);
 scope {
-  spawn { borrow mut count = sold.lock(); count += 1; };
-  spawn { borrow mut count = sold.lock(); count += 1; };
+  spawn { sold.with((mut count) -> { count += 1; }); };
+  spawn { sold.with((mut count) -> { count += 1; }); };
 }
 ```
 
-Its signature is `lock(self) -> T lends mut { self }`: you look at the handle, and get something you may change. Only the built-in `Mutex` can do that for a value that already exists, because it checks at run time. Waiting for a lock pauses the task, never the worker.
+Its signature is `with<R, E>(self, f: once (mut T) -> R throws E) -> R throws E`: you look at the handle, and your closure gets `mut` access to what's inside. Only the built-in `Mutex` can do that for a value that already exists, because it checks at run time. Waiting for a lock pauses the task, never the worker.
 
-**You want to hold on to a piece of what's inside.** Name the lock first. The name is what keeps it locked.
+**You want to work with a piece of what's inside.** Borrow a sub-place inside the `with` closure.
 
 ```baml
 own shared = Mutex.new(Cart { items: [item], customer: "Ada" });
-borrow mut c = shared.lock().items[0];  // error: name the lock first
-borrow mut inside = shared.lock();
-borrow mut d = inside.items[0];   // ok: `inside` can't end before `d`
+shared.with((mut inside) -> {
+  borrow mut d = inside.items[0];
+  d.name = "Poster";
+});
 ```
 
-**You want a function to lend out something it locked.** It works like any other cleanup. The lock opens when the caller is done.
+**You want a helper to run a caller's callback on a locked field.** Accept a `once` callback and invoke it inside `with`. The lock opens when the callback finishes.
 
 ```baml
-function open_cart(shared: Mutex<Cart>) -> Item[] lends mut { shared } {
-  borrow mut inside = shared.lock();
-  lend inside.items
+function with_items(shared: Mutex<Cart>, f: once (mut Item[]) -> void) -> void {
+  shared.with((mut inside) -> {
+    f(mut inside.items);
+  });
 }
 
 own shared = Mutex.new(Cart { items: [item], customer: "Ada" });
-borrow mut items = open_cart(shared);
-items[0].name = "Poster";
-drop items;                       // the lock opens here
+with_items(shared, (mut items) -> {
+  items[0].name = "Poster";
+});
 ```
 
 **You want a `drop` to report to something shared.** Give the object its own handle to the `Mutex`. It can't borrow one ([section 3.15](#315-a-class-with-a-drop)), but a cloned handle is its own.
@@ -1968,8 +1970,9 @@ class Tracked {
 
   implements baml.Drop {
     function drop(last self) -> void throws never {
-      borrow mut log = self.log.lock();
-      log.push(self.id);
+      self.log.with((mut log) -> {
+        log.push(self.id);
+      });
     }
   }
 }
@@ -1977,17 +1980,16 @@ class Tracked {
 own log = Mutex.new([0]);
 own tracked = Tracked { id: 1, log: log.clone() };
 drop tracked;
-print(log.lock());                // [0, 1]
+log.with((mut entries) -> {
+  print(entries);                 // [0, 1]
+});
 ```
 
-**You want to smuggle a loan out of its block.** **Not possible.** The loan ends at the `}`, and a closure can't stretch it.
+**You want to smuggle a loan out of `with`.** **Not possible.** The loan ends when the closure returns, and a nested closure can't stretch it.
 
 ```baml
 own shared = Mutex.new(Cart { items: [item], customer: "Ada" });
-borrow peek = {
-  borrow mut inside = shared.lock();
-  () -> { print(inside.items); }  // error: the loan held by `inside` ends here
-};
+own peek = shared.with((mut inside) -> { () -> { print(inside.items); } });  // error: a closure cannot return a borrow
 ```
 
 **You want to lock one `Mutex` twice.** **Not possible.** Locking again in the same task is an error when it runs, because two borrows would reach the same box.
@@ -2117,8 +2119,9 @@ global_spawn { print(MAX_ITEMS, CURRENCIES); };  // ok
 global sold = Mutex.new(0);
 
 function sell() -> void {
-  borrow mut count = sold.lock();
-  count += 1;
+  sold.with((mut count) -> {
+    count += 1;
+  });
 }
 
 global_spawn { sell(); };

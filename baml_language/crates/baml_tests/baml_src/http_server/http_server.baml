@@ -11,22 +11,24 @@
 // body. Exercises `bind`, `serve`, the per-request `spawn_with_callable`, request
 // / response marshaling, and `Response.new`.
 function server_roundtrip() -> string {
-    let greeting = "you said: ";
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            baml.http.Response.new(200, { "x-echo-method": req.method }, (greeting + req.body).to_utf8())
-        })
-    };
-    let resp = baml.http.send(baml.http.Request {
-        method: "POST",
-        url: "http://" + server.addr() + "/echo",
-        headers: { },
-        body: "ping",
-    });
-    let body = resp.text();
-    task.cancel();
-    body
+    own greeting = "you said: ";
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                baml.http.Response.new(200, { "x-echo-method": req.method }, (greeting + req.body).to_utf8())
+            })
+        };
+        own resp = baml.http.send(baml.http.Request {
+            method: "POST",
+            url: "http://" + server.addr() + "/echo",
+            headers: { },
+            body: "ping",
+        });
+        own body = resp.text();
+        task.cancel();
+        body
+    }
 }
 
 test "server_roundtrip" {
@@ -35,15 +37,17 @@ test "server_roundtrip" {
 
 // A non-2xx status set by the handler reaches the client verbatim.
 function server_status_code() -> int {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            baml.http.Response.new(503, { }, "down".to_utf8())
-        })
-    };
-    let resp = baml.http.fetch("http://" + server.addr() + "/");
-    task.cancel();
-    resp.status_code
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                baml.http.Response.new(503, { }, "down".to_utf8())
+            })
+        };
+        own resp = baml.http.fetch("http://" + server.addr() + "/");
+        task.cancel();
+        resp.status_code
+    }
 }
 
 test "server_status_code" {
@@ -53,15 +57,18 @@ test "server_status_code" {
 // Response headers set by the handler are sent on the wire and readable by the
 // client (header names are lowercased by the HTTP layer).
 function server_response_headers() -> string? {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            baml.http.Response.new(200, { "x-custom": "from-handler" }, "".to_utf8())
-        })
-    };
-    let resp = baml.http.fetch("http://" + server.addr() + "/");
-    task.cancel();
-    resp.headers.get("x-custom")
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                baml.http.Response.new(200, { "x-custom": "from-handler" }, "".to_utf8())
+            })
+        };
+        own resp = baml.http.fetch("http://" + server.addr() + "/");
+        task.cancel();
+        own hdr: string? = resp.headers.get("x-custom");
+        hdr
+    }
 }
 
 test "server_response_headers" {
@@ -73,20 +80,22 @@ test "server_response_headers" {
 // real body — otherwise the response is corrupted (and hyper debug-asserts on the
 // length mismatch, dropping the connection so the client would hang).
 function server_strips_framing_headers() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            baml.http.Response.new(
-                200,
-                { "content-length": "99999", "connection": "close" },
-                "hello".to_utf8(),
-            )
-        })
-    };
-    let resp = baml.http.fetch("http://" + server.addr() + "/");
-    let body = resp.text();
-    task.cancel();
-    body
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                baml.http.Response.new(
+                    200,
+                    { "content-length": "99999", "connection": "close" },
+                    "hello".to_utf8(),
+                )
+            })
+        };
+        own resp = baml.http.fetch("http://" + server.addr() + "/");
+        own body = resp.text();
+        task.cancel();
+        body
+    }
 }
 
 test "server_strips_framing_headers" {
@@ -96,23 +105,25 @@ test "server_strips_framing_headers" {
 // A request body larger than `max_body_size` is rejected with 413 before the
 // handler runs, so the body can't be buffered unbounded.
 function server_rejects_oversized_body() -> int {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve(
-            (req: baml.http.ServerRequest) -> baml.http.Response {
-                baml.http.Response.new(200, { }, "ok".to_utf8())
-            },
-            max_body_size = 8,
-        )
-    };
-    let resp = baml.http.send(baml.http.Request {
-        method: "POST",
-        url: "http://" + server.addr() + "/",
-        headers: { },
-        body: "this body is much longer than eight bytes",
-    });
-    task.cancel();
-    resp.status_code
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve(
+                (req: baml.http.ServerRequest) -> baml.http.Response {
+                    baml.http.Response.new(200, { }, "ok".to_utf8())
+                },
+                max_body_size = 8,
+            )
+        };
+        own resp = baml.http.send(baml.http.Request {
+            method: "POST",
+            url: "http://" + server.addr() + "/",
+            headers: { },
+            body: "this body is much longer than eight bytes",
+        });
+        task.cancel();
+        resp.status_code
+    }
 }
 
 test "server_rejects_oversized_body" {
@@ -122,20 +133,22 @@ test "server_rejects_oversized_body" {
 // A handler that panics on one request fails only that request (client gets a
 // 500); the server stays up and serves the next request normally.
 function server_isolates_handler_panic() -> bool {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            if (req.url == "/boom") {
-                baml.sys.panic("handler exploded")
-            } else {
-                baml.http.Response.new(200, { }, "ok".to_utf8())
-            }
-        })
-    };
-    let boom = baml.http.fetch("http://" + server.addr() + "/boom");
-    let good = baml.http.fetch("http://" + server.addr() + "/ok");
-    task.cancel();
-    boom.status_code == 500 && good.status_code == 200
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                if (req.url == "/boom") {
+                    baml.sys.panic("handler exploded")
+                } else {
+                    baml.http.Response.new(200, { }, "ok".to_utf8())
+                }
+            })
+        };
+        own boom = baml.http.fetch("http://" + server.addr() + "/boom");
+        own good = baml.http.fetch("http://" + server.addr() + "/ok");
+        task.cancel();
+        boom.status_code == 500 && good.status_code == 200
+    }
 }
 
 test "server_isolates_handler_panic" {
@@ -144,7 +157,7 @@ test "server_isolates_handler_panic" {
 
 // Binding ":0" resolves to a concrete OS-assigned address, exposed as `.addr`.
 function server_bind_resolves_ephemeral_port() -> bool {
-    let server = baml.http.Server.bind("127.0.0.1:0");
+    own server = baml.http.Server.bind("127.0.0.1:0");
     // The OS picks a real port, so `.addr` is neither empty nor the ":0" we asked for.
     server.addr() != "" && server.addr() != "127.0.0.1:0"
 }
@@ -156,36 +169,39 @@ test "server_bind_resolves_ephemeral_port" {
 // Cancellation must settle before the same listener can serve again.
 // Close each connection so the client cannot reuse a cancelled connection.
 function server_reserve_after_cancel() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let request = baml.http.Request {
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own request = baml.http.Request {
         method: "GET",
         url: "http://" + server.addr() + "/",
         headers: { "connection": "close" },
         body: "",
     };
-    let firstTask = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            baml.http.Response.new(200, {}, "first".to_utf8())
-        })
+    own served = scope {
+        own firstTask = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                baml.http.Response.new(200, {}, "first".to_utf8())
+            })
+        };
+        own s = baml.http.send(request).text();
+        firstTask.cancel();
+        (await firstTask) catch (e) {
+            baml.panics.Cancelled => null
+        };
+        s
     };
-    defer { firstTask.cancel(); }
-    let served = baml.http.send(request).text();
 
-    firstTask.cancel();
-    (await firstTask) catch (e) {
-        baml.panics.Cancelled => null
-    };
-
-    let secondTask = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            baml.http.Response.new(200, {}, "second".to_utf8())
-        })
-    };
-    defer { secondTask.cancel(); }
-    let served_again = baml.http.send(request).text();
-    secondTask.cancel();
-    (await secondTask) catch (e) {
-        baml.panics.Cancelled => null
+    own served_again = scope {
+        own secondTask = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                baml.http.Response.new(200, {}, "second".to_utf8())
+            })
+        };
+        own s = baml.http.send(request).text();
+        secondTask.cancel();
+        (await secondTask) catch (e) {
+            baml.panics.Cancelled => null
+        };
+        s
     };
 
     served + "/" + served_again
@@ -205,17 +221,19 @@ class Greeter {
 }
 
 function server_bound_method_handler() -> string {
-    let greeter = Greeter { prefix: "hi " };
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn { server.serve(greeter.handle) };
-    let resp = baml.http.send(baml.http.Request {
-        method: "POST",
-        url: "http://" + server.addr() + "/",
-        headers: { },
-        body: "there",
-    });
-    task.cancel();
-    resp.text()
+    own greeter = Greeter { prefix: "hi " };
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn { server.serve(greeter.handle) };
+        own resp = baml.http.send(baml.http.Request {
+            method: "POST",
+            url: "http://" + server.addr() + "/",
+            headers: { },
+            body: "there",
+        });
+        task.cancel();
+        resp.text()
+    }
 }
 
 test "server_bound_method_handler" {
@@ -244,24 +262,26 @@ test "tls_config_new_default_arg" {
 // The new `serve` knobs (`max_connections`, `header_read_timeout`) are accepted
 // and don't disturb normal serving.
 function server_custom_config() -> int {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve(
-            (req: baml.http.ServerRequest) -> baml.http.Response {
-                baml.http.Response.new(200, { }, "ok".to_utf8())
-            },
-            max_connections = 4,
-            header_read_timeout = baml.time.Duration.from_seconds(5n),
-        )
-    };
-    let resp = baml.http.send(baml.http.Request {
-        method: "GET",
-        url: "http://" + server.addr() + "/",
-        headers: { },
-        body: "",
-    });
-    task.cancel();
-    resp.status_code
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve(
+                (req: baml.http.ServerRequest) -> baml.http.Response {
+                    baml.http.Response.new(200, { }, "ok".to_utf8())
+                },
+                max_connections = 4,
+                header_read_timeout = baml.time.Duration.from_seconds(5n),
+            )
+        };
+        own resp = baml.http.send(baml.http.Request {
+            method: "GET",
+            url: "http://" + server.addr() + "/",
+            headers: { },
+            body: "",
+        });
+        task.cancel();
+        resp.status_code
+    }
 }
 
 test "server_custom_config" {
@@ -295,49 +315,51 @@ test "tls_config_handshake_timeout_arg" {
 // back as what they were sent as, and the client's closing handshake ends the
 // exchange with the client's own code and reason.
 function server_websocket_echo() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve(
-            (req: baml.http.ServerRequest) -> baml.http.Response {
-                baml.http.Response.new(404, { }, "".to_utf8())
-            },
-            websocket = (req: baml.http.ServerRequest) -> baml.http.Response | baml.http.WsAccept {
-                (socket: baml.ws.WebSocket) -> void {
-                    while (true) {
-                        let frame = socket.next() catch (_) {
-                            baml.errors.Io => { break; },
-                        };
-                        match (frame) {
-                            baml.ws.CloseEvent => { break; },
-                            let data: string | uint8array => {
-                                socket.send(data) catch (_) {
-                                    baml.errors.Io => { break; },
-                                };
-                            },
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve(
+                (req: baml.http.ServerRequest) -> baml.http.Response {
+                    baml.http.Response.new(404, { }, "".to_utf8())
+                },
+                websocket = (req: baml.http.ServerRequest) -> baml.http.Response | baml.http.WsAccept {
+                    (socket: baml.ws.WebSocket) -> void {
+                        while (true) {
+                            own frame = socket.next() catch (_) {
+                                baml.errors.Io => { break; },
+                            };
+                            match (frame) {
+                                baml.ws.CloseEvent => { break; },
+                                borrow data: string | uint8array => {
+                                    socket.send(data) catch (_) {
+                                        baml.errors.Io => { break; },
+                                    };
+                                },
+                            }
                         }
                     }
-                }
-            },
-        )
-    };
-    let socket = baml.ws.connect("ws://" + server.addr() + "/", { });
-    socket.send("hello");
-    let text = match (socket.next()) {
-        let s: string => "text " + s,
-        _ => "not text",
-    };
-    socket.send("hi".to_utf8());
-    let binary = match (socket.next()) {
-        let b: uint8array => "binary " + b.to_hex(),
-        _ => "not binary",
-    };
-    socket.close(4000, "done");
-    let closed = match (socket.next()) {
-        let e: baml.ws.CloseEvent => "closed " + e.code.to_string() + " " + e.reason,
-        _ => "not closed",
-    };
-    task.cancel();
-    text + ", " + binary + ", " + closed
+                },
+            )
+        };
+        own socket = baml.ws.connect("ws://" + server.addr() + "/", { });
+        socket.send("hello");
+        own text = match (socket.next()) {
+            borrow s: string => "text " + s,
+            _ => "not text",
+        };
+        socket.send("hi".to_utf8());
+        own binary = match (socket.next()) {
+            borrow b: uint8array => "binary " + b.to_hex(),
+            _ => "not binary",
+        };
+        socket.close(4000, "done");
+        own closed = match (socket.next()) {
+            borrow e: baml.ws.CloseEvent => "closed " + e.code.to_string() + " " + e.reason,
+            _ => "not closed",
+        };
+        task.cancel();
+        text + ", " + binary + ", " + closed
+    }
 }
 
 test "server_websocket_echo" {
@@ -348,48 +370,60 @@ test "server_websocket_echo" {
 // chunks: a client that hangs up reaches the handler's next `write`, a body
 // dropped without `end` ends the response, and a second serve is refused.
 function streaming_hangup_reaches_the_writer() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let log: string[] = [];
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            let resp = baml.http.Response.new_streaming(200, {});
-            spawn {
-                let failed = false;
-                let i = 0;
-                while (!failed && i < 100) {
-                    resp.write("x".to_utf8()) catch (e) {
-                        _ => {
-                            failed = true;
-                            null
-                        },
-                    };
-                    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
-                    i += 1;
-                }
-                log.push(if (failed) { "write failed" } else { "never failed" });
-                null
-            };
-            resp
-        })
-    };
-    let r = baml.http.send(baml.http.Request {
-        method: "GET",
-        url: "http://" + server.addr() + "/",
-        headers: {},
-        body: "",
-        // The client hangs up when this runs out while reading the body. It
-        // also covers waiting for the headers, so it must outlast a server
-        // slowed by everything else running; the writer keeps writing for 5 s.
-        timeout: baml.time.Duration.from_milliseconds(2000),
-    });
-    r.text() catch_all (e) { _ => "" };
-    let i = 0;
-    while (i < 100 && log.length() == 0) {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
-        i += 1;
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own log: baml.sync.Mutex<string[]> = baml.sync.Mutex.new([]);
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                own resp = baml.http.Response.new_streaming(200, {});
+                own writer_resp = resp.clone();
+                own writer_log = log.clone();
+                global_spawn |own writer_resp, own writer_log| {
+                    own failed = false;
+                    own i = 0;
+                    while (!failed && i < 100) {
+                        writer_resp.write("x".to_utf8()) catch (e) {
+                            _ => {
+                                failed = true;
+                                null
+                            },
+                        };
+                        baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+                        i += 1;
+                    }
+                    writer_log.with((g) -> {
+                    g.push(if (failed) { "write failed" } else { "never failed" });
+                    null
+                    })
+                };
+                resp
+            })
+        };
+        own r = baml.http.send(baml.http.Request {
+            method: "GET",
+            url: "http://" + server.addr() + "/",
+            headers: {},
+            body: "",
+            // The client hangs up when this runs out while reading the body. It
+            // also covers waiting for the headers, so it must outlast a server
+            // slowed by everything else running; the writer keeps writing for 5 s.
+            timeout: baml.time.Duration.from_milliseconds(2000),
+        });
+        r.text() catch_all (e) { _ => "" };
+        own i = 0;
+        while (i < 100) {
+            own done = log.with((g) -> {
+                g.length() > 0
+            });
+            if (done) { break; }
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+            i += 1;
+        }
+        task.cancel();
     }
-    task.cancel();
-    log.join(",")
+    log.with((g) -> {
+    g.join(",")
+    })
 }
 
 test "a client hanging up reaches the streaming writer" {
@@ -397,36 +431,40 @@ test "a client hanging up reaches the streaming writer" {
 }
 
 function streaming_dropped_body_ends() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-            let resp = baml.http.Response.new_streaming(200, {});
-            spawn {
-                resp.write("x".to_utf8());
-                null
-            };
-            resp
-        })
-    };
-    let gc = spawn {
-        let i = 0;
-        while (i < 30) {
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
-            baml.sys.collect_garbage();
-            i += 1;
-        }
-        null
-    };
-    let r = baml.http.send(baml.http.Request {
-        method: "GET",
-        url: "http://" + server.addr() + "/",
-        headers: {},
-        body: "",
-        timeout: baml.time.Duration.from_milliseconds(5000),
-    });
-    let body = r.text() catch_all (e) { _ => "timed out" };
-    task.cancel();
-    body
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                own resp = baml.http.Response.new_streaming(200, {});
+                own writer_resp = resp.clone();
+                global_spawn |own writer_resp| {
+                    writer_resp.write("x".to_utf8());
+                    null
+                };
+                resp
+            })
+        };
+        own gc = spawn {
+            own i = 0;
+            while (i < 30) {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+                baml.sys.collect_garbage();
+                i += 1;
+            }
+            null
+        };
+        own r = baml.http.send(baml.http.Request {
+            method: "GET",
+            url: "http://" + server.addr() + "/",
+            headers: {},
+            body: "",
+            timeout: baml.time.Duration.from_milliseconds(5000),
+        });
+        own body = r.text() catch_all (e) { _ => "timed out" };
+        gc.cancel();
+        task.cancel();
+        body
+    }
 }
 
 test "a streaming body dropped without end ends the response" {
@@ -434,20 +472,22 @@ test "a streaming body dropped without end ends the response" {
 }
 
 function streaming_served_twice() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let shared = baml.http.Response.new_streaming(200, {});
-    let task = spawn {
-        server.serve((req: baml.http.ServerRequest) -> baml.http.Response { shared })
-    };
-    spawn {
-        shared.write("a".to_utf8());
-        shared.end();
-        null
-    };
-    let first = baml.http.fetch("http://" + server.addr() + "/").text();
-    let second = baml.http.fetch("http://" + server.addr() + "/");
-    task.cancel();
-    first + ":" + baml.json.stringify(second.status_code)
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own shared = baml.http.Response.new_streaming(200, {});
+    scope {
+        own task = spawn {
+            server.serve((req: baml.http.ServerRequest) -> baml.http.Response { shared.clone() })
+        };
+        spawn {
+            shared.write("a".to_utf8());
+            shared.end();
+            null
+        };
+        own first = baml.http.fetch("http://" + server.addr() + "/").text();
+        own second = baml.http.fetch("http://" + server.addr() + "/");
+        task.cancel();
+        first + ":" + baml.json.stringify(second.status_code)
+    }
 }
 
 test "a streaming body is served once" {

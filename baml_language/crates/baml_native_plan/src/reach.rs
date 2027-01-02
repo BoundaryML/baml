@@ -8,7 +8,7 @@ use std::{
     ops::{ControlFlow, Deref},
 };
 
-use baml_base::{LangPackage, RustDirective};
+use baml_base::{LangItem, LangPackage, RustDirective, lang_item};
 use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
@@ -21,7 +21,7 @@ use baml_bcu::{
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
-use baml_type::Literal;
+use baml_type::{Literal, normalize::WellKnownHead};
 use bex2_abi::WellKnownClass;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -244,11 +244,18 @@ pub enum TypeKey {
     LiteralString(String),
     LiteralFloat(u64),
     LiteralBigint(String),
-    Function(
-        Vec<(Option<String>, TypeKey, baml_type::FunctionParamMode)>,
-        Box<TypeKey>,
-        Box<TypeKey>,
-    ),
+    Function {
+        kind: baml_type::ClosureKind,
+        params: Vec<(
+            Option<String>,
+            TypeKey,
+            baml_type::FunctionParamMode,
+            baml_type::ParamOwnership,
+        )>,
+        ret: Box<TypeKey>,
+        throws: Box<TypeKey>,
+        has_lends: bool,
+    },
     Future(Box<TypeKey>, Box<TypeKey>),
     Resource,
     PromptAst,
@@ -266,41 +273,42 @@ pub enum TypeKey {
 }
 
 macro_rules! named_types {
-    ($($variant:ident = [$($ns:literal),*] $name:literal,)*) => {
+    ($($variant:ident = $item:expr,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum NamedType { $($variant),* }
 
         impl NamedType {
-            const ALL: &[(Self, &[&str], &str)] = &[$((Self::$variant, &[$($ns),*], $name)),*];
+            const ALL: &[(Self, LangItem)] = &[$((Self::$variant, $item)),*];
         }
     };
 }
 
 named_types! {
-    Plan = ["spawn"] "Plan",
-    FutureState = ["future"] "State",
-    CancelToken = ["spawn"] "CancelToken",
-    TaskId = ["spawn"] "TaskId",
-    OsThread = ["sys"] "OsThread",
-    Semaphore = ["sync"] "Semaphore",
-    Permit = ["sync"] "Permit",
-    Channel = ["sync"] "Channel",
-    ChannelClosed = ["sync"] "ChannelClosed",
-    ChannelEmpty = ["sync"] "ChannelEmpty",
-    Timeout = ["errors"] "Timeout",
-    Compare = ["ops"] "Compare",
-    Equals = ["ops"] "Equals",
-    Hasher = ["hash"] "Hasher",
-    Add = ["ops"] "Add",
-    Subtract = ["ops"] "Subtract",
-    Multiply = ["ops"] "Multiply",
-    Divide = ["ops"] "Divide",
-    Remainder = ["ops"] "Remainder",
-    BitAnd = ["ops"] "BitAnd",
-    BitOr = ["ops"] "BitOr",
-    BitXor = ["ops"] "BitXor",
-    ShiftLeft = ["ops"] "ShiftLeft",
-    ShiftRight = ["ops"] "ShiftRight",
+    Plan = lang_item!(Baml: spawn.Plan),
+    FutureState = lang_item!(Baml: future.State),
+    CancelToken = lang_item!(Baml: spawn.CancelToken),
+    TaskId = lang_item!(Baml: spawn.TaskId),
+    OsThread = WellKnownType::OsThread.lang_item(),
+    Semaphore = lang_item!(Baml: sync.Semaphore),
+    Permit = lang_item!(Baml: sync.Permit),
+    Channel = WellKnownHead::Channel.item(),
+    ChannelClosed = lang_item!(Baml: sync.ChannelClosed),
+    ChannelEmpty = lang_item!(Baml: sync.ChannelEmpty),
+    Mutex = WellKnownHead::Mutex.item(),
+    Timeout = lang_item!(Baml: errors.Timeout),
+    Compare = lang_item!(Baml: ops.Compare),
+    Equals = lang_item!(Baml: ops.Equals),
+    Hasher = lang_item!(Baml: hash.Hasher),
+    Add = lang_item!(Baml: ops.Add),
+    Subtract = lang_item!(Baml: ops.Subtract),
+    Multiply = lang_item!(Baml: ops.Multiply),
+    Divide = lang_item!(Baml: ops.Divide),
+    Remainder = lang_item!(Baml: ops.Remainder),
+    BitAnd = lang_item!(Baml: ops.BitAnd),
+    BitOr = lang_item!(Baml: ops.BitOr),
+    BitXor = lang_item!(Baml: ops.BitXor),
+    ShiftLeft = lang_item!(Baml: ops.ShiftLeft),
+    ShiftRight = lang_item!(Baml: ops.ShiftRight),
 }
 
 /// The `baml.ops` interfaces `DispatchBinaryOp` dispatches through, indexed by
@@ -375,10 +383,15 @@ impl LangDecls<Declared> {
         }
         let mut named = [None; NamedType::ALL.len()];
         for (tid, ns, name) in lang_type_defs(program, LangPackage::Baml) {
-            if let Some(&(ty, ..)) = NamedType::ALL
-                .iter()
-                .find(|(_, n, m)| *n == ns && *m == name)
-            {
+            if let Some(&(ty, _)) = NamedType::ALL.iter().find(|(_, item)| {
+                item.namespace().len() == ns.len()
+                    && item
+                        .namespace()
+                        .iter()
+                        .zip(&ns)
+                        .all(|(a, b)| a.as_str() == *b)
+                    && item.name().as_str() == name
+            }) {
                 named[ty as usize] = Some(tid);
             }
         }
@@ -456,10 +469,7 @@ const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
     (
         &[],
         &[
-            "Meta",
             "Diagnostic",
-            "AnyClass",
-            "AnyFunction",
             "Package",
             "Arg",
             "Signature",
@@ -535,7 +545,6 @@ fn effective_rust_crate<'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bep092Dispatch<'a> {
     NotBep092,
-    NativeIntrinsic,
     ReflectRenderCause,
     LogEmit,
     RuntimeBuiltin,
@@ -575,9 +584,6 @@ fn classify_builtin(
         .as_ref()
         .map(|meta| effective_rust_crate(program, kind, lf, meta));
     match (kind, crate_name) {
-        _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
-            Bep092Dispatch::NativeIntrinsic
-        }
         _ if reflect_free(&["_render_cause"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::ReflectRenderCause
         }
@@ -624,7 +630,6 @@ pub struct Bep092RustFnSpec {
 
 #[derive(Debug)]
 pub enum BuiltinCallee {
-    NativeIntrinsic,
     ReflectRenderCause,
     LogEmit,
     Rust(Bep092RustFnSpec),
@@ -1001,20 +1006,24 @@ pub fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
             Literal::Bigint(s) => TypeKey::LiteralBigint(s.to_string()),
         },
         TyTemplate::Function {
+            kind,
             params,
             ret,
             throws,
-        } => TypeKey::Function(
-            params
+            lends,
+        } => TypeKey::Function {
+            kind: *kind,
+            params: params
                 .iter()
                 .map(|p| {
                     let name = p.name.as_ref().map(|n| n.as_str().to_owned());
-                    (name, rec(&p.ty), p.mode)
+                    (name, rec(&p.ty), p.mode, p.ownership)
                 })
                 .collect(),
-            Box::new(rec(ret)),
-            Box::new(rec(throws)),
-        ),
+            ret: Box::new(rec(ret)),
+            throws: Box::new(rec(throws)),
+            has_lends: lends.is_some(),
+        },
         TyTemplate::Future(ok, err) => TypeKey::Future(Box::new(rec(ok)), Box::new(rec(err))),
         TyTemplate::Never => TypeKey::Never,
         TyTemplate::Type => TypeKey::Type,
@@ -1113,20 +1122,25 @@ fn runtime_to_template(
         RuntimeTy::Tuple(elems) => TyTemplate::Tuple(elems.iter().map(rec).collect()),
         RuntimeTy::Union(members) => TyTemplate::Union(members.iter().map(rec).collect()),
         RuntimeTy::Function {
+            kind,
             params,
             ret,
             throws,
+            lends,
         } => TyTemplate::Function {
+            kind: *kind,
             params: params
                 .iter()
                 .map(|p| baml_type::TyTemplateFunctionParamTy {
                     name: p.name.clone(),
                     ty: rec(&p.ty),
                     mode: p.mode,
+                    ownership: p.ownership,
                 })
                 .collect(),
             ret: Box::new(rec(ret)),
             throws: Box::new(rec(throws)),
+            lends: lends.clone(),
         },
         RuntimeTy::Future(ok, err) => TyTemplate::Future(Box::new(rec(ok)), Box::new(rec(err))),
         RuntimeTy::TypeAlias(id) => TyTemplate::TypeAlias(*id),
@@ -1415,6 +1429,19 @@ impl<'a> ReachState<'a> {
         let (pkg_idx, lf) = program.func(fid);
         let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
             self.funcs.push(CompiledFuncKey::TopLevel(fid));
+            // `baml._drop_dynamic` is invoked via its uniform trampoline from
+            // `bex2_scheduler` when an un-awaited `Future`'s handle was dropped
+            // before settlement, even when only reached via direct calls.
+            if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Baml)
+                && matches!(
+                    &lf.key,
+                    FuncKey::Free(wn)
+                        if wn.namespace().is_empty() && wn.name().as_str() == "_drop_dynamic"
+                )
+            {
+                self.raw_func_values.insert(fid);
+                self.mark_needs_trampoline_top(fid);
+            }
             return;
         };
         if self.builtins.contains_key(&fid) {
@@ -1425,7 +1452,6 @@ impl<'a> ReachState<'a> {
             Bep092Dispatch::NotBep092 => {
                 BuiltinCallee::Unimplemented(unimplemented_symbol(lf).to_owned())
             }
-            Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
             Bep092Dispatch::ReflectRenderCause => BuiltinCallee::ReflectRenderCause,
             Bep092Dispatch::LogEmit => BuiltinCallee::LogEmit,
             Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
@@ -1439,9 +1465,7 @@ impl<'a> ReachState<'a> {
                 self.register_raw_bytes(unimplemented_symbol(lf).as_bytes());
                 return;
             }
-            Bep092Dispatch::NativeIntrinsic
-            | Bep092Dispatch::ReflectRenderCause
-            | Bep092Dispatch::LogEmit => {
+            Bep092Dispatch::ReflectRenderCause | Bep092Dispatch::LogEmit => {
                 if rust.is_some() {
                     self.visit_signature(&lf.body);
                 }
@@ -1551,9 +1575,21 @@ impl<'a> ReachState<'a> {
             return;
         }
         for (tid, ns, name) in lang_type_defs(self.program, LangPackage::Reflect) {
-            if REFLECT_RUNTIME_TYPES
-                .iter()
-                .any(|(n, names)| *n == ns && names.contains(&name))
+            let is_well_known = WellKnownHead::ALL.iter().any(|head| {
+                let item = head.item();
+                item.package() == LangPackage::Reflect
+                    && item.namespace().len() == ns.len()
+                    && item
+                        .namespace()
+                        .iter()
+                        .zip(&ns)
+                        .all(|(a, b)| a.as_str() == *b)
+                    && item.name().as_str() == name
+            });
+            if is_well_known
+                || REFLECT_RUNTIME_TYPES
+                    .iter()
+                    .any(|(n, names)| *n == ns && names.contains(&name))
             {
                 self.types.push(tid);
             }
@@ -1810,8 +1846,13 @@ impl<'a> ReachState<'a> {
                     self.register_type_key(e);
                 }
             }
-            TypeKey::Function(params, ret, throws) => {
-                for (_, p, _) in params {
+            TypeKey::Function {
+                params,
+                ret,
+                throws,
+                ..
+            } => {
+                for (_, p, _, _) in params {
                     self.register_type_key(p);
                 }
                 self.register_type_key(ret);
@@ -1970,6 +2011,33 @@ impl<'a> ReachState<'a> {
                 self.mark_needs_trampoline_top(fid);
             }
         }
+        // Derived `baml.Clone` for enums and tuples dispatches at runtime through
+        // `baml._clone_copy` and `baml._clone_tuple`; ensure both are compiled and
+        // present in `baml`'s free_functions table whenever `baml.Clone.clone` is called.
+        let (iface_pkg, iface_td) = self.program.type_def(iface_id);
+        if self.program.package(*iface_pkg).kind == PackageKind::Language(LangPackage::Baml)
+            && iface_td.namespace.is_empty()
+            && iface_td.name.as_str() == baml_words::CLONE_INTERFACE
+            && method == baml_words::CLONE_METHOD
+        {
+            let baml_pkg = self.program.package(*iface_pkg);
+            let derived: Vec<FuncId> = baml_pkg
+                .func_range
+                .clone()
+                .map(FuncId::new)
+                .filter(|&fid| {
+                    matches!(
+                        &self.program.func(fid).1.key,
+                        FuncKey::Free(wn)
+                            if wn.namespace().is_empty()
+                                && matches!(wn.name().as_str(), "_clone_copy" | "_clone_tuple")
+                    )
+                })
+                .collect();
+            for fid in derived {
+                self.func_value(fid);
+            }
+        }
     }
 
     fn call_named_iface(&mut self, ty: NamedType, methods: &[&str]) {
@@ -1995,7 +2063,9 @@ impl<'a> ReachState<'a> {
         let mut hooks: Hooks<FuncId> = [None; HookKind::ALL.len()];
         hooks[HookKind::Drop as usize] = drop_hook;
         if let Some(fid) = drop_hook {
-            self.enqueue_func(fid);
+            // Compile both the direct function body (for `$hook.drop` C-ABI finalizer)
+            // and its uniform `TrampolineFn` (for `$hook.drop_baml` invoked from `baml._drop_dynamic`).
+            self.func_value(fid);
         }
         // Structural hooks are the methods of the impl rules for `tid` of `FromJson`,
         // `ToJson`, `Equals` and `ToString`.
@@ -2122,7 +2192,7 @@ impl<'a> ReachState<'a> {
     fn visit_heap_op(&mut self, lowering: Lowering) {
         let (args, hint) = match lowering {
             Lowering::Rt { args, hint, .. } => (args, hint),
-            Lowering::ArrayAtFast | Lowering::ChannelSend => return,
+            Lowering::ArrayAtFast | Lowering::ChannelSend | Lowering::MutexLock => return,
             Lowering::ChannelTryRecv => {
                 self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
                 self.enqueue_types(self.lang.named(NamedType::ChannelEmpty));
@@ -2155,6 +2225,7 @@ impl<'a> ReachState<'a> {
                 Opnd::M
                 | Opnd::V(_)
                 | Opnd::I(_)
+                | Opnd::Payload(_)
                 | Opnd::K(_)
                 | Opnd::Shielded
                 | Opnd::IOr0(_)
@@ -2674,6 +2745,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
             | Terminator::Rethrow { .. }
             | Terminator::Unreachable
             | Terminator::CallValue { .. }
+            | Terminator::CallDynamic { .. }
             | Terminator::VirtualCall { .. }
             | Terminator::Spawn { .. }
             | Terminator::Await { .. }
@@ -2980,6 +3052,7 @@ mod tests {
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
+                meta: (),
             }],
             captures: Vec::new(),
         };
@@ -3026,6 +3099,9 @@ mod tests {
             param_names: params.iter().map(|s| (*s).to_string()).collect(),
             param_types: vec![TyTemplate::Int; params.len()],
             param_has_default: vec![false; params.len()],
+            param_ownership: vec![baml_type::ParamOwnership::Look; params.len()],
+            closure_kind: baml_type::ClosureKind::Shared,
+            has_lends: false,
             return_type: TyTemplate::Int,
             throws_type: TyTemplate::Never,
             docstring: None,
@@ -3163,80 +3239,6 @@ mod tests {
         };
         assert_eq!(key("1.5"), TypeKey::LiteralFloat(1.5f64.to_bits()));
         assert_eq!(key("1_000.0"), TypeKey::LiteralFloat(f64::NAN.to_bits()));
-    }
-
-    #[test]
-    fn reflect_call_any_is_native_intrinsic_not_unimplemented() {
-        let make_program = |rust_meta: Option<RustFnMeta>| {
-            test_program(
-                vec![
-                    test_pkg(0, "user", PackageKind::Ordinary, 0..0, 0..1),
-                    test_pkg(
-                        1,
-                        "reflect",
-                        PackageKind::Language(LangPackage::Reflect),
-                        0..1,
-                        1..2,
-                    ),
-                ],
-                vec![(PackageIdx::new(1), test_empty_class("Type"))],
-                vec![
-                    (
-                        PackageIdx::new(0),
-                        test_caller_func("main", FuncId::new(1), RuntimeTy::Null),
-                    ),
-                    (
-                        PackageIdx::new(1),
-                        test_builtin_func(
-                            "call_any",
-                            2,
-                            Some("reflect.call_any"),
-                            rust_meta,
-                            Some(RuntimeSignature {
-                                return_type: TyTemplate::Bigint,
-                                display_return_type: String::new(),
-                                ..test_int_sig(&[])
-                            }),
-                            FunctionOrigin::Builtin,
-                        ),
-                    ),
-                ],
-            )
-        };
-
-        let call_any = FuncId::new(1);
-        for rust_meta in [
-            Some(RustFnMeta {
-                crate_name: None,
-                directives: RustDirectives::default(),
-            }),
-            None,
-        ] {
-            let is_rust_fn = rust_meta.is_some();
-            let program = make_program(rust_meta);
-            assert_eq!(
-                classify_builtin(&program, call_any, ReachOptions::default()),
-                Bep092Dispatch::NativeIntrinsic
-            );
-            let reach = analyze(&program, &CompileRoots::root_package(&program));
-            assert!(
-                matches!(
-                    reach.builtins.get(&call_any),
-                    Some(BuiltinCallee::NativeIntrinsic)
-                ),
-                "reflect.call_any must not be registered as an unimplemented native builtin"
-            );
-            assert!(!reach.raw_bytes.contains(&b"reflect.call_any".to_vec()));
-            assert!(
-                reach.types.contains(&TypeDefId::new(0)),
-                "reflect.call_any must seed reflect package types"
-            );
-            assert_eq!(
-                reach.static_types.get(&TypeKey::Bigint).is_some(),
-                is_rust_fn,
-                "only a `rust function` call_any registers its signature types"
-            );
-        }
     }
 
     #[test]

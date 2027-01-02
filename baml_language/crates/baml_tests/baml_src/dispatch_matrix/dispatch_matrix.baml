@@ -85,26 +85,26 @@ class Wrapping {
 
 // Row 1: static call, provided method, frame-free impl.
 function row1_static_provided() -> string throws never {
-    let l = Loud {};
+    own l = Loud {};
     l.speak()
 }
 
 // Row 2: provided method on a generic impl — the rule realizes the impl's
 // bindings (`T = int`) for the receiver, observed by reflection.
 function row2_static_generic_bindings() -> string throws never {
-    let p = Pack { leader: 1 };
+    own p = Pack { leader: 1 };
     p.speak()
 }
 
 // Row 3: static call reaching an adopted default with `[Self = Quiet]`.
 function row3_static_adopted_default() -> string throws never {
-    let q = Quiet {};
+    own q = Quiet {};
     q.speak()
 }
 
 // Row 4: static call, provided method whose for-target is a primitive.
 function row4_static_primitive_target() -> string throws never {
-    let n = 3;
+    own n = 3;
     n.speak()
 }
 
@@ -124,17 +124,17 @@ function row5_virtual() -> string throws never {
 // Row 6: a bound reference taken from an interface-typed value dispatches
 // like the virtual call it defers.
 function row6_virtual_bound_ref(s: Speaker) -> string throws never {
-    let f = s.speak;
+    own f = s.speak;
     f()
 }
 
 // Row 7: a bound reference taken from a concrete receiver curries the
 // rule's realized frame — provided and adopted alike.
 function row7_static_bound_refs() -> string throws never {
-    let l = Loud {};
-    let provided = l.speak;
-    let q = Quiet {};
-    let adopted = q.speak;
+    own l = Loud {};
+    own provided = l.speak;
+    own q = Quiet {};
+    own adopted = q.speak;
     provided() + "|" + adopted()
 }
 
@@ -142,7 +142,7 @@ function row7_static_bound_refs() -> string throws never {
 // with a statically-built `[Self, iface args..]` frame (never re-entering
 // the impl's own method).
 function row8_default_bypass() -> string throws never {
-    let w = Wrapping {};
+    own w = Wrapping {};
     w.speak()
 }
 
@@ -198,7 +198,7 @@ function row11_written_qualifier() -> int throws never {
 // argument, dynamically for an existential one (the method is object-safe:
 // one `Self`, in receiver position).
 function row12_interface_qualified() -> string throws never {
-    let l = Loud {};
+    own l = Loud {};
     Speaker.speak(l)
 }
 
@@ -217,7 +217,7 @@ class Fancy {
 }
 
 function row13_shim_to_string() -> string throws never {
-    let f = Fancy {};
+    own f = Fancy {};
     `${f}`
 }
 
@@ -263,12 +263,12 @@ function make_formatting() -> Formatting throws never {
 }
 
 function row14_default_field_call() -> string throws never {
-    let c = Card { formatter: (n: int) -> string { "num " + n.to_string() } };
+    own c = Card { formatter: (n: int) -> string { "num " + n.to_string() } };
     c.present()
 }
 
 function row14b_adopted_default_field_call() -> string throws never {
-    let p = Plain { formatter: (n: int) -> string { "plain " + n.to_string() } };
+    own p = Plain { formatter: (n: int) -> string { "plain " + n.to_string() } };
     p.present()
 }
 

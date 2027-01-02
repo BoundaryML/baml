@@ -1,21 +1,22 @@
 ---
 source: crates/baml_cli/src/describe_command_tests.rs
+assertion_line: 779
 expression: output
 ---
 class            reflect.Class                    <builtin>/reflect/kinds.baml:2
-class            reflect.GenericClass             <builtin>/reflect/kinds.baml:183
-class            reflect.Enum                     <builtin>/reflect/kinds.baml:242
-class            reflect.EnumVariant              <builtin>/reflect/kinds.baml:341
-class            reflect.Union                    <builtin>/reflect/kinds.baml:367
-class            reflect.Literal                  <builtin>/reflect/kinds.baml:396
-class            reflect.Array                    <builtin>/reflect/kinds.baml:418
-class            reflect.Map                      <builtin>/reflect/kinds.baml:435
-class            reflect.Interface                <builtin>/reflect/kinds.baml:463
-class            reflect.GenericInterface         <builtin>/reflect/kinds.baml:500
-class            reflect.Primitive                <builtin>/reflect/kinds.baml:527
-class            reflect.Function                 <builtin>/reflect/kinds.baml:544
-class            reflect.Tuple                    <builtin>/reflect/kinds.baml:566
-class            reflect.TypeAlias                <builtin>/reflect/kinds.baml:596
+class            reflect.GenericClass             <builtin>/reflect/kinds.baml:189
+class            reflect.Enum                     <builtin>/reflect/kinds.baml:248
+class            reflect.EnumVariant              <builtin>/reflect/kinds.baml:347
+class            reflect.Union                    <builtin>/reflect/kinds.baml:373
+class            reflect.Literal                  <builtin>/reflect/kinds.baml:402
+class            reflect.Array                    <builtin>/reflect/kinds.baml:424
+class            reflect.Map                      <builtin>/reflect/kinds.baml:441
+class            reflect.Interface                <builtin>/reflect/kinds.baml:469
+class            reflect.GenericInterface         <builtin>/reflect/kinds.baml:506
+class            reflect.Primitive                <builtin>/reflect/kinds.baml:533
+class            reflect.Function                 <builtin>/reflect/kinds.baml:550
+class            reflect.Tuple                    <builtin>/reflect/kinds.baml:572
+class            reflect.TypeAlias                <builtin>/reflect/kinds.baml:606
 class            reflect.Arg                      <builtin>/reflect/reflect.baml:2
 class            reflect.Span                     <builtin>/reflect/reflect.baml:16
 class            reflect.DiagnosticHighlight      <builtin>/reflect/reflect.baml:23
@@ -24,14 +25,19 @@ class            reflect.DiagnosticRelatedInfo    <builtin>/reflect/reflect.baml
 class            reflect.Diagnostic               <builtin>/reflect/reflect.baml:57
 interface        reflect.TypeView                 <builtin>/reflect/reflect.baml:81
 type             reflect.TypeKind                 <builtin>/reflect/reflect.baml:159
-interface        reflect.AnyFunction              <builtin>/reflect/reflect.baml:181
-interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml:194
-class            reflect.Signature                <builtin>/reflect/reflect.baml:379
-class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:437
-class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:445
-class            reflect.Package                  <builtin>/reflect/reflect.baml:456
-function         reflect.signature                <builtin>/reflect/reflect.baml:753
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:768
+enum             reflect.BindingLevel             <builtin>/reflect/reflect.baml:176
+class            reflect.BindingLifetime          <builtin>/reflect/reflect.baml:186
+interface        reflect.AnyFunction              <builtin>/reflect/reflect.baml:200
+interface        reflect.SharedFunction           <builtin>/reflect/reflect.baml:209
+interface        reflect.MutFunction              <builtin>/reflect/reflect.baml:226
+interface        reflect.OnceFunction             <builtin>/reflect/reflect.baml:243
+interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml:291
+class            reflect.Signature                <builtin>/reflect/reflect.baml:487
+class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:545
+class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:553
+class            reflect.Package                  <builtin>/reflect/reflect.baml:564
+function         reflect.signature                <builtin>/reflect/reflect.baml:862
+function         reflect.is_owned                 <builtin>/reflect/reflect.baml:881
 interface        reflect.Tag                      <builtin>/reflect/tags.baml:7
 interface        reflect.ClassTag                 <builtin>/reflect/tags.baml:11
 interface        reflect.FieldTag                 <builtin>/reflect/tags.baml:17
@@ -41,8 +47,8 @@ interface        reflect.FunctionTag              <builtin>/reflect/tags.baml:36
 class            reflect.Type                     <builtin>/reflect/type.baml:8
 enum             reflect.class.Kind               <builtin>/reflect/class/class.baml:2
 class            reflect.class.Field              <builtin>/reflect/class/class.baml:14
-class            reflect.class.Builder            <builtin>/reflect/class/class.baml:83
-class            reflect.class.PendingType        <builtin>/reflect/class/class.baml:131
+class            reflect.class.Builder            <builtin>/reflect/class/class.baml:99
+class            reflect.class.PendingType        <builtin>/reflect/class/class.baml:146
 class            reflect.enum.Value               <builtin>/reflect/enum/enum.baml:2
 class            reflect.errors.CompilationError  <builtin>/reflect/errors/errors.baml:2
 class            reflect.errors.NotFound          <builtin>/reflect/errors/errors.baml:13

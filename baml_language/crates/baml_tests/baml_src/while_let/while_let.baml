@@ -18,9 +18,9 @@
 // matches and exits when the scrutinee becomes `null`. countdown(3) sums
 // 3 + 2 + 1 = 6.
 function countdown(n: int) -> int {
-    let total = 0;
-    let cur: int | null = n;
-    while let v: int = cur {
+    own total = 0;
+    own cur: int | null = n;
+    while own v: int = cur {
         total = total + v;
         if v <= 1 {
             cur = null;
@@ -39,9 +39,9 @@ test "while_let_drains_until_pattern_fails" {
 
 // `break` exits immediately even though the pattern would keep matching.
 function find_five(start: int) -> int {
-    let cur: int | null = start;
-    let found = 0;
-    while let v: int = cur {
+    own cur: int | null = start;
+    own found = 0;
+    while own v: int = cur {
         if v >= 5 {
             found = v;
             break;
@@ -59,9 +59,9 @@ test "while_let_break_exits_loop" {
 // re-tests the pattern (so `cur = null; continue;` exits). Sums odds below 6:
 // 1 + 3 + 5 = 9.
 function sum_odds_below(n: int) -> int {
-    let cur: int | null = 1;
-    let total = 0;
-    while let v: int = cur {
+    own cur: int | null = 1;
+    own total = 0;
+    while own v: int = cur {
         if v >= n {
             cur = null;
             continue;
@@ -85,14 +85,12 @@ class Item { value: int }
 
 // A class destructure pattern binds fields fresh each iteration. 3 + 2 + 1 = 6.
 function drain(start: int) -> int {
-    let cur: Item | null = Item { value: start };
-    let total = 0;
-    while let Item { value } = cur {
+    own cur_box: Item[] = [Item { value: start }];
+    own total = 0;
+    while own Item { value } = cur_box.pop() {
         total = total + value;
-        if value <= 1 {
-            cur = null;
-        } else {
-            cur = Item { value: value - 1 };
+        if value > 1 {
+            cur_box.push(Item { value: value - 1 });
         }
     }
     total
@@ -108,14 +106,12 @@ class WlOuter { inner: WlInner }
 // A two-level destructure binds a deeply-nested field each iteration.
 // Drains WlOuter{WlInner{value}} from 3 down: 3 + 2 + 1 = 6.
 function drain_nested() -> int {
-    let cur: WlOuter | null = WlOuter { inner: WlInner { value: 3 } };
-    let total = 0;
-    while let WlOuter { inner: WlInner { value } } = cur {
+    own cur_box: WlOuter[] = [WlOuter { inner: WlInner { value: 3 } }];
+    own total = 0;
+    while own WlOuter { inner: WlInner { value } } = cur_box.pop() {
         total = total + value;
-        if value <= 1 {
-            cur = null;
-        } else {
-            cur = WlOuter { inner: WlInner { value: value - 1 } };
+        if value > 1 {
+            cur_box.push(WlOuter { inner: WlInner { value: value - 1 } });
         }
     }
     total
@@ -129,11 +125,11 @@ test "while_let_nested_class_destructure_binds_each_iteration" {
 // shifts the array so the pattern eventually fails on the empty array.
 // Sums 3 + 1 + 4 + 1 + 5 = 14.
 function drain_array() -> int {
-    let xs = [3, 1, 4, 1, 5];
-    let total = 0;
-    while let [let first, ..] = xs {
+    own xs = [3, 1, 4, 1, 5];
+    own total = 0;
+    while own [own first, ..rest] = xs.take_all() {
         total = total + first;
-        let _ = xs.shift();
+        xs = rest;
     }
     total
 }
@@ -148,19 +144,24 @@ test "while_let_array_rest_pattern_drains" {
 // a DISTINCT cell holding that iteration's value. After the loop, invoking all
 // three closures sums 3 + 2 + 1 = 6. A regression to one shared cell yields 3.
 function collect() -> int {
-    let sum = 0;
-    let fns = [];
-    let cur: int | null = 3;
-    while let v: int = cur {
-        fns.push(() -> {
-            sum += v;
+    own sum = baml.sync.Mutex.new(0);
+    own fns: (() -> void throws never)[] = [];
+    own cur: int | null = 3;
+    while own v: int = cur {
+        own s = sum.clone();
+        fns.push(() -> |own s| {
+            s.with((g) -> {
+            g += v;
+            })
         });
         if v <= 1 { cur = null; } else { cur = v - 1; }
     }
-    for (let f in fns) {
+    for (borrow f in fns) {
         f();
     }
-    sum
+    sum.with((g) -> {
+    g
+    })
 }
 
 test "while_let_closure_captures_fresh_cell_per_iteration" {
@@ -171,10 +172,10 @@ test "while_let_closure_captures_fresh_cell_per_iteration" {
 // an outer `v` shadowed by the pattern binding is RESTORED after the loop.
 // acc(6) + outer v(999) = 1005.
 function scope() -> int {
-    let acc = 0;
-    let v = 999;
-    let cur: int | null = 3;
-    while let v: int = cur {
+    own acc = 0;
+    own v = 999;
+    own cur: int | null = 3;
+    while own v: int = cur {
         acc += v;
         if v <= 1 { cur = null; } else { cur = v - 1; }
     }
@@ -189,10 +190,10 @@ test "while_let_outer_mutation_persists_inner_shadow_restored" {
 // iteration and must not leak past the loop. After the loop `tmp` reads the
 // outer 50, not the last body value.
 function body_local() -> int {
-    let tmp = 50;
-    let cur: int | null = 2;
-    while let v: int = cur {
-        let tmp = v * 10;
+    own tmp = 50;
+    own cur: int | null = 2;
+    while own v: int = cur {
+        own tmp = v * 10;
         if tmp > 1000000 { cur = null; }
         if v <= 1 { cur = null; } else { cur = v - 1; }
     }
@@ -208,9 +209,9 @@ test "while_let_body_local_let_does_not_leak" {
 // Pattern fails on the FIRST eval, so the body never runs and control falls
 // through (the loop never diverges). total stays 100, then + 7 = 107.
 function run() -> int {
-    let cur: int | null = null;
-    let total = 100;
-    while let v: int = cur {
+    own cur: int | null = null;
+    own total = 100;
+    while own v: int = cur {
         total = total + v;
         cur = null;
     }
@@ -225,9 +226,9 @@ class Empty {}
 
 // Strengthens the non-divergence guard: after a zero-iteration loop, a
 // following `throw` must be reachable.
-function check(x: int | null) -> int throws Empty {
-    let touched = 0;
-    while let v: int = x {
+function check(own x: int | null) -> int throws Empty {
+    own touched = 0;
+    while own v: int = x {
         touched = touched + 1;
         x = null;
     }
@@ -249,14 +250,14 @@ test "while_let_zero_iterations_post_loop_throw_is_reachable" {
 // ─── scrutinee evaluation ────────────────────────────────────────────────────
 
 class Counter {
-    n: int
-    calls: int
-    function next(self) -> int | null {
+    mut n: int
+    mut calls: int
+    function next(mut self) -> int | null {
         self.calls += 1;
         if self.n <= 0 {
             null
         } else {
-            let cur = self.n;
+            own cur = self.n;
             self.n = self.n - 1;
             cur
         }
@@ -268,9 +269,9 @@ class Counter {
 // exactly once per iteration. `next()` returns 3, 2, 1 then null: 3 successful
 // passes + 1 final failing pass = 4 calls.
 function count_evals() -> int {
-    let c = Counter { n: 3, calls: 0 };
-    let total = 0;
-    while let v: int = c.next() {
+    own c = Counter { n: 3, calls: 0 };
+    own total = 0;
+    while own v: int = c.next() {
         total = total + v;
     }
     c.calls
@@ -286,11 +287,11 @@ test "while_let_scrutinee_evaluated_once_per_iteration" {
 // `break` exits only the inner loop. 9 inner passes (+1 each) + 3 outer marks
 // (+100 each) = 309.
 function nested() -> int {
-    let outer: int | null = 3;
-    let result = 0;
-    while let o: int = outer {
-        let inner: int | null = 10;
-        while let i: int = inner {
+    own outer: int | null = 3;
+    own result = 0;
+    while own o: int = outer {
+        own inner: int | null = 10;
+        while own i: int = inner {
             result = result + 1;
             if i <= 8 { break; }
             inner = i - 1;
@@ -317,14 +318,14 @@ class WlStop {}
 // WlB(1) then exits via the non-matching WlStop. Sums x.v = 3 + 2 + 1 = 6.
 // (Regression: before the union-binding fix the first member never matched.)
 function alternate() -> int {
-    let cur: WlA | WlB | WlStop = WlA { v: 3 };
-    let total = 0;
-    while let x: WlA | WlB = cur {
+    own cur_box: (WlA | WlB | WlStop)[] = [WlA { v: 3 }];
+    own total = 0;
+    while own x: WlA | WlB = cur_box.pop() {
         total = total + x.v;
         if x.v <= 1 {
-            cur = WlStop {};
+            cur_box.push(WlStop {});
         } else {
-            cur = WlB { v: x.v - 1 };
+            cur_box.push(WlB { v: x.v - 1 });
         }
     }
     total
@@ -341,8 +342,8 @@ class WlBoom {}
 // A `throw` in the body terminates the body (no back-edge) and, uncaught,
 // escapes the function.
 function loop_throws(start: int) -> int throws WlBoom {
-    let cur: int | null = start;
-    while let v: int = cur {
+    own cur: int | null = start;
+    while own v: int = cur {
         if v == 2 {
             throw WlBoom {};
         }
@@ -364,8 +365,8 @@ class WlBoom2 {}
 
 // A `throw` from inside the loop body is caught by an outer `catch`.
 function loop_throws2(start: int) -> int throws WlBoom2 {
-    let cur: int | null = start;
-    while let v: int = cur {
+    own cur: int | null = start;
+    while own v: int = cur {
         if v == 1 {
             throw WlBoom2 {};
         }
@@ -387,8 +388,8 @@ test "while_let_body_throw_caught_by_outer_catch" {
 // A `return` inside the body exits the whole function (back-edge suppressed by
 // the divergence guard). Returns 99 at v == 2.
 function early(start: int) -> int {
-    let cur: int | null = start;
-    while let v: int = cur {
+    own cur: int | null = start;
+    while own v: int = cur {
         if v == 2 {
             return 99;
         }

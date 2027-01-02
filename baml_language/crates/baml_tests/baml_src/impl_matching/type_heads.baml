@@ -33,10 +33,10 @@ test "an enum's head covers its variants only" {
 }
 
 test "an implementation is found in the package of an interface argument" {
-    let conv = root.compiler.CompileFixturePackage({
+    own conv = root.compiler.CompileFixturePackage({
         "main.baml": "interface Conv<T> { function conv(self) -> T throws never }",
     });
-    let units = root.compiler.CompileFixturePackage({
+    own units = root.compiler.CompileFixturePackage({
         "main.baml": `
             class Meters { n: int }
             implement conv.Conv<Meters> for int {
@@ -44,22 +44,24 @@ test "an implementation is found in the package of an interface argument" {
             }
         `,
     }, packages = { "conv": conv });
-    let source = "function f(x: conv.Conv<units.Meters>) -> int { x.conv().n }\nfunction g() -> int { f(1) }";
+    own source = "function f(x: conv.Conv<units.Meters>) -> int { x.conv().n }\nfunction g() -> int { f(1) }";
     root.compiler.AssertCompiles({ "main.baml": source }, packages = { "conv": conv, "units": units });
-    let aliased = "type M = units.Meters\nfunction f<T extends conv.Conv<M>>(x: T) -> int { 1 }\nfunction g() -> int { f(1) }";
+    own aliased = "type M = units.Meters\nfunction f<T extends conv.Conv<M>>(x: T) -> int { 1 }\nfunction g() -> int { f(1) }";
     root.compiler.AssertCompiles({ "main.baml": aliased }, packages = { "conv": conv, "units": units })
 }
 
 class ThMeters { v: int }
 implements baml.ops.Index<ThMeters> for bool {
     type Output = int
-    function index(self, key: ThMeters) -> int throws never { key.v }
+    function index(self, key: ThMeters) -> int lends { self } throws never {
+        lend (key.v + 0)
+    }
 }
 
 function th_index_keys<K, T extends baml.ops.Index<K>>(x: T) -> K[] { [] }
 
 test "an implementation is found by an interface argument that it infers" {
-    let keys = th_index_keys(true);
+    own keys = th_index_keys(true);
     assert.equal(keys.length(), 0)
 }
 
@@ -70,8 +72,8 @@ class ThTagged<T, U> { items: T, tree: U }
 function th_accept(m: ThMarker) -> bool throws never { true }
 
 test "a recursive alias in a head matches a receiver that is still being inferred" {
-    let tree: ThTree = [1];
-    let items: int[] = [];
+    own tree: ThTree = [1];
+    own items: int[] = [];
     assert.is_true(th_accept(ThTagged { items: items, tree: tree }));
     assert.is_true(th_implements(reflect.Type.of<ThTagged<int, ThTree>>()))
 }

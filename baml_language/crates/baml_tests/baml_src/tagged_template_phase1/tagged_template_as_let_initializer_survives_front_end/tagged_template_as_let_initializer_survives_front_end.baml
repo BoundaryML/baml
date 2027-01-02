@@ -4,7 +4,7 @@ function sql(body: (x: int) -> baml.TaggedString) -> string {
 }
 
 function Demo() -> string {
-    let q = sql`SELECT ${1}`;
+    own q = sql`SELECT ${1}`;
     q
 }
 

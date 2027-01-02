@@ -19,7 +19,7 @@ class RigidBox<T> {
     // only concrete types.
     function match_own(self, other: RigidBox<int> | int) -> string {
         match (other) {
-            let b: RigidBox<T> => "box",
+            borrow b: RigidBox<T> => "box",
             _ => "other",
         }
     }
@@ -96,7 +96,7 @@ function pick_rigid<T>(x: int | string) -> string {
     // Bare `T` against a scrutinee with only concrete members: the arm is
     // reachable (some realization matches each member), decided per-frame.
     match (x) {
-        let t: T => "T",
+        borrow t: T => "T",
         _ => "fallthrough",
     }
 }
@@ -134,7 +134,7 @@ test "fn_generic_arm_rejects_foreign_realization" {
 // projects/diagnostic_errors/generic_rigid_coverage) and stays reachable.
 function pick_concrete<T>(x: T) -> string {
     match (x) {
-        let s: string => s + "!",
+        borrow s: string => s + "!",
         _ => "other",
     }
 }
@@ -160,7 +160,7 @@ test "concrete_arm_matches_own_realization" {
 // leaves the boolean arms reachable (they fire when `T` is not `bool`).
 function pick_mixed_union<T>(x: T | bool) -> string {
     match (x) {
-        let p: T | string => "p",
+        borrow p: T | string => "p",
         true => "t",
         false => "f",
     }
@@ -190,7 +190,7 @@ test "open_union_arm_dynamic_first_match_capture" {
 // test. `let v: int | string` over `T | int` matches a `T = string` value.
 function pick_written_union<T>(x: T | int) -> string {
     match (x) {
-        let v: int | string => "int-or-string",
+        borrow v: int | string => "int-or-string",
         _ => "other",
     }
 }
@@ -239,7 +239,7 @@ class RigidTagged {
 
 function pick_bounded<T extends RigidMarked>(x: RigidTagged | string) -> string {
     match (x) {
-        let t: T => "bounded",
+        borrow t: T => "bounded",
         _ => "other",
     }
 }
@@ -317,7 +317,7 @@ class RigidRow {
 
 function rigid_row_split<T>(r: RigidRow) -> string {
     match (r) {
-        RigidRow { xs: let t: T[], n: 1 } => "rigid-one",
+        RigidRow { xs: borrow t: T[], n: 1 } => "rigid-one",
         RigidRow { xs: [..], n: _ } => "slice",
     }
 }

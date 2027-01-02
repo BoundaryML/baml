@@ -2,29 +2,29 @@
 // the `match` began with.
 
 function mgw_variable(x: int | string) -> string {
-    let v = x;
+    own v = x;
     match (v) {
-        let i: int => "int",
-        let s: string if {
+        borrow i: int => "int",
+        borrow s: string if {
             v = 7;
             false
         } =>
             "never",
-        let s: string => "str:" + s,
+        borrow s: string => "str:" + s,
     }
 }
 
 // After the guard, the variable is no longer what the last arm matched.
 function mgw_variable_after(x: int | string) -> int | string {
-    let v = x;
+    own v = x;
     match (v) {
-        let i: int => i,
-        let s: string if {
+        borrow i: int => i,
+        borrow s: string if {
             v = 7;
             false
         } =>
             "never",
-        let s: string => v,
+        borrow s: string => v,
     }
 }
 
@@ -37,19 +37,19 @@ test "match_keeps_the_value_a_guard_writes_over" {
 // The same inside a `let type`, whose variable the lambda tests for.
 function mgw_in_type_scope(t: reflect.Type, x: int | string) -> string {
     let type T = t;
-    let pick = (u: unknown, x: int | string) -> string {
+    own pick = (u: unknown, x: int | string) -> string {
         if (u is T) {
             return "T";
         }
-        let v = x;
+        own v = x;
         match (v) {
-            let i: int => "int",
-            let s: string if {
+            borrow i: int => "int",
+            borrow s: string if {
                 v = 7;
                 false
             } =>
                 "never",
-            let s: string => "str:" + s,
+            borrow s: string => "str:" + s,
         }
     };
     pick("q", x)
@@ -61,21 +61,21 @@ test "match_in_a_lambda_that_tests_a_type_variable" {
 }
 
 class MgwBox {
-    v: int | string,
+    mut v: int | string,
 }
 
-function mgw_flip(b: MgwBox) -> bool {
+function mgw_flip(mut b: MgwBox) -> bool {
     b.v = 7;
     false
 }
 
 // The box is the same object, with another field by the last arm: no arm
 // matches, and the field is not taken for a string.
-function mgw_field(b: MgwBox) -> string {
+function mgw_field(mut b: MgwBox) -> string {
     match (b) {
-        MgwBox { v: let i: int } => "int",
-        MgwBox { v: let s: string } if mgw_flip(b) => "never",
-        MgwBox { v: let s: string } => "str:" + s,
+        MgwBox { v: borrow i: int } => "int",
+        MgwBox { v: string } if mgw_flip(mut b) => "never",
+        MgwBox { v: borrow s: string } => "str:" + s,
     } catch_all_panics (e) {
         baml.panics.Unreachable => "no arm",
         _ => "other",
@@ -83,6 +83,8 @@ function mgw_field(b: MgwBox) -> string {
 }
 
 test "match_on_a_field_a_guard_changes" {
-    assert.equal(mgw_field(MgwBox { v: 1 }), "int");
-    assert.equal(mgw_field(MgwBox { v: "a" }), "no arm")
+    own b1 = MgwBox { v: 1 };
+    own b2 = MgwBox { v: "a" };
+    assert.equal(mgw_field(mut b1), "int");
+    assert.equal(mgw_field(mut b2), "no arm")
 }

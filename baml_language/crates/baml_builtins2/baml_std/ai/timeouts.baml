@@ -33,14 +33,21 @@ class LlmTimeoutOptions {
     /// another one resets it. `null` is not enforced.
     stream_token_timeout: baml.time.Duration?,
 
+    implements baml.Clone {}
+
     function _resolve(timeout: baml.time.Duration | LlmTimeoutOptions | null) -> LlmTimeoutOptions
         throws never
     {
         match (timeout) {
-            let options: LlmTimeoutOptions => options,
-            let total: baml.time.Duration => {
+            borrow options: LlmTimeoutOptions => LlmTimeoutOptions {
+                timeout: _clone_opt_duration(options.timeout),
+                connect_timeout: _clone_opt_duration(options.connect_timeout),
+                first_token_timeout: _clone_opt_duration(options.first_token_timeout),
+                stream_token_timeout: _clone_opt_duration(options.stream_token_timeout),
+            },
+            borrow total: baml.time.Duration => {
                 LlmTimeoutOptions {
-                    timeout: total,
+                    timeout: baml.time.Duration.from_nanoseconds(total.to_nanoseconds()),
                     connect_timeout: null,
                     first_token_timeout: null,
                     stream_token_timeout: null,
@@ -57,9 +64,17 @@ class LlmTimeoutOptions {
         }
     }
 
-    function _apply(self, request: baml.http.Request) -> baml.http.Request throws never {
-        request.timeout = self.timeout;
-        request.connect_timeout = self.connect_timeout;
+    function _apply(self, own request: baml.http.Request) -> baml.http.Request throws never {
+        request.timeout = _clone_opt_duration(self.timeout);
+        request.connect_timeout = _clone_opt_duration(self.connect_timeout);
         request
+    }
+}
+
+function _clone_opt_duration(d: baml.time.Duration?) -> baml.time.Duration? throws never {
+    if borrow value: baml.time.Duration = d {
+        baml.time.Duration.from_nanoseconds(value.to_nanoseconds())
+    } else {
+        null
     }
 }

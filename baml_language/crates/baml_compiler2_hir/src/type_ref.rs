@@ -63,8 +63,10 @@ pub enum TypeRefKind {
         value: Literal,
     },
     Function {
+        kind: baml_compiler2_ast::ClosureKind,
         params: Box<[FunctionTypeParamRef]>,
         ret: TypeRefId,
+        lends: Option<baml_compiler2_ast::LendsClause>,
         throws: Option<TypeRefId>,
     },
     Unknown,
@@ -76,6 +78,7 @@ pub enum TypeRefKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParamRef {
+    pub ownership: baml_compiler2_ast::ParamOwnership,
     pub name: Option<Name>,
     pub optional: bool,
     pub ty: TypeRefId,
@@ -232,12 +235,20 @@ impl fmt::Display for TypeRefDisplay<'_> {
             }
             TypeRefKind::Literal { value } => write!(f, "{value}"),
             TypeRefKind::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
             } => {
+                if let Some(kw) = kind.keyword() {
+                    write!(f, "{kw} ")?;
+                }
                 f.write_str("(")?;
                 write_separated(f, ", ", params, |f, param| {
+                    if let Some(kw) = param.ownership.keyword() {
+                        write!(f, "{kw} ")?;
+                    }
                     if let Some(name) = &param.name {
                         write!(f, "{name}{}: ", if param.optional { "?" } else { "" })?;
                     }
@@ -245,6 +256,9 @@ impl fmt::Display for TypeRefDisplay<'_> {
                 })?;
                 f.write_str(") -> ")?;
                 write_nested(f, ret, false)?;
+                if let Some(lends) = lends {
+                    write!(f, " {lends}")?;
+                }
                 if let Some(throws) = throws {
                     write!(f, " throws {}", show(throws))?;
                 }
@@ -365,20 +379,24 @@ impl TypeRefBuilder {
                 value: value.clone(),
             },
             TypeExprKind::Function {
+                kind,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => TypeRefKind::Function {
+                kind: *kind,
                 params: params
                     .iter()
                     .map(|p| FunctionTypeParamRef {
+                        ownership: p.ownership,
                         name: p.name.clone(),
                         optional: p.optional,
                         ty: self.lower(&p.ty),
                     })
                     .collect(),
                 ret: self.lower(ret),
+                lends: lends.clone(),
                 throws: throws.as_ref().map(|t| self.lower(t)),
             },
             TypeExprKind::Unknown => TypeRefKind::Unknown,
@@ -483,7 +501,10 @@ mod tests {
     /// recursion-sensitive shapes.
     #[test]
     fn display_is_byte_identical_to_ast() {
-        use baml_compiler2_ast::ast::{AssociatedTypeBinding, FunctionTypeParam};
+        use baml_compiler2_ast::ast::{
+            AssociatedTypeBinding, ClosureKind, FunctionTypeParam, LendsClause, LendsPlace,
+            ParamOwnership,
+        };
 
         let sp = span(0, 0);
         let prim = |k: TypeExprKind| k.at(sp);
@@ -495,8 +516,10 @@ mod tests {
         };
         let func = |params, ret, throws| {
             TypeExprKind::Function {
+                kind: ClosureKind::Shared,
                 params,
                 ret: Box::new(ret),
+                lends: None,
                 throws,
             }
             .at(sp)
@@ -539,11 +562,13 @@ mod tests {
             func(
                 vec![
                     FunctionTypeParam {
+                        ownership: ParamOwnership::Look,
                         name: Some(Name::new("a")),
                         optional: false,
                         ty: prim(TypeExprKind::Int),
                     },
                     FunctionTypeParam {
+                        ownership: ParamOwnership::Look,
                         name: Some(Name::new("b")),
                         optional: true,
                         ty: prim(TypeExprKind::String),
@@ -552,6 +577,34 @@ mod tests {
                 prim(TypeExprKind::Bool),
                 Some(Box::new(path("MyError"))),
             ),
+            TypeExprKind::Function {
+                kind: ClosureKind::Mut,
+                params: vec![
+                    FunctionTypeParam {
+                        ownership: ParamOwnership::Own,
+                        name: Some(Name::new("x")),
+                        optional: false,
+                        ty: prim(TypeExprKind::Int),
+                    },
+                    FunctionTypeParam {
+                        ownership: ParamOwnership::Mut,
+                        name: None,
+                        optional: false,
+                        ty: prim(TypeExprKind::String),
+                    },
+                ],
+                ret: Box::new(prim(TypeExprKind::Int)),
+                lends: Some(LendsClause {
+                    ret_mut: true,
+                    places: vec![LendsPlace {
+                        is_mut: true,
+                        root: Name::new("x"),
+                        fields: vec![Name::new("f")],
+                    }],
+                }),
+                throws: Some(Box::new(prim(TypeExprKind::Never))),
+            }
+            .at(sp),
             func(vec![], func(vec![], prim(TypeExprKind::Null), None), None),
             TypeExprKind::AssociatedTypeProjection {
                 base: Box::new(path("T")),

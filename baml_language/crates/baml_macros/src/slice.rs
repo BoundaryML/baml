@@ -466,6 +466,7 @@ fn item_name(tree: &FileTree, item: AnyItem) -> Option<Name> {
         AnyItem::Enum(id) => tree.get(id).name.ok()?,
         AnyItem::Interface(id) => tree.get(id).name.ok()?,
         AnyItem::TypeAlias(id) => tree.get(id).name.ok()?,
+        AnyItem::Global(id) => tree.get(id).name.ok()?,
         AnyItem::Let(id) => match tree.get(tree.get(id).stmt).pattern.ok()? {
             baml_syntax::nodes::AnyPattern::Binding(pattern) => tree.get(pattern).name,
             _ => return None,

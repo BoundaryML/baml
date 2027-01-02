@@ -5,7 +5,7 @@
 // ── Unchanged text survives edits ───────────────────────────────────────────
 
 function edit_zero_offset_spellings() -> string {
-    let table = baml.toml.Table.parse("z = 1979-05-27T07:32:00Z # UTC\nplus = 1979-05-27T07:32:00+00:00 # keep offset\nminus = 1979-05-27T07:32:00-00:00\nedit = 1 # edit this\n");
+    own table = baml.toml.Table.parse("z = 1979-05-27T07:32:00Z # UTC\nplus = 1979-05-27T07:32:00+00:00 # keep offset\nminus = 1979-05-27T07:32:00-00:00\nedit = 1 # edit this\n");
     table.set("edit", 2);
     table.to_string()
 }
@@ -32,12 +32,12 @@ test "missing_key_reads_as_null" {
 // ── Setting every TOML type ─────────────────────────────────────────────────
 
 function edit_every_toml_type() -> baml.toml.Table {
-    let doc = baml.toml.Table.parse("# config\nname = 'app' # unchanged\ncount = 0x10 # workers\nratio = 1.0\nready = false\n[service] # settings\nport = 8080\n");
+    own doc = baml.toml.Table.parse("# config\nname = 'app' # unchanged\ncount = 0x10 # workers\nratio = 1.0\nready = false\n[service] # settings\nport = 8080\n");
     doc.items["count"] = 32;
     doc.set("ratio", 2.5);
     doc.set("ready", true);
-    let values: baml.toml.Item[] = ["a", 2, false];
-    doc.set("values", values);
+    own values: baml.toml.Item[] = ["a", 2, false];
+    doc.set("values", own values);
     doc.set("day", baml.time.PlainDate.parse("2026-10-03"));
     doc.set("time", baml.time.PlainTime.parse("12:30:00.123"));
     doc.set("local", baml.time.PlainDateTime.parse("2026-10-03T12:30:00"));
@@ -47,7 +47,7 @@ function edit_every_toml_type() -> baml.toml.Table {
 }
 
 test "edits_accept_every_toml_type_and_keep_comments" {
-    let text = edit_every_toml_type().to_string();
+    own text = edit_every_toml_type().to_string();
     assert.contains(text, "# config");
     assert.contains(text, "name = 'app' # unchanged");
     assert.contains(text, "count = 32 # workers");
@@ -63,7 +63,7 @@ test "edits_accept_every_toml_type_and_keep_comments" {
 }
 
 test "edits_of_every_toml_type_reparse" {
-    let parsed = baml.toml.Table.parse(edit_every_toml_type().to_string());
+    own parsed = baml.toml.Table.parse(edit_every_toml_type().to_string());
     assert.equal(parsed.get("count"), 32);
     assert.equal(parsed.table("service").get("port"), 9000)
 }
@@ -71,17 +71,17 @@ test "edits_of_every_toml_type_reparse" {
 // ── Nested arrays, inline tables and arrays of tables ───────────────────────
 
 function edit_nested_array_and_inline() -> string {
-    let doc = baml.toml.Table.parse("nums = [\n  1, # first\n  2, # second\n]\ninline = { count=1, flag = true } # inline\n[[servers]] # server\nport = 8080 # port\n");
-    match (doc.get("nums")) {
-        let values: baml.toml.Item[] => { values[1] = 3; },
+    own doc = baml.toml.Table.parse("nums = [\n  1, # first\n  2, # second\n]\ninline = { count=1, flag = true } # inline\n[[servers]] # server\nport = 8080 # port\n");
+    match (borrow mut doc.items["nums"]) {
+        borrow mut values: baml.toml.Item[] => { values[1] = 3; },
         _ => baml.sys.panic("array missing"),
     };
     doc.table("inline").set("flag", false);
     doc.table("inline").table("nested").set("count", 7);
-    match (doc.get("servers")) {
-        let servers: baml.toml.Item[] => {
-            match (servers[0]) {
-                let server: baml.toml.Table => { server.set("port", 9000); },
+    match (borrow mut doc.items["servers"]) {
+        borrow mut servers: baml.toml.Item[] => {
+            match (borrow mut servers[0]) {
+                borrow mut server: baml.toml.Table => { server.set("port", 9000); },
                 _ => baml.sys.panic("server missing"),
             };
         },
@@ -91,7 +91,7 @@ function edit_nested_array_and_inline() -> string {
 }
 
 test "nested_array_and_inline_edits_keep_comments" {
-    let text = edit_nested_array_and_inline();
+    own text = edit_nested_array_and_inline();
     assert.contains(text, "1, # first");
     assert.contains(text, "3, # second");
     assert.contains(text, "flag = false");
@@ -102,21 +102,22 @@ test "nested_array_and_inline_edits_keep_comments" {
 }
 
 test "nested_inline_table_edit_reparses" {
-    let parsed = baml.toml.Table.parse(edit_nested_array_and_inline());
+    own parsed = baml.toml.Table.parse(edit_nested_array_and_inline());
     assert.equal(parsed.table("inline").table("nested").get("count"), 7)
 }
 
 function edit_empty_arrays_of_tables() -> baml.toml.Table {
-    let doc = baml.toml.Table.parse("[[servers]]\nport = 8080\n[[cluster.nodes]]\nname = 'primary'\n");
-    let empty: baml.toml.Item[] = [];
-    doc.set("servers", empty);
-    doc.table("cluster").set("nodes", empty);
+    own doc = baml.toml.Table.parse("[[servers]]\nport = 8080\n[[cluster.nodes]]\nname = 'primary'\n");
+    own empty_servers: baml.toml.Item[] = [];
+    own empty_nodes: baml.toml.Item[] = [];
+    doc.set("servers", own empty_servers);
+    doc.table("cluster").set("nodes", own empty_nodes);
     baml.toml.Table.parse(doc.to_string())
 }
 
 function edit_item_array_length(item: baml.toml.Item?) -> int {
     match (item) {
-        let values: baml.toml.Item[] => values.length(),
+        borrow values: baml.toml.Item[] => values.length(),
         _ => -1,
     }
 }
@@ -133,30 +134,33 @@ function edit_toolchain_doc() -> baml.toml.Table {
 }
 
 test "removing_or_renaming_an_absent_key_does_nothing" {
-    let toolchain = edit_toolchain_doc().table("toolchain");
+    own doc = edit_toolchain_doc();
+    borrow mut toolchain = doc.table("toolchain");
     assert.equal(toolchain.remove("absent"), null);
     assert.is_true(!toolchain.rename("absent", "other"))
 }
 
 function edit_renamed_toolchain() -> baml.toml.Table {
-    let doc = edit_toolchain_doc();
-    let toolchain = doc.table("toolchain");
-    if (!toolchain.rename("version", "channel") || !toolchain.rename("channel", "path")) {
-        baml.sys.panic("rename of a present key reported failure");
+    own doc = edit_toolchain_doc();
+    {
+        borrow mut toolchain = doc.table("toolchain");
+        if (!toolchain.rename("version", "channel") || !toolchain.rename("channel", "path")) {
+            baml.sys.panic("rename of a present key reported failure");
+        }
+        toolchain.set("path", "./cli");
     }
-    toolchain.set("path", "./cli");
     doc.table("new").table("nested").set("count", 3);
     doc
 }
 
 test "renamed_key_keeps_its_comment_and_frees_the_old_name" {
-    let doc = edit_renamed_toolchain();
+    own doc = edit_renamed_toolchain();
     assert.equal(doc.table("toolchain").get("version"), null);
     assert.contains(doc.to_string(), "path = \"./cli\" # selector")
 }
 
 test "table_creates_missing_nested_tables" {
-    let parsed = baml.toml.Table.parse(edit_renamed_toolchain().to_string());
+    own parsed = baml.toml.Table.parse(edit_renamed_toolchain().to_string());
     assert.equal(parsed.table("new").table("nested").get("count"), 3)
 }
 
@@ -165,7 +169,7 @@ test "new_table_serializes_empty" {
 }
 
 function edit_rename_onto_existing_key() -> bool {
-    let doc = baml.toml.Table.parse("a = 1\nb = 2\n");
+    own doc = baml.toml.Table.parse("a = 1\nb = 2\n");
     { doc.rename("a", "b"); false } catch (e) { baml.errors.InvalidArgument => doc.get("a") == 1 && doc.get("b") == 2 }
 }
 
@@ -174,7 +178,7 @@ test "rename_onto_an_existing_key_throws_and_changes_nothing" {
 }
 
 function edit_table_of_a_scalar() -> bool {
-    let doc = baml.toml.Table.parse("a = 1\nb = 2\n");
+    own doc = baml.toml.Table.parse("a = 1\nb = 2\n");
     { doc.table("a"); false } catch (e) { baml.errors.InvalidArgument => doc.get("a") == 1 && doc.get("b") == 2 }
 }
 
@@ -183,7 +187,7 @@ test "table_of_a_scalar_key_throws_and_changes_nothing" {
 }
 
 function edit_serialize_cycle() -> bool {
-    let cycle = baml.toml.Table.new();
+    own cycle = baml.toml.Table.new();
     cycle.set("self", cycle);
     { cycle.to_string(); false } catch (e) { baml.panics.UserPanic => true }
 }
@@ -195,7 +199,7 @@ test "serializing_a_cyclic_table_panics" {
 // ── Comments follow values, never names ─────────────────────────────────────
 
 function edit_swapped_keys() -> string {
-    let doc = baml.toml.Table.parse("a = 1 # first\nb = 2 # second\n");
+    own doc = baml.toml.Table.parse("a = 1 # first\nb = 2 # second\n");
     doc.rename("a", "temporary");
     doc.rename("b", "a");
     doc.rename("temporary", "b");
@@ -208,7 +212,7 @@ test "key_swaps_keep_each_values_comment" {
 }
 
 function edit_rename_back_and_forth() -> string {
-    let identity = baml.toml.Table.parse("\"quoted\" = 'value' # unchanged\nother = 0x10\n");
+    own identity = baml.toml.Table.parse("\"quoted\" = 'value' # unchanged\nother = 0x10\n");
     identity.rename("quoted", "temporary");
     identity.rename("temporary", "quoted");
     identity.to_string()
@@ -219,7 +223,7 @@ test "renaming_a_key_back_restores_the_source" {
 }
 
 function edit_remove_renamed_then_reintroduce() -> string {
-    let doc = baml.toml.Table.parse("old = 1 # removed\nkeep = 2 # retained\n");
+    own doc = baml.toml.Table.parse("old = 1 # removed\nkeep = 2 # retained\n");
     doc.rename("old", "new");
     if (doc.remove("new") != 1) {
         baml.sys.panic("remove did not return the renamed value");
@@ -235,7 +239,7 @@ test "removed_renamed_key_does_not_donate_comments_to_a_new_key" {
 }
 
 function edit_remove_then_set() -> string {
-    let doc = baml.toml.Table.parse("key = 1 # removed\n");
+    own doc = baml.toml.Table.parse("key = 1 # removed\n");
     doc.remove("key");
     doc.set("key", 2);
     doc.to_string()
@@ -247,7 +251,7 @@ test "a_removed_then_set_key_has_no_old_comment" {
 }
 
 function edit_rename_chain() -> string {
-    let doc = baml.toml.Table.parse("a = 1 # original\n");
+    own doc = baml.toml.Table.parse("a = 1 # original\n");
     doc.rename("a", "b");
     doc.set("a", 2);
     doc.rename("a", "c");
@@ -261,7 +265,7 @@ test "a_reused_name_does_not_take_the_old_keys_comment" {
 }
 
 function edit_remove_then_recreate_table() -> string {
-    let doc = baml.toml.Table.parse("[server] # removed table\nport = 8080 # removed port\n");
+    own doc = baml.toml.Table.parse("[server] # removed table\nport = 8080 # removed port\n");
     doc.remove("server");
     doc.table("server").set("port", 9090);
     doc.to_string()
@@ -276,7 +280,7 @@ test "a_removed_then_recreated_table_has_no_old_comments" {
 
 // `Table.from_json` drops null entries: TOML has no null.
 function edit_from_json_round_trip() -> string {
-    let j: baml.json.json = baml.json.parse("{\"a\":1,\"b\":null,\"c\":{\"d\":\"x\"}}");
+    own j: baml.json.json = baml.json.parse("{\"a\":1,\"b\":null,\"c\":{\"d\":\"x\"}}");
     baml.json.stringify(baml.toml.Table.from_json(j).to_json())
 }
 

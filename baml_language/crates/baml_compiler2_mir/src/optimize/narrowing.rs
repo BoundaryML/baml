@@ -19,6 +19,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
 };
 
+use baml_bcu::mir::{InlineHeapOp, PureHeapOp};
 use baml_compiler2_hir_ty::{facts::Facts, layout};
 use baml_type::{DeclName, Freshness, Literal, ParamTy, Ty, normalize::TypeContext as _, typetag};
 
@@ -251,6 +252,27 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
                 for variant in layout::enum_variants(db, of) {
                     members
                         .insert(self.type_id(&DeclRuntimeTy::EnumVariant(name.clone(), variant)));
+                }
+            }
+            DeclRuntimeTy::Interface(name, args, assoc)
+                if baml_type::normalize::function_interface_kind_decl(
+                    baml_compiler2_hir::package::lang_roots(db),
+                    name,
+                ) == Some(baml_type::normalize::FunctionInterfaceKind::Any) =>
+            {
+                let lang = baml_compiler2_hir::package::lang_roots(db);
+                for wk in [
+                    baml_type::normalize::WellKnownHead::SharedFunction,
+                    baml_type::normalize::WellKnownHead::MutFunction,
+                    baml_type::normalize::WellKnownHead::OnceFunction,
+                ] {
+                    if let Some(sub_head) = baml_type::normalize::well_known_decl(lang, wk) {
+                        members.insert(self.type_id(&DeclRuntimeTy::Interface(
+                            sub_head,
+                            args.clone(),
+                            assoc.clone(),
+                        )));
+                    }
                 }
             }
             DeclRuntimeTy::TypeAlias(name) if !unfolding.contains(name) => {
@@ -1022,6 +1044,13 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 Some(Says::When(sides))
             }
             Rvalue::Use(operand) => known.says.get(&read_local(operand)?).cloned(),
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::MarkBorrowed | PureHeapOp::ClearBorrowed),
+                args,
+            } => {
+                let operand = args.first()?;
+                known.says.get(&read_local(operand)?).cloned()
+            }
             Rvalue::UnaryOp {
                 op: UnaryOp::Not,
                 operand,
@@ -1127,6 +1156,13 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                     Operand::Copy(_) | Operand::Move(_) => true,
                 };
                 (holders, stated.then_some(possible))
+            }
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::MarkBorrowed | PureHeapOp::ClearBorrowed),
+                args,
+            } if args.len() == 1 => {
+                let (holders, possible) = self.operand_value(known, &args[0]);
+                (holders, Some(possible))
             }
             _ => (Places::new(), None),
         };
@@ -1401,6 +1437,14 @@ fn reaching_narrows<'p>(
                         }
                     }
                 }
+                Rvalue::Heap {
+                    op: InlineHeapOp::Pure(PureHeapOp::MarkBorrowed | PureHeapOp::ClearBorrowed),
+                    args,
+                } => {
+                    if let Some(source) = args.first().and_then(read) {
+                        union(destination, source, &mut ids, &mut parent);
+                    }
+                }
                 Rvalue::Len(place) | Rvalue::TypeTag(place) | Rvalue::Discriminant(place) => {
                     union(destination, place, &mut ids, &mut parent);
                 }
@@ -1513,6 +1557,13 @@ pub(super) fn unproven<'db>(
                 Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
                     bound.push(destination.clone());
                     bound.extend(read(operand).cloned());
+                }
+                Rvalue::Heap {
+                    op: InlineHeapOp::Pure(PureHeapOp::MarkBorrowed | PureHeapOp::ClearBorrowed),
+                    args,
+                } => {
+                    bound.push(destination.clone());
+                    bound.extend(args.first().and_then(read).cloned());
                 }
                 Rvalue::IsType { operand, .. }
                 | Rvalue::IsTypeTag { operand, .. }

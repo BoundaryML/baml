@@ -124,6 +124,11 @@ impl TaskReport {
                         ),
                     },
                     RawWait::SemaphorePermit => Waiting::Slot,
+                    RawWait::MutexWait(owner_handle) => Waiting::Task(
+                        (owner_handle != 0)
+                            .then(|| handle_to_id.get(&owner_handle).copied())
+                            .flatten(),
+                    ),
                     RawWait::SysOp(path) => Waiting::SysOp(path),
                 };
                 let origin = if task.is_root {
@@ -322,6 +327,7 @@ enum RawWait {
     SingleFuture(u64),
     AwaitAny(Vec<u64>),
     SemaphorePermit,
+    MutexWait(u64),
     SysOp(&'static str),
 }
 
@@ -512,6 +518,7 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
         } else {
             "baml.sync.Channel.recv"
         }),
+        ActiveWait::MutexWait { mutex, .. } => RawWait::MutexWait(mutex.owner_stw().unwrap_or(0)),
         ActiveWait::IoWait { .. } | ActiveWait::AsyncOp { .. } | ActiveWait::NetWait { .. } => {
             RawWait::SysOp("baml.io")
         }
@@ -539,7 +546,7 @@ impl BexScheduler {
                 tasks.push(RawTaskSnapshot {
                     task_handle,
                     id,
-                    is_root: t.is_root,
+                    is_root: t.is_root && !t.is_global_bg,
                     settles_future_id,
                     spawn_name: t.spawn_name.clone(),
                     spawn_pc: t.spawn_pc,

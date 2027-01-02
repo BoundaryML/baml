@@ -6,11 +6,11 @@
 // json natives) resolve T at runtime — i.e. it behaves exactly like the
 // equivalent direct call `foo<int>(...)`.
 
-function identity<T>(x: T) -> T { x }
+function identity<T>(own x: T) -> T { x }
 
 // The value runs end-to-end: calling it invokes the underlying function.
 function identity_int_value_fn() -> int {
-    let f = identity<int>;
+    own f = identity<int>;
     f(5)
 }
 
@@ -25,8 +25,8 @@ test "identity_int_value_runs" {
 // asserted in a Rust harness that inspects the compiled object pool directly:
 // see `tests/instantiation_interning.rs`.
 function identity_same_specialization() -> bool {
-    let a = identity<int>;
-    let b = identity<int>;
+    own a = identity<int>;
+    own b = identity<int>;
     a == b
 }
 
@@ -34,24 +34,12 @@ test "same_specialization_is_identical" {
     assert.is_true(identity_same_specialization())
 }
 
-// A deep-copied generic-function value compares equal to the original: the
-// pooled/interned case is the same object, and `==` also compares non-pooled
-// copies structurally (function + type args).
-function identity_deep_copy_equal() -> bool {
-    let f = identity<int>;
-    f == baml.deep_copy(f)
-}
-
-test "deep_copy_compares_equal" {
-    assert.is_true(identity_deep_copy_equal())
-}
-
 // Multiple bound type args: `pair<int, string>` specializes both params and
 // runs end-to-end, returning the second (string) argument.
-function pair<A, B>(a: A, b: B) -> B { b }
+function pair<A, B>(a: A, own b: B) -> B { b }
 
 function pair_value_fn() -> string {
-    let f = pair<int, string>;
+    own f = pair<int, string>;
     f(1, "hello")
 }
 
@@ -68,7 +56,7 @@ function describe<T>() -> string {
 // reflect.Type.of<T> through an UNCALLED value now resolves T correctly (the
 // value carries its type args and seeds frame.type_args when called).
 function describe_user_value_fn() -> string {
-    let f = describe<User>;
+    own f = describe<User>;
     f()
 }
 
@@ -79,7 +67,7 @@ test "reflect_type_of_through_value" {
 // Type-reifying native through a value: `baml.json.decode<User>` decodes
 // using T=User seeded from the value (previously a runtime crash under erasure).
 function from_string_value_fn() -> User {
-    let f = baml.json.decode<User>;
+    own f = baml.json.decode<User>;
     f("{\"name\":\"Ada\"}")
 }
 
@@ -90,9 +78,9 @@ test "json_native_through_value" {
 // Param-dependent instantiation (`identity<T>` where T is the enclosing
 // function's type param) is built at runtime (MakeGenericFunction resolves the
 // type arg against the current frame), so it runs AND reflects on T correctly.
-function forward<T>(x: T) -> T {
-    let f = identity<T>;
-    f(x)
+function forward<T>(own x: T) -> T {
+    own f = identity<T>;
+    f(own x)
 }
 
 test "param_dependent_instantiation_runs" {
@@ -103,7 +91,7 @@ test "param_dependent_instantiation_runs" {
 // the enclosing frame, so reflect.Type.of<T> resolves correctly (previously
 // erased to "unknown").
 function forward_reflect<T>() -> string {
-    let g = describe<T>;
+    own g = describe<T>;
     g()
 }
 
@@ -114,11 +102,11 @@ test "param_dependent_reflect_resolves_T" {
 // Multi-segment qualified instantiation value: a generic function in a nested
 // namespace, referenced by its fully-qualified name (`name.space.fun<string>`).
 function qualified_value_fn() -> string {
-    let f = root.instantiation_expr.qualified.q_describe<string>;
+    own f = root.instantiation_expr.qualified.q_describe<string>;
     f()
 }
 function qualified_value_id_fn() -> int {
-    let g = root.instantiation_expr.qualified.q_id<int>;
+    own g = root.instantiation_expr.qualified.q_id<int>;
     g(7)
 }
 
@@ -136,12 +124,12 @@ test "qualified_namespaced_value_runs" {
 // that does not reify T). (Previously: a runtime crash.)
 class GenBox {
     v: int
-    function pick<T>(self, x: T) -> T { x }
+    function pick<T>(self, own x: T) -> T { x }
 }
 
 function bound_method_value() -> int {
-    let p = GenBox { v: 1 };
-    let f = p.pick<int>;
+    own p = GenBox { v: 1 };
+    own f = p.pick<int>;
     f(7)
 }
 
@@ -153,8 +141,8 @@ test "bound_method_value_runs" {
 // only at the same instantiation: `p.pick<int>` and `p.pick<string>` are
 // distinct specializations (TYPE_SYSTEM.md, "Generics on Functions").
 function bound_method_specializations_differ() -> bool[] {
-    let p = GenBox { v: 1 };
-    let q = GenBox { v: 1 };
+    own p = GenBox { v: 1 };
+    own q = GenBox { v: 1 };
     [
         p.pick<int> == p.pick<int>,
         p.pick<int> == p.pick<string>,
@@ -171,9 +159,9 @@ test "bound_method_specializations_differ" {
 // `string[]`, exactly as the direct call `xs.map(f)` does, not an `unknown[]`
 // wearing a `string[]` static type.
 function builtin_method_value_keeps_its_element_type() -> bool {
-    let xs = [1, 2, 3];
-    let f: ((int) -> string throws never) -> string[] throws never = xs.map;
-    let ys: unknown = f((x: int) -> string { x.to_string() });
+    own xs = [1, 2, 3];
+    borrow f: (mut f: mut (int) -> string throws never) -> string[] throws never = xs.map;
+    own ys: unknown = f((x: int) -> string { x.to_string() });
     ys is string[]
 }
 
@@ -184,7 +172,7 @@ test "builtin_method_value_keeps_its_element_type" {
 // Companion: a (non-generic) lambda inside a generic function still reifies the
 // enclosing function's `U` (no regression from threading lambda params).
 function lambda_reflects_enclosing_U<U>() -> string {
-    let g = () -> string { reflect.Type.of<U>().to_string() };
+    own g = () -> string { reflect.Type.of<U>().to_string() };
     g()
 }
 

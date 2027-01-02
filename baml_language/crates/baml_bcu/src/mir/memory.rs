@@ -251,7 +251,7 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             if model.registers_observed && !out.locals.is_empty() {
                 out.order = true;
             }
-            if matches!(value, Rvalue::TraceHookSettings { .. })
+            if matches!(value, Rvalue::TraceHookSettings { .. } | Rvalue::Map(..))
                 || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects())
             {
                 out.heap = true;
@@ -265,7 +265,6 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             out.cells.insert(CellId::Local(*local));
         }
         StatementKind::Intrinsic { op, .. } => match op {
-            IntrinsicOp::KeepAlive => out.order = true,
             IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_) => {
                 out.order = true;
                 out.heap = true;
@@ -282,6 +281,7 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             out.order = true;
         }
         StatementKind::Nop => {}
+        StatementKind::Phase(never) => match *never {},
     }
     out
 }
@@ -299,6 +299,7 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Reso
         }
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
+        | Terminator::CallDynamic { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::HeapCall { destination, .. } => {
@@ -314,6 +315,7 @@ pub fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) -> Reso
         Terminator::Throw { .. } | Terminator::Rethrow { .. } => {
             out.order = true;
         }
+        Terminator::Phase(never) => match *never {},
     }
     if model.registers_observed && !out.locals.is_empty() {
         out.order = true;
@@ -348,6 +350,10 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         Rvalue::Use(Operand::Constant(_))
         | Rvalue::Narrow(Operand::Constant(_))
         | Rvalue::Widen(Operand::Constant(_)) => false,
+        // Map construction can invoke user `Hash`/`Equals`, which may trap or
+        // have observable side effects.
+        Rvalue::Map(..) => true,
+        Rvalue::Heap { op, .. } => op.may_throw(),
         // Allocation can report `AllocFailure`, but that is a host resource
         // condition rather than a property of the program point, and treating
         // every allocation as a barrier would disable virtualization outright.
@@ -355,7 +361,6 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         Rvalue::Array(..)
         | Rvalue::ConcatStrings(_)
         | Rvalue::Uint8Array(_)
-        | Rvalue::Map(..)
         | Rvalue::Aggregate { .. }
         | Rvalue::Discriminant(_)
         | Rvalue::TypeTag(_)
@@ -374,8 +379,7 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::Site(_)
-        | Rvalue::PackageConst(_)
-        | Rvalue::Heap { .. } => false,
+        | Rvalue::PackageConst(_) => false,
     }
 }
 
@@ -384,5 +388,46 @@ fn place_indexes(place: &Place) -> bool {
         Place::Local(_) | Place::Capture(_) | Place::Deref(_) => false,
         Place::Index { .. } => true,
         Place::Field { base, .. } => place_indexes(base),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{AllocHeapOp, Constant, InlineHeapOp, PureHeapOp};
+
+    #[test]
+    fn map_and_throwing_heap_ops_cannot_discard_and_can_trap() {
+        let map_rv = Rvalue::Map(
+            TyTemplate::String,
+            TyTemplate::Int,
+            vec![(
+                Operand::Constant(Constant::String("k".into())),
+                Operand::Constant(Constant::Int(1)),
+            )],
+        );
+        assert!(!map_rv.can_discard());
+        assert!(rvalue_can_trap(&map_rv));
+
+        for op in [
+            AllocHeapOp::DeepCopy,
+            AllocHeapOp::SlotRefNewField,
+            AllocHeapOp::MutexClone,
+            AllocHeapOp::ChannelClone,
+        ] {
+            let rv = Rvalue::Heap {
+                op: InlineHeapOp::Alloc(op),
+                args: vec![Operand::Constant(Constant::Null)],
+            };
+            assert!(!rv.can_discard(), "{op:?} must not be discardable");
+            assert!(rvalue_can_trap(&rv), "{op:?} must report can_trap");
+        }
+
+        let pure_rv = Rvalue::Heap {
+            op: InlineHeapOp::Pure(PureHeapOp::StringLen),
+            args: vec![Operand::Constant(Constant::String("hi".into()))],
+        };
+        assert!(pure_rv.can_discard());
+        assert!(!rvalue_can_trap(&pure_rv));
     }
 }

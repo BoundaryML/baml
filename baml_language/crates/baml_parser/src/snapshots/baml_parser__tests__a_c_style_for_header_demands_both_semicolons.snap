@@ -22,7 +22,7 @@ SourceFile@0..111
         header: CForHeader@28..53
           l: LParen "(" @28..29
           init: LetStmt@29..38
-            introducer: Let "let" @29..32
+            kw: Let "let" @29..32
             pattern: BindingPattern@33..34
               name: Name@33..34
                 token: Word "i" @33..34
@@ -54,7 +54,7 @@ SourceFile@0..111
         header: CForHeader@63..88
           l: LParen "(" @63..64
           init: LetStmt@64..73
-            introducer: Let "let" @64..67
+            kw: Let "let" @64..67
             pattern: BindingPattern@68..69
               name: Name@68..69
                 token: Word "i" @68..69

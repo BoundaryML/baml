@@ -10,7 +10,8 @@ enum Color {
     Blue,
 }
 
-implementations (1):
-  implement<T> Concrete for T  <builtin>/baml/core.baml:37
+implementations (2):
+  implement<X extends Clone> _CloneInto<X> for X  <builtin>/baml/containers.baml:32
+  implement<T> Concrete for T  <builtin>/baml/core.baml:19
 
 references (0):

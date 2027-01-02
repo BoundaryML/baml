@@ -191,6 +191,7 @@ mod tests {
     #[test]
     fn round_trip_function() {
         let ty: Ty<TypeName> = Ty::<TypeName>::Function {
+            kind: crate::ClosureKind::Shared,
             params: Box::new([
                 crate::FunctionParamTy::required(Some(Name::new("a")), Ty::<TypeName>::Int {}),
                 crate::FunctionParamTy::optional(
@@ -199,6 +200,7 @@ mod tests {
                 ),
             ]),
             ret: Box::new(Ty::<TypeName>::Bool {}),
+            lends: None,
             throws: Box::new(Ty::<TypeName>::Never {}),
         };
         assert_round_trips(ty);
@@ -268,8 +270,10 @@ mod tests {
     #[test]
     fn nested_infer_in_function_ret_blocks_conversion() {
         let ty: LoweringTy<TypeName> = LoweringTy::<TypeName>::Function {
+            kind: crate::ClosureKind::Shared,
             params: Box::new([]),
             ret: Box::new(LoweringTy::<TypeName>::Infer {}),
+            lends: None,
             throws: Box::new(LoweringTy::<TypeName>::Never {}),
         };
         assert_eq!(

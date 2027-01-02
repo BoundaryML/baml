@@ -25,7 +25,7 @@ SourceFile@0..180
     body: Block@28..145
       l: LBrace "{" @28..29
       stmts: LetStmt@32..45
-        introducer: Let "let" @32..35
+        kw: Let "let" @32..35
         pattern: BindingPattern@36..37
           name: Name@36..37
             token: Word "s" @36..37
@@ -34,7 +34,7 @@ SourceFile@0..180
           token: String "\"\\d\"" @40..44
         semi: Semicolon ";" @44..45
       stmts: LetStmt@48..68
-        introducer: Let "let" @48..51
+        kw: Let "let" @48..51
         pattern: BindingPattern@52..53
           name: Name@52..53
             token: Word "b" @52..53
@@ -43,7 +43,7 @@ SourceFile@0..180
           token: ByteString "b\"\\u{41}é\"" @56..67
         semi: Semicolon ";" @67..68
       stmts: LetStmt@71..92
-        introducer: Let "let" @71..74
+        kw: Let "let" @71..74
         pattern: BindingPattern@75..76
           name: Name@75..76
             token: Word "t" @75..76
@@ -61,7 +61,7 @@ SourceFile@0..180
           close: BacktickEnd "`" @90..91
         semi: Semicolon ";" @91..92
       stmts: LetStmt@95..109
-        introducer: Let "let" @95..98
+        kw: Let "let" @95..98
         pattern: BindingPattern@99..100
           name: Name@99..100
             token: Word "r" @99..100

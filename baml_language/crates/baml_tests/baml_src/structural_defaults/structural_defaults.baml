@@ -28,7 +28,7 @@ function equal<T extends baml.ops.Equals>(left: T, right: T) -> bool throws neve
 }
 
 test "structural_defaults_satisfy_bounds" {
-    let record = Record { value: 7 };
+    own record = Record { value: 7 };
     assert.equal(render(record), string.from(record))
     assert.equal(encode(record), baml.json.from(record))
     assert.equal(decode<Record>(encode(record)).value, 7)
@@ -38,9 +38,9 @@ test "structural_defaults_satisfy_bounds" {
 }
 
 test "structural_defaults_cover_containers_and_generic_classes" {
-    let values = [1, 2];
-    let entries = { "value": 3 };
-    let box = Box<Record> { value: Record { value: 4 } };
+    own values = [1, 2];
+    own entries = { "value": 3 };
+    own box = Box<Record> { value: Record { value: 4 } };
     assert.equal(render(values), string.from(values))
     assert.equal(encode(entries), baml.json.from(entries))
     assert.equal(equal(values, [1, 2]), true)
@@ -49,7 +49,7 @@ test "structural_defaults_cover_containers_and_generic_classes" {
 }
 
 test "structural_defaults_cover_enums_and_optional_types" {
-    let value: Record? = null;
+    own value: Record? = null;
     assert.equal(render(value), "null")
     assert.equal(encode(value), null)
     assert.equal(decode<Record?>(null), null)
@@ -90,11 +90,11 @@ class Custom {
 }
 
 test "explicit_implementations_win_over_synthesized_defaults" {
-    let value = Custom { value: 1 };
+    own value = Custom { value: 1 };
     assert.equal(render(value), "custom")
     assert.equal(encode(value), "custom")
     assert.equal(decode<Custom>(null).value, 42)
-    let optional = decode<Custom?>("custom");
+    own optional = decode<Custom?>("custom");
     assert.equal(optional?.value, 42)
     assert.equal(decode<Custom?>(null), null)
     assert.equal(equal(value, Custom { value: 2 }), true)
@@ -110,12 +110,12 @@ function erased_encode(value: unknown) -> baml.json.json throws baml.json.Serial
 }
 
 function unconstrained<T>(value: T) -> string throws baml.json.SerializationError | baml.json.DecodeError {
-    let decoded = T.from_json(value.to_json());
+    own decoded = T.from_json(value.to_json());
     decoded.to_string()
 }
 
 test "erased_values_use_the_same_implementations" {
-    let value = Custom { value: 1 };
+    own value = Custom { value: 1 };
     assert.equal(erased_render(value), "custom")
     assert.equal(erased_encode(value), "custom")
     assert.equal(erased_encode(Record { value: 7 }), encode(Record { value: 7 }))
@@ -123,8 +123,8 @@ test "erased_values_use_the_same_implementations" {
 }
 
 test "json_failures_remain_runtime_failures" {
-    let result = decode<Record>(null) catch (error) {
-        let err: baml.json.DecodeError => Record { value: 99 }
+    own result = decode<Record>(null) catch (error) {
+        own err: baml.json.DecodeError => Record { value: 99 }
     };
     assert.equal(result.value, 99)
 }
@@ -136,12 +136,12 @@ function render_recursive(value: RecursiveValues) -> string throws never {
 }
 
 test "recursive_alias_methods_keep_interface_frames" {
-    let record = Record { value: 7 };
-    let json = record.to_json();
-    let expected = string.from(json);
+    own record = Record { value: 7 };
+    own json = record.to_json();
+    own expected = string.from(json);
     assert.equal(record.to_json().to_string(), expected)
     assert.equal(json.to_string(), expected)
-    let render = json.to_string;
+    own render = json.to_string;
     assert.equal(render(), expected)
     assert.equal(render_recursive([1, [2]]), "[1, [2]]")
 }
@@ -220,7 +220,7 @@ test "unrelated_interface_and_default_require_upcast_disambiguation" {
 }
 
 test "explicit_to_string_sources_remain_ambiguous" {
-    let declarations = `
+    own declarations = `
         interface CustomRender {
             function to_string(self) -> string throws never
         }
@@ -238,7 +238,7 @@ test "explicit_to_string_sources_remain_ambiguous" {
             }
         }
     `;
-    for (let source in [
+    for (borrow source in [
         "function render<T extends CustomRender & baml.ToString>(value: T) -> string throws never { value.to_string() }",
         "function render<T extends baml.ToString & CustomRender>(value: T) -> string throws never { value.to_string() }",
         "function render<T extends CustomRender>(value: T) -> string throws never { value.to_string() }",

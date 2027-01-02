@@ -2,11 +2,11 @@
 // taken, and every exit gives it back.
 
 class SyncCounter {
-    n: int,
+    n: baml.sync.Mutex<int>,
 }
 
 class SyncLog {
-    entries: string[],
+    entries: baml.sync.Mutex<string[]>,
 }
 
 class SyncFailed {
@@ -18,7 +18,9 @@ function sync_sleep(ms: int) -> void {
 }
 
 function sync_push(log: SyncLog, entry: string) -> void {
-    log.entries.push(entry);
+    log.entries.with((g) -> {
+    g.push(entry);
+    })
 }
 
 function sync_semaphore(capacity: int) -> baml.sync.Semaphore {
@@ -30,31 +32,41 @@ function sync_semaphore(capacity: int) -> baml.sync.Semaphore {
 // Every holder counts itself in while it runs (under `guard`), and the most
 // seen running at once is kept.
 function sync_semaphore_caps(tasks: int) -> int {
-    let sem = sync_semaphore(2);
-    let guard = sync_semaphore(1);
-    let running = SyncCounter { n: 0 };
-    let most = SyncCounter { n: 0 };
-    let futures = [];
-    let i = 0;
-    while (i < tasks) {
-        futures.push(spawn {
-            sem.with(() -> void {
-                guard.with(() -> void {
-                    running.n += 1;
-                    if (running.n > most.n) {
-                        most.n = running.n;
-                    }
-                });
-                sync_sleep(10);
-                guard.with(() -> void {
-                    running.n -= 1;
-                });
-            })
-        });
-        i += 1;
+    own sem = sync_semaphore(2);
+    own guard = sync_semaphore(1);
+    own running = SyncCounter { n: baml.sync.Mutex.new(0) };
+    own most = SyncCounter { n: baml.sync.Mutex.new(0) };
+    scope {
+        own futures = [];
+        own i = 0;
+        while (i < tasks) {
+            futures.push(spawn {
+                sem.with(() -> void {
+                    guard.with(() -> void {
+                        running.n.with((r) -> {
+                        most.n.with((m) -> |mut r| {
+                        r += 1;
+                        if (r > m) {
+                            m = r;
+                        }
+                        })
+                        })
+                    });
+                    sync_sleep(10);
+                    guard.with(() -> void {
+                        running.n.with((r) -> {
+                        r -= 1;
+                        })
+                    });
+                })
+            });
+            i += 1;
+        }
+        await baml.future.all(own futures);
     }
-    await baml.future.all(futures);
-    most.n
+    most.n.with((m) -> {
+    m
+    })
 }
 
 test "with lets at most capacity holders run at once" {
@@ -62,14 +74,14 @@ test "with lets at most capacity holders run at once" {
 }
 
 function sync_permit_release_once() -> int[] {
-    let sem = sync_semaphore(2);
-    let permit = sem.acquire();
-    let held = sem.active_count();
+    own sem = sync_semaphore(2);
+    own permit = sem.acquire();
+    own held = sem.active_count();
     permit.release();
     permit.release();
-    let after = sem.active_count();
-    let again = sem.acquire();
-    let reacquired = sem.active_count();
+    own after = sem.active_count();
+    own again = sem.acquire();
+    own reacquired = sem.active_count();
     again.release();
     [held, after, reacquired, sem.active_count()]
 }
@@ -79,9 +91,11 @@ test "a permit releases its slot once" {
 }
 
 function sync_permit_other_task() -> int {
-    let sem = sync_semaphore(1);
-    let permit = sem.acquire();
-    await spawn { permit.release() };
+    own sem = sync_semaphore(1);
+    own permit = sem.acquire();
+    scope {
+        await spawn { permit.release() };
+    }
     sem.active_count()
 }
 
@@ -91,15 +105,20 @@ test "any task can release a permit" {
 
 // Slots taken by `spawn with` and by `acquire` come from one pool.
 function sync_spawn_and_acquire_share() -> string {
-    let sem = sync_semaphore(1);
-    let log = SyncLog { entries: [] };
-    let permit = sem.acquire();
-    let queued = spawn with sem { sync_push(log, "spawned") };
-    let while_held = `${sem.active_count()}/${sem.queued_count()}`;
-    sync_push(log, "held");
-    permit.release();
-    await queued;
-    `${while_held}|${log.entries.join(",")}`
+    own sem = sync_semaphore(1);
+    own log = SyncLog { entries: baml.sync.Mutex.new<string[]>([]) };
+    own permit = sem.acquire();
+    own while_held = scope {
+        own queued = spawn with sem { sync_push(log, "spawned") };
+        own while_held = `${sem.active_count()}/${sem.queued_count()}`;
+        sync_push(log, "held");
+        permit.release();
+        await queued;
+        while_held
+    };
+    log.entries.with((g) -> {
+    `${while_held}|${g.join(",")}`
+    })
 }
 
 test "spawn with and acquire take slots from one pool" {
@@ -107,21 +126,25 @@ test "spawn with and acquire take slots from one pool" {
 }
 
 function sync_semaphore_cancelled_wait() -> string {
-    let sem = sync_semaphore(1);
-    let log = SyncLog { entries: [] };
-    let permit = sem.acquire();
-    let waiter = spawn {
-        sem.with(() -> void {
-            sync_push(log, "waiter");
-        })
-    };
-    sync_sleep(20);
-    let _ = waiter.cancel();
-    let _ = (await waiter) catch (e) {
-        baml.panics.Cancelled => null,
-    };
+    own sem = sync_semaphore(1);
+    own log = SyncLog { entries: baml.sync.Mutex.new<string[]>([]) };
+    own permit = sem.acquire();
+    scope {
+        own waiter = spawn {
+            sem.with(() -> void {
+                sync_push(log, "waiter");
+            })
+        };
+        sync_sleep(20);
+        own _ = waiter.cancel();
+        own _ = (await waiter) catch (e) {
+            baml.panics.Cancelled => null,
+        };
+    }
     permit.release();
-    `${sem.active_count()}/${sem.queued_count()}:${log.entries.length()}`
+    log.entries.with((g) -> {
+    `${sem.active_count()}/${sem.queued_count()}:${g.length()}`
+    })
 }
 
 test "a semaphore wait cancelled holds nothing and leaves the queue" {
@@ -129,7 +152,7 @@ test "a semaphore wait cancelled holds nothing and leaves the queue" {
 }
 
 function sync_semaphore_throw() -> int {
-    let sem = sync_semaphore(1);
+    own sem = sync_semaphore(1);
     sem.with(() -> void throws SyncFailed {
         throw SyncFailed { reason: "boom" }
     }) catch (e) {
@@ -143,7 +166,7 @@ test "a throw inside with releases the slot" {
 }
 
 class SyncPermitHolder {
-    permit: baml.sync.Permit?,
+    mut permit: baml.sync.Permit?,
 }
 
 // A permit nobody releases keeps its slot past its task (any task could still
@@ -151,13 +174,15 @@ class SyncPermitHolder {
 // the permit in `holder`, so a collection run by another test before the first
 // count cannot take it; dropping it from `holder` leaves nobody who can.
 function sync_forgotten_permit() -> int[] {
-    let sem = sync_semaphore(1);
-    let holder = SyncPermitHolder { permit: null };
-    let _ = await spawn {
-        holder.permit = sem.acquire();
-        1
-    };
-    let before = sem.active_count();
+    own sem = sync_semaphore(1);
+    own holder = SyncPermitHolder { permit: null };
+    scope {
+        own _ = await spawn |mut holder.permit| {
+            holder.permit = sem.acquire();
+            1
+        };
+    }
+    own before = sem.active_count();
     holder.permit = null;
     baml.sys.collect_garbage();
     [before, sem.active_count()]

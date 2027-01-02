@@ -65,7 +65,7 @@ SourceFile@0..112
         head: Name@95..96
           token: Word "d" @95..96
     stmt: LetStmt@97..107
-      introducer: Let "let" @97..100
+      kw: Let "let" @97..100
       pattern: BindingPattern@101..102
         name: Name@101..102
           token: Word "g" @101..102

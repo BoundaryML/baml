@@ -16,8 +16,9 @@ use bex2_heap_types::{
     BytesObject, CalleeLayout, CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint,
     FutureObject, HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject,
     Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
-    RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
+    RustInstanceObject, SharedStr, SlotRefObject, SmallStringObject, StringHash, StringObject,
+    StringSliceObject, ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value,
+    write_header,
 };
 
 use crate::{
@@ -1061,7 +1062,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.owner_thread.set(Some(std::thread::current().id()));
     }
 
-    #[inline]
+    // Never inline into stackful coroutine frames: a coroutine can migrate across OS
+    // threads between calls, and inlining `std::thread::current().id()` allows LLVM
+    // to hoist/cache the pre-migration TLS pointer across a suspension point.
+    #[inline(never)]
     pub fn debug_assert_owner_thread(&self) {
         #[cfg(debug_assertions)]
         {
@@ -2104,6 +2108,37 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
     }
 
+    pub fn alloc_slot_ref(
+        &mut self,
+        kind: u64,
+        base: Value,
+        index: u64,
+        key: Value,
+    ) -> ThinPtr<SlotRefObject> {
+        let mark = self.root_mark();
+        let r_base = self.push_root(base);
+        let r_key = self.push_root(key);
+        let raw = self.alloc_raw_for_layout(size_of::<SlotRefObject>(), ObjectLayout::SlotRef);
+        let relocated_base = self.get_root(r_base);
+        let relocated_key = self.get_root(r_key);
+        self.pop_roots_to(mark);
+
+        let ptr = unsafe {
+            raw.cast::<SlotRefObject>().write(SlotRefObject::new(
+                kind,
+                relocated_base,
+                index,
+                relocated_key,
+            ));
+            thin_from_raw::<SlotRefObject>(raw)
+        };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap
+                .dirty_card_range(raw as usize, size_of::<SlotRefObject>());
+        }
+        ptr
+    }
+
     /// Allocates a [`ClosureObject`] over `function` with explicit `layout` and `entry` stub.
     ///
     /// # Panics
@@ -2419,7 +2454,7 @@ impl<Ext: MutatorExt> Drop for Mutator<Ext> {
 mod external_bytes_cap_tests {
     use super::*;
 
-    fn obj_value<T>(ptr: ThinPtr<T>) -> Value {
+    fn obj_value<T: ?Sized>(ptr: ThinPtr<T>) -> Value {
         unsafe {
             Value::object(
                 bex2_heap_types::TruncatedTypeTag::from_raw(100),
@@ -2552,5 +2587,108 @@ mod external_bytes_cap_tests {
             res.is_err(),
             "second distinct cloned 10 KiB SharedStr must be charged and trip the 16 KiB cap"
         );
+    }
+
+    #[test]
+    fn slot_ref_relocates_across_nursery_and_old_gen_gc() {
+        use bex2_heap_types::SLOT_REF_MAP_ENTRY;
+
+        let mut mutator = Mutator::standalone(64 * 1024);
+
+        let base_str = mutator.alloc_string("slot_ref_base_payload");
+        let base_val = obj_value(base_str);
+        let key_str = mutator.alloc_string("slot_ref_key_payload");
+        let key_val = obj_value(key_str);
+
+        let sr = mutator.alloc_slot_ref(SLOT_REF_MAP_ENTRY, base_val, 42, key_val);
+        let r_sr = mutator.push_root(obj_value(sr));
+        let orig_addr = sr.addr().as_ptr() as usize;
+
+        // Minor GC #1: relocates SlotRef + base + key into to-space nursery.
+        mutator.collect_minor(0);
+        let sr_v1 = mutator.get_root(r_sr);
+        let sr1_addr = sr_v1.as_ptr().unwrap().addr().as_ptr() as usize;
+        assert_ne!(
+            sr1_addr, orig_addr,
+            "SlotRef should relocate on Minor GC #1"
+        );
+        unsafe {
+            let sr1 = &*(sr1_addr as *const SlotRefObject);
+            assert_eq!(sr1.kind, SLOT_REF_MAP_ENTRY);
+            assert_eq!(sr1.index, 42);
+            assert_eq!(
+                crate::read_string_str(sr1.base.get_relaxed()),
+                Some("slot_ref_base_payload")
+            );
+            assert_eq!(
+                crate::read_string_str(sr1.key.get_relaxed()),
+                Some("slot_ref_key_payload")
+            );
+        }
+
+        // Minor GC #2: promotes SlotRef + base + key into Old-Gen Immix.
+        mutator.collect_minor(0);
+        let sr_v2 = mutator.get_root(r_sr);
+        let sr2_addr = sr_v2.as_ptr().unwrap().addr().as_ptr() as usize;
+        assert!(
+            mutator.heap().in_old(sr2_addr),
+            "SlotRef should promote to Old-Gen on Minor GC #2"
+        );
+        unsafe {
+            let sr2 = &*(sr2_addr as *const SlotRefObject);
+            assert_eq!(
+                crate::read_string_str(sr2.base.get_relaxed()),
+                Some("slot_ref_base_payload")
+            );
+            assert_eq!(
+                crate::read_string_str(sr2.key.get_relaxed()),
+                Some("slot_ref_key_payload")
+            );
+        }
+
+        // Mutate old-gen SlotRef.base to point to a fresh nursery string with card write barrier.
+        let fresh_nursery = obj_value(mutator.alloc_string("fresh_nursery_base"));
+        let sr_v2 = mutator.get_root(r_sr);
+        let sr2_addr = sr_v2.as_ptr().unwrap().addr().as_ptr() as usize;
+        unsafe {
+            let sr2 = &*(sr2_addr as *const SlotRefObject);
+            mutator
+                .heap()
+                .store_slot(mutator.no_gc(), &sr2.base, fresh_nursery);
+        }
+
+        // Minor GC #3: dirty card scan must trace old-gen SlotRef -> nursery base!
+        mutator.collect_minor(0);
+        let sr_v3 = mutator.get_root(r_sr);
+        let sr3_addr = sr_v3.as_ptr().unwrap().addr().as_ptr() as usize;
+        unsafe {
+            let sr3 = &*(sr3_addr as *const SlotRefObject);
+            assert_eq!(
+                crate::read_string_str(sr3.base.get_relaxed()),
+                Some("fresh_nursery_base")
+            );
+            assert_eq!(
+                crate::read_string_str(sr3.key.get_relaxed()),
+                Some("slot_ref_key_payload")
+            );
+        }
+
+        // Major GC: mark/sweep/defrag must preserve SlotRef and its referenced objects.
+        mutator.collect_major(0);
+        let sr_v4 = mutator.get_root(r_sr);
+        let sr4_addr = sr_v4.as_ptr().unwrap().addr().as_ptr() as usize;
+        unsafe {
+            let sr4 = &*(sr4_addr as *const SlotRefObject);
+            assert_eq!(sr4.kind, SLOT_REF_MAP_ENTRY);
+            assert_eq!(sr4.index, 42);
+            assert_eq!(
+                crate::read_string_str(sr4.base.get_relaxed()),
+                Some("fresh_nursery_base")
+            );
+            assert_eq!(
+                crate::read_string_str(sr4.key.get_relaxed()),
+                Some("slot_ref_key_payload")
+            );
+        }
     }
 }

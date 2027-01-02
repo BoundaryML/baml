@@ -14,12 +14,12 @@ function describe(e: reflect.InvalidArgumentError) -> string throws never {
 }
 
 function main() -> string throws never {
-    let f: reflect.AnyFunction<Returns = string, Throws = never> = only_garage;
-    let fits = reflect.call_any(f, { "kind": Kind.GARAGE }) catch (e) {
+    own f: reflect.SharedFunction<Returns = string, Throws = never> = only_garage;
+    own fits = f.call_dynamic({ "kind": Kind.GARAGE }) catch (e) {
         reflect.InvalidArgumentError => describe(e),
         reflect.errors.CompilationError => "unexpected-compilation-error",
     };
-    let other_variant = reflect.call_any(f, { "kind": Kind.COMMERCIAL }) catch (e) {
+    own other_variant = f.call_dynamic({ "kind": Kind.COMMERCIAL }) catch (e) {
         reflect.InvalidArgumentError => describe(e),
         reflect.errors.CompilationError => "unexpected-compilation-error",
     };

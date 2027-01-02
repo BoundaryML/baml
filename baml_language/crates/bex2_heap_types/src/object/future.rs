@@ -66,6 +66,12 @@ bitflags! {
         const OBSERVED = 1 << 0;
         /// Single-writer settlement latch claimed before publishing `value` and `trace`.
         const SETTLING = 1 << 1;
+        /// The owning `Future` handle was dropped deterministically (`baml_rt_drop_step`).
+        const HANDLE_DROPPED = 1 << 2;
+        /// The settled payload (`value`/`error`) was claimed for deterministic drop
+        /// (either by `baml_rt_drop_step` or by the settling task after observing
+        /// `HANDLE_DROPPED`).
+        const PAYLOAD_DROPPED = 1 << 3;
     }
 }
 

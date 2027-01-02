@@ -1,7 +1,7 @@
 // Native ports of Phase-1 Rust integration tests.
 
 test "wildcard_future_error_is_inferred_and_runs" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class MyErr { msg: string }
             function slow(x: int) -> int throws MyErr {
@@ -20,7 +20,7 @@ test "wildcard_future_error_is_inferred_and_runs" {
 }
 
 test "wildcard_map_value_is_inferred" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             function main() -> int {
                 let m: map<string, _> = { "a": 10, "b": 20 };
@@ -33,7 +33,7 @@ test "wildcard_map_value_is_inferred" {
 }
 
 test "wildcard_nested_union_member_is_inferred" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class Box<T> { v: T }
             function main() -> int | string {
@@ -47,7 +47,7 @@ test "wildcard_nested_union_member_is_inferred" {
 }
 
 test "throws_wildcard_absorbs_stdlib_throws" {
-    let result = root.mixed_phase1_support.call(
+    own result = root.mixed_phase1_support.call(
         `
             class BadInput { msg: string }
             function parse(s: string) -> int throws BadInput | _ {

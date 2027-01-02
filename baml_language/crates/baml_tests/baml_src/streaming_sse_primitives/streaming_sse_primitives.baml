@@ -22,7 +22,25 @@ class SseJsonEvent {
 }
 
 class SseFixture {
-    base_url: string
+    base_url: baml.sync.Mutex<string>,
+
+    function url(self) -> string {
+        self.base_url.with((g) -> {
+        g
+        })
+    }
+
+    function set_url(self, u: string) -> void {
+        self.base_url.with((g) -> {
+        g = u;
+        })
+    }
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            SseFixture { base_url: self.base_url.clone() }
+        }
+    }
 }
 
 function sse_routed_handler(req: baml.http.ServerRequest) -> baml.http.Response throws never {
@@ -75,52 +93,58 @@ function sse_routed_handler(req: baml.http.ServerRequest) -> baml.http.Response 
 }
 
 function collect_sse_batches(sse: baml.http.SseStream) -> string {
-    let out = "";
+    own out = "";
     while (true) {
-        let batch = sse.next();
+        own batch = sse.next();
         match (batch) {
-            let chunk: string => { out = out + chunk; },
+            borrow chunk: string => { out = out + chunk; },
             null => { break; },
         }
     }
     out
 }
 
-function sse_fixture_runner(fx: SseFixture) -> testing.TestSetRunner {
-    (children) -> testing.TestSetReport {
-        let env_base = baml.env.get("BAML_TEST_HTTP_BASE_URL") catch (_) { _ => null };
+function sse_fixture_runner(own fx: SseFixture) -> testing.TestSetRunner {
+    (children) -> testing.TestSetReport |own fx| {
+        own env_base = baml.env.get("BAML_TEST_HTTP_BASE_URL") catch (_) { _ => null };
         match (env_base) {
-            let base: string => {
-                fx.base_url = base;
+            borrow base: string => {
+                fx.set_url(base);
                 (testing.Sequential())(children)
             },
             null => {
-                let server = baml.http.Server.bind("127.0.0.1:0") catch (e) {
-                    let io: baml.errors.Io => baml.sys.panic("bind sse fixture server: " + io.message)
+                own server = baml.http.Server.bind("127.0.0.1:0") catch (e) {
+                    own io: baml.errors.Io => baml.sys.panic("bind sse fixture server: " + io.message)
                 };
-                let task = spawn { server.serve(sse_routed_handler) };
-                defer { task.cancel() }
-                fx.base_url = "http://" + server.addr();
-                (testing.Sequential())(children)
+                scope {
+                    own task = spawn {
+                        server.serve(sse_routed_handler) catch (_) {
+                            baml.errors.Io => null,
+                        }
+                    };
+                    defer { task.cancel() }
+                    fx.set_url("http://" + server.addr());
+                    (testing.Sequential())(children)
+                }
             },
         }
     }
 }
 
-testset "streaming_sse_primitives" {
-    let fx = SseFixture { base_url: "" };
+global SSE_FX: SseFixture = SseFixture { base_url: baml.sync.Mutex.new("") };
 
-    testset "primitives" with sse_fixture_runner(fx) {
+testset "streaming_sse_primitives" {
+    testset "primitives" with sse_fixture_runner(SSE_FX.clone()) {
         // ─── fetch + next + close basics ─────────────────────────────────────
 
         test "sse_fetch_and_next_returns_events" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/events",
+                url: SSE_FX.url() + "/sse/events",
                 headers: { },
                 body: "",
             });
-            let events = collect_sse_batches(sse);
+            own events = collect_sse_batches(sse);
             sse.close();
             if (events == "") { baml.sys.panic("expected SSE events"); }
             assert.contains(events, "\"data\":\"hello\"");
@@ -128,14 +152,14 @@ testset "streaming_sse_primitives" {
         }
 
         test "sse_next_returns_null_when_done" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/only-one",
+                url: SSE_FX.url() + "/sse/only-one",
                 headers: { },
                 body: "",
             });
-            let first = sse.next();
-            let second = sse.next();
+            own first = sse.next();
+            own second = sse.next();
             sse.close();
             if (first == null) { baml.sys.panic("expected first SSE batch"); }
             // Once the stream is exhausted, next() returns null.
@@ -145,13 +169,13 @@ testset "streaming_sse_primitives" {
         }
 
         test "sse_close_does_not_hang" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/hello",
+                url: SSE_FX.url() + "/sse/hello",
                 headers: { },
                 body: "",
             });
-            let events = sse.next();
+            own events = sse.next();
             sse.close();
             assert.is_true(events != null)
         }
@@ -159,16 +183,16 @@ testset "streaming_sse_primitives" {
         // A 500 response makes send_sse throw a catchable Io whose message mentions
         // the status code.
         test "sse_fetch_error_on_bad_status" {
-            let ok = {
-                let _ = baml.http.send_sse(baml.http.Request {
+            own ok = {
+                own _ = baml.http.send_sse(baml.http.Request {
                     method: "GET",
-                    url: fx.base_url + "/sse/status/500",
+                    url: SSE_FX.url() + "/sse/status/500",
                     headers: { },
                     body: "",
                 });
                 baml.sys.panic("expected send_sse on a 500 response to throw")
             } catch (e) {
-                let err: baml.errors.Io => {
+                own err: baml.errors.Io => {
                     assert.contains(err.message, "500");
                     true
                 }
@@ -181,13 +205,13 @@ testset "streaming_sse_primitives" {
         // The handler only serves the SSE body when the request arrives as a POST with
         // the exact body; anything else gets a 404, which makes send_sse throw.
         test "sse_post_with_body" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "POST",
-                url: fx.base_url + "/sse/post-body",
+                url: SSE_FX.url() + "/sse/post-body",
                 headers: { },
                 body: "my-request-body",
             });
-            let events = sse.next();
+            own events = sse.next();
             sse.close();
             if (events == null) { baml.sys.panic("expected SSE events for POST"); }
             assert.contains(events, "\"data\":\"ok\"")
@@ -196,15 +220,15 @@ testset "streaming_sse_primitives" {
         // Custom request headers reach the wire; the handler 404s unless the
         // authorization header is present.
         test "sse_custom_headers" {
-            let headers: map<string, string> = { };
+            own headers: map<string, string> = { };
             headers["authorization"] = "Bearer test-token-123";
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/auth",
-                headers: headers,
+                url: SSE_FX.url() + "/sse/auth",
+                headers: own headers,
                 body: "",
             });
-            let events = sse.next();
+            own events = sse.next();
             sse.close();
             if (events == null) { baml.sys.panic("expected authed SSE events"); }
             assert.contains(events, "\"data\":\"authed\"")
@@ -212,28 +236,28 @@ testset "streaming_sse_primitives" {
 
         // The very first next() on an empty stream is null.
         test "sse_empty_stream_returns_null" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/empty",
+                url: SSE_FX.url() + "/sse/empty",
                 headers: { },
                 body: "",
             });
-            let first = sse.next();
+            own first = sse.next();
             sse.close();
             assert.is_true(first == null)
         }
 
         // close() drops the resource handle, so subsequent next() returns null.
         test "sse_next_after_close_returns_null" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/hello",
+                url: SSE_FX.url() + "/sse/hello",
                 headers: { },
                 body: "",
             });
-            let _ = sse.next();
+            own _ = sse.next();
             sse.close();
-            let after_close = sse.next();
+            own after_close = sse.next();
             assert.is_true(after_close == null)
         }
 
@@ -241,16 +265,16 @@ testset "streaming_sse_primitives" {
 
         // next() yields a JSON array of objects with event, data, id fields.
         test "sse_event_fields_in_json" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/fields",
+                url: SSE_FX.url() + "/sse/fields",
                 headers: { },
                 body: "",
             });
-            let events = sse.next();
+            own events = sse.next();
             sse.close();
             if (events == null) { baml.sys.panic("expected SSE event fields"); }
-            let parsed: SseJsonEvent[] = baml.json.decode<SseJsonEvent[]>(events);
+            own parsed: SseJsonEvent[] = baml.json.decode<SseJsonEvent[]>(events);
             assert.equal(parsed.length(), 1);
             assert.equal(parsed[0].event, "custom");
             assert.equal(parsed[0].data, "payload");
@@ -258,16 +282,16 @@ testset "streaming_sse_primitives" {
         }
 
         test "sse_event_id_null_when_not_set" {
-            let sse = baml.http.send_sse(baml.http.Request {
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/no-id",
+                url: SSE_FX.url() + "/sse/no-id",
                 headers: { },
                 body: "",
             });
-            let events = sse.next();
+            own events = sse.next();
             sse.close();
             if (events == null) { baml.sys.panic("expected SSE event without id"); }
-            let parsed: SseJsonEvent[] = baml.json.decode<SseJsonEvent[]>(events);
+            own parsed: SseJsonEvent[] = baml.json.decode<SseJsonEvent[]>(events);
             assert.equal(parsed.length(), 1);
             // id should be null when not set.
             assert.is_true(parsed[0].id == null)
@@ -276,16 +300,16 @@ testset "streaming_sse_primitives" {
         // ─── 4xx error ───────────────────────────────────────────────────────
 
         test "sse_http_4xx_error" {
-            let ok = {
-                let _ = baml.http.send_sse(baml.http.Request {
+            own ok = {
+                own _ = baml.http.send_sse(baml.http.Request {
                     method: "GET",
-                    url: fx.base_url + "/sse/status/403",
+                    url: SSE_FX.url() + "/sse/status/403",
                     headers: { },
                     body: "",
                 });
                 baml.sys.panic("expected send_sse on a 403 response to throw")
             } catch (e) {
-                let err: baml.errors.Io => {
+                own err: baml.errors.Io => {
                     assert.contains(err.message, "403");
                     true
                 }
@@ -297,14 +321,14 @@ testset "streaming_sse_primitives" {
 
         // A single 50KB data field round-trips intact.
         test "sse_large_event_payload" {
-            let large_data = "x".repeat(50000);
-            let sse = baml.http.send_sse(baml.http.Request {
+            own large_data = "x".repeat(50000);
+            own sse = baml.http.send_sse(baml.http.Request {
                 method: "GET",
-                url: fx.base_url + "/sse/large",
+                url: SSE_FX.url() + "/sse/large",
                 headers: { },
                 body: "",
             });
-            let events = sse.next();
+            own events = sse.next();
             sse.close();
             if (events == null) { baml.sys.panic("expected large SSE payload"); }
             assert.contains(events, large_data)

@@ -32,8 +32,8 @@ function AnthMockAsk_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthMockAsk(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthMockAsk_spec(question = question).call(client = client, on_event = on_event)
+function AnthMockAsk(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockAsk_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // The SYSTEM message ends in a cache delimiter, which puts `cache_control` on
@@ -56,8 +56,8 @@ function AnthMockCached_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthMockCached(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthMockCached_spec(question = question).call(client = client, on_event = on_event)
+function AnthMockCached(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockCached_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // A stable prefix and a variable suffix inside one user turn, after a picture,
@@ -66,7 +66,7 @@ function AnthCachedMidTurn_spec(picture: image, question: string) -> ai.Function
     ai.FunctionSpec<string> {
         spec_name: "AnthCachedMidTurn",
         target_function: AnthCachedMidTurn,
-        args: { "picture": picture, "question": question },
+        args: { "picture": picture.clone(), "question": question },
         default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -78,8 +78,8 @@ function AnthCachedMidTurn_spec(picture: image, question: string) -> ai.Function
     }
 }
 
-function AnthCachedMidTurn(picture: image, question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthCachedMidTurn_spec(picture = picture, question = question).call(client = client, on_event = on_event)
+function AnthCachedMidTurn(picture: image, question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCachedMidTurn_spec(picture = picture, question = question).call(client = own client, on_event = own on_event)
 }
 
 // `args` as written, and the positions that send no breakpoint.
@@ -87,7 +87,7 @@ function AnthCacheArgs_spec(args: json) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "AnthCacheArgs",
         target_function: AnthCacheArgs,
-        args: { "args": args },
+        args: { "args": args.clone() },
         default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -102,8 +102,8 @@ function AnthCacheArgs_spec(args: json) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthCacheArgs(args: json, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthCacheArgs_spec(args = args).call(client = client, on_event = on_event)
+function AnthCacheArgs(args: json, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCacheArgs_spec(args = args).call(client = own client, on_event = own on_event)
 }
 
 // Role metadata is not a cache channel: a `cache_control` key there is not sent.
@@ -123,8 +123,8 @@ function AnthRoleMetadata_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthRoleMetadata(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthRoleMetadata_spec(question = question).call(client = client, on_event = on_event)
+function AnthRoleMetadata(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthRoleMetadata_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // An assistant-first prompt with NO system content: the shape that used to
@@ -143,8 +143,8 @@ function AnthAssistantFirst_spec() -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthAssistantFirst(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthAssistantFirst_spec().call(client = client, on_event = on_event)
+function AnthAssistantFirst(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthAssistantFirst_spec().call(client = own client, on_event = own on_event)
 }
 
 // An ordinary single-user-message prompt, for journal-only assertions.
@@ -162,12 +162,12 @@ function AnthMockPlain_spec() -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthMockPlain(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthMockPlain_spec().call(client = client, on_event = on_event)
+function AnthMockPlain(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockPlain_spec().call(client = own client, on_event = own on_event)
 }
 
 function anth_weather(city: string) -> string {
-    let where = city;
+    own where = city;
     "sunny in " + where
 }
 
@@ -185,8 +185,8 @@ function AnthMockTools_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthMockTools(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthMockTools_spec(question = question).call(client = client, on_event = on_event)
+function AnthMockTools(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockTools_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 // A leading literal keeps the media part at a known index: the rendered parts
@@ -195,7 +195,7 @@ function AnthMockVision_spec(picture: image) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "AnthMockVision",
         target_function: AnthMockVision,
-        args: { "picture": picture },
+        args: { "picture": picture.clone() },
         default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -205,15 +205,15 @@ function AnthMockVision_spec(picture: image) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthMockVision(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthMockVision_spec(picture = picture).call(client = client, on_event = on_event)
+function AnthMockVision(picture: image, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockVision_spec(picture = picture).call(client = own client, on_event = own on_event)
 }
 
 function AnthMockListen_spec(clip: audio) -> ai.FunctionSpec<string> {
     ai.FunctionSpec<string> {
         spec_name: "AnthMockListen",
         target_function: AnthMockListen,
-        args: { "clip": clip },
+        args: { "clip": clip.clone() },
         default_client: anthropic.Client.new(model = "claude-haiku-4-5"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
@@ -223,15 +223,15 @@ function AnthMockListen_spec(clip: audio) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthMockListen(clip: audio, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthMockListen_spec(clip = clip).call(client = client, on_event = on_event)
+function AnthMockListen(clip: audio, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthMockListen_spec(clip = clip).call(client = own client, on_event = own on_event)
 }
 
 // ─── shared helpers ──────────────────────────────────────────────────────────
 
 // A complete non-streaming Messages response with one text block.
 function anth_canned_text(text: string, stop_reason: string) -> string {
-    let head = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"${text}"}]`;
+    own head = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"${text}"}]`;
     `${head},"stop_reason":"${stop_reason}","usage":{"input_tokens":9,"output_tokens":2,"cache_read_input_tokens":4,"cache_creation_input_tokens":6}}`
 }
 
@@ -239,16 +239,16 @@ function anth_canned_text(text: string, stop_reason: string) -> string {
 // is the point: a 4xx must never come back as a retry-safe NetworkFailure.
 function anth_failure_label(e: unknown) -> string {
     match (e) {
-        let r: ai.errors.RateLimited => "RateLimited",
-        let n: ai.errors.NetworkFailure => `NetworkFailure:${n.detail}`,
-        let i: ai.errors.InvalidRequest => `InvalidRequest:${i.detail}`,
-        let p: ai.errors.ParseFailed => `ParseFailed:${p.raw_output}`,
-        let p: ai.errors.InvalidResponse => `InvalidResponse:${p.message}`,
-        let p: ai.errors.ProviderError => `ProviderError:${p.error_type ?? ""}: ${p.message}`,
-        let f: ai.errors.FinishReasonError => {
+        borrow r: ai.errors.RateLimited => "RateLimited",
+        borrow n: ai.errors.NetworkFailure => `NetworkFailure:${n.detail}`,
+        borrow i: ai.errors.InvalidRequest => `InvalidRequest:${i.detail}`,
+        borrow p: ai.errors.ParseFailed => `ParseFailed:${p.raw_output}`,
+        borrow p: ai.errors.InvalidResponse => `InvalidResponse:${p.message}`,
+        borrow p: ai.errors.ProviderError => `ProviderError:${p.error_type ?? ""}: ${p.message}`,
+        borrow f: ai.errors.FinishReasonError => {
             `FinishReasonError:${f.finish_reason.to_string()}:${f.raw_output}`
         },
-        let f: ai.errors.Refused => "Refused",
+        borrow f: ai.errors.Refused => "Refused",
         _ => `other:${e.to_string()}`,
     }
 }
@@ -256,13 +256,13 @@ function anth_failure_label(e: unknown) -> string {
 // One SseStream batch string (a JSON array of {event,data,id}) from raw
 // `data:` payloads — the input `decode_batch` consumes.
 function anth_batch(payloads: string[]) -> string {
-    let items: map<string, unknown>[] = [];
-    for (let payload in payloads) {
-        let item: map<string, unknown> = {};
-        let _ = item.set("event", null);
-        let _ = item.set("data", payload);
-        let _ = item.set("id", null);
-        items.push(item);
+    own items: map<string, unknown>[] = [];
+    for (borrow payload in payloads) {
+        own item: map<string, unknown> = {};
+        own _ = item.set("event", null);
+        own _ = item.set("data", payload);
+        own _ = item.set("id", null);
+        items.push(own item);
     }
     baml.json.stringify(items)
 }
@@ -272,16 +272,16 @@ function anth_batch(payloads: string[]) -> string {
 // structural stand-in for searching the serialized body text.
 function _anth_json_any(j: json, pred: (string, json) -> bool) -> bool {
     match (j) {
-        let m: map<string, json> => {
-            for (let k in m.keys()) {
-                let v = m.get(k);
+        borrow m: map<string, json> => {
+            for (own k in m.keys()) {
+                borrow v = m.get(k);
                 if (pred(k, v) || _anth_json_any(v, pred)) {
                     return true;
                 }
             }
             false
         },
-        let arr: json[] => arr.some((item) -> { _anth_json_any(item, pred) }),
+        borrow arr: json[] => arr.some((item) -> { _anth_json_any(item, pred) }),
         _ => false,
     }
 }
@@ -291,7 +291,7 @@ function anth_render_body(
     spec: ai.FunctionSpec<string>,
     journal: ai.Journal,
 ) -> json {
-    let req = anthropic.internal.render(
+    own req = anthropic.internal.render(
         cl,
         ai.ModelTurnInput {
             prompt: spec.prompt_template,
@@ -305,24 +305,26 @@ function anth_render_body(
 
 // The same ModelTurnInput `anth_render_body` builds, for calls that go through
 // the ai.Client interface instead of the internal render function.
-function anth_turn_input(spec: ai.FunctionSpec<string>) -> ai.ModelTurnInput {
-    let s = spec;
+function anth_turn_input(own spec: ai.FunctionSpec<string>) -> ai.ModelTurnInput {
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: s.prompt_template,
+        prompt: own prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: s.tools(),
-        output_type: s.output_type(),
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
 // `invoke` through the interface, as a string, so a caller can catch_all it.
 function anth_invoke_label(cl: anthropic.Client, input: ai.ModelTurnInput) -> string {
-    let turn = cl.invoke(input);
+    own turn = cl.invoke(input);
     `blocks=${turn.content.length()}`
 }
 
 function anth_stream_value(cl: anthropic.Client) -> string {
-    let stream = ai.stream.from_spec<string>(
+    own stream = ai.stream.from_spec<string>(
         AnthMockAsk_spec("Say pong."),
         client = cl,
     );
@@ -336,18 +338,18 @@ function anth_stream_value(cl: anthropic.Client) -> string {
 // no `tools`/`tool_choice` for a tool-less spec, and cached tokens read out of
 // `usage.cache_read_input_tokens` instead of the hardcoded null.
 function anthropic_request_shape() -> string {
-    let canned = anth_canned_text("pong", "end_turn");
+    own canned = anth_canned_text("pong", "end_turn");
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockAsk_spec("Say pong."));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own result = ai.Agent.new(client = own cl).run(AnthMockAsk_spec("Say pong."));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 `value=${result.value}`,
                 `method=${sent.method}`,
@@ -377,7 +379,7 @@ function _anth_usage(usage: ai.events.ModelUsage[]) -> ai.events.Usage? {
 }
 
 test "anthropic_request_shape" {
-    let got = anthropic_request_shape();
+    own got = anthropic_request_shape();
     assert.contains(got, "value=pong|");
     assert.contains(got, "method=POST|");
     assert.contains(got, "path=/v1/messages|");
@@ -404,14 +406,14 @@ function anthropic_request_timeout() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(anth_canned_text("pong", "end_turn"))],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(20),
             );
-            let outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain_spec())) catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
+            own outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain_spec())) catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -430,15 +432,15 @@ test "anthropic_request_timeout" {
 // `query_params` reach the URL; and `request_body` deep-merges LAST, with a
 // null override deleting the client's own default.
 function anthropic_params_and_passthrough() -> string {
-    let canned = anth_canned_text("ok", "end_turn");
+    own canned = anth_canned_text("ok", "end_turn");
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let overrides: baml.json.json = {
+            own overrides: baml.json.json = {
                 "max_tokens": null,
                 "metadata": { "user_id": "u1" },
             };
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -448,7 +450,7 @@ function anthropic_params_and_passthrough() -> string {
                 top_k = 40,
                 stop_sequences = ["STOP"],
                 thinking = anthropic.ThinkingConfig.enabled(1024),
-                request_body = overrides,
+                request_body = own overrides,
                 headers = {
                     "anthropic-beta": "context-1m-2025-08-07",
                     "anthropic-version": "2024-01-01",
@@ -456,9 +458,9 @@ function anthropic_params_and_passthrough() -> string {
                 },
                 query_params = { "beta": "true" },
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi"));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own result = ai.Agent.new(client = own cl).run(AnthMockAsk_spec("hi"));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 `value=${result.value}`,
                 `query=${sent.query() ?? "-"}`,
@@ -479,7 +481,7 @@ function anthropic_params_and_passthrough() -> string {
 }
 
 test "anthropic_params_and_passthrough" {
-    let got = anthropic_params_and_passthrough();
+    own got = anthropic_params_and_passthrough();
     assert.contains(got, "query=beta=true|");
     assert.contains(got, "beta=context-1m-2025-08-07|");
     // user headers land before the defaults are frozen …
@@ -500,26 +502,26 @@ test "anthropic_params_and_passthrough" {
 // A `${cache(args = args)}` puts `cache_control: args` on the block before it, and a
 // message without one stays clean.
 function anthropic_cache_control_placement() -> json {
-    let canned = anth_canned_text("ok", "end_turn");
+    own canned = anth_canned_text("ok", "end_turn");
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let _ = ai.Agent.new(client = cl).run(AnthMockCached_spec("hi"));
+            own _ = ai.Agent.new(client = own cl).run(AnthMockCached_spec("hi"));
             mock.last_request().json()
         },
     )
 }
 
 test "anthropic_cache_control_placement" {
-    let body = anthropic_cache_control_placement();
-    let system: json = [{ "type": "text", "text": "Follow the rules.", "cache_control": { "type": "ephemeral" } }];
+    own body = anthropic_cache_control_placement();
+    own system: json = [{ "type": "text", "text": "Follow the rules.", "cache_control": { "type": "ephemeral" } }];
     assert.equal(baml.json.path<json>(body, ".system"), system);
-    let user: json = [{ "type": "text", "text": "hi" }];
+    own user: json = [{ "type": "text", "text": "hi" }];
     assert.equal(baml.json.path<json>(body, ".messages[0].content"), user)
 }
 
@@ -527,28 +529,28 @@ test "anthropic_cache_control_placement" {
 // the message has; `ttl` reaches the wire; the text after it is its own block,
 // trimmed where it faced the delimiter.
 test "anthropic_cache_delimiter_mid_turn" {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let body = anth_render_body(cl, AnthCachedMidTurn_spec(picture, "Describe it."), ai.Journal { log: [] });
-    let content = baml.json.path<json[]>(body, ".messages[0].content");
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
+    own body = anth_render_body(cl, AnthCachedMidTurn_spec(picture, "Describe it."), ai.Journal { log: [] });
+    own content = baml.json.path<json[]>(body, ".messages[0].content");
     assert.equal(content.length(), 4);
-    let before: json = { "type": "text", "text": "Before." };
+    own before: json = { "type": "text", "text": "Before." };
     assert.equal(content[0], before);
     // the picture is its own block, and carries no breakpoint
     assert.equal(baml.json.path<string>(content[1], ".type"), "image");
     assert.equal(baml.json.path_or<json>(content[1], ".cache_control", null), null);
-    let after: json = {
+    own after: json = {
         "type": "text",
         "text": "After.",
         "cache_control": { "type": "ephemeral", "ttl": "1h" },
     };
     assert.equal(content[2], after);
-    let question: json = { "type": "text", "text": "Describe it." };
+    own question: json = { "type": "text", "text": "Describe it." };
     assert.equal(content[3], question)
 }
 
 function _anth_cache_args(args: json) -> json {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
     anth_render_body(cl, AnthCacheArgs_spec(args), ai.Journal { log: [] })
 }
 
@@ -556,21 +558,21 @@ function _anth_cache_args(args: json) -> json {
 // not merged with the default, a nested null kept. A delimiter with nothing
 // before it in its message sets nothing.
 test "anthropic_cache_delimiter_args_as_written" {
-    let rules: json = [{ "type": "text", "text": "Rules." }];
+    own rules: json = [{ "type": "text", "text": "Rules." }];
 
-    let object_args: json = { "ttl": "1h", "type": "ephemeral", "extra": { "keep": null } };
-    let with_object = _anth_cache_args(object_args);
+    own object_args: json = { "ttl": "1h", "type": "ephemeral", "extra": { "keep": null } };
+    own with_object = _anth_cache_args(object_args);
     assert.equal(baml.json.path<json>(with_object, ".system"), rules);
-    let stable_object: json = {
+    own stable_object: json = {
         "type": "text",
         "text": "Stable.",
         "cache_control": { "ttl": "1h", "type": "ephemeral", "extra": { "keep": null } },
     };
     assert.equal(baml.json.path<json>(with_object, ".messages[0].content[0]"), stable_object);
 
-    let with_string = _anth_cache_args("1h");
+    own with_string = _anth_cache_args("1h");
     assert.equal(baml.json.path<json>(with_string, ".system"), rules);
-    let stable_string: json = { "type": "text", "text": "Stable.", "cache_control": "1h" };
+    own stable_string: json = { "type": "text", "text": "Stable.", "cache_control": "1h" };
     assert.equal(baml.json.path<json>(with_string, ".messages[0].content[0]"), stable_string)
 }
 
@@ -596,8 +598,8 @@ function AnthCacheDefault_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthCacheDefault(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthCacheDefault_spec(question = question).call(client = client, on_event = on_event)
+function AnthCacheDefault(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCacheDefault_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function AnthCacheNamed_spec(question: string) -> ai.FunctionSpec<string> {
@@ -617,43 +619,43 @@ function AnthCacheNamed_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthCacheNamed(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthCacheNamed_spec(question = question).call(client = client, on_event = on_event)
+function AnthCacheNamed(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthCacheNamed_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 test "anthropic_cache_default_args" {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let ephemeral: json = { "type": "ephemeral" };
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own ephemeral: json = { "type": "ephemeral" };
     assert.equal(cl.default_cache_args(), ephemeral);
 
-    let body = anth_render_body(cl, AnthCacheDefault_spec("Variable."), ai.Journal { log: [] });
-    let system: json = [{ "type": "text", "text": "Follow the rules.", "cache_control": { "type": "ephemeral" } }];
+    own body = anth_render_body(cl, AnthCacheDefault_spec("Variable."), ai.Journal { log: [] });
+    own system: json = [{ "type": "text", "text": "Follow the rules.", "cache_control": { "type": "ephemeral" } }];
     assert.equal(baml.json.path<json>(body, ".system"), system);
-    let user: json = [
+    own user: json = [
         { "type": "text", "text": "Stable.", "cache_control": { "type": "ephemeral" } },
         { "type": "text", "text": "Variable." },
     ];
     assert.equal(baml.json.path<json>(body, ".messages[0].content"), user);
 
     // null `args` is the default too
-    let nulled = _anth_cache_args(null);
-    let stable: json = { "type": "text", "text": "Stable.", "cache_control": { "type": "ephemeral" } };
+    own nulled = _anth_cache_args(null);
+    own stable: json = { "type": "text", "text": "Stable.", "cache_control": { "type": "ephemeral" } };
     assert.equal(baml.json.path<json>(nulled, ".messages[0].content[0]"), stable);
 
-    let named = anth_render_body(cl, AnthCacheNamed_spec("hi"), ai.Journal { log: [] });
-    let with_ttl: json = { "type": "ephemeral", "ttl": "1h" };
+    own named = anth_render_body(cl, AnthCacheNamed_spec("hi"), ai.Journal { log: [] });
+    own with_ttl: json = { "type": "ephemeral", "ttl": "1h" };
     assert.equal(baml.json.path<json>(named, ".system[0].cache_control"), with_ttl)
 }
 
 function anthropic_role_metadata_is_not_a_cache_channel() -> bool {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let spec = AnthRoleMetadata_spec("hi");
-    let journal = ai.Journal {
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own spec = AnthRoleMetadata_spec("hi");
+    own journal = ai.Journal {
         log: [
             ai.events.UserMessage.of(["more"], metadata = { "cache_control": { "type": "ephemeral" } }),
         ],
     };
-    let body = anth_render_body(cl, spec, journal);
+    own body = anth_render_body(cl, spec, journal);
     _anth_json_any(body, (k, v) -> { k == "cache_control" })
 }
 
@@ -664,8 +666,8 @@ test "anthropic_role_metadata_is_not_a_cache_channel" {
 // BUG 7.1: an assistant-first prompt with no system content used to send
 // `messages[0].role == "assistant"`, which the API rejects outright.
 function anthropic_assistant_first_gets_leading_user() -> string {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let body = anth_render_body(cl, AnthAssistantFirst_spec(), ai.Journal { log: [] });
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own body = anth_render_body(cl, AnthAssistantFirst_spec(), ai.Journal { log: [] });
     [
         `role0=${baml.json.path_or<string>(body, ".messages[0].role", "-")}`,
         `text0=${baml.json.path_or<string>(body, ".messages[0].content[0].text", "-")}`,
@@ -674,7 +676,7 @@ function anthropic_assistant_first_gets_leading_user() -> string {
 }
 
 test "anthropic_assistant_first_gets_leading_user" {
-    let got = anthropic_assistant_first_gets_leading_user();
+    own got = anthropic_assistant_first_gets_leading_user();
     assert.contains(got, "role0=user|");
     assert.contains(got, "text0=(continue)|");
     assert.contains(got, "role1=assistant")
@@ -686,8 +688,8 @@ test "anthropic_assistant_first_gets_leading_user" {
 // client survives sanitization and is dropped by the client's own lowering —
 // either way no empty message reaches the wire.
 function anthropic_reasoning_only_turn_is_dropped() -> json {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let journal = ai.Journal {
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own journal = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [ai.content.Reasoning { summary: "quietly thinking" }],
@@ -700,7 +702,7 @@ function anthropic_reasoning_only_turn_is_dropped() -> json {
 }
 
 test "anthropic_reasoning_only_turn_is_dropped" {
-    let messages = baml.json.path<json[]>(anthropic_reasoning_only_turn_is_dropped(), ".messages");
+    own messages = baml.json.path<json[]>(anthropic_reasoning_only_turn_is_dropped(), ".messages");
     // the prompt's user message is the ONLY message left, and it is not empty
     assert.equal(messages.length(), 1);
     assert.equal(baml.json.path<string>(messages[0], ".role"), "user");
@@ -713,8 +715,8 @@ test "anthropic_reasoning_only_turn_is_dropped" {
 // neighbours, so the roles alternate and both user payloads survive in order
 // inside one message.
 function anthropic_reasoning_only_turn_mid_conversation() -> string {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let journal = ai.Journal {
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own journal = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [ai.content.Text { text: "4" }],
@@ -730,7 +732,7 @@ function anthropic_reasoning_only_turn_mid_conversation() -> string {
             ai.events.UserMessage.new("And 4+4?"),
         ],
     };
-    let body = anth_render_body(cl, AnthMockPlain_spec(), journal);
+    own body = anth_render_body(cl, AnthMockPlain_spec(), journal);
     [
         `count=${baml.json.path_or<int>(body, ".messages.length", -1)}`,
         `role0=${baml.json.path_or<string>(body, ".messages[0].role", "-")}`,
@@ -743,7 +745,7 @@ function anthropic_reasoning_only_turn_mid_conversation() -> string {
 }
 
 test "anthropic_reasoning_only_turn_mid_conversation" {
-    let got = anthropic_reasoning_only_turn_mid_conversation();
+    own got = anthropic_reasoning_only_turn_mid_conversation();
     assert.contains(got, "role0=user|");
     assert.contains(got, "role1=assistant|");
     assert.contains(got, "role2=user|");
@@ -757,8 +759,8 @@ test "anthropic_reasoning_only_turn_mid_conversation" {
 // An orphaned tool call — one with no result before the next user turn — is
 // closed by ai.wire.sanitize_for_client rather than sent unanswered.
 function anthropic_orphaned_tool_call_is_closed() -> string {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let journal = ai.Journal {
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own journal = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [
@@ -770,7 +772,7 @@ function anthropic_orphaned_tool_call_is_closed() -> string {
             ai.events.UserMessage.new("never mind"),
         ],
     };
-    let body = anth_render_body(cl, AnthMockPlain_spec(), journal);
+    own body = anth_render_body(cl, AnthMockPlain_spec(), journal);
     [
         `type=${baml.json.path_or<string>(body, ".messages[2].content[0].type", "-")}`,
         `id=${baml.json.path_or<string>(body, ".messages[2].content[0].tool_use_id", "-")}`,
@@ -779,7 +781,7 @@ function anthropic_orphaned_tool_call_is_closed() -> string {
 }
 
 test "anthropic_orphaned_tool_call_is_closed" {
-    let got = anthropic_orphaned_tool_call_is_closed();
+    own got = anthropic_orphaned_tool_call_is_closed();
     assert.contains(got, "type=tool_result|");
     assert.contains(got, "id=t1|");
     assert.contains(got, "is_error=true")
@@ -789,20 +791,20 @@ test "anthropic_orphaned_tool_call_is_closed" {
 // tool_use blocks are replayed, and consecutive tool results coalesce into ONE
 // user message (the API requires exactly that).
 function anthropic_tool_round_trip() -> string {
-    let first = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"tool_use","id":"toolu_a","name":"anth_weather","input":{"city":"SF"}},{"type":"tool_use","id":"toolu_b","name":"anth_weather","input":{"city":"NY"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`;
+    own first = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"tool_use","id":"toolu_a","name":"anth_weather","input":{"city":"SF"}},{"type":"tool_use","id":"toolu_b","name":"anth_weather","input":{"city":"NY"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`;
     root.llm_mock.mock_json_serve(
         [
             root.llm_mock.MockResponse.ok(first),
             root.llm_mock.MockResponse.ok(anth_canned_text("done", "end_turn")),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockTools_spec("weather?"));
-            let body = mock.last_request().json();
+            own result = ai.Agent.new(client = own cl).run(AnthMockTools_spec("weather?"));
+            own body = mock.last_request().json();
             [
                 `value=${result.value}`,
                 `requests=${mock.request_count()}`,
@@ -822,7 +824,7 @@ function anthropic_tool_round_trip() -> string {
 }
 
 test "anthropic_tool_round_trip" {
-    let got = anthropic_tool_round_trip();
+    own got = anthropic_tool_round_trip();
     assert.contains(got, "value=done|");
     assert.contains(got, "requests=2|");
     assert.contains(got, "tool_name=anth_weather|");
@@ -845,16 +847,16 @@ test "anthropic_tool_round_trip" {
 // used to map to Complete, so a truncated candidate was reported as a success.
 // They are truncations now, exactly like max_tokens.
 function anthropic_stop_reason_outcome(stop_reason: string) -> string {
-    let canned = anth_canned_text("pong", stop_reason);
+    own canned = anth_canned_text("pong", stop_reason);
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let outcome = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi")).value catch_all (e) {
+            own outcome = ai.Agent.new(client = own cl).run(AnthMockAsk_spec("hi")).value catch_all (e) {
                 _ => anth_failure_label(e),
             };
             outcome
@@ -892,16 +894,16 @@ test "anthropic_stop_reason_refusal" {
 // A non-2xx status is classified by ai.wire.send_as; a 401 must not be a
 // retry-safe NetworkFailure.
 function anthropic_http_error(status: int) -> string {
-    let canned = `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`;
+    own canned = `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(status, canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let outcome = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi")).value catch_all (e) {
+            own outcome = ai.Agent.new(client = own cl).run(AnthMockAsk_spec("hi")).value catch_all (e) {
                 _ => anth_failure_label(e),
             };
             outcome
@@ -926,7 +928,7 @@ test "anthropic_http_error_503" {
 // Text deltas accumulate; thinking deltas deliberately do NOT (they are not
 // part of the answer the parser sees), and `stream: true` reaches the wire.
 function anthropic_stream_text() -> string {
-    let events = [
+    own events = [
         root.llm_mock.sse_event(
             "message_start",
             `{"type":"message_start","message":{"id":"m","model":"claude-haiku-4-5","usage":{"input_tokens":5,"cache_read_input_tokens":2}}}`,
@@ -957,20 +959,20 @@ function anthropic_stream_text() -> string {
     root.llm_mock.mock_sse_serve(
         events,
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let value = anth_stream_value(cl);
-            let sent = mock.last_request();
+            own value = anth_stream_value(cl);
+            own sent = mock.last_request();
             [`value=${value}`, `stream=${baml.json.path<bool>(sent.json(), ".stream")}`].join("|")
         },
     )
 }
 
 test "anthropic_stream_text" {
-    let got = anthropic_stream_text();
+    own got = anthropic_stream_text();
     assert.contains(got, "value=pong|");
     assert.contains(got, "stream=true")
 }
@@ -978,7 +980,7 @@ test "anthropic_stream_text" {
 // A streamed turn reports the cache split a non-streamed one does: input
 // excludes both cache counts, which arrive in message_start.
 function anthropic_stream_usage_splits_the_cache() -> string {
-    let events = [
+    own events = [
         root.llm_mock.sse_event(
             "message_start",
             `{"type":"message_start","message":{"id":"m","model":"claude-haiku-4-5","usage":{"input_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}}`,
@@ -1000,13 +1002,13 @@ function anthropic_stream_usage_splits_the_cache() -> string {
     root.llm_mock.mock_sse_serve(
         events,
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = AnthMockAsk_spec("Say pong.");
-            let turn = cl
+            own spec = AnthMockAsk_spec("Say pong.");
+            own turn = cl
                 .invoke_stream(
                 ai.ModelTurnInput {
                     prompt: spec.prompt_template,
@@ -1016,7 +1018,7 @@ function anthropic_stream_usage_splits_the_cache() -> string {
                 },
                 )
                 .final_turn();
-            let u = ai.events.usage_for(ai.events.call_usage(turn.calls), ai.events.ModelKey { provider: "anthropic", model: "claude-haiku-4-5" });
+            own u = ai.events.usage_for(ai.events.call_usage(turn.calls), ai.events.ModelKey { provider: "anthropic", model: "claude-haiku-4-5" });
             `${u?.input_tokens ?? -1}/${u?.cached_input_tokens ?? -1}/${u?.cache_write_input_tokens ?? -1}/${u?.uncached_input_tokens ?? -1}/${u?.output_tokens ?? -1}/${u?.reasoning_tokens ?? -1}`
         },
     )
@@ -1038,7 +1040,7 @@ function anthropic_stream_first_token_timeout() -> string {
         (mock: root.llm_mock.MockSseServer) -> {
             // The mock holds the first event for 10s, so only the 20ms TTFT can
             // end this call, however slow the machine is.
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -1047,8 +1049,8 @@ function anthropic_stream_first_token_timeout() -> string {
                     first_token_timeout: baml.time.Duration.from_milliseconds(20),
                 },
             );
-            let outcome = anth_stream_value(cl) catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
+            own outcome = anth_stream_value(cl) catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -1067,7 +1069,7 @@ test "anthropic_stream_first_token_timeout" {
 // `par` as a completed answer — silent data corruption reported as success,
 // with nothing for ai.clients.Retry to act on.
 function anthropic_stream_truncated() -> string {
-    let events = [
+    own events = [
         root.llm_mock.sse_event(
             "message_start",
             `{"type":"message_start","message":{"id":"m","model":"claude-haiku-4-5","usage":{"input_tokens":5}}}`,
@@ -1080,7 +1082,7 @@ function anthropic_stream_truncated() -> string {
     root.llm_mock.mock_sse_serve(
         events,
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -1093,7 +1095,7 @@ function anthropic_stream_truncated() -> string {
 }
 
 test "anthropic_stream_truncated" {
-    let got = anthropic_stream_truncated();
+    own got = anthropic_stream_truncated();
     // retry-safe transport failure, not `par` as a Complete turn
     assert.contains(got, "NetworkFailure:stream ended before the provider's terminal event")
 }
@@ -1102,7 +1104,7 @@ test "anthropic_stream_truncated" {
 // short but SUCCESSFUL response. It is now the precise typed failure, and its
 // retry safety follows the provider's error type.
 function anthropic_stream_error_event(payload: string) -> string {
-    let events = [
+    own events = [
         root.llm_mock.sse_event(
             "message_start",
             `{"type":"message_start","message":{"id":"m","usage":{"input_tokens":5}}}`,
@@ -1116,7 +1118,7 @@ function anthropic_stream_error_event(payload: string) -> string {
     root.llm_mock.mock_sse_serve(
         events,
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -1160,11 +1162,11 @@ test "anthropic_stream_error_auth" {
 // `send_sse` reports is now routed through the same classifier the
 // non-streaming path uses.
 function anthropic_stream_http_error(status: int) -> string {
-    let canned = `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`;
+    own canned = `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(status, canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -1194,8 +1196,8 @@ test "anthropic_stream_http_error_500" {
 // ai.stream.Event cannot carry tool calls or thinking yet (PLAN §6), so the
 // decoder folds them into AnthStreamState; token counts ride on TurnMeta.
 function anthropic_decode_tool_stream() -> json {
-    let state = anthropic.internal.AnthStreamState.new();
-    let batch = anth_batch(
+    own state = anthropic.internal.AnthStreamState.new();
+    own batch = anth_batch(
         [
             `{"type":"message_start","message":{"id":"m1","model":"claude-haiku-4-5","usage":{"input_tokens":11,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}}`,
             `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Hel"}}`,
@@ -1210,30 +1212,30 @@ function anthropic_decode_tool_stream() -> json {
             `{"type":"message_stop"}`,
         ],
     );
-    let seen: string[] = [];
-    for (let ev in anthropic.internal.decode_batch(batch, state)) {
+    own seen: string[] = [];
+    for (borrow ev in anthropic.internal.decode_batch(batch, mut state)) {
         match (ev) {
-            let d: ai.stream.TextDelta => {
+            borrow d: ai.stream.TextDelta => {
                 seen.push(`text:${d.text}`);
                 null
             },
-            let m: ai.stream.TurnMeta => {
+            borrow m: ai.stream.TurnMeta => {
                 seen.push(
                     `meta:${m.stop_reason ?? "-"}/${m.usage?.input_tokens ?? -1}/${m.usage?.output_tokens ?? -1}/${m.usage?.cached_input_tokens ?? -1}/${m.usage?.cache_write_input_tokens ?? -1}/${m.usage?.uncached_input_tokens ?? -1}/${m.usage?.reasoning_tokens ?? -1}`,
                 );
                 null
             },
-            let d: ai.stream.TurnDone => {
+            borrow d: ai.stream.TurnDone => {
                 seen.push("done");
                 null
             },
             // Content with no text of its own (thinking, tool input): it only
             // feeds the token deadlines, so it is not part of what this checks.
-            let c: ai.stream.ContentSeen => null,
+            borrow c: ai.stream.ContentSeen => null,
         };
     }
-    let calls: json[] = [];
-    for (let u in state.tool_uses()) {
+    own calls: json[] = [];
+    for (own u in state.tool_uses()) {
         calls.push({ "id": u.id, "name": u.name, "args": baml.json.from(u.args) });
     }
     {
@@ -1270,10 +1272,10 @@ test "anthropic_decode_tool_stream" {
 
 // A malformed nonempty `data:` payload is an invalid provider response.
 function anthropic_decode_rejects_garbage() -> bool {
-    let state = anthropic.internal.AnthStreamState.new();
-    let batch = anth_batch(["not json at all"]);
-    anthropic.internal.decode_batch(batch, state) catch_all (e) {
-        let invalid: ai.errors.InvalidResponse => {
+    own state = anthropic.internal.AnthStreamState.new();
+    own batch = anth_batch(["not json at all"]);
+    anthropic.internal.decode_batch(batch, mut state) catch_all (e) {
+        own invalid: ai.errors.InvalidResponse => {
             return invalid.provider == "anthropic"
                 && invalid.raw_body == "not json at all"
                 && invalid.message != "";
@@ -1296,9 +1298,9 @@ test "anthropic_decode_rejects_garbage" {
 // `{"type":"input_audio"}` block, so every audio-bearing request was a
 // guaranteed provider 400; it is named client-side now, like video.
 function anthropic_audio_input_rejected() -> string {
-    let clip = baml.media.Audio.from_base64("QUJD", "audio/mp3");
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let label = baml.json.stringify(
+    own clip = baml.media.Audio.from_base64("QUJD", "audio/mp3");
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own label = baml.json.stringify(
         anth_render_body(cl, AnthMockListen_spec(clip), ai.Journal { log: [] }),
     ) catch_all (e) {
         _ => e.to_string(),
@@ -1307,7 +1309,7 @@ function anthropic_audio_input_rejected() -> string {
 }
 
 test "anthropic_audio_input_rejected" {
-    let got = anthropic_audio_input_rejected();
+    own got = anthropic_audio_input_rejected();
     assert.contains(got, "Anthropic does not support audio prompt input");
     // the invented block never reaches a body
     assert.is_true(!got.includes("input_audio"))
@@ -1317,9 +1319,9 @@ test "anthropic_audio_input_rejected" {
 // (jpeg/png/gif/webp) is a client-side error naming the type, not an opaque
 // provider 400 — `.svg` sources reach `baml.media.Image.infer_mime_type` as image/svg+xml.
 function anthropic_svg_image_rejected() -> string {
-    let picture = baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml");
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let label = baml.json.stringify(
+    own picture = baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml");
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own label = baml.json.stringify(
         anth_render_body(cl, AnthMockVision_spec(picture), ai.Journal { log: [] }),
     ) catch_all (e) {
         _ => e.to_string(),
@@ -1328,16 +1330,16 @@ function anthropic_svg_image_rejected() -> string {
 }
 
 test "anthropic_svg_image_rejected" {
-    let got = anthropic_svg_image_rejected();
+    own got = anthropic_svg_image_rejected();
     assert.contains(got, "image/svg+xml");
     assert.contains(got, "image/jpeg, image/png, image/gif and image/webp")
 }
 
 // A supported image still lowers to the documented base64 source shape.
 function anthropic_png_image_block() -> string {
-    let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let body = anth_render_body(cl, AnthMockVision_spec(picture), ai.Journal { log: [] });
+    own picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own body = anth_render_body(cl, AnthMockVision_spec(picture), ai.Journal { log: [] });
     [
         `type=${baml.json.path_or<string>(body, ".messages[0].content[1].type", "-")}`,
         `src=${baml.json.path_or<string>(body, ".messages[0].content[1].source.type", "-")}`,
@@ -1371,13 +1373,13 @@ function anth_missing_key_client() -> anthropic.Client {
 }
 
 function anthropic_missing_key_resolve() -> string {
-    let cl = anth_missing_key_client();
-    let outcome = cl.resolved_api_key() catch_all (e) {
+    own cl = anth_missing_key_client();
+    own outcome = cl.resolved_api_key() catch_all (e) {
         _ => `caught:${e.to_string()}`,
     };
     if (baml.env.get("ANTHROPIC_API_KEY") != null) {
         // the canonical variable is present: the fallback resolves it
-        let resolved = if (outcome.starts_with("caught:")) {
+        own resolved = if (outcome.starts_with("caught:")) {
             outcome
         } else {
             "resolved-from-env"
@@ -1389,21 +1391,21 @@ function anthropic_missing_key_resolve() -> string {
 }
 
 test "anthropic_missing_key_resolve" {
-    let got = anthropic_missing_key_resolve();
+    own got = anthropic_missing_key_resolve();
     assert.is_true(got == "resolved-from-env" || got.includes("ANTHROPIC_API_KEY"))
 }
 
 // The same misconfiguration through `invoke`: catchable at the client boundary,
 // which is what ai.clients.Fallback/Retry composition needs.
 function anthropic_missing_key_invoke() -> string {
-    let cl = anth_missing_key_client();
-    let outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain_spec())) catch_all (e) {
+    own cl = anth_missing_key_client();
+    own outcome = anth_invoke_label(cl, anth_turn_input(AnthMockPlain_spec())) catch_all (e) {
         _ => `caught:${e.to_string()}`,
     };
     if (baml.env.get("ANTHROPIC_API_KEY") != null) {
         // a key resolved: the request fails on transport against the closed
         // port instead, which is still a caught, typed failure.
-        let labeled = `key-present:${outcome}`;
+        own labeled = `key-present:${outcome}`;
         labeled
     } else {
         outcome
@@ -1411,7 +1413,7 @@ function anthropic_missing_key_invoke() -> string {
 }
 
 test "anthropic_missing_key_invoke" {
-    let got = anthropic_missing_key_invoke();
+    own got = anthropic_missing_key_invoke();
     // never a completed turn, never a panic past catch_all
     assert.contains(got, "caught:");
     assert.is_true(got.starts_with("key-present:") || got.includes("ANTHROPIC_API_KEY"))
@@ -1425,9 +1427,9 @@ test "anthropic_missing_key_invoke" {
 // optional parameter (the generated schema types it `["string","null"]` and
 // marks it required), so dropping it rewrote conversation history.
 function anthropic_replayed_tool_args_keep_nulls() -> json {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let args: map<string, unknown> = { "city": "SF", "unit": null };
-    let journal = ai.Journal {
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own args: map<string, unknown> = { "city": "SF", "unit": null };
+    own journal = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [ai.content.ToolUse { id: "t1", name: "anth_weather", args: args }],
@@ -1441,8 +1443,8 @@ function anthropic_replayed_tool_args_keep_nulls() -> json {
 }
 
 test "anthropic_replayed_tool_args_keep_nulls" {
-    let body = anthropic_replayed_tool_args_keep_nulls();
-    let input: json = { "city": "SF", "unit": null };
+    own body = anthropic_replayed_tool_args_keep_nulls();
+    own input: json = { "city": "SF", "unit": null };
     assert.equal(baml.json.path<json>(body, ".messages[1].content[0].input"), input);
     // the request's OWN unset optionals are still pruned
     assert.equal(baml.json.to<map<string, json>>(body).has("temperature"), false)
@@ -1454,17 +1456,17 @@ test "anthropic_replayed_tool_args_keep_nulls" {
 // output_tokens under extended thinking; it used to be dropped on the floor
 // with `reasoning_tokens: null` hardcoded.
 function anthropic_reasoning_tokens() -> string {
-    let canned = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":30,"output_tokens_details":{"thinking_tokens":21}}}`;
+    own canned = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":30,"output_tokens_details":{"thinking_tokens":21}}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = anthropic.Client.new(
+            own cl = anthropic.Client.new(
                 model = "claude-haiku-4-5",
                 api_key = "test-key",
                 base_url = mock.base_url(),
                 thinking = anthropic.ThinkingConfig.enabled(1024),
             );
-            let result = ai.Agent.new(client = cl).run(AnthMockAsk_spec("hi"));
+            own result = ai.Agent.new(client = own cl).run(AnthMockAsk_spec("hi"));
             [
                 `value=${result.value}`,
                 `output=${_anth_usage(result.usage)?.output_tokens ?? -1}`,
@@ -1475,7 +1477,7 @@ function anthropic_reasoning_tokens() -> string {
 }
 
 test "anthropic_reasoning_tokens" {
-    let got = anthropic_reasoning_tokens();
+    own got = anthropic_reasoning_tokens();
     assert.contains(got, "value=pong|");
     assert.contains(got, "output=30|");
     assert.contains(got, "reasoning=21")
@@ -1500,12 +1502,12 @@ function AnthLiveAsk_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthLiveAsk(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthLiveAsk_spec(question = question).call(client = client, on_event = on_event)
+function AnthLiveAsk(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthLiveAsk_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function anth_live_temperature(city: string) -> string {
-    let where = city;
+    own where = city;
     "The temperature in " + where + " is 21 degrees celsius."
 }
 
@@ -1523,8 +1525,8 @@ function AnthLiveTools_spec(question: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function AnthLiveTools(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    AnthLiveTools_spec(question = question).call(client = client, on_event = on_event)
+function AnthLiveTools(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AnthLiveTools_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
 function anth_live_answers() -> bool {
@@ -1532,7 +1534,7 @@ function anth_live_answers() -> bool {
 }
 
 function anth_live_streams() -> bool {
-    let stream = ai.stream.from_spec<string>(AnthLiveAsk_spec("Say pong."));
+    own stream = ai.stream.from_spec<string>(AnthLiveAsk_spec("Say pong."));
     stream.final().trim().length() > 0
 }
 
@@ -1570,7 +1572,7 @@ testset "live" with testing.Sequential() {
 // audio and video are Rejected everywhere.
 
 function _anth_media_body(media: image | audio | video | pdf) -> json {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
     anth_render_body(
         cl,
         AnthMockTools_spec("weather?"),
@@ -1582,8 +1584,8 @@ function _anth_media_body(media: image | audio | video | pdf) -> json {
 // message: [tool_result(text), tool_result(blocks), text, image]. The
 // text-only result keeps `content` as a plain string.
 function anthropic_journal_image_accepted() -> string {
-    let body = _anth_media_body(root.llm_mock.media_png());
-    let m = ".messages[2].content";
+    own body = _anth_media_body(root.llm_mock.media_png());
+    own m = ".messages[2].content";
     [
         baml.json.path<string>(body, ".messages[2].role"),
         baml.json.path<string>(body, `${m}[0].content`),
@@ -1608,7 +1610,7 @@ test "anthropic_journal_image_accepted" {
 // request exists, for a tool result exactly as for a user turn.
 function anthropic_journal_audio_rejected() -> string {
     baml.json.stringify(_anth_media_body(root.llm_mock.media_mp3())) catch_all (e) {
-        let invalid: ai.errors.InvalidRequest => invalid.detail,
+        own invalid: ai.errors.InvalidRequest => invalid.detail,
         _ => `unexpected error class: ${e.to_string()}`,
     }
 }
@@ -1620,9 +1622,9 @@ test "anthropic_journal_audio_rejected" {
 // `ai.wire.sanitize_for_client` closes a tool call still unanswered when a
 // user turn arrives, whatever the turn carries.
 function anthropic_orphaned_tool_call_closed_before_user_turn() -> string {
-    let cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
-    let args: map<string, unknown> = { "city": "SF" };
-    let journal = ai.Journal {
+    own cl = anthropic.Client.new(model = "claude-haiku-4-5", api_key = "test-key");
+    own args: map<string, unknown> = { "city": "SF" };
+    own journal = ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [ai.content.ToolUse { id: "t1", name: "anth_weather", args: args }],
@@ -1632,7 +1634,7 @@ function anthropic_orphaned_tool_call_closed_before_user_turn() -> string {
             ai.events.UserMessage.of(["never mind, look at this instead", root.llm_mock.media_png()]),
         ],
     };
-    let body = anth_render_body(cl, AnthMockPlain_spec(), journal);
+    own body = anth_render_body(cl, AnthMockPlain_spec(), journal);
     [
         baml.json.path<string>(body, ".messages[2].content[0].type"),
         baml.json.path<string>(body, ".messages[2].content[0].tool_use_id"),

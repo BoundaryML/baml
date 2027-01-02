@@ -49,6 +49,7 @@ bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[repr(transparent)]
     pub struct ValueHeaderFlags: u8 {
+        const BORROWED = 1 << 5;
         const IS_PANIC = 1 << 6;
         const BUSY = 1 << 7;
     }
@@ -111,6 +112,30 @@ impl Value {
     #[inline]
     pub const fn is_object(self) -> bool {
         self.header.type_tag.is_object()
+    }
+
+    #[inline]
+    pub const fn is_borrowed(self) -> bool {
+        self.header.flags.contains(ValueHeaderFlags::BORROWED)
+    }
+
+    #[inline]
+    pub const fn is_owned(self) -> bool {
+        !self.is_borrowed()
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn with_borrowed(mut self) -> Self {
+        self.header.flags = self.header.flags.union(ValueHeaderFlags::BORROWED);
+        self
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn without_borrowed(mut self) -> Self {
+        self.header.flags = self.header.flags.difference(ValueHeaderFlags::BORROWED);
+        self
     }
 
     #[inline]
@@ -325,5 +350,37 @@ mod tests {
         assert!(value.is_object());
         assert_eq!(value.type_tag(), tag);
         assert_eq!(value.as_ptr(), Some(object));
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn borrowed_flag_helpers() {
+        let mut target = [0_u64; 2];
+        // SAFETY: `target` is valid for the duration of this test.
+        let object = unsafe { ThinPtr::from_addr(NonNull::from(&mut target).cast()) };
+        let tag = TruncatedTypeTag::from_raw(5);
+        // SAFETY: `tag` is an object tag paired with an object address.
+        let owned = unsafe { Value::object(tag, object) };
+        assert!(owned.is_owned());
+        assert!(!owned.is_borrowed());
+
+        let borrowed = owned.with_borrowed();
+        assert!(borrowed.is_borrowed());
+        assert!(!borrowed.is_owned());
+        assert_eq!(borrowed.type_tag(), tag);
+        assert_eq!(borrowed.as_ptr(), Some(object));
+
+        let cleared = borrowed.without_borrowed();
+        assert!(cleared.is_owned());
+        assert!(!cleared.is_borrowed());
+        assert_eq!(cleared.to_words(), owned.to_words());
+
+        // Preserves other flags (such as IS_PANIC) when toggling BORROWED.
+        let panic_borrowed = owned.with_panic().with_borrowed();
+        assert!(panic_borrowed.is_panic());
+        assert!(panic_borrowed.is_borrowed());
+        let panic_cleared = panic_borrowed.without_borrowed();
+        assert!(panic_cleared.is_panic());
+        assert!(panic_cleared.is_owned());
     }
 }

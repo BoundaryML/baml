@@ -13,6 +13,8 @@ pub enum Opnd {
     V(usize),
     /// The scalar payload of value argument `i`.
     I(usize),
+    /// The raw 64-bit payload of value argument `i` (e.g. a `TypeObject` pointer).
+    Payload(usize),
     /// The scalar payload of value argument `i`, or `0` when the op has no argument `i`.
     IOr0(usize),
     /// Value argument `i`, boxed, or the int `0` when the op has no argument `i`.
@@ -47,9 +49,13 @@ impl Opnd {
 
     pub const fn phase(self) -> Phase {
         match self {
-            Self::M | Self::V(_) | Self::I(_) | Self::IOr0(_) | Self::VOr0(_) | Self::TypeArg => {
-                Phase::Args
-            }
+            Self::M
+            | Self::V(_)
+            | Self::I(_)
+            | Self::Payload(_)
+            | Self::IOr0(_)
+            | Self::VOr0(_)
+            | Self::TypeArg => Phase::Args,
             Self::Class(_)
             | Self::Enum(_)
             | Self::OrderingEnum
@@ -66,7 +72,7 @@ impl Opnd {
         opnds
             .iter()
             .filter_map(|opnd| match *opnd {
-                Self::V(i) | Self::I(i) => Some(i + 1),
+                Self::V(i) | Self::I(i) | Self::Payload(i) => Some(i + 1),
                 _ => None,
             })
             .max()
@@ -91,6 +97,7 @@ pub enum Lowering {
     ChannelSend,
     ChannelRecv,
     ChannelRecvTimeout,
+    MutexLock,
     Unimplemented(&'static str),
 }
 
@@ -113,6 +120,9 @@ macro_rules! lowering {
     };
     ($name:ident [channel_recv_timeout]) => {
         Lowering::ChannelRecvTimeout
+    };
+    ($name:ident [mutex_lock]) => {
+        Lowering::MutexLock
     };
     ($name:ident [unimplemented]) => {
         Lowering::Unimplemented(stringify!($name))

@@ -7,7 +7,6 @@
 
 pub mod cleanup;
 pub mod inline;
-pub mod keep_alive;
 pub mod loops;
 pub mod redundancy;
 pub mod scalar_replace;
@@ -18,9 +17,8 @@ use std::{convert::Infallible, ops::ControlFlow};
 use rustc_hash::FxHashMap;
 
 use super::{
-    BlockId, BlockUse, CellId, IntrinsicOp, Local, LocalUse, MirFunctionBody, MirVisitor,
-    MirVisitorMut, Operand, Place, PlaceUse, RuntimeTy, Rvalue, Statement, StatementKind,
-    Terminator,
+    BlockId, BlockUse, CellId, Local, LocalUse, MirFunctionBody, MirVisitor, MirVisitorMut,
+    Operand, Place, PlaceUse, Rvalue, Statement, StatementKind, Terminator,
 };
 
 pub fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
@@ -48,6 +46,7 @@ pub fn defines(kind: &StatementKind, local: Local) -> bool {
         | StatementKind::VirtualFieldStore { .. }
         | StatementKind::StoreGlobal { .. }
         | StatementKind::Nop => false,
+        StatementKind::Phase(never) => match *never {},
     }
 }
 
@@ -55,6 +54,7 @@ pub const fn call_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
+        | Terminator::CallDynamic { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
         | Terminator::HeapCall { destination, .. } => Some(destination),
@@ -67,6 +67,7 @@ pub const fn call_destination(terminator: &Terminator) -> Option<&Place> {
         | Terminator::Unreachable
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => None,
+        Terminator::Phase(never) => match *never {},
     }
 }
 
@@ -100,6 +101,7 @@ pub fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
                 | StatementKind::VirtualFieldStore { .. }
                 | StatementKind::StoreGlobal { .. }
                 | StatementKind::Nop => {}
+                StatementKind::Phase(never) => match *never {},
             }
         }
         if let Some(dest) = block.terminator.as_ref().and_then(terminator_defined_local) {

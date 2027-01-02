@@ -353,7 +353,7 @@ impl BexScheduler {
         let t = unsafe { &mut *task };
         // Stackless root tasks also get their stack on first run, so
         // roots that have not started hold no stack.
-        if t.is_root && t.stack.is_none() {
+        if t.is_root && !t.is_global_bg && t.stack.is_none() {
             match self.try_acquire_stack_fast(slot) {
                 Ok(stack) => t.init_stack(stack),
                 Err(err) => {
@@ -377,7 +377,7 @@ impl BexScheduler {
     #[inline]
     pub(super) fn is_root_abandoned(&self, task: *mut BexTask) -> bool {
         // SAFETY: `task` is exclusively owned by the scheduler step.
-        let is_root = unsafe { (*task).is_root };
+        let is_root = unsafe { (*task).is_root && !(*task).is_global_bg };
         is_root && self.is_root_cancelled(task)
     }
 
@@ -714,13 +714,18 @@ impl BexScheduler {
     /// # Safety
     /// `task` is running on `worker`, with its state installed in the worker.
     pub(super) unsafe fn stackless_run_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
-        if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
+        if unsafe { (*task).is_root && !(*task).is_global_bg } && self.is_root_cancelled(task) {
             unsafe {
                 (*task).sp = 0;
                 (*task).resume.reset();
                 (*task).has_exception = 0;
                 (*task).thrown_value = Value::NULL;
                 (*task).thrown_context = Value::NULL;
+                crate::task::assert_pending_drops_empty(
+                    &worker.ext.pending_drops,
+                    "stackless_run_frames (root cancelled before turn)",
+                );
+                worker.ext.pending_drops.clear();
                 (*task).boot_out = Value::NULL;
                 (*task).park_op = PARK_OP_COMPLETE;
             }
@@ -837,13 +842,18 @@ impl BexScheduler {
                 return;
             }
             unsafe { (*task).sp = sp + frame_size };
-            if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
+            if unsafe { (*task).is_root && !(*task).is_global_bg } && self.is_root_cancelled(task) {
                 unsafe {
                     (*task).sp = 0;
                     (*task).resume.reset();
                     (*task).has_exception = 0;
                     (*task).thrown_value = Value::NULL;
                     (*task).thrown_context = Value::NULL;
+                    crate::task::assert_pending_drops_empty(
+                        &(*wp).0.ext.pending_drops,
+                        "stackless_run_frames (root cancelled after frame)",
+                    );
+                    (*wp).0.ext.pending_drops.clear();
                     (*task).boot_out = Value::NULL;
                     (*task).park_op = PARK_OP_COMPLETE;
                     (*wp).set_resume_value(Value::NULL);
@@ -950,10 +960,7 @@ impl BexScheduler {
         init: ProgramInitFn,
     ) -> Option<RootTaskId> {
         // SAFETY: claims the static-init slot for a fresh root task.
-        let task = unsafe {
-            self.pkg_init
-                .claim_static_init_for_root(worker, &self.tasks)?
-        };
+        let task = unsafe { self.pkg_init.claim_static_init_for_root(self, worker)? };
         Some(unsafe {
             self.spawn_root_entry(
                 RootKind::ProgramInit,
@@ -978,10 +985,7 @@ impl BexScheduler {
         init: TrampolineFn,
     ) -> Option<RootTaskId> {
         // SAFETY: claims the static-init slot for a fresh root task.
-        let task = unsafe {
-            self.pkg_init
-                .claim_static_init_for_root(worker, &self.tasks)?
-        };
+        let task = unsafe { self.pkg_init.claim_static_init_for_root(self, worker)? };
         Some(unsafe {
             self.spawn_root_entry(
                 RootKind::ProgramInit,
@@ -1201,6 +1205,8 @@ impl BexScheduler {
         t.thrown_value = Value::NULL;
         t.thrown_context = Value::NULL;
         t.has_exception = 0;
+        crate::task::assert_pending_drops_empty(&t.pending_drops, "complete_stackless_root");
+        t.pending_drops.clear();
         t.set_state(TASK_DEAD, Ordering::Release);
         self.finish_and_free_spawned_task(Some(slot), task);
         if let Some(on_done) = on_done {

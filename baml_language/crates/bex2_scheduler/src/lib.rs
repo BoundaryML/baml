@@ -43,7 +43,7 @@ pub use future::{
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_CALLBACK, WAITER_KIND_SINGLE, WaiterNode, WaiterPool,
     future_identity_id, future_is_observed, future_mark_observed, future_read_settled,
     future_register_callback, future_settle, future_settle_with_release, future_status,
-    future_try_push_waiter, value_as_future,
+    future_take_dropped_handle_payload, future_try_push_waiter, value_as_future,
 };
 #[cfg(not(stackless))]
 pub use park::{
@@ -60,6 +60,8 @@ pub use pkg_init::{
     task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
 pub use pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn};
+#[cfg(all(test, not(stackless)))]
+pub use pkg_init::{task_channel_recv, task_mutex_lock};
 #[cfg(not(stackless))]
 pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
@@ -71,11 +73,12 @@ pub use scheduler::{
     baml_rt_current_wake_gate, baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate,
     baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
     baml_rt_nf_waker_wake_by_ref, baml_rt_register_external_pump, baml_rt_spawn_native_future,
-    baml_rt_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
-    extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller,
-    io_poller_state, monotonic_now_ns, register_external_pump, register_io_poller_raw,
-    register_native_async_ops, register_net_wait_ops, set_diagnostic_writer, wake_bex_task_global,
-    wake_task_from_io, with_active_os_worker, with_worker_in_native_if_running,
+    baml_rt_spawn_native_future_on_gate, current_scheduler, extract_channel_from_val,
+    extract_delay_nanos, extract_mutex_from_val, extract_permit_hold, extract_rust_handle_arc,
+    extract_rust_handle_ref, get_or_init_io_poller, io_poller_state, monotonic_now_ns,
+    register_external_pump, register_io_poller_raw, register_native_async_ops,
+    register_net_wait_ops, set_diagnostic_writer, wake_bex_task_global, wake_task_from_io,
+    with_active_os_worker, with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
@@ -89,21 +92,25 @@ pub use stack::{
 #[cfg(stackless)]
 pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
-    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_yield, call_on_thread_stack,
+    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_mutex_wait,
+    baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_yield,
+    call_on_thread_stack,
 };
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_task_boot_trampoline,
-    baml_rt_yield, call_on_thread_stack, enter_task, return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait,
+    baml_rt_mutex_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
+    baml_rt_spawn_plan, baml_rt_task_boot_trampoline, baml_rt_yield, call_on_thread_stack,
+    enter_task, return_to_scheduler,
 };
 pub use sync::{
     CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode, CancelTokenInner, ChannelInner,
-    ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome, PaddedChildShard, PermitDropGuard,
-    PermitHandle, PermitHold, SemaphoreCoordinator, SemaphoreInner, TaskIdInner, TryRecvOutcome,
-    TrySendOutcome, snapshot_array_len_and_storage,
+    ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome, MUTEX_WAITER_ACQUIRED,
+    MUTEX_WAITER_CANCELLED, MUTEX_WAITER_WAITING, MutexError, MutexInner, MutexLockOutcome,
+    MutexWaitPoll, MutexWaiter, PaddedChildShard, PermitDropGuard, PermitHandle, PermitHold,
+    SemaphoreCoordinator, SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome,
+    snapshot_array_len_and_storage,
 };
 pub use task::{
     ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
@@ -111,11 +118,11 @@ pub use task::{
     NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
     PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
     PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
-    PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN,
-    PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem, SWITCH_FRAME_SIZE,
-    SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE,
-    TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle, set_task_embedder_data,
-    task_embedder_data, unpack_state_gen, unpack_task_handle,
+    PARK_OP_MUTEX_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+    PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem,
+    SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
+    TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle,
+    set_task_embedder_data, task_embedder_data, unpack_state_gen, unpack_task_handle,
 };
 pub use task_report::{StuckTask, TaskReport, Waiting};
 #[cfg(stackless)]
@@ -229,6 +236,56 @@ pub unsafe extern "C" fn baml_rt_spawn_plan_direct(
     unsafe {
         spawn_with(worker, out, |sched, w| {
             sched.spawn_plan_direct(w, plan_val, packed_slots)
+        });
+    }
+}
+
+/// Test-only untyped wrapper for process-scope background spawn (`global_spawn`).
+#[cfg(test)]
+pub unsafe extern "C" fn baml_rt_global_spawn_closure(
+    worker: *mut OSWorker,
+    entry_hdr: u64,
+    entry_pay: u64,
+    out: *mut Value,
+) {
+    let entry_val = value_from_parts(entry_hdr, entry_pay);
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_global_closure_direct(w, entry_val, Value::NULL)
+        });
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_global_spawn_closure_typed(
+    worker: *mut OSWorker,
+    entry_hdr: u64,
+    entry_pay: u64,
+    ty_hdr: u64,
+    ty_pay: u64,
+    out: *mut Value,
+) {
+    let entry_val = value_from_parts(entry_hdr, entry_pay);
+    let ty_val = value_from_parts(ty_hdr, ty_pay);
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_global_closure_direct(w, entry_val, ty_val)
+        });
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_global_spawn_plan_direct(
+    worker: *mut OSWorker,
+    plan_hdr: u64,
+    plan_pay: u64,
+    packed_slots: u64,
+    out: *mut Value,
+) {
+    let plan_val = value_from_parts(plan_hdr, plan_pay);
+    unsafe {
+        spawn_with(worker, out, |sched, w| {
+            sched.spawn_global_plan_direct(w, plan_val, packed_slots)
         });
     }
 }
@@ -633,13 +690,18 @@ fn extract_type_object_ptr(val: Value) -> Option<ThinPtr<TypeObject>> {
 }
 
 #[inline]
-unsafe fn borrow_channel<'a>(ch_hdr: u64, ch_pay: u64) -> Option<&'a ChannelInner> {
+pub unsafe fn borrow_channel_val<'a>(val: Value) -> Option<&'a ChannelInner> {
     unsafe {
         extract_rust_handle_ref::<ChannelInner>(
-            value_from_parts(ch_hdr, ch_pay),
+            val,
             bex2_heap_types::arc_payload_vtable_traced::<ChannelInner>(),
         )
     }
+}
+
+#[inline]
+unsafe fn borrow_channel<'a>(ch_hdr: u64, ch_pay: u64) -> Option<&'a ChannelInner> {
+    unsafe { borrow_channel_val(value_from_parts(ch_hdr, ch_pay)) }
 }
 
 #[inline]
@@ -670,6 +732,33 @@ pub unsafe extern "C" fn baml_rt_channel_new(
         ChannelInner::bounded(usize::try_from(capacity).unwrap_or(usize::MAX))
     };
     let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_clone(
+    worker: *mut OSWorker,
+    ch_hdr: u64,
+    ch_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(ch_hdr, ch_pay);
+    let Some(arc) = extract_channel_from_val(val) else {
+        w.throw_panic(RtPanic::UserPanic("expected Channel"));
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+    let (cls, type_args): (ThinPtr<ClassObject>, Vec<ThinPtr<TypeObject>>) = unsafe {
+        let ri = val
+            .as_object()
+            .cast::<bex2_heap_types::RustInstanceObject>()
+            .as_ref();
+        (*ri.class(), ri.slots().to_vec())
+    };
+    arc.inc_handles();
+    let inst = w.alloc_rust_arc_traced(Some(cls), Arc::clone(&arc), &type_args);
+    arc.mark_buffered_nursery_dirty(w.heap());
     unsafe { write_out(out, inst) };
 }
 
@@ -704,7 +793,7 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
     let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
-    let val = value_from_parts(val_hdr, val_pay);
+    let val = value_from_parts(val_hdr, val_pay).without_borrowed();
     let mut skipped = Vec::new();
     let (status, wake) =
         Scheduler::apply_try_send_outcome(w.heap(), ch, val, ch.try_send(val, &mut skipped));
@@ -743,6 +832,34 @@ pub unsafe extern "C" fn baml_rt_channel_close(worker: *mut OSWorker, ch_hdr: u6
     if let Some(sched) = Scheduler::from_worker(w) {
         for (wt, wg) in wakes {
             sched.wake_task(wt, wg);
+        }
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_sender_inc(ch_hdr: u64, ch_pay: u64) {
+    let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
+        return;
+    };
+    ch.inc_senders();
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_sender_dec(
+    worker: *mut OSWorker,
+    ch_hdr: u64,
+    ch_pay: u64,
+) {
+    let w = unsafe { &*worker };
+    let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
+        return;
+    };
+    if ch.dec_senders() {
+        let wakes = ch.close();
+        if let Some(sched) = Scheduler::from_worker(w) {
+            for (wt, wg) in wakes {
+                sched.wake_task(wt, wg);
+            }
         }
     }
 }
@@ -1029,4 +1146,205 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_hash(
     buf[8..].copy_from_slice(&addr.to_le_bytes());
     let bytes_val = w.alloc_bytes_val(&buf);
     unsafe { write_out(out, bytes_val) };
+}
+
+// ============================================================================
+// Cooperative GC-Traced Mutex<T> C-ABI Operations
+// ============================================================================
+
+#[inline]
+fn raw_type_ptr(ty: *const u8) -> Option<ThinPtr<TypeObject>> {
+    NonNull::new(ty.cast_mut().cast::<()>()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+#[inline]
+fn current_mutex_caller_id(w: &mut OSWorker) -> u64 {
+    let task = w.ext.current_task.cast::<BexTask>();
+    if !task.is_null() {
+        // SAFETY: `current_task` is the live non-moving `BexTask` executing on `w`.
+        unsafe { (*task).handle() }
+    } else {
+        w.direct_task_id()
+    }
+}
+
+#[inline]
+pub unsafe fn borrow_mutex<'a>(val: Value) -> Option<&'a MutexInner> {
+    unsafe {
+        extract_rust_handle_ref::<MutexInner>(
+            val,
+            bex2_heap_types::arc_payload_vtable_traced::<MutexInner>(),
+        )
+    }
+}
+
+/// Loads the inner value of a `Mutex<T>` `RustInstanceObject`.
+pub unsafe fn mutex_load(w: &mut OSWorker, mutex_val: Value) -> Value {
+    let Some(m) = (unsafe { borrow_mutex(mutex_val) }) else {
+        let msg = format!("expected {}", baml_words::MUTEX);
+        w.throw_panic(RtPanic::UserPanic(&msg));
+        return Value::NULL;
+    };
+    m.load()
+}
+
+/// Stores `new_val` into a `Mutex<T>` `RustInstanceObject` with generational
+/// traced-payload GC write barrier.
+pub unsafe fn mutex_store(w: &mut OSWorker, mutex_val: Value, new_val: Value) {
+    let Some(m) = (unsafe { borrow_mutex(mutex_val) }) else {
+        let msg = format!("expected {}", baml_words::MUTEX);
+        w.throw_panic(RtPanic::UserPanic(&msg));
+        return;
+    };
+    m.store(new_val);
+    // SAFETY: `m` is owned by a live `Arc<MutexInner>` inside `mutex_val`.
+    unsafe {
+        w.heap()
+            .mark_traced_payload_ref_dirty_if_nursery(m, new_val);
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_mutex_new(
+    worker: *mut OSWorker,
+    mutex_cls: *const u8,
+    elem_ty: *const u8,
+    init_hdr: u64,
+    init_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let init_val = value_from_parts(init_hdr, init_pay);
+    let type_args = [raw_type_ptr(elem_ty).unwrap_or(w.sentinels().unknown_type)];
+
+    // Root `init_val` across `alloc_rust_arc_traced` so moving GC updates it before storing!
+    let mark = w.root_mark();
+    let r_init = w.push_root(init_val);
+    let mutex_arc = MutexInner::new(Value::NULL);
+    let inst =
+        w.alloc_rust_arc_traced(raw_class_ptr(mutex_cls), Arc::clone(&mutex_arc), &type_args);
+    let live_init = w.get_root(r_init);
+    w.pop_roots_to(mark);
+
+    mutex_arc.store(live_init);
+    w.heap()
+        .mark_traced_arc_dirty_if_nursery(&mutex_arc, live_init);
+    unsafe { write_out(out, inst) };
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_mutex_clone(
+    worker: *mut OSWorker,
+    mutex_hdr: u64,
+    mutex_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(mutex_hdr, mutex_pay);
+    let Some(arc) = extract_mutex_from_val(val) else {
+        let msg = format!("expected {}", baml_words::MUTEX);
+        w.throw_panic(RtPanic::UserPanic(&msg));
+        unsafe { write_out(out, Value::NULL) };
+        return;
+    };
+    let (cls, type_args): (ThinPtr<ClassObject>, Vec<ThinPtr<TypeObject>>) = unsafe {
+        let ri = val
+            .as_object()
+            .cast::<bex2_heap_types::RustInstanceObject>()
+            .as_ref();
+        (*ri.class(), ri.slots().to_vec())
+    };
+    arc.inc_handles();
+    let inst = w.alloc_rust_arc_traced(Some(cls), Arc::clone(&arc), &type_args);
+    let cur_val = arc.load();
+    w.heap().mark_traced_arc_dirty_if_nursery(&arc, cur_val);
+    unsafe { write_out(out, inst) };
+}
+
+/// Non-suspending fast-path lock attempt:
+/// - `0`: acquired immediately
+/// - `1`: contended (caller must park via naked `baml_rt_mutex_wait`)
+/// - `2`: re-entrant lock by the same task (`MutexError::AlreadyLocked`)
+/// - `3`: invalid receiver (not a `Mutex`)
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_mutex_try_lock_fast(
+    worker: *mut OSWorker,
+    mutex_hdr: u64,
+    mutex_pay: u64,
+) -> i64 {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(mutex_hdr, mutex_pay);
+    let Some(m) = (unsafe { borrow_mutex(val) }) else {
+        return 3;
+    };
+    let caller_id = current_mutex_caller_id(w);
+    match m.try_lock(caller_id) {
+        Ok(MutexLockOutcome::Acquired) => 0,
+        Ok(MutexLockOutcome::Contended) => 1,
+        Err(MutexError::AlreadyLocked) => 2,
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_mutex_lock(
+    worker: *mut OSWorker,
+    mutex_hdr: u64,
+    mutex_pay: u64,
+    shielded: usize,
+) {
+    let status = unsafe { baml_rt_mutex_try_lock_fast(worker, mutex_hdr, mutex_pay) };
+    match status {
+        0 => {}
+        2 => {
+            let w = unsafe { &mut *worker };
+            let msg = format!("{} locked twice by the same task", baml_words::MUTEX);
+            w.throw_panic(RtPanic::ReentrantLock(&msg));
+        }
+        1 => {
+            #[cfg(stackless)]
+            {
+                let _ = unsafe { baml_rt_mutex_wait(mutex_hdr, mutex_pay, shielded) };
+            }
+            #[cfg(not(stackless))]
+            {
+                let _ = shielded;
+                let w = unsafe { &mut *worker };
+                let msg = format!(
+                    "contended {} lock requires cooperative suspension via baml_rt_mutex_wait",
+                    baml_words::MUTEX
+                );
+                w.throw_panic(RtPanic::UserPanic(&msg));
+            }
+        }
+        _ => {
+            let w = unsafe { &mut *worker };
+            let msg = format!("expected {}", baml_words::MUTEX);
+            w.throw_panic(RtPanic::UserPanic(&msg));
+        }
+    }
+}
+
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_mutex_unlock(
+    worker: *mut OSWorker,
+    mutex_hdr: u64,
+    mutex_pay: u64,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(mutex_hdr, mutex_pay);
+    let Some(m) = (unsafe { borrow_mutex(val) }) else {
+        return;
+    };
+    let caller_id = current_mutex_caller_id(w);
+    let (handoff, skipped) = m.unlock(Some(caller_id));
+    if (handoff.is_some() || !skipped.is_empty())
+        && let Some(sched) = Scheduler::from_worker(w)
+    {
+        if let Some((wt, wg)) = handoff {
+            sched.wake_task(wt, wg);
+        }
+        for (wt, wg) in skipped {
+            sched.wake_task(wt, wg);
+        }
+    }
 }

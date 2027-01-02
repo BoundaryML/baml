@@ -599,6 +599,7 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 params,
                 ret,
                 throws,
+                ..
             } => each(
                 &mut params
                     .iter()

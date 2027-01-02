@@ -671,6 +671,7 @@ fn splice(
             maybe_omitted: false,
             checked_unknown: matches!(local_types[index], RuntimeTy::Unknown)
                 && (decl.checked_unknown || index == 0 || !matches!(decl.ty, RuntimeTy::Unknown)),
+            meta: (),
         });
         local_map.push(Some(local));
 
@@ -799,6 +800,7 @@ fn splice(
                 rewrite_block_ids_in_terminator(term, &block_map);
                 if let Terminator::Call { unwind: edge, .. }
                 | Terminator::CallValue { unwind: edge, .. }
+                | Terminator::CallDynamic { unwind: edge, .. }
                 | Terminator::VirtualCall { unwind: edge, .. }
                 | Terminator::Await { unwind: edge, .. }
                 | Terminator::HeapCall { unwind: edge, .. } = term

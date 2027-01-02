@@ -1,4 +1,4 @@
-use super::{AnyType, Name, PathType, TypeAscription};
+use super::{AnyType, BindingIntroducer, Name, PathType, TypeAscription};
 use crate::{
     AnyNode, Node, Walk,
     token::punct,
@@ -20,7 +20,8 @@ pub enum AnyPattern {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindingPattern {
-    pub introducer: Option<Token![LetIntroducer]>,
+    pub introducer: Option<BindingIntroducer>,
+    pub mut_kw: Option<Token![Mut]>,
     pub name: Id<Name>,
     pub ascription: Option<PatternAscription>,
 }
@@ -33,14 +34,14 @@ pub struct PatternAscription {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WildcardPattern {
-    pub introducer: Option<Token![LetIntroducer]>,
+    pub introducer: Option<BindingIntroducer>,
     pub underscore: Token!["_"],
     pub ascription: Option<PatternAscription>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DestructurePattern {
-    pub introducer: Option<Token![LetIntroducer]>,
+    pub introducer: Option<BindingIntroducer>,
     pub path: Id<PathType>,
     pub l: Token!["{"],
     pub fields: Sep<Id<FieldPattern>, punct::Comma>,
@@ -49,12 +50,14 @@ pub struct DestructurePattern {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldPattern {
+    pub mut_kw: Option<Token![Mut]>,
     pub name: Id<Name>,
     pub sub: Option<PatternAscription>,
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArrayPattern {
+    pub introducer: Option<BindingIntroducer>,
     pub l: Token!["["],
     pub elements: Sep<AnyArrayPatternElement, punct::Comma>,
     pub r: Result<Token!["]"], Missing>,
@@ -100,6 +103,7 @@ pub struct PatternArm {
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TuplePattern {
+    pub introducer: Option<BindingIntroducer>,
     pub l: Token!["("],
     pub elements: Sep<AnyPattern, punct::Comma>,
     pub r: Result<Token![")"], Missing>,

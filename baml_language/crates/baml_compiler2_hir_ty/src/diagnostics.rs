@@ -15,7 +15,10 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_type::{DeclName, Ty};
-use baml_words::DROP_METHOD;
+use baml_words::{
+    BORROW, CLONE_INTERFACE, DROP_METHOD, LAST, LEND, LENDS, MUT, MUT_FUNCTION, ONCE_FUNCTION,
+    SHARED_FUNCTION,
+};
 use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
@@ -28,6 +31,13 @@ pub enum ScopedTypeEscapeKind {
     /// ([`crate::infer::scoped_type_relaxation`]) in a declared clause.
     Thrown,
     Inferred,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutBorrowSite {
+    Param,
+    Lend,
+    Binding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,7 +428,6 @@ pub enum TirTypeError {
     NotIterable {
         ty: Ty,
     },
-    ExplicitDropCall,
     InvalidSpreadOperand {
         ty: Ty,
         container: SpreadContainer,
@@ -1003,6 +1012,18 @@ pub enum TirTypeError {
     GlobalInitializationCycle {
         chain: Vec<Name>,
     },
+    InvalidLastModifier,
+    InvalidAutoClone {
+        class: Name,
+        reason: String,
+    },
+    LendWithoutLendsClause,
+    CallAnyFunctionDirectly,
+    MutBorrowTypeMismatch {
+        expected: Ty,
+        got: Ty,
+        site: MutBorrowSite,
+    },
 }
 
 impl TirTypeError {
@@ -1212,10 +1233,6 @@ impl TirTypeError {
                     .text("cannot iterate over type ")
                     .type_expr(t(ty));
             }
-            Self::ExplicitDropCall => format!(
-                "cannot explicitly call or reference `{DROP_INTERFACE}.{DROP_METHOD}`; \
-                 {DROP_METHOD} finalizers are invoked automatically by the garbage collector"
-            ),
             Self::InvalidSpreadOperand { ty, container } => {
                 let noun = container.noun();
                 format!(
@@ -2242,6 +2259,41 @@ impl TirTypeError {
                      and no order can satisfy a cycle"
                 )
             }
+            Self::InvalidLastModifier => {
+                format!("`{LAST}` is only allowed on `self` in `{DROP_INTERFACE}.{DROP_METHOD}`")
+            }
+            Self::InvalidAutoClone { class, reason } => {
+                format!("cannot auto-derive `{CLONE_INTERFACE}` for class `{class}`: {reason}")
+            }
+            Self::LendWithoutLendsClause => {
+                format!("`{LEND}` requires a `{LENDS}` clause on the enclosing function")
+            }
+            Self::CallAnyFunctionDirectly => format!(
+                "cannot call `reflect.AnyFunction` directly; narrow it to \
+                 `reflect.{SHARED_FUNCTION}`, `reflect.{MUT_FUNCTION}`, or \
+                 `reflect.{ONCE_FUNCTION}`"
+            ),
+            Self::MutBorrowTypeMismatch {
+                expected,
+                got,
+                site,
+            } => match site {
+                MutBorrowSite::Lend => format!(
+                    "`{LENDS} {MUT}` requires exact type `{}`, found `{}`",
+                    t(expected),
+                    t(got)
+                ),
+                MutBorrowSite::Param => format!(
+                    "`{MUT}` parameter requires exact type `{}`, found `{}`",
+                    t(expected),
+                    t(got)
+                ),
+                MutBorrowSite::Binding => format!(
+                    "`{BORROW} {MUT}` requires exact type `{}`, found `{}`",
+                    t(expected),
+                    t(got)
+                ),
+            },
         };
         DiagnosticText::from(message)
     }

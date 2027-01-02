@@ -16,20 +16,20 @@ class LnBag {
 
 // The break edge carries the body's write; the false edge the condition's.
 function ln_break_edge_value(a: int) -> string {
-    let x: int | LnTag = a;
+    own x: int | LnTag = a;
     while ({ x = a; a > 0 }) {
         x = LnTag { name: "tag" };
         break;
     }
     match (x) {
         int => "int",
-        let t: LnTag => t.name,
+        borrow t: LnTag => t.name,
     }
 }
 
 // A `break` as the only exit: the value written before it holds after.
 function ln_break_only_exit(a: int) -> int {
-    let x: int? = null;
+    own x: int? = null;
     while (true) {
         x = a;
         break;
@@ -39,7 +39,7 @@ function ln_break_only_exit(a: int) -> int {
 
 // The false edge of `x is int` leaves the residual; the break edge agrees.
 function ln_is_test_exit(a: int, s: string) -> string {
-    let x: int | string = a;
+    own x: int | string = a;
     while (x is int) {
         x = s;
         break;
@@ -49,12 +49,12 @@ function ln_is_test_exit(a: int, s: string) -> string {
 
 // A for-in collection runs once, in the entry flow: a null check before the
 // loop holds for the collection even when the body reassigns the binding.
-function ln_collection_in_entry_flow(bag: LnBag?) -> int {
+function ln_collection_in_entry_flow(own bag: LnBag?) -> int {
     if (bag == null) {
         return 0;
     }
-    let total = 0;
-    for let v in bag.items {
+    own total = 0;
+    for own v in bag.items.clone() {
         total += v;
         bag = null;
     }
@@ -63,9 +63,9 @@ function ln_collection_in_entry_flow(bag: LnBag?) -> int {
 
 // The step slot runs after the body's end and after every `continue`.
 function ln_step_after_continue(n: int) -> int {
-    let x: int | string = 0;
-    let strings_at_step = 0;
-    for (let i = 0; i < n; strings_at_step += match (x) { string => 1, int => 0 }) {
+    own x: int | string = 0;
+    own strings_at_step = 0;
+    for (own i = 0; i < n; strings_at_step += match (x) { string => 1, int => 0 }) {
         i += 1;
         if (i == 1) {
             x = "s";
@@ -79,8 +79,8 @@ function ln_step_after_continue(n: int) -> int {
 // A `continue` on the last iteration of a `for let` is an exit edge: the value
 // it carries is seen after the loop.
 function ln_for_in_continue_edge(xs: int[]) -> string {
-    let x: int | LnTag = 0;
-    for let v in xs {
+    own x: int | LnTag = 0;
+    for borrow v in xs {
         if (v > 0) {
             x = LnTag { name: "tag" };
             continue;
@@ -89,7 +89,7 @@ function ln_for_in_continue_edge(xs: int[]) -> string {
     }
     match (x) {
         int => "int",
-        let t: LnTag => t.name,
+        borrow t: LnTag => t.name,
     }
 }
 
@@ -132,19 +132,19 @@ function ln_header_always_returns() -> int {
 
 // A `continue` in a loop nested inside the update slot binds to that loop.
 function ln_nested_loop_in_the_update_slot() -> int {
-    let i = 0;
-    for (let j = 0; i < 3; i = { for let k in [1] { continue; } i + 1 }) {}
+    own i = 0;
+    for (own j = 0; i < 3; i = { for own k in [1] { continue; } i + 1 }) {}
     i
 }
 
 // A collection that never produces a value: only the collection runs.
 function ln_for_over_a_diverging_collection() -> int {
-    for let v in ({ return 2; }) {}
+    for own v in ({ return 2; }) {}
 }
 
 // An always-truthy condition with a `break` in the body: the break is the exit.
 function ln_unconditional_loop_exits_through_break(a: int) -> int {
-    let n = 0;
+    own n = 0;
     while (true) {
         n += 1;
         if (n > a) {
@@ -161,11 +161,11 @@ class LnPair {
 }
 
 function ln_for_class_pattern_over_a_diverging_collection() -> int {
-    for let LnPair { left: let l, right: let r } in ({ return 3; }) {}
+    for own LnPair { left: own l, right: own r } in ({ return 3; }) {}
 }
 
 function ln_for_tuple_pattern_over_a_diverging_collection() -> int {
-    for let (let a, let b) in ({ return 4; }) {}
+    for own (own a, own b) in ({ return 4; }) {}
 }
 
 test "a loop with no exit edge ends the body; the update slot may hold a loop" {

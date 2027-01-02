@@ -3,7 +3,8 @@ function plain(required: string) -> string throws never {
 }
 
 function main() -> string throws never {
-    reflect.call_any(plain, { "required": "hello" }) catch (e) {
+    own f: reflect.SharedFunction<Returns = string, Throws = never> = plain;
+    f.call_dynamic({ "required": "hello" }) catch (e) {
         _ => "error"
     }
 }

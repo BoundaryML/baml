@@ -30,7 +30,7 @@ test "a program's own Clone and clone keep their meaning" {
         }
 
         function main() -> string throws never {
-            let own = Clone { n: Page {}.clone() + copy(Page {}) };
+            own mine = Clone { n: Page {}.clone() + copy(Page {}) };
             Doc { text: "a" }.clone("b")
         }
     ` })

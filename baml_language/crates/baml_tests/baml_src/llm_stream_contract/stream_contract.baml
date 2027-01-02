@@ -33,28 +33,28 @@ class ContractChunk {
 // `[DONE]` is this protocol's terminal event, so it yields `TurnDone` — which
 // is exactly what makes `require_terminal` meaningful for it.
 function contract_decode(batch: string) -> ai.stream.Event[] throws ai.errors.InvokeError {
-    let out: ai.stream.Event[] = [];
-    let events = ai.stream.decode_sse_batch(batch) catch_all (e) {
-        _ => throw ai.errors.normalize(e),
+    own out: ai.stream.Event[] = [];
+    own events = ai.stream.decode_sse_batch(batch) catch_all (e) {
+        _ => throw ai.errors.normalize(own e),
     };
-    for (let raw in events) {
-        let data = (raw.data ?? "").trim();
+    for (borrow raw in events) {
+        own data = (raw.data ?? "").trim();
         if (data == "") {
             continue;
         }
         if (data == "[DONE]") {
-            let _ = out.push(ai.stream.TurnDone {  });
+            own _ = out.push(ai.stream.TurnDone {  });
             continue;
         }
         // A malformed chunk is wire corruption: classify like the real decoders.
-        let chunk = baml.json.decode<ContractChunk>(data) catch_all (e) {
-            _ => throw ai.errors.normalize(e),
+        own chunk = baml.json.decode<ContractChunk>(data) catch_all (e) {
+            _ => throw ai.errors.normalize(own e),
         };
-        if let text: string = chunk.delta {
-            let _ = out.push(ai.stream.TextDelta { text: text });
+        if own text: string = chunk.delta {
+            own _ = out.push(ai.stream.TextDelta { text: text });
         }
-        if let stop: string = chunk.stop {
-            let _ = out.push(
+        if own stop: string = chunk.stop {
+            own _ = out.push(
                 ai.stream.TurnMeta {
                     stop_reason: ai.content.StopReason.Complete,
                     usage: ai.events.Usage { input_tokens: 7, output_tokens: 3 },
@@ -90,7 +90,7 @@ function contract_turn_label(turn: ai.ModelTurn) -> string {
 // A thrown failure rendered as a comparable label: class, retry safety, detail.
 function contract_error_label(error: unknown) -> string {
     match (error) {
-        let network: ai.errors.NetworkFailure => {
+        borrow network: ai.errors.NetworkFailure => {
             [
                 "NetworkFailure",
                 network.retry_safety().to_string(),
@@ -99,14 +99,14 @@ function contract_error_label(error: unknown) -> string {
                 `raw=${network.raw_body ?? ""}`,
             ].join("|")
         },
-        let other: ai.errors.Failure => `other-failure:${other.to_string()}`,
+        borrow other: ai.errors.Failure => `other-failure:${other.to_string()}`,
         _ => `other:${error.to_string()}`,
     }
 }
 
 // Drain a strict stream (opted in) and label the outcome.
 function contract_drain_strict(base_url: string) -> string {
-    let stream = ai.stream.TurnStream.from_sse(
+    own stream = ai.stream.TurnStream.from_sse(
         contract_open(base_url),
         contract_decode,
         require_terminal = "mockprovider",
@@ -116,7 +116,7 @@ function contract_drain_strict(base_url: string) -> string {
 
 // Drain a lenient stream (no opt-in) and label the outcome.
 function contract_drain_lenient(base_url: string) -> string {
-    let stream = ai.stream.TurnStream.from_sse(contract_open(base_url), contract_decode);
+    own stream = ai.stream.TurnStream.from_sse(contract_open(base_url), contract_decode);
     contract_turn_label(stream.final_turn())
 }
 
@@ -158,7 +158,7 @@ function stream_contract_truncated_strict_throws() -> string {
 // top-level function so the value is never a test-block local (the corpus rule
 // at the top of this file).
 function stream_contract_truncated_strict_label() -> string {
-    let got = stream_contract_truncated_strict_throws();
+    own got = stream_contract_truncated_strict_throws();
     [
         // classified as a transport failure, safely retryable, named provider
         `classified=${got.includes("NetworkFailure|Safe|mockprovider|")}`,
@@ -213,20 +213,20 @@ test "stream_contract_complete_strict_returns_turn" {
 // The delta path is unaffected by strictness: a strict stream still yields the
 // same chunks from `next()` before it decides how the stream ended.
 function contract_deltas_then_outcome(base_url: string) -> string {
-    let stream = ai.stream.TurnStream.from_sse(
+    own stream = ai.stream.TurnStream.from_sse(
         contract_open(base_url),
         contract_decode,
         require_terminal = "mockprovider",
     );
-    let chunks: string[] = [];
+    own chunks: string[] = [];
     while (true) {
         match (stream.next()) {
-            let d: ai.stream.Done => {
+            borrow d: ai.stream.Done => {
                 break;
             },
-            let batch: string[] => {
-                for (let s in batch) {
-                    let _ = chunks.push(s);
+            borrow batch: string[] => {
+                for (borrow s in batch) {
+                    own _ = chunks.push(s);
                 }
                 null
             },

@@ -10,21 +10,22 @@ function add_step(a: int, step: int = 1) -> int throws string {
     a + step
 }
 
-function id_generic<T>(x: T) -> T throws never { x }
+function id_generic<T>(own x: T) -> T throws never { x }
 
-function call_error(args: map<string, unknown>) -> reflect.InvalidArgumentError? {
+function call_error(own args: map<string, unknown>) -> reflect.InvalidArgumentError? {
+    own f: reflect.SharedFunction<Returns = int, Throws = string> = add_step;
     {
-        let _ = reflect.call_any<int, string>(add_step, args);
+        own _ = f.call_dynamic(own args);
         null
     } catch (e) {
-        let err: reflect.InvalidArgumentError => err,
+        own err: reflect.InvalidArgumentError => err,
         _ => null,
     }
 }
 
 test "the function view lists parameters with optionality" {
-    let f = reflect.Type.of_value(add_step).as_function() ?? throw "fn_kind";
-    let ps = f.params();
+    own f = reflect.Type.of_value(add_step).as_function() ?? throw "fn_kind";
+    own ps = f.params();
     assert.equal(ps.length(), 2)
     assert.equal(ps[0].name, "a")
     assert.is_true(ps[0].type == int.type())
@@ -37,7 +38,7 @@ test "the function view lists parameters with optionality" {
 }
 
 test "signature splits required and optional parameters" {
-    let sig = reflect.signature(add_step);
+    own sig = reflect.signature(add_step);
     assert.equal(sig.name, "add_step")
     assert.equal(sig.args.length(), 1)
     assert.equal(sig.args[0].name, "a")
@@ -49,65 +50,72 @@ test "signature splits required and optional parameters" {
 
 // A missing argument is reported as `got never`.
 test "call_any reports a missing argument" {
-    let err = call_error({}) ?? throw "no error";
+    own err = call_error({}) ?? throw "no error";
     assert.equal(err.argument, "a")
     assert.is_true(err.expected == int.type())
     assert.is_true(err.got == reflect.Type.of<never>())
 }
 
 test "call_any reports an unknown argument" {
-    let err = call_error({ "a": 1, "bogus": true }) ?? throw "no error";
+    own err = call_error({ "a": 1, "bogus": true }) ?? throw "no error";
     assert.equal(err.argument, "bogus")
     assert.is_true(err.got == bool.type())
 }
 
 test "call_any reports an argument of the wrong type" {
-    let err = call_error({ "a": "oops" }) ?? throw "no error";
+    own err = call_error({ "a": "oops" }) ?? throw "no error";
     assert.equal(err.argument, "a")
     assert.is_true(err.expected == int.type())
     assert.is_true(err.got == string.type())
 }
 
 test "call_any through a bare AnyFunction fills the default" {
-    let bare: reflect.AnyFunction = add_step;
-    assert.equal(reflect.call_any(bare, { "a": 5 }) catch (e) { _ => -1 }, 6)
+    own bare: reflect.AnyFunction = add_step;
+    own result = match (bare) {
+        borrow sf: reflect.SharedFunction => sf.call_dynamic({ "a": 5 }) catch (e) { _ => -1 },
+        _ => -1,
+    };
+    assert.equal(result, 6)
 }
 
 test "call_any runs a lambda that spawns and awaits" {
-    let async_fn = (x: int) -> int throws never {
-        let fut = spawn { x * 3 };
-        await fut
+    own async_fn: reflect.SharedFunction<Returns = int, Throws = never> = (x: int) -> int throws never {
+        scope {
+            own fut = spawn { x * 3 };
+            await fut
+        }
     };
-    assert.equal(reflect.call_any<int, never>(async_fn, { "x": 14 }), 42)
+    assert.equal(async_fn.call_dynamic({ "x": 14 }), 42)
 }
 
 test "call_any propagates the callee's declared throw" {
-    let thrown = {
-        let _ = reflect.call_any<int, string>(add_step, { "a": -1 });
+    own f: reflect.SharedFunction<Returns = int, Throws = string> = add_step;
+    own thrown = {
+        own _ = f.call_dynamic({ "a": -1 });
         "none"
     } catch (e) {
-        let s: string => s,
+        own s: string => s,
         _ => "other",
     };
     assert.equal(thrown, "neg")
 }
 
 test "get_function refuses an unspecialized generic" {
-    let code = {
-        let _ = reflect.Package.current().get_function<reflect.AnyFunction>(
+    own code = {
+        own _ = reflect.Package.current().get_function<reflect.AnyFunction>(
             "reflect_call_any_phase1.function_kinds_and_call_any.id_generic",
         );
         "none"
     } catch (e) {
-        let ce: reflect.errors.CompilationError => ce.diagnostics[0].code,
+        own ce: reflect.errors.CompilationError => ce.diagnostics[0].code,
         _ => "other",
     };
     assert.equal(code, "E0165")
 }
 
 test "call_any runs a pinned or explicitly specialized generic" {
-    let pinned: reflect.AnyFunction<Returns = int, Throws = never> = id_generic;
-    assert.equal(reflect.call_any<int, never>(pinned, { "x": 33 }), 33)
-    let realized: (x: int) -> int throws never = id_generic<int>;
-    assert.equal(reflect.call_any<int, never>(realized, { "x": 77 }), 77)
+    own pinned: reflect.SharedFunction<Returns = int, Throws = never> = id_generic;
+    assert.equal(pinned.call_dynamic({ "x": 33 }), 33)
+    own realized: reflect.SharedFunction<Returns = int, Throws = never> = id_generic<int>;
+    assert.equal(realized.call_dynamic({ "x": 77 }), 77)
 }

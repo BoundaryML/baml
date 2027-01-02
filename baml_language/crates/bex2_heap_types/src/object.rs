@@ -9,6 +9,7 @@ mod instance;
 mod interface;
 mod map;
 mod package;
+mod slot_ref;
 mod string;
 mod tuple;
 mod type_alias;
@@ -31,6 +32,7 @@ pub use interface::*;
 pub use map::*;
 pub use package::*;
 use ptr_meta::Pointee;
+pub use slot_ref::*;
 pub use string::*;
 pub use tuple::*;
 pub use type_alias::*;
@@ -97,6 +99,37 @@ impl ObjectHeader {
             .flags
             .fetch_or(ObjectHeaderFlags::DROP_HOOK_STARTED, Ordering::AcqRel)
             .contains(ObjectHeaderFlags::DROP_HOOK_STARTED)
+    }
+
+    /// Atomically sets [`ObjectHeaderFlags::DROP_HOOK_DISPATCHED`] and returns `true` iff
+    /// neither [`ObjectHeaderFlags::DROP_HOOK_STARTED`] nor
+    /// [`ObjectHeaderFlags::DROP_HOOK_DISPATCHED`] was previously set.
+    #[inline]
+    pub fn try_dispatch_drop_hook(&self) -> bool {
+        !self
+            .flags
+            .fetch_or(ObjectHeaderFlags::DROP_HOOK_DISPATCHED, Ordering::AcqRel)
+            .intersects(
+                ObjectHeaderFlags::DROP_HOOK_STARTED | ObjectHeaderFlags::DROP_HOOK_DISPATCHED,
+            )
+    }
+
+    /// Atomically sets [`ObjectHeaderFlags::DROPPED`] and returns `true` iff it
+    /// was NOT previously set (`false` indicates a double drop).
+    #[inline]
+    pub fn mark_dropped(&self) -> bool {
+        !self
+            .flags
+            .fetch_or(ObjectHeaderFlags::DROPPED, Ordering::AcqRel)
+            .contains(ObjectHeaderFlags::DROPPED)
+    }
+
+    /// Returns `true` iff [`ObjectHeaderFlags::DROPPED`] is set.
+    #[inline]
+    pub fn is_dropped(&self) -> bool {
+        self.flags
+            .load(Ordering::Acquire)
+            .contains(ObjectHeaderFlags::DROPPED)
     }
 }
 
@@ -172,6 +205,7 @@ pub enum ObjectLayout {
     ImplRuleTable,
     Package,
     TypeAlias,
+    SlotRef,
 }
 
 bitflags! {
@@ -179,6 +213,8 @@ bitflags! {
     pub struct ObjectHeaderFlags: u8 {
         const SLICE_MARK = 1 << 0;
         const DROP_HOOK_STARTED = 1 << 1;
+        const DROP_HOOK_DISPATCHED = 1 << 2;
+        const DROPPED = 1 << 3;
         const LOCKED = 1 << 7;
     }
 }
@@ -556,6 +592,7 @@ object_layouts! {
     ImplRuleTable,
     Package,
     TypeAlias,
+    SlotRef,
 }
 
 #[cfg(test)]
@@ -1141,5 +1178,17 @@ mod tests {
         unsafe { room.object().as_mut().entomb() };
         assert!(room.is_freed_tombstone());
         assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn object_header_mark_dropped_is_run_once_latch() {
+        let hdr = ObjectHeader::new(ObjectLayout::Instance);
+        assert!(!hdr.is_dropped());
+        assert!(hdr.mark_dropped());
+        assert!(hdr.is_dropped());
+        assert!(hdr.flags().contains(ObjectHeaderFlags::DROPPED));
+        // Second call reports double-drop (`false`).
+        assert!(!hdr.mark_dropped());
+        assert!(hdr.is_dropped());
     }
 }

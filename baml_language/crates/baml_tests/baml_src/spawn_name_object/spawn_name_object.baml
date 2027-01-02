@@ -9,9 +9,11 @@
 class B { x: int }
 
 function spawn_name_then_struct_body_parses_correctly_fn() -> int {
-    let nm = "task";
-    let f = spawn nm { B { x: 7 } };
-    (await f).x
+    own nm = "task";
+    scope {
+        own f = spawn nm { B { x: 7 } };
+        (await f).x
+    }
 }
 
 test "spawn_name_then_struct_body_parses_correctly" {
@@ -19,9 +21,11 @@ test "spawn_name_then_struct_body_parses_correctly" {
 }
 
 function spawn_name_then_map_literal_body_fn() -> int {
-    let nm = "task";
-    let f = spawn nm { { "y": 1 }["y"] };
-    await f
+    own nm = "task";
+    scope {
+        own f = spawn nm { { "y": 1 }["y"] };
+        await f
+    }
 }
 
 test "spawn_name_then_map_literal_body" {

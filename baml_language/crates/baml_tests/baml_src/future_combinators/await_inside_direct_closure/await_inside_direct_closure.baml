@@ -6,11 +6,13 @@ function one() -> int {
 }
 
 function main() -> int {
-    let fut = spawn { one() };
-    let g = (x: baml.future.Future<int, never>) -> {
-        await x
-    };
-    g(fut)
+    scope {
+        own fut = spawn { one() };
+        own g = (own x: baml.future.Future<int, never>) -> {
+            await x
+        };
+        g(own fut)
+    }
 }
 
 test "await_inside_direct_closure" {

@@ -16,12 +16,37 @@ use crate::{
 /// method, is passed `<omitted>`. A traced call's trailing trace attachment
 /// stays last. The one place a call whose callee is known is padded.
 pub(crate) fn arguments_for_callee<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionRef<'db>,
     values: &[Operand],
     layout: Option<&baml_type::CallLayout>,
     has_trace: bool,
 ) -> Vec<Operand> {
+    arguments_for_callee_with(db, func, values, layout, has_trace, || {
+        Operand::Constant(Constant::OmittedArg)
+    })
+}
+
+pub(crate) fn arguments_for_callee_pre<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func: FunctionRef<'db>,
+    values: &[baml_compiler2_borrowck::PreOperand],
+    layout: Option<&baml_type::CallLayout>,
+    has_trace: bool,
+) -> Vec<baml_compiler2_borrowck::PreOperand> {
+    arguments_for_callee_with(db, func, values, layout, has_trace, || {
+        baml_compiler2_borrowck::PreOperand::Constant(Constant::OmittedArg)
+    })
+}
+
+fn arguments_for_callee_with<'db, O: Clone>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func: FunctionRef<'db>,
+    values: &[O],
+    layout: Option<&baml_type::CallLayout>,
+    has_trace: bool,
+    omitted: impl Fn() -> O,
+) -> Vec<O> {
     let native = crate::function_layout(db, func);
     let (values, trace) = if has_trace {
         let (trace, values) = values
@@ -41,11 +66,11 @@ pub(crate) fn arguments_for_callee<'db>(
                 crate::function_display_name(db, func)
             )
         });
-    let mut arguments: Vec<Operand> = slots
+    let mut arguments: Vec<O> = slots
         .into_iter()
         .map(|slot| match slot {
             Some(index) => values[index].clone(),
-            None => Operand::Constant(Constant::OmittedArg),
+            None => omitted(),
         })
         .collect();
     arguments.extend(trace.cloned());
@@ -564,6 +589,7 @@ fn push_local(body: &mut MirFunctionBody, ty: RuntimeTy) -> Local {
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
+        meta: (),
     });
     local
 }

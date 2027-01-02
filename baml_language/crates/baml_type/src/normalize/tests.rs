@@ -533,16 +533,20 @@ fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
     let never = Ty::Never;
     let float = Ty::Float;
     let foo = Ty::Function {
+        kind: ClosureKind::Shared,
         params: Box::new([FunctionParamTy::required(
             None,
             union(vec![Ty::int(), Ty::string()]),
         )]),
         ret: Box::new(Ty::bool()),
+        lends: None,
         throws: Box::new(never.clone()),
     };
     let expected = Ty::Function {
+        kind: ClosureKind::Shared,
         params: Box::new([FunctionParamTy::required(None, Ty::int())]),
         ret: Box::new(union(vec![Ty::bool(), float])),
+        lends: None,
         throws: Box::new(never),
     };
     assert!(is_subtype(&foo, &expected, &ctx));
@@ -553,8 +557,10 @@ fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
 fn function_throws_is_covariant() {
     let ctx = Ctx::default();
     let mk = |throws: Ty| Ty::Function {
+        kind: ClosureKind::Shared,
         params: Box::new([]),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(throws),
     };
     let never = Ty::Never;
@@ -566,8 +572,10 @@ fn function_throws_is_covariant() {
 fn function_required_param_names_are_insignificant() {
     let ctx = Ctx::default();
     let mk = |name: Option<&str>| Ty::Function {
+        kind: ClosureKind::Shared,
         params: Box::new([FunctionParamTy::required(name.map(Name::new), Ty::int())]),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(Ty::Never),
     };
     assert!(equivalent(&mk(Some("a")), &mk(Some("b")), &ctx));
@@ -578,8 +586,10 @@ fn function_required_param_names_are_insignificant() {
 fn function_optional_params_follow_the_superset_rule() {
     let ctx = Ctx::default();
     let func = |params: Vec<FunctionParamTy>| Ty::Function {
+        kind: ClosureKind::Shared,
         params: params.into(),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(Ty::Never),
     };
     let req = FunctionParamTy::required(None, Ty::string());
@@ -601,12 +611,14 @@ fn function_optional_params_follow_the_superset_rule() {
 fn function_optional_and_required_params_are_incomparable() {
     let ctx = Ctx::default();
     let mk = |optional: bool| Ty::Function {
+        kind: ClosureKind::Shared,
         params: Box::new([if optional {
             FunctionParamTy::optional(Some(Name::new("value")), Ty::int())
         } else {
             FunctionParamTy::required(Some(Name::new("value")), Ty::int())
         }]),
         ret: Box::new(Ty::string()),
+        lends: None,
         throws: Box::new(Ty::Never),
     };
     assert!(!is_subtype(&mk(true), &mk(false), &ctx));
@@ -1169,8 +1181,10 @@ fn any_function(pins: Vec<(&str, Ty)>) -> Ty {
 
 fn simple_fn(ret: Ty, throws: Ty) -> Ty {
     Ty::Function {
+        kind: ClosureKind::Shared,
         params: Box::new([FunctionParamTy::required(None, Ty::int())]),
         ret: Box::new(ret),
+        lends: None,
         throws: Box::new(throws),
     }
 }
@@ -1310,8 +1324,10 @@ fn kind_corpus() -> (Ctx, Vec<Ty>) {
         map_ty(Ty::string(), alias("Json")),
         map_ty(Ty::string(), Ty::int()),
         Ty::Function {
+            kind: ClosureKind::Shared,
             params: Box::new([FunctionParamTy::required(None, Ty::int())]),
             ret: Box::new(Ty::bool()),
+            lends: None,
             throws: Box::new(Ty::Never),
         },
         Ty::Future(Box::new(Ty::int()), Box::new(Ty::Never)),
@@ -1775,8 +1791,9 @@ fn unguarded_mu_disjointness_terminates_conservatively() {
             NormalTy::List(Box::new(NormalTy::RecVar(0))),
         ])),
     };
-    assert!(!unguarded.is_disjoint_from(&NormalTy::String));
-    assert!(!NormalTy::String.is_disjoint_from(&unguarded));
+    let ctx = Ctx::default();
+    assert!(!unguarded.is_disjoint_from(&NormalTy::String, &ctx));
+    assert!(!NormalTy::String.is_disjoint_from(&unguarded, &ctx));
 }
 
 #[test]
@@ -2551,4 +2568,260 @@ fn fast_subtype_preserves_unknown_precedence_for_error_target() {
     check_all(&unknown_alias, false, "MyUnknown <: error");
     check_all(&Ty::int(), true, "int <: error");
     check_all(&Ty::error(), true, "error <: error");
+}
+
+#[test]
+fn closure_kind_subtyping_shared_mut_once() {
+    let ctx = Ctx::default();
+    let mk = |kind: crate::ClosureKind| Ty::Function {
+        kind,
+        params: Box::new([FunctionParamTy::required(None, Ty::int())]),
+        ret: Box::new(Ty::string()),
+        throws: Box::new(Ty::never()),
+        lends: None,
+    };
+    let shared = mk(crate::ClosureKind::Shared);
+    let mut_fn = mk(crate::ClosureKind::Mut);
+    let once = mk(crate::ClosureKind::Once);
+
+    assert!(ctx.is_subtype(&shared, &shared));
+    assert!(ctx.is_subtype(&shared, &mut_fn));
+    assert!(ctx.is_subtype(&shared, &once));
+    assert!(ctx.is_subtype(&mut_fn, &once));
+
+    assert!(!ctx.is_subtype(&mut_fn, &shared));
+    assert!(!ctx.is_subtype(&once, &mut_fn));
+    assert!(!ctx.is_subtype(&once, &shared));
+}
+
+#[test]
+fn mut_param_invariance_and_ownership_equality() {
+    let ctx = Ctx::default();
+    let int_or_str = union(vec![Ty::int(), Ty::string()]);
+    let mk = |ownership: crate::ParamOwnership, param_ty: Ty| Ty::Function {
+        kind: crate::ClosureKind::Shared,
+        params: Box::new([FunctionParamTy::required(None, param_ty).with_ownership(ownership)]),
+        ret: Box::new(Ty::null()),
+        throws: Box::new(Ty::never()),
+        lends: None,
+    };
+
+    // Look and Own params are contravariant.
+    assert!(ctx.is_subtype(
+        &mk(crate::ParamOwnership::Look, int_or_str.clone()),
+        &mk(crate::ParamOwnership::Look, Ty::int()),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Look, Ty::int()),
+        &mk(crate::ParamOwnership::Look, int_or_str.clone()),
+    ));
+    assert!(ctx.is_subtype(
+        &mk(crate::ParamOwnership::Own, int_or_str.clone()),
+        &mk(crate::ParamOwnership::Own, Ty::int()),
+    ));
+
+    // Mut params are invariant.
+    assert!(ctx.is_subtype(
+        &mk(crate::ParamOwnership::Mut, Ty::int()),
+        &mk(crate::ParamOwnership::Mut, Ty::int()),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Mut, int_or_str.clone()),
+        &mk(crate::ParamOwnership::Mut, Ty::int()),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Mut, Ty::int()),
+        &mk(crate::ParamOwnership::Mut, int_or_str),
+    ));
+
+    // Distinct ownerships are incomparable.
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Own, Ty::int()),
+        &mk(crate::ParamOwnership::Look, Ty::int()),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Look, Ty::int()),
+        &mk(crate::ParamOwnership::Own, Ty::int()),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Mut, Ty::int()),
+        &mk(crate::ParamOwnership::Look, Ty::int()),
+    ));
+}
+
+#[test]
+fn lends_mut_return_invariance_vs_shared_lends_covariance() {
+    let ctx = Ctx::default();
+    let int_or_str = union(vec![Ty::int(), Ty::string()]);
+    let shared_lends = crate::LendsClauseTy {
+        ret_mut: false,
+        places: Box::new([crate::LendsPlaceTy {
+            is_mut: false,
+            param: Name::new("x"),
+            fields: Vec::new(),
+        }]),
+    };
+    let mut_lends = crate::LendsClauseTy {
+        ret_mut: true,
+        places: Box::new([crate::LendsPlaceTy {
+            is_mut: true,
+            param: Name::new("x"),
+            fields: Vec::new(),
+        }]),
+    };
+    let mk = |ownership: crate::ParamOwnership, ret: Ty, lends: Option<crate::LendsClauseTy>| {
+        Ty::Function {
+            kind: crate::ClosureKind::Shared,
+            params: Box::new([
+                FunctionParamTy::required(Some(Name::new("x")), list(Ty::int()))
+                    .with_ownership(ownership),
+            ]),
+            ret: Box::new(ret),
+            throws: Box::new(Ty::never()),
+            lends,
+        }
+    };
+
+    // Non-mut `lends` return is covariant.
+    assert!(ctx.is_subtype(
+        &mk(
+            crate::ParamOwnership::Look,
+            Ty::int(),
+            Some(shared_lends.clone())
+        ),
+        &mk(
+            crate::ParamOwnership::Look,
+            int_or_str.clone(),
+            Some(shared_lends.clone())
+        ),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(
+            crate::ParamOwnership::Look,
+            int_or_str.clone(),
+            Some(shared_lends.clone())
+        ),
+        &mk(
+            crate::ParamOwnership::Look,
+            Ty::int(),
+            Some(shared_lends.clone())
+        ),
+    ));
+
+    // `lends mut` return is invariant.
+    assert!(ctx.is_subtype(
+        &mk(
+            crate::ParamOwnership::Mut,
+            Ty::int(),
+            Some(mut_lends.clone())
+        ),
+        &mk(
+            crate::ParamOwnership::Mut,
+            Ty::int(),
+            Some(mut_lends.clone())
+        ),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(
+            crate::ParamOwnership::Mut,
+            Ty::int(),
+            Some(mut_lends.clone())
+        ),
+        &mk(
+            crate::ParamOwnership::Mut,
+            int_or_str.clone(),
+            Some(mut_lends.clone())
+        ),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(
+            crate::ParamOwnership::Mut,
+            int_or_str,
+            Some(mut_lends.clone())
+        ),
+        &mk(crate::ParamOwnership::Mut, Ty::int(), Some(mut_lends)),
+    ));
+
+    // Distinct lends clauses are incomparable.
+    assert!(!ctx.is_subtype(
+        &mk(
+            crate::ParamOwnership::Look,
+            Ty::int(),
+            Some(shared_lends.clone())
+        ),
+        &mk(crate::ParamOwnership::Look, Ty::int(), None),
+    ));
+    assert!(!ctx.is_subtype(
+        &mk(crate::ParamOwnership::Look, Ty::int(), None),
+        &mk(crate::ParamOwnership::Look, Ty::int(), Some(shared_lends)),
+    ));
+}
+
+#[test]
+fn function_interfaces_subtyping_and_pairwise_disjointness() {
+    let ctx = Ctx::default();
+    let wk = |head: WellKnownHead, assoc: Vec<(Name, Ty)>| {
+        Ty::Interface(
+            ctx.well_known(head).expect("well-known decl present"),
+            Box::new([]),
+            assoc.into_boxed_slice(),
+        )
+    };
+    let any_fn = wk(WellKnownHead::AnyFunction, vec![]);
+    let any_fn_ret_num = wk(
+        WellKnownHead::AnyFunction,
+        vec![(Name::new("Returns"), union(vec![Ty::int(), Ty::string()]))],
+    );
+    let shared_iface = wk(WellKnownHead::SharedFunction, vec![]);
+    let shared_iface_ret_int = wk(
+        WellKnownHead::SharedFunction,
+        vec![(Name::new("Returns"), Ty::int())],
+    );
+    let mut_iface = wk(WellKnownHead::MutFunction, vec![]);
+    let once_iface = wk(WellKnownHead::OnceFunction, vec![]);
+
+    let mk_fn = |kind: crate::ClosureKind| Ty::Function {
+        kind,
+        params: Box::new([FunctionParamTy::required(None, Ty::int())]),
+        ret: Box::new(Ty::int()),
+        throws: Box::new(Ty::never()),
+        lends: None,
+    };
+    let shared_fn = mk_fn(crate::ClosureKind::Shared);
+    let mut_fn = mk_fn(crate::ClosureKind::Mut);
+    let once_fn = mk_fn(crate::ClosureKind::Once);
+
+    // Every function kind satisfies AnyFunction.
+    assert!(ctx.is_subtype(&shared_fn, &any_fn));
+    assert!(ctx.is_subtype(&mut_fn, &any_fn));
+    assert!(ctx.is_subtype(&once_fn, &any_fn));
+    assert!(ctx.is_subtype(&shared_fn, &any_fn_ret_num));
+
+    // Exact kind match for SharedFunction / MutFunction / OnceFunction.
+    assert!(ctx.is_subtype(&shared_fn, &shared_iface));
+    assert!(ctx.is_subtype(&shared_fn, &shared_iface_ret_int));
+    assert!(!ctx.is_subtype(&shared_fn, &mut_iface));
+    assert!(!ctx.is_subtype(&shared_fn, &once_iface));
+
+    assert!(ctx.is_subtype(&mut_fn, &mut_iface));
+    assert!(!ctx.is_subtype(&mut_fn, &shared_iface));
+    assert!(!ctx.is_subtype(&mut_fn, &once_iface));
+
+    assert!(ctx.is_subtype(&once_fn, &once_iface));
+    assert!(!ctx.is_subtype(&once_fn, &shared_iface));
+    assert!(!ctx.is_subtype(&once_fn, &mut_iface));
+
+    // SharedFunction / MutFunction / OnceFunction <: AnyFunction with covariant pins.
+    assert!(ctx.is_subtype(&shared_iface, &any_fn));
+    assert!(ctx.is_subtype(&mut_iface, &any_fn));
+    assert!(ctx.is_subtype(&once_iface, &any_fn));
+    assert!(ctx.is_subtype(&shared_iface_ret_int, &any_fn_ret_num));
+    assert!(!ctx.is_subtype(&any_fn, &shared_iface));
+
+    // Pairwise disjointness among SharedFunction, MutFunction, OnceFunction.
+    assert!(ctx.definitely_disjoint(&shared_iface, &mut_iface));
+    assert!(ctx.definitely_disjoint(&shared_iface, &once_iface));
+    assert!(ctx.definitely_disjoint(&mut_iface, &once_iface));
+    assert!(!ctx.definitely_disjoint(&shared_iface, &any_fn));
+    assert!(!ctx.definitely_disjoint(&shared_iface, &shared_iface));
 }

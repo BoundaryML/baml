@@ -2,146 +2,186 @@
 // nondeterministic; the contract is that no VM/container corruption occurs and
 // the surviving length/value stays within the operation's mathematical bound.
 
-function sar_push_ints(values: int[], n: int) -> int {
-    let i = 0;
+function sar_push_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        values.push(i);
+        values.with((g) -> {
+            g.push(i);
+        });
         i += 1
     }
-    values.length()
+    values.with((g) -> {
+    g.length()
+    })
 }
 
-function sar_pop_ints(values: int[], n: int) -> int {
-    let i = 0;
+function sar_pop_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        values.pop();
+        values.with((g) -> {
+            g.pop();
+        });
         i += 1
     }
     0
 }
 
-function sar_read_ints(values: int[], n: int) -> int {
-    let i = 0;
-    let total = 0;
+function sar_read_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
+    own i = 0;
+    own total = 0;
     while (i < n) {
-        if (values.length() > 0) {
-            total += values[0]
-        }
+        values.with((g) -> {
+            if (g.length() > 0) {
+                total += g[0]
+            }
+        });
         i += 1
     }
     total
 }
 
 function sar_array_push() -> int {
-    let values: int[] = [];
-    let a = spawn { sar_push_ints(values, 200) };
-    let b = spawn { sar_push_ints(values, 200) };
-    let c = spawn { sar_push_ints(values, 200) };
-    let d = spawn { sar_push_ints(values, 200) };
-    (await a) + (await b) + (await c) + (await d);
-    values.length()
+    own values = baml.sync.Mutex.new<int[]>([]);
+    scope {
+        own a = spawn { sar_push_ints(values, 200) };
+        own b = spawn { sar_push_ints(values, 200) };
+        own c = spawn { sar_push_ints(values, 200) };
+        own d = spawn { sar_push_ints(values, 200) };
+        (await a) + (await b) + (await c) + (await d);
+    }
+    values.with((g) -> {
+    g.length()
+    })
 }
 
 test "racing_array_push_does_not_crash" {
-    let length = sar_array_push();
+    own length = sar_array_push();
     assert.is_true(length >= 0 && length <= 800)
 }
 
 function sar_array_push_pop() -> int {
-    let values = [1, 2, 3, 4, 5];
-    let push = spawn { sar_push_ints(values, 500) };
-    let pop = spawn { sar_pop_ints(values, 500) };
-    (await push) + (await pop);
-    values.length()
+    own values = baml.sync.Mutex.new([1, 2, 3, 4, 5]);
+    scope {
+        own push = spawn { sar_push_ints(values, 500) };
+        own pop = spawn { sar_pop_ints(values, 500) };
+        (await push) + (await pop);
+    }
+    values.with((g) -> {
+    g.length()
+    })
 }
 
 test "racing_array_push_pop_does_not_crash" {
-    let length = sar_array_push_pop();
+    own length = sar_array_push_pop();
     assert.is_true(length >= 0 && length <= 505)
 }
 
 function sar_array_read_grow() -> int {
-    let values = [1];
-    let grow = spawn { sar_push_ints(values, 1000) };
-    let read_a = spawn { sar_read_ints(values, 500) };
-    let read_b = spawn { sar_read_ints(values, 500) };
-    (await grow) + (await read_a) + (await read_b);
-    values.length()
+    own values = baml.sync.Mutex.new([1]);
+    scope {
+        own grow = spawn { sar_push_ints(values, 1000) };
+        own read_a = spawn { sar_read_ints(values, 500) };
+        own read_b = spawn { sar_read_ints(values, 500) };
+        (await grow) + (await read_a) + (await read_b);
+    }
+    values.with((g) -> {
+    g.length()
+    })
 }
 
 test "racing_array_index_read_vs_grow_does_not_crash" {
-    let length = sar_array_read_grow();
+    own length = sar_array_read_grow();
     assert.is_true(length >= 1 && length <= 1001)
 }
 
-function sar_set_map(values: map<string, int>, key: string, n: int) -> int {
-    let i = 0;
+function sar_set_map(values: baml.sync.Mutex<map<string, int>>, key: string, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        values.set(key, i);
+        values.with((g) -> {
+            g.set(key, i);
+        });
         i += 1
     }
     0
 }
 
-function sar_delete_map(values: map<string, int>, key: string, n: int) -> int {
-    let i = 0;
+function sar_delete_map(values: baml.sync.Mutex<map<string, int>>, key: string, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        values.delete(key);
+        values.with((g) -> {
+            g.delete(key);
+        });
         i += 1
     }
     0
 }
 
 function sar_map_set_delete() -> int {
-    let values: map<string, int> = {};
-    let set_a = spawn { sar_set_map(values, "a", 200) };
-    let set_b = spawn { sar_set_map(values, "b", 200) };
-    let delete_a = spawn { sar_delete_map(values, "a", 200) };
-    (await set_a) + (await set_b) + (await delete_a);
-    values.length()
+    own values = baml.sync.Mutex.new<map<string, int>>({});
+    scope {
+        own set_a = spawn { sar_set_map(values, "a", 200) };
+        own set_b = spawn { sar_set_map(values, "b", 200) };
+        own delete_a = spawn { sar_delete_map(values, "a", 200) };
+        (await set_a) + (await set_b) + (await delete_a);
+    }
+    values.with((g) -> {
+    g.length()
+    })
 }
 
 test "racing_map_set_delete_does_not_crash" {
-    let length = sar_map_set_delete();
+    own length = sar_map_set_delete();
     assert.is_true(length >= 0 && length <= 2)
 }
 
-function sar_store_bytes(values: uint8array, n: int) -> int {
-    let i = 0;
+function sar_store_bytes(values: baml.sync.Mutex<uint8array>, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        values[i % values.length()] = i;
+        values.with((g) -> {
+            g[i % g.length()] = i;
+        });
         i += 1
     }
-    values.length()
+    values.with((g) -> {
+    g.length()
+    })
 }
 
-function sar_read_bytes(values: uint8array, n: int) -> int {
-    let i = 0;
-    let total = 0;
+function sar_read_bytes(values: baml.sync.Mutex<uint8array>, n: int) -> int {
+    own i = 0;
+    own total = 0;
     while (i < n) {
-        total += values[i % values.length()];
+        values.with((g) -> {
+            total += g[i % g.length()];
+        });
         i += 1
     }
     total
 }
 
-function sar_sort_bytes(values: uint8array, n: int) -> int {
-    let i = 0;
+function sar_sort_bytes(values: baml.sync.Mutex<uint8array>, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        values.sort();
+        values.with((g) -> {
+            g.sort();
+        });
         i += 1
     }
     0
 }
 
 function sar_bytes_store() -> int {
-    let values = uint8array.zeroes(64);
-    let a = spawn { sar_store_bytes(values, 200) };
-    let b = spawn { sar_store_bytes(values, 200) };
-    let c = spawn { sar_store_bytes(values, 200) };
-    let d = spawn { sar_store_bytes(values, 200) };
-    (await a) + (await b) + (await c) + (await d);
-    values.length()
+    own values = baml.sync.Mutex.new(uint8array.zeroes(64));
+    scope {
+        own a = spawn { sar_store_bytes(values, 200) };
+        own b = spawn { sar_store_bytes(values, 200) };
+        own c = spawn { sar_store_bytes(values, 200) };
+        own d = spawn { sar_store_bytes(values, 200) };
+        (await a) + (await b) + (await c) + (await d);
+    }
+    values.with((g) -> {
+    g.length()
+    })
 }
 
 test "racing_uint8array_store_does_not_crash" {
@@ -149,25 +189,30 @@ test "racing_uint8array_store_does_not_crash" {
 }
 
 function sar_bytes_read_store() -> int {
-    let values = uint8array.zeroes(64);
-    let store = spawn { sar_store_bytes(values, 1000) };
-    let read_a = spawn { sar_read_bytes(values, 500) };
-    let read_b = spawn { sar_read_bytes(values, 500) };
-    let total = (await store) + (await read_a) + (await read_b);
-    total
+    own values = baml.sync.Mutex.new(uint8array.zeroes(64));
+    scope {
+        own store = spawn { sar_store_bytes(values, 1000) };
+        own read_a = spawn { sar_read_bytes(values, 500) };
+        own read_b = spawn { sar_read_bytes(values, 500) };
+        (await store) + (await read_a) + (await read_b)
+    }
 }
 
 test "racing_uint8array_index_read_vs_store_does_not_crash" {
-    let total = sar_bytes_read_store();
+    own total = sar_bytes_read_store();
     assert.is_true(total >= 64 && total <= 64 + 1000 * 255)
 }
 
 function sar_bytes_sort_store() -> int {
-    let values = uint8array.zeroes(64);
-    let store = spawn { sar_store_bytes(values, 300) };
-    let sort = spawn { sar_sort_bytes(values, 100) };
-    (await store) + (await sort);
-    values.length()
+    own values = baml.sync.Mutex.new(uint8array.zeroes(64));
+    scope {
+        own store = spawn { sar_store_bytes(values, 300) };
+        own sort = spawn { sar_sort_bytes(values, 100) };
+        (await store) + (await sort);
+    }
+    values.with((g) -> {
+    g.length()
+    })
 }
 
 test "racing_uint8array_sort_vs_store_does_not_crash" {
@@ -175,54 +220,70 @@ test "racing_uint8array_sort_vs_store_does_not_crash" {
 }
 
 function sar_captured_local_increment() -> int {
-    let value = 0;
-    let a = spawn {
-        let i = 0;
-        while (i < 400) {
-            value += 1;
-            i += 1
-        }
-        0
-    };
-    let b = spawn {
-        let i = 0;
-        while (i < 400) {
-            value += 1;
-            i += 1
-        }
-        0
-    };
-    (await a) + (await b);
-    value
+    own value = baml.sync.Mutex.new(0);
+    scope {
+        own a = spawn {
+            own i = 0;
+            while (i < 400) {
+                value.with((g) -> {
+                    g += 1;
+                });
+                i += 1
+            }
+            0
+        };
+        own b = spawn {
+            own i = 0;
+            while (i < 400) {
+                value.with((g) -> {
+                    g += 1;
+                });
+                i += 1
+            }
+            0
+        };
+        (await a) + (await b);
+    }
+    value.with((g) -> {
+    g
+    })
 }
 
 test "racing_captured_local_increment_does_not_crash" {
-    let value = sar_captured_local_increment();
+    own value = sar_captured_local_increment();
     assert.is_true(value >= 0 && value <= 800)
 }
 
 class SarCounter {
-    value: int,
+    mut value: int,
 }
 
-function sar_bump(counter: SarCounter, n: int) -> int {
-    let i = 0;
+function sar_bump(counter: baml.sync.Mutex<SarCounter>, n: int) -> int {
+    own i = 0;
     while (i < n) {
-        counter.value += 1;
+        counter.with((g) -> {
+            g.value += 1;
+        });
         i += 1
     }
-    counter.value
+    counter.with((g) -> {
+    g.value
+    })
 }
 
 function sar_class_field_increment() -> int {
-    let counter = SarCounter { value: 0 };
-    let a = spawn { sar_bump(counter, 400) };
-    let b = spawn { sar_bump(counter, 400) };
-    (await a) + (await b);
-    counter.value
+    own counter = baml.sync.Mutex.new(SarCounter { value: 0 });
+    scope {
+        own a = spawn { sar_bump(counter, 400) };
+        own b = spawn { sar_bump(counter, 400) };
+        (await a) + (await b);
+    }
+    counter.with((g) -> {
+    g.value
+    })
 }
 
 test "racing_class_field_increment_does_not_crash" {
-    let value = sar_class_field_increment();
+    own value = sar_class_field_increment();
     assert.is_true(value >= 0 && value <= 800)
 }

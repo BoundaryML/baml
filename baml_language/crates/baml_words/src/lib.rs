@@ -38,6 +38,7 @@ words! {
     GLOBAL_SPAWN = "global_spawn";
     BINDING_LIFETIME = "binding_lifetime";
     DROP = "drop";
+    ONCE = "once";
 }
 
 words! {

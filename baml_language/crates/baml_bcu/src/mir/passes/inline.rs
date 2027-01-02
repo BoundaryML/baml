@@ -483,11 +483,6 @@ pub fn body_cost(
         for statement in &block.statements {
             match &statement.kind {
                 kind if kind.is_hidden_trace_hook() => {}
-                // `KeepAlive` is an inlining-safe GC liveness barrier.
-                StatementKind::Intrinsic {
-                    op: IntrinsicOp::KeepAlive,
-                    ..
-                } => {}
                 // Logging, trace hooks and `BindType` act on the running frame.
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
@@ -503,6 +498,7 @@ pub fn body_cost(
                 StatementKind::VirtualFieldStore { .. }
                 | StatementKind::StoreGlobal { .. }
                 | StatementKind::Nop => {}
+                StatementKind::Phase(never) => match *never {},
             }
             walk_statement_type_slots(&statement.kind, &mut |_| reads_frame_types = true);
         }
@@ -553,9 +549,6 @@ pub fn body_cost(
                         statement.kind,
                         StatementKind::Assign {
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
-                            ..
-                        } | StatementKind::Intrinsic {
-                            op: IntrinsicOp::KeepAlive,
                             ..
                         }
                     ) || statement.kind.is_hidden_trace_hook()
@@ -743,6 +736,7 @@ mod tests {
                     is_captured: index == 1,
                     maybe_omitted: false,
                     checked_unknown: false,
+                    meta: (),
                 })
                 .collect(),
         }

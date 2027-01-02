@@ -7,19 +7,19 @@
 // Results are declared as optional types.
 
 class NhProfile {
-    name: string
+    mut name: string
     address: string?
     scores: int[]?
     settings: map<string, string>?
 }
 
 class NhUser {
-    id: int
-    profile: NhProfile?
+    mut id: int
+    mut profile: NhProfile?
 }
 
 class NhNode {
-    value: int
+    mut value: int
     next: NhNode?
     children: NhNode[]?
     labels: map<string, NhNode>?
@@ -29,7 +29,7 @@ class NhNode {
 // 1. LHS safe assignment: skip-vs-write
 // ============================================================================
 
-function nh_safe_assign_null(user: NhUser?) -> string? {
+function nh_safe_assign_null(own user: NhUser?) -> string? {
     user?.profile?.name = "updated";
     user?.profile?.name
 }
@@ -42,7 +42,7 @@ test "safe_assign_null_skips" {
     assert.equal(nh_run_safe_assign_null(), null)
 }
 
-function nh_safe_assign_non_null(user: NhUser?) -> string? {
+function nh_safe_assign_non_null(own user: NhUser?) -> string? {
     user?.profile?.name = "updated";
     user?.profile?.name
 }
@@ -58,7 +58,7 @@ test "safe_assign_non_null_writes" {
     assert.equal(nh_run_safe_assign_non_null(), "updated")
 }
 
-function nh_compound_assign_null(user: NhUser?) -> int? {
+function nh_compound_assign_null(own user: NhUser?) -> int? {
     user?.id += 1;
     user?.id
 }
@@ -71,7 +71,7 @@ test "compound_assign_null_skips" {
     assert.equal(nh_run_compound_assign_null(), null)
 }
 
-function nh_compound_assign_non_null(user: NhUser?) -> int? {
+function nh_compound_assign_non_null(own user: NhUser?) -> int? {
     user?.id += 1;
     user?.id
 }
@@ -84,7 +84,7 @@ test "compound_assign_non_null_increments" {
     assert.equal(nh_run_compound_assign_non_null(), 11)
 }
 
-function nh_safe_assign_index_null(items: int[]?) -> int? {
+function nh_safe_assign_index_null(own items: int[]?) -> int? {
     items?.[0] = 42;
     items?.[0]
 }
@@ -97,7 +97,7 @@ test "safe_assign_index_null_skips" {
     assert.equal(nh_run_safe_assign_index_null(), null)
 }
 
-function nh_safe_assign_index_non_null(items: int[]?) -> int? {
+function nh_safe_assign_index_non_null(own items: int[]?) -> int? {
     items?.[0] = 42;
     items?.[0]
 }
@@ -115,9 +115,10 @@ test "safe_assign_index_non_null_writes" {
 // ============================================================================
 
 function nh_null_coalesce_lazy_non_null(value: int?) -> int {
-    let counter = 0;
-    let bump = () -> int { counter += 1; counter };
-    let result = value ?? bump();
+    own counter = 0;
+    borrow mut bump = () -> int |mut counter| { counter += 1; counter };
+    own result = value ?? bump();
+    drop bump;
     // result should be 42 (LHS), counter should still be 0 (RHS never called)
     result * 10 + counter
 }
@@ -131,9 +132,10 @@ test "null_coalesce_lazy_rhs_skips_side_effects" {
 }
 
 function nh_null_coalesce_null_lhs(value: int?) -> int {
-    let counter = 0;
-    let bump = () -> int { counter += 1; counter };
-    let result = value ?? bump();
+    own counter = 0;
+    borrow mut bump = () -> int |mut counter| { counter += 1; counter };
+    own result = value ?? bump();
+    drop bump;
     // result should be 1 (from bump), counter should be 1
     result * 10 + counter
 }
@@ -147,7 +149,7 @@ test "null_coalesce_null_lhs_evaluates_rhs" {
 }
 
 function nh_null_coalesce_self_local(input: int?) -> int {
-    let value = 7;
+    own value = 7;
     value = input ?? value;
     value
 }
@@ -158,7 +160,7 @@ test "null_coalesce_rhs_reads_old_local_destination" {
 }
 
 function nh_null_coalesce_self_field(input: int?) -> int {
-    let node = NhNode { value: 9, next: null, children: null, labels: null };
+    own node = NhNode { value: 9, next: null, children: null, labels: null };
     node.value = input ?? node.value;
     node.value
 }
@@ -172,7 +174,7 @@ test "null_coalesce_rhs_reads_old_field_destination" {
 // 3. Combined: compound assign through mixed chain with ??-provided fallback
 // ============================================================================
 
-function nh_combined_rhs_null(node: NhNode?, items: int[]?) -> int? {
+function nh_combined_rhs_null(own node: NhNode?, items: int[]?) -> int? {
     node?.value += items?.[0] ?? 1;
     node?.value
 }
@@ -188,7 +190,7 @@ test "combined_compound_assign_rhs_null_uses_fallback" {
     assert.equal(nh_run_combined_rhs_null(), 11)
 }
 
-function nh_combined_lhs_null(node: NhNode?, items: int[]?) -> int? {
+function nh_combined_lhs_null(own node: NhNode?, items: int[]?) -> int? {
     node?.value += items?.[0] ?? 1;
     node?.value
 }
@@ -230,29 +232,29 @@ test "multi_union_optional_access" {
     assert.equal(nh_run_multi_union_optional_access(), "meow")
 }
 
-class NullIndexSide { hits: int
-  function v(self) -> int throws never { self.hits += 1; 9 } }
-interface NullIndexNamed { n: int }
-class NullIndexItem { n: int
+class NullIndexSide { mut hits: int
+  function v(mut self) -> int throws never { self.hits += 1; 9 } }
+interface NullIndexNamed { mut n: int }
+class NullIndexItem { mut n: int
   implements NullIndexNamed { n as n } }
 type MaybeIndex = int?;
 
-function null_index_store(xs: int[]?, i: int?, s: NullIndexSide) -> int[]? { xs?.[i] = s.v(); xs }
-function null_index_add(xs: int[]?, i: int?, s: NullIndexSide) -> int[]? { xs?.[i] += s.v(); xs }
-function null_index_alias(xs: int[]?, i: MaybeIndex) -> int[]? { xs?.[i] = 9; xs }
-function null_index_map(m: map<string, int>?, k: string?) -> map<string, int>? { m?.[k] = 9; m }
-function null_index_field(xs: NullIndexItem[]?, i: int?) -> int? { xs?.[i].n = 9; xs?.[0].n }
-function null_index_interface_field(xs: NullIndexNamed[]?, i: int?) -> int? { xs?.[i].n += 9; xs?.[0].n }
+function null_index_store(own xs: int[]?, i: int?, mut s: NullIndexSide) -> int[]? { xs?.[i] = s.v(); xs }
+function null_index_add(own xs: int[]?, i: int?, mut s: NullIndexSide) -> int[]? { xs?.[i] += s.v(); xs }
+function null_index_alias(own xs: int[]?, i: MaybeIndex) -> int[]? { xs?.[i] = 9; xs }
+function null_index_map(own m: map<string, int>?, k: string?) -> map<string, int>? { m?.[k] = 9; m }
+function null_index_field(own xs: NullIndexItem[]?, i: int?) -> int? { xs?.[i].n = 9; xs?.[0].n }
+function null_index_interface_field(own xs: NullIndexNamed[]?, i: int?) -> int? { xs?.[i].n += 9; xs?.[0].n }
 
 // A null index skips a store the way it makes a read null, right side included.
 test "a store through an optional index skips a null index" {
-  let s = NullIndexSide { hits: 0 };
-  assert.equal(null_index_store([1, 2], null, s), [1, 2]);
-  assert.equal(null_index_add([1, 2], null, s), [1, 2]);
+  own s = NullIndexSide { hits: 0 };
+  assert.equal(null_index_store([1, 2], null, mut s), [1, 2]);
+  assert.equal(null_index_add([1, 2], null, mut s), [1, 2]);
   assert.equal(s.hits, 0);
-  assert.equal(null_index_store([1, 2], 1, s), [1, 9]);
-  assert.equal(null_index_add([1, 2], 0, s), [10, 2]);
-  assert.equal(null_index_store(null, 0, s), null);
+  assert.equal(null_index_store([1, 2], 1, mut s), [1, 9]);
+  assert.equal(null_index_add([1, 2], 0, mut s), [10, 2]);
+  assert.equal(null_index_store(null, 0, mut s), null);
   assert.equal(s.hits, 2)
 }
 test "a null index skips the store for an alias a map and a field" {
@@ -267,9 +269,9 @@ test "a null index skips the store for an alias a map and a field" {
 }
 
 test "a literal null index reads null and stores nothing" {
-  let xs: int[]? = [1, 2];
-  let m: map<string, int>? = { "a": 1 };
-  let empty: int[]? = [];
+  own xs: int[]? = [1, 2];
+  own m: map<string, int>? = { "a": 1 };
+  own empty: int[]? = [];
   xs?.[null] = 9;
   m?.[null] = 9;
   assert.equal(xs, [1, 2]);

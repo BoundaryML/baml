@@ -13,8 +13,8 @@ function CcCount_spec(text: string) -> ai.FunctionSpec<int> {
     }
 }
 
-function CcCount(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> int {
-    CcCount_spec(text = text).call(client = client, on_event = on_event)
+function CcCount(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> int {
+    CcCount_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function CcLabel_spec(text: string) -> ai.FunctionSpec<string | int> {
@@ -28,8 +28,8 @@ function CcLabel_spec(text: string) -> ai.FunctionSpec<string | int> {
     }
 }
 
-function CcLabel(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string | int {
-    CcLabel_spec(text = text).call(client = client, on_event = on_event)
+function CcLabel(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string | int {
+    CcLabel_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 class CcPoint {
@@ -48,8 +48,8 @@ function CcPointOf_spec(text: string) -> ai.FunctionSpec<CcPoint> {
     }
 }
 
-function CcPointOf(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> CcPoint {
-    CcPointOf_spec(text = text).call(client = client, on_event = on_event)
+function CcPointOf(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> CcPoint {
+    CcPointOf_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function CcPoints_spec(text: string) -> ai.FunctionSpec<CcPoint[]> {
@@ -63,8 +63,8 @@ function CcPoints_spec(text: string) -> ai.FunctionSpec<CcPoint[]> {
     }
 }
 
-function CcPoints(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> CcPoint[] {
-    CcPoints_spec(text = text).call(client = client, on_event = on_event)
+function CcPoints(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> CcPoint[] {
+    CcPoints_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function cc_schema(output_type: reflect.Type, with_calls: bool) -> json {
@@ -74,7 +74,7 @@ function cc_schema(output_type: reflect.Type, with_calls: bool) -> json {
 }
 
 test "claude_code_scalar_output_schema_root_is_an_object" {
-    let schema = cc_schema(CcCount_spec("x").output_type(), false);
+    own schema = cc_schema(CcCount_spec("x").output_type(), false);
     assert.equal(baml.json.path<string>(schema, ".type"), "object");
     assert.equal(
         baml.json.path<string>(schema, ".properties.outcome.type"),
@@ -87,7 +87,7 @@ test "claude_code_scalar_output_schema_root_is_an_object" {
 }
 
 test "claude_code_union_output_schema_root_is_an_object" {
-    let schema = cc_schema(CcLabel_spec("x").output_type(), false);
+    own schema = cc_schema(CcLabel_spec("x").output_type(), false);
     assert.equal(baml.json.path<string>(schema, ".type"), "object");
     assert.equal(
         baml.json.path_or<json>(schema, ".properties.outcome.anyOf", null) != null,
@@ -97,7 +97,7 @@ test "claude_code_union_output_schema_root_is_an_object" {
 
 // A class's $defs lift to the envelope root so its $refs still resolve.
 test "claude_code_list_of_classes_output_schema_keeps_defs_at_root" {
-    let schema = cc_schema(CcPoints_spec("x").output_type(), false);
+    own schema = cc_schema(CcPoints_spec("x").output_type(), false);
     assert.equal(baml.json.path<string>(schema, ".type"), "object");
     assert.equal(
         baml.json.path<string>(schema, ".properties.outcome.type"),
@@ -107,7 +107,7 @@ test "claude_code_list_of_classes_output_schema_keeps_defs_at_root" {
         baml.json.path_or<json>(schema, ".properties.outcome.$defs", null),
         null,
     );
-    let defs = baml.json.to<map<string, json>>(baml.json.path<json>(schema, ".$defs"));
+    own defs = baml.json.to<map<string, json>>(baml.json.path<json>(schema, ".$defs"));
     assert.equal(defs.length(), 1);
     assert.equal(
         baml.json.path<string>(schema, ".properties.outcome.items.$ref"),
@@ -116,7 +116,7 @@ test "claude_code_list_of_classes_output_schema_keeps_defs_at_root" {
 }
 
 test "claude_code_tool_envelope_offers_result_or_calls" {
-    let schema = cc_schema(CcPointOf_spec("x").output_type(), true);
+    own schema = cc_schema(CcPointOf_spec("x").output_type(), true);
     assert.equal(baml.json.path<string>(schema, ".type"), "object");
     assert.equal(
         baml.json.path<string>(schema, ".properties.outcome.anyOf[1].required[0]"),

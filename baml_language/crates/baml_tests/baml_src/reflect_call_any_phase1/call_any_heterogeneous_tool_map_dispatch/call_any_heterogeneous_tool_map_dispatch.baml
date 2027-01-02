@@ -11,15 +11,15 @@ function fail(s: string) -> string throws ToolError {
 }
 
 function dispatch(
-    tools: map<string, reflect.AnyFunction<Returns = string, Throws = ToolError>>,
+    tools: map<string, reflect.SharedFunction<Returns = string, Throws = ToolError>>,
     name: string,
-    args: map<string, unknown>,
+    own args: map<string, unknown>,
 ) -> string throws never {
-    let f = tools.get(name);
+    borrow f = tools.get(name);
     if (f is null) {
         return "no-such-tool";
     }
-    return reflect.call_any(f, args) catch (e) {
+    return f.call_dynamic(own args) catch (e) {
         ToolError => "err:" + e.message,
         reflect.InvalidArgumentError => "iae",
         reflect.errors.CompilationError => "compilation-error",
@@ -27,7 +27,7 @@ function dispatch(
 }
 
 function main() -> string throws never {
-    let tools: map<string, reflect.AnyFunction<Returns = string, Throws = ToolError>> = { "shout": shout, "fail": fail };
+    own tools: map<string, reflect.SharedFunction<Returns = string, Throws = ToolError>> = { "shout": shout, "fail": fail };
     return dispatch(tools, "shout", { "s": "hi" })
         + "/"
         + dispatch(tools, "fail", { "s": "down" })

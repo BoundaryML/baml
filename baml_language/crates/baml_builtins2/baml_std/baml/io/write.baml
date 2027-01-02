@@ -20,20 +20,29 @@ interface Write {
     /// separate `flush`. Implementors are expected to make `write_some` report
     /// its own failures rather than defer them.
     function write(self, data: string | uint8array) -> int throws root.errors.Io {
-        let remaining = match (data) {
-            let text: string => text.to_utf8(),
-            let bytes: uint8array => bytes,
+        own converted = match (data) {
+            borrow text: string => text.to_utf8(),
+            uint8array => b"",
         };
-        let total = remaining.length();
+        borrow initial: uint8array = match (data) {
+            string => converted,
+            borrow bytes: uint8array => bytes,
+        };
+        own total = initial.length();
+        own offset = 0;
 
-        while (remaining.length() > 0) {
-            let written = self.write_some(remaining);
-            if (written <= 0 || written > remaining.length()) {
+        while (offset < total) {
+            own written = if (offset == 0) {
+                self.write_some(initial)
+            } else {
+                self.write_some(initial.slice(offset, total))
+            };
+            if (written <= 0 || written > total - offset) {
                 throw root.errors.Io {
                     message: "writer made invalid progress",
                 };
             }
-            remaining = remaining.slice(written, remaining.length());
+            offset += written;
         }
 
         total

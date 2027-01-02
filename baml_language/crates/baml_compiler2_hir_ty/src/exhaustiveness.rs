@@ -35,6 +35,12 @@ pub trait PatCtx {
     fn is_subtype(&self, sub: &Ty, sup: &Ty) -> bool;
     /// Whether no value is of both types.
     fn is_disjoint(&self, a: &Ty, b: &Ty) -> bool;
+    /// If `ty` is a sealed sum of finite pairwise-disjoint subtypes (such as
+    /// `reflect.AnyFunction` = `SharedFunction | MutFunction | OnceFunction`),
+    /// return those partition types; otherwise `None`.
+    fn sealed_subtypes(&self, _ty: &Ty) -> Option<Vec<Ty>> {
+        None
+    }
 }
 
 /// The outermost shape of a value, or of a pattern that tests one.
@@ -656,6 +662,11 @@ fn alphabet(cx: &dyn PatCtx, members: &[Ty]) -> Option<Vec<Ctor>> {
             prefix: 0,
             suffix: 0,
         })],
+        InferTy::Interface(..) => cx
+            .sealed_subtypes(col)?
+            .into_iter()
+            .map(Ctor::Type)
+            .collect(),
         _ => return None,
     })
 }

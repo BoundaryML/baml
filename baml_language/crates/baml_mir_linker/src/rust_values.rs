@@ -92,6 +92,7 @@ fn caller_of(id: FuncId, function: &MirFunction) -> MirFunction {
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
+        meta: (),
     };
     let params = signature
         .param_names

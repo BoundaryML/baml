@@ -27,7 +27,7 @@ class NoMatch {}
 // ─── match-arm control transfer inside loops ──────────────────────────────────
 
 function break_loop(x: int) -> int {
-    let result = 0;
+    own result = 0;
     while (true) {
         match (x) {
             1 => {
@@ -45,7 +45,7 @@ function break_loop(x: int) -> int {
 }
 
 function continue_loop(x: int) -> int {
-    let i = 0;
+    own i = 0;
     while (i < 3) {
         match (x) {
             1 => {
@@ -92,7 +92,7 @@ test "match_arm_return_returns_without_falling_through" {
 // ─── if-let ───────────────────────────────────────────────────────────────────
 
 function describe_then_default(r: Ok | Err) -> string {
-    if let o: Ok = r {
+    if borrow o: Ok = r {
         o.value
     } else {
         "no match"
@@ -100,7 +100,7 @@ function describe_then_default(r: Ok | Err) -> string {
 }
 
 function describe_else_message(r: Ok | Err) -> string {
-    if let o: Ok = r {
+    if borrow o: Ok = r {
         o.value
     } else {
         r.message
@@ -108,7 +108,7 @@ function describe_else_message(r: Ok | Err) -> string {
 }
 
 function greet_if_let(u: User | Admin) -> string {
-    if let User { name, age } = u {
+    if borrow User { name, age } = u {
         name
     } else {
         "admin"
@@ -116,9 +116,9 @@ function greet_if_let(u: User | Admin) -> string {
 }
 
 function pick_ok_err_empty(r: Ok | Err | Empty) -> string {
-    if let o: Ok = r {
+    if borrow o: Ok = r {
         o.value
-    } else if let e: Err = r {
+    } else if borrow e: Err = r {
         e.message
     } else {
         "empty"
@@ -126,7 +126,7 @@ function pick_ok_err_empty(r: Ok | Err | Empty) -> string {
 }
 
 function describe_or_pattern(r: Ok | Warn | Err) -> string {
-    if let s: Ok | Warn = r {
+    if borrow s: Ok | Warn = r {
         s.value
     } else {
         r.message
@@ -134,8 +134,8 @@ function describe_or_pattern(r: Ok | Warn | Err) -> string {
 }
 
 function pick_nested(outer: Wrapper, inner: Wrapper | Other) -> string {
-    if let w: Wrapper = outer {
-        if let w: Wrapper = inner {
+    if borrow w: Wrapper = outer {
+        if borrow w: Wrapper = inner {
             w.payload
         } else {
             w.payload
@@ -150,7 +150,7 @@ function maybe_ok() -> Ok | Err {
 }
 
 function if_let_call() -> string {
-    if let o: Ok = maybe_ok() {
+    if own o: Ok = maybe_ok() {
         o.value
     } else {
         "no match"
@@ -158,7 +158,7 @@ function if_let_call() -> string {
 }
 
 function pick_optional(item: Item?) -> string {
-    if let i: Item = item {
+    if borrow i: Item = item {
         i.name
     } else {
         "none"
@@ -166,7 +166,7 @@ function pick_optional(item: Item?) -> string {
 }
 
 function first_value_statement(r: Ok | Err) -> string {
-    if let o: Ok = r {
+    if borrow o: Ok = r {
         return o.value;
     }
     "fell through"
@@ -221,26 +221,26 @@ test "if_let_statement_form_with_return_in_then" {
 // ─── let-else ───────────────────────────────────────────────────────────────
 
 function get_value_or_fallback(r: Ok | Err) -> string {
-    let o: Ok = r else { return "fallback"; };
+    borrow o: Ok = r else { return "fallback"; };
     o.value
 }
 
 function greet_let_else(u: User | Admin) -> string {
-    let User { name, age } = u else { return "admin"; };
+    borrow User { name, age } = u else { return "admin"; };
     name
 }
 
 function pick_let_else(r: Ok | Warn | Err) -> string {
-    let s: Ok | Warn = r else { return "err"; };
+    borrow s: Ok | Warn = r else { return "err"; };
     s.value
 }
 
 function pick_first_ok(items: (Ok | Err)[]) -> string {
-    let result = "no-ok";
-    let i = 0;
+    own result = "no-ok";
+    own i = 0;
     while (i < 3) {
-        let item = items[i];
-        let o: Ok = item else { break; };
+        borrow item = items[i];
+        borrow o: Ok = item else { break; };
         result = o.value;
         i += 1;
     }
@@ -248,25 +248,25 @@ function pick_first_ok(items: (Ok | Err)[]) -> string {
 }
 
 function concat_oks(items: (Ok | Err)[]) -> string {
-    let acc = "";
-    let i = 0;
+    own acc = "";
+    own i = 0;
     while (i < 3) {
-        let item = items[i];
+        borrow item = items[i];
         i += 1;
-        let o: Ok = item else { continue; };
+        borrow o: Ok = item else { continue; };
         acc = acc + o.value;
     }
     acc
 }
 
 function chain_two(a: Ok | Err, b: Ok | Err) -> string {
-    let oa: Ok = a else { return "a-failed"; };
-    let ob: Ok = b else { return "b-failed"; };
+    borrow oa: Ok = a else { return "a-failed"; };
+    borrow ob: Ok = b else { return "b-failed"; };
     oa.value + "-" + ob.value
 }
 
 function inner_throws(r: Ok | Err) -> string throws NoMatch {
-    let o: Ok = r else { throw NoMatch {}; };
+    borrow o: Ok = r else { throw NoMatch {}; };
     o.value
 }
 

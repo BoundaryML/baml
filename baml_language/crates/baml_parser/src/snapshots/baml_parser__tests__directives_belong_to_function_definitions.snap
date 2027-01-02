@@ -94,7 +94,7 @@ SourceFile@0..468
     docs: Bogus@289..300
       tokens: DirectiveComment "//baml:nope" @289..300
     stmt: LetStmt@301..311
-      introducer: Let "let" @301..304
+      kw: Let "let" @301..304
       pattern: BindingPattern@305..306
         name: Name@305..306
           token: Word "g" @305..306

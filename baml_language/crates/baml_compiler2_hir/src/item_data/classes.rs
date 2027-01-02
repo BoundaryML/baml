@@ -69,6 +69,7 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         .fields
         .iter()
         .map(|field| FieldData {
+            is_mut: field.is_mut,
             name: field.name.clone(),
             type_ref: type_refs.lower(&field.type_expr),
             docstring: field.docstring.clone(),

@@ -5,8 +5,8 @@
 // it dead, and a type test never makes such a match exhaustive.
 
 function unreachable_arms(source: string) -> int {
-    let count = 0;
-    for (let diagnostic in root.compiler.CompileDiagnostics({ "main.baml": source })) {
+    own count = 0;
+    for (borrow diagnostic in root.compiler.CompileDiagnostics({ "main.baml": source })) {
         if (diagnostic.code == "E0063") {
             count += 1;
         }
@@ -171,7 +171,7 @@ test "a guarded type test covers nothing" {
 }
 
 test "coverage inside a field joins with the sibling fields" {
-    let prelude = `
+    own prelude = `
         class Tagged {
             value: unknown
             flag: bool
@@ -209,7 +209,7 @@ test "coverage inside a field joins with the sibling fields" {
 }
 
 test "equivalent type tests report their missing cases once" {
-    let files = {
+    own files = {
         "main.baml": `
             type Count = int
             class Tagged {
@@ -229,7 +229,7 @@ test "equivalent type tests report their missing cases once" {
 }
 
 test "a type test does not make a match on unknown exhaustive" {
-    let source = `
+    own source = `
         function f(x: unknown) -> string {
             match (x) {
                 int => "int",
@@ -260,7 +260,7 @@ test "arms run in order when the literal comes first" {
 }
 
 test "arms that split a class or a list need no wildcard" {
-    let source = `
+    own source = `
         class Pair { a: bool, b: bool }
         function f(p: Pair) -> int {
             match (p) { Pair { a: true } => 1, Pair { a: false } => 2 }

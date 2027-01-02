@@ -303,6 +303,7 @@ fn bool_temp(body: &mut MirFunctionBody) -> Local {
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
+        meta: (),
     });
     local
 }
@@ -406,6 +407,7 @@ mod tests {
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
+            meta: (),
         }
     }
 

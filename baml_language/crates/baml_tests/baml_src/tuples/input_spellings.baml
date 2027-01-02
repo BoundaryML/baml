@@ -1,5 +1,5 @@
 test "tuple_json_parenthesized_input" {
-    let pair = baml.json.decode<(int, string)>(`(1, "a")`);
+    own pair = baml.json.decode<(int, string)>(`(1, "a")`);
     assert.equal(pair, (1, "a"));
     assert.equal(baml.json.stringify(pair), `[1,"a"]`);
     assert.equal(baml.json.decode<(int,)>(`(2,)`), (2,));
@@ -20,19 +20,19 @@ test "tuple_json_parenthesized_input" {
 }
 
 test "parenthesized_open_data_does_not_brand_lists_as_tuples" {
-    let value = baml.json.decode<unknown>(`(1, 2)`);
+    own value = baml.json.decode<unknown>(`(1, 2)`);
     assert.equal(reflect.Type.of_value(value).as_tuple(), null)
 }
 
 test "tuple_json_parentheses_do_not_default_or_evaluate" {
-    for (let input in [`[1]`, `(1,)`, `(1, null, 3)`]) {
-        let failed = baml.json.decode<(int, string?)>(input) catch (e) {
+    for (borrow input in [`[1]`, `(1,)`, `(1, null, 3)`]) {
+        own failed = baml.json.decode<(int, string?)>(input) catch (e) {
             baml.json.DecodeError => null,
         };
         assert.equal(failed, null)
     }
-    for (let input in [`(1)`, `(1,]`, `(1 + 2, "a")`, `(tp_pair(), "a")`]) {
-        let failed = baml.json.decode<(int, string)>(input) catch (e) {
+    for (borrow input in [`(1)`, `(1,]`, `(1 + 2, "a")`, `(tp_pair(), "a")`]) {
+        own failed = baml.json.decode<(int, string)>(input) catch (e) {
             baml.json.ParseError => null,
         };
         assert.equal(failed, null)

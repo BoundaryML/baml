@@ -8,9 +8,9 @@ function ErrorDiagnostics(files: map<string, string>) -> reflect.Diagnostic[] th
 }
 
 function AssertHasAnyMessage(files: map<string, string>, needles: string[]) -> void throws never {
-    let diagnostics = ErrorDiagnostics(files);
-    for (let needle in needles) {
-        for (let diagnostic in diagnostics) {
+    own diagnostics = ErrorDiagnostics(files);
+    for (borrow needle in needles) {
+        for (borrow diagnostic in diagnostics) {
             if (diagnostic.message.includes(needle)) {
                 return;
             }
@@ -24,10 +24,10 @@ function AssertHasDiagnostic(
     code: string,
     needles: string[],
 ) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    for (borrow diagnostic in ErrorDiagnostics(files)) {
         if (code == "" || diagnostic.code == code) {
-            let matches = true;
-            for (let needle in needles) {
+            own matches = true;
+            for (borrow needle in needles) {
                 if (!diagnostic.message.includes(needle)) {
                     matches = false;
                 }
@@ -41,7 +41,7 @@ function AssertHasDiagnostic(
 }
 
 function AssertLacksCode(files: map<string, string>, code: string) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    for (borrow diagnostic in ErrorDiagnostics(files)) {
         if (diagnostic.code == code) {
             baml.sys.panic(`unexpected compiler diagnostic code ${code}`)
         }
@@ -49,9 +49,9 @@ function AssertLacksCode(files: map<string, string>, code: string) -> void throw
 }
 
 function AssertLacksDiagnostic(files: map<string, string>, needles: string[]) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
-        let matches = true;
-        for (let needle in needles) {
+    for (borrow diagnostic in ErrorDiagnostics(files)) {
+        own matches = true;
+        for (borrow needle in needles) {
             if (!diagnostic.message.includes(needle)) {
                 matches = false;
             }
@@ -67,8 +67,8 @@ function AssertCodeCount(
     code: string,
     expected: int,
 ) -> void throws never {
-    let count = 0;
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    own count = 0;
+    for (borrow diagnostic in ErrorDiagnostics(files)) {
         if (diagnostic.code == code) {
             count += 1;
         }
@@ -87,7 +87,7 @@ function AssertHasErrors(files: map<string, string>) -> void throws never {
 }
 
 function AssertAllErrorsContain(files: map<string, string>, needle: string) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    for (borrow diagnostic in ErrorDiagnostics(files)) {
         if (!diagnostic.message.includes(needle)) {
             baml.sys.panic(`unexpected diagnostic without ${needle}: ${diagnostic.message}`)
         }
@@ -95,8 +95,8 @@ function AssertAllErrorsContain(files: map<string, string>, needle: string) -> v
 }
 
 function AssertAllErrorsLack(files: map<string, string>, needles: string[]) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
-        for (let needle in needles) {
+    for (borrow diagnostic in ErrorDiagnostics(files)) {
+        for (borrow needle in needles) {
             if (diagnostic.message.includes(needle)) {
                 baml.sys.panic(`unexpected diagnostic containing ${needle}: ${diagnostic.message}`)
             }
@@ -4566,9 +4566,9 @@ test "wf3_monomorph_collision_assignment_is_diagnosed" {
 }
 
 test "wf3_self_in_field_type_has_no_contradictory_diagnostics" {
-    let advice_is_self_opt = false;
+    own advice_is_self_opt = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        borrow diagnostic in ErrorDiagnostics(
             {
                 "wf3_self_in_field_type_has_no_contradictory_diagnostics_concrete.baml": `
                     interface Node {
@@ -4596,9 +4596,9 @@ test "wf3_self_in_field_type_has_no_contradictory_diagnostics" {
             advice_is_self_opt = true;
         }
     }
-    let self_opt_is_unresolved = false;
+    own self_opt_is_unresolved = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        borrow diagnostic in ErrorDiagnostics(
             {
                 "wf3_self_in_field_type_has_no_contradictory_diagnostics_self.baml": `
                     interface Node {
@@ -4821,9 +4821,9 @@ test "union_fuzz_f13_exhaustiveness_witness_does_not_leak_user_prefix" {
 }
 
 test "union_fuzz_f14_exhaustiveness_witness_names_interface_members" {
-    let found = false;
+    own found = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        borrow diagnostic in ErrorDiagnostics(
             {
                 "union_fuzz_f14_exhaustiveness_witness_names_interface_members.baml": `
                     interface Animal { function speak(self) -> string throws never }

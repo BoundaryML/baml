@@ -3,7 +3,7 @@
 // experimental `baml.iter` stdlib namespace into every test project yet.
 
 function iter_collect() -> int[] {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([5, 6, 7]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([5, 6, 7]);
   it.collect()
 }
 
@@ -12,7 +12,7 @@ test "iter_collect" {
 }
 
 function iter_reduce() -> int {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]);
   it.reduce((a: int, x: int) -> int { a + x }, 0)
 }
 
@@ -21,7 +21,7 @@ test "iter_reduce" {
 }
 
 function iter_count() -> int {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([9, 9, 9]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([9, 9, 9]);
   it.count()
 }
 
@@ -30,9 +30,9 @@ test "iter_count" {
 }
 
 function iter_some_every_find() -> bool {
-  let some_large = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]).some((x: int) -> bool { x > 2 });
-  let every_small = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]).every((x: int) -> bool { x < 4 });
-  let found = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]).find((x: int) -> bool { x % 2 == 0 });
+  own some_large = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]).some((x: int) -> bool { x > 2 });
+  own every_small = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]).every((x: int) -> bool { x < 4 });
+  own found = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]).find((x: int) -> bool { x % 2 == 0 });
   some_large && every_small && found == 2
 }
 
@@ -49,9 +49,9 @@ test "iter_range" {
 }
 
 function iter_chain() -> int[] {
-  let a: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2]);
-  let b: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([3, 4]);
-  a.chain(b).collect()
+  own a: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2]);
+  own b: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([3, 4]);
+  a.chain(own b).collect()
 }
 
 test "iter_chain" {
@@ -67,7 +67,7 @@ test "iter_repeat" {
 }
 
 function iter_map() -> int[] {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]);
   it.map((x: int) -> int { x * 2 }).collect()
 }
 
@@ -84,8 +84,8 @@ test "iter_map_implicit_source" {
 }
 
 function iter_explicit_map_coerces_to_iterator() -> int[] {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]);
-  let mapped: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.Map<int, int, never, never> {
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3]);
+  own mapped: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.Map<int, int, never, never> {
     iter: it,
     func: (x: int) -> int { x * 3 },
   };
@@ -97,7 +97,7 @@ test "iter_explicit_map_coerces_to_iterator" {
 }
 
 function iter_filter() -> int[] {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]);
   it.filter((x: int) -> bool { x % 2 == 0 }).collect()
 }
 
@@ -114,7 +114,7 @@ test "iter_filter_implicit_source" {
 }
 
 function iter_filter_map() -> int[] {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2, 3, 4]);
   it.filter_map((x: int) -> int? {
     if (x % 2 == 0) {
       x * 10
@@ -143,7 +143,7 @@ test "iter_filter_map_implicit_source" {
 }
 
 function iter_flat_map() -> int[] {
-  let it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2]);
+  own it: root.iter_impl_generics_only.core.Iterator<int, never> = root.iter_impl_generics_only.core.ArrayIterator.new([1, 2]);
   it.flat_map((x: int) -> root.iter_impl_generics_only.core.Iterable<int, never> {
     root.iter_impl_generics_only.core.ArrayIterator.new([x, x + 10])
   }).collect()
@@ -164,12 +164,12 @@ test "iter_flat_map_implicit_source" {
 }
 
 function iter_flatten() -> int[] {
-  let xs: root.iter_impl_generics_only.core.Iterable<int, never>[] = [
+  own xs: root.iter_impl_generics_only.core.Iterable<int, never>[] = [
     root.iter_impl_generics_only.core.ArrayIterator.new([1, 2]),
     root.iter_impl_generics_only.core.ArrayIterator.new([3, 4]),
   ];
-  let outer: root.iter_impl_generics_only.core.Iterator<root.iter_impl_generics_only.core.Iterable<int, never>, never> = root.iter_impl_generics_only.core.ArrayIterator.new(xs);
-  root.iter_impl_generics_only.core.flatten(outer).collect()
+  own outer: root.iter_impl_generics_only.core.Iterator<root.iter_impl_generics_only.core.Iterable<int, never>, never> = root.iter_impl_generics_only.core.ArrayIterator.new(own xs);
+  root.iter_impl_generics_only.core.flatten(own outer).collect()
 }
 
 test "iter_flatten" {
@@ -177,23 +177,23 @@ test "iter_flatten" {
 }
 
 function iter_peekable() -> int[] {
-  let p = root.iter_impl_generics_only.core.ArrayIterator.new([4, 5]).peekable();
-  let out: int[] = [];
+  own p = root.iter_impl_generics_only.core.ArrayIterator.new([4, 5]).peekable();
+  own out: int[] = [];
   match (p.peek()) {
     root.iter_impl_generics_only.core.Done => {},
-    let x: int => out.push(x),
+    borrow x: int => out.push(x),
   }
   match (p.next()) {
     root.iter_impl_generics_only.core.Done => {},
-    let x: int => out.push(x),
+    borrow x: int => out.push(x),
   }
   match (p.next()) {
     root.iter_impl_generics_only.core.Done => {},
-    let x: int => out.push(x),
+    borrow x: int => out.push(x),
   }
   match (p.peek()) {
     root.iter_impl_generics_only.core.Done => out.push(99),
-    let x: int => out.push(x),
+    borrow x: int => out.push(x),
   }
   out
 }
@@ -219,8 +219,8 @@ test "iter_array_iter" {
 }
 
 function out_of_body_inferred_ctor_dispatch() -> int {
-  let n: int = 11;
-  let value: root.iter_impl_generics_only.core.OutOfBodyValue<int> = root.iter_impl_generics_only.core.OutOfBodyBox.new(n);
+  own n: int = 11;
+  own value: root.iter_impl_generics_only.core.OutOfBodyValue<int> = root.iter_impl_generics_only.core.OutOfBodyBox.new(n);
   value.get()
 }
 

@@ -2,7 +2,7 @@
 
 // In a let binding
 function test_let_binding() -> string {
-    let t: reflect.Type = reflect.Type.of<string>();
+    own t: reflect.Type = reflect.Type.of<string>();
     return "ok";
 }
 
@@ -18,24 +18,24 @@ function test_return_type() -> reflect.Type {
 
 // Optional type
 function test_optional(function_name: string) -> string {
-    let t: reflect.Type? = null;
+    own t: reflect.Type? = null;
     return "ok";
 }
 
 // List of types
 function test_list(function_name: string) -> string {
-    let ts: reflect.Type[] = [];
+    own ts: reflect.Type[] = [];
     return "ok";
 }
 
 // Union with type
 function test_union(function_name: string) -> string {
-    let t: reflect.Type | string = "hello";
+    own t: reflect.Type | string = "hello";
     return "ok";
 }
 
 // Map value
 function test_map(function_name: string) -> string {
-    let m: map<string, reflect.Type> = {};
+    own m: map<string, reflect.Type> = {};
     return "ok";
 }

@@ -44,9 +44,9 @@ test "let_json_string" {
 // Result is a json array of length 3. We use a helper to avoid local-boxing when
 // reading back through a `let`.
 function json_array_len() -> int {
-    let arr: json = [1, 2, 3];
+    own arr: json = [1, 2, 3];
     match (arr) {
-        let a: json[] => a.length()
+        borrow a: json[] => a.length()
         _ => -1
     }
 }
@@ -60,9 +60,9 @@ test "let_json_array" {
 // Check that a json map with key "key" round-trips through a match.
 // We verify the map has exactly 1 entry (and that it typed as map<string,json>).
 function json_map_has_key() -> bool {
-    let m: json = {"key": "value"};
+    own m: json = {"key": "value"};
     match (m) {
-        let obj: map<string, json> => obj.length() == 1
+        borrow obj: map<string, json> => obj.length() == 1
         _ => false
     }
 }
@@ -76,7 +76,7 @@ class OptionalJsonField {
 }
 
 function nested_map_in_optional_json_field() -> bool {
-    let value = OptionalJsonField {
+    own value = OptionalJsonField {
         data: { "chat_template_kwargs": { "enable_thinking": false } },
     };
     baml.json.path<bool>(value.data, ".chat_template_kwargs.enable_thinking")
@@ -93,13 +93,13 @@ test "nested_map_literal_in_optional_json_field" {
 function match_json(j: json) -> string {
     match (j) {
         null => "null",
-        let b: bool => "bool",
-        let i: int => "int",
-        let bi: bigint => "bigint",
-        let f: float => "float",
-        let s: string => "string",
-        let arr: json[] => "array",
-        let obj: map<string, json> => "map"
+        borrow b: bool => "bool",
+        borrow i: int => "int",
+        borrow bi: bigint => "bigint",
+        borrow f: float => "float",
+        borrow s: string => "string",
+        borrow arr: json[] => "array",
+        borrow obj: map<string, json> => "map"
     }
 }
 
@@ -129,8 +129,8 @@ implements JsonTagged for JsonWrap<json> {
 }
 
 function json_wrap_tag() -> string {
-    let w = JsonWrap<json> { data: null }
-    let t: JsonTagged = w
+    own w = JsonWrap<json> { data: null }
+    own t: JsonTagged = w
     return t.tag()
 }
 
@@ -147,8 +147,8 @@ test "impl_on_recursive_alias_generic_arg_dispatches" {
 
 function json_kind(j: json) -> string {
     match (j) {
-        let object: map<string, json> => "map",
-        let items: json[] => "list",
+        borrow object: map<string, json> => "map",
+        borrow items: json[] => "list",
         _ => "scalar",
     }
 }
@@ -172,28 +172,28 @@ test "json_container_arms_match_each_kind" {
 
 function drop_nulls(j: json) -> json {
     match (j) {
-        let object: map<string, json> => {
-            let out: map<string, json> = {};
-            for (let key in object.keys()) {
-                let entry = object.get(key);
+        borrow object: map<string, json> => {
+            own out: map<string, json> = {};
+            for (own key in object.keys()) {
+                borrow entry = object.get(key);
                 match (entry) {
                     null => null,
                     _ => {
-                        let _ = out.set(key, drop_nulls(entry));
+                        own _ = out.set(key, drop_nulls(entry));
                         null
                     },
                 };
             }
             out
         },
-        let items: json[] => {
-            let out: json[] = [];
-            for (let item in items) {
+        borrow items: json[] => {
+            own out: json[] = [];
+            for (borrow item in items) {
                 out.push(drop_nulls(item));
             }
             out
         },
-        _ => j,
+        _ => j.clone(),
     }
 }
 

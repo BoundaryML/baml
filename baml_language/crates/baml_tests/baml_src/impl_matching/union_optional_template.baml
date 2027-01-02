@@ -9,12 +9,12 @@ implement<T> OptMarker for OptBox<T?> {
 function opt_call_marker(m: OptMarker) -> string throws never { m.tag() }
 
 test "optional_template_matches_at_run_time" {
-    let b: unknown = OptBox<int?> { item: 42 };
+    own b: unknown = OptBox<int?> { item: 42 };
     assert.is_true(b is OptMarker)
 }
 
 test "optional_template_matches_nullable_unions_but_not_plain_types" {
-    let marker = reflect.Type.of<OptMarker>();
+    own marker = reflect.Type.of<OptMarker>();
     assert.is_true(reflect.Type.of<OptBox<int?>>().implements(marker));
     assert.is_true(reflect.Type.of<OptBox<int | null>>().implements(marker));
     assert.is_true(!reflect.Type.of<OptBox<int>>().implements(marker))

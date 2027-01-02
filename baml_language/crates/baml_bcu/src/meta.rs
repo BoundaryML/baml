@@ -1,7 +1,7 @@
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
-    BuiltinKind, ClassCrossing, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty,
-    WireName, wire::Dependencies,
+    BuiltinKind, ClassCrossing, DefaultCompilerHead, FunctionParamTy, Head, Interface,
+    LendsClauseTy, ParamTy, Ty, WireName, wire::Dependencies,
 };
 use indexmap::IndexMap;
 
@@ -344,7 +344,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds;
-    name, docstring, generic_params, builtin_kind, is_language_internal,
+    name, docstring, lends, generic_params, builtin_kind, is_language_internal,
     is_tagged_template_tag, origin, inline
 });
 
@@ -587,6 +587,7 @@ impl<N: Head> ExportedType<N> {
 
 #[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFieldAttrs {
+    pub is_mut: bool,
     pub alias: Option<String>,
     pub description: Option<String>,
     pub docstring: Option<String>,
@@ -640,6 +641,7 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub docstring: Option<String>,
     pub params: Vec<FunctionParamTy<N>>,
     pub return_type: Ty<N>,
+    pub lends: Option<LendsClauseTy>,
     pub callable_throws: Ty<N>,
     /// Function-level generic parameters, including any synthetic callback
     /// effect parameters introduced by bounded signature elaboration.

@@ -18,7 +18,7 @@ function _of_media_kind_str(kind: _MediaKind) -> string throws never {
 
 function _of_media_kind(ty: reflect.Type) -> _MediaKind? throws never {
     match (ty.kind()) {
-        let _: reflect.Class => {
+        borrow _: reflect.Class => {
             if (ty == reflect.Type.of<baml.media.Image>()) {
                 return _MediaKind.Image;
             }
@@ -41,7 +41,7 @@ function _of_media_kind(ty: reflect.Type) -> _MediaKind? throws never {
 }
 
 function _of_is_json_alias(alias: reflect.TypeAlias) -> bool throws never {
-    if let json_alias: reflect.TypeAlias = reflect.Type.of<baml.json.json>().as_type_alias() {
+    if (borrow json_alias: reflect.TypeAlias = reflect.Type.of<baml.json.json>().as_type_alias()) {
         return alias.same_declaration(json_alias);
     }
     alias.name() == "baml.json.json"
@@ -49,7 +49,7 @@ function _of_is_json_alias(alias: reflect.TypeAlias) -> bool throws never {
 
 function _of_llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
     match (ty.kind()) {
-        let _: reflect.Class => {
+        borrow _: reflect.Class => {
             if (_of_media_kind(ty) != null) {
                 return null;
             }
@@ -58,7 +58,7 @@ function _of_llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
                 "Shape",
             )
         },
-        let _: reflect.Enum => {
+        borrow _: reflect.Enum => {
             ty.associated_type(
                 reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(),
                 "Shape",
@@ -69,19 +69,19 @@ function _of_llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
 }
 
 function _of_llm_shape_hint(ty: reflect.Type) -> string? throws never {
-    let raw: string? = match (ty.kind()) {
-        let cls: reflect.Class => match (cls.tag<sap.Description>()) {
-            let d: sap.Description => d.text,
+    own raw: string? = match (ty.kind()) {
+        borrow cls: reflect.Class => match (cls.tag<sap.Description>()) {
+            borrow d: sap.Description => d.text,
             null => null,
         },
-        let enm: reflect.Enum => match (enm.tag<sap.Description>()) {
-            let d: sap.Description => d.text,
+        borrow enm: reflect.Enum => match (enm.tag<sap.Description>()) {
+            borrow d: sap.Description => d.text,
             null => null,
         },
         _ => null,
     };
-    if let text: string = raw {
-        let trimmed = text.trim();
+    if (borrow text: string = raw) {
+        own trimmed = text.trim();
         if (!trimmed.is_empty()) {
             return trimmed;
         }
@@ -90,27 +90,27 @@ function _of_llm_shape_hint(ty: reflect.Type) -> string? throws never {
 }
 
 function _of_flatten_union_members(ty: reflect.Type) -> reflect.Type[] throws never {
-    let out: reflect.Type[] = [];
-    _of_collect_union_members(ty, out);
+    own out: reflect.Type[] = [];
+    _of_collect_union_members(ty, mut out);
     out
 }
 
-function _of_collect_union_members(ty: reflect.Type, out: reflect.Type[]) -> void throws never {
+function _of_collect_union_members(ty: reflect.Type, mut out: reflect.Type[]) -> void throws never {
     match (ty.kind()) {
-        let u: reflect.Union => {
-            for (let m in u.member_types()) {
-                _of_collect_union_members(m, out);
+        borrow u: reflect.Union => {
+            for (borrow m in u.member_types()) {
+                _of_collect_union_members(m, mut out);
             }
         },
         _ => {
-            out.push(ty);
+            out.push(ty.as_type());
         },
     }
 }
 
 function _of_is_null_ty(ty: reflect.Type) -> bool throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => p.kind() == reflect.primitive.Kind.Null,
+        borrow p: reflect.Primitive => p.kind() == reflect.primitive.Kind.Null,
         _ => false,
     }
 }
@@ -118,7 +118,7 @@ function _of_is_null_ty(ty: reflect.Type) -> bool throws never {
 function _of_alias_list_has(aliases: reflect.TypeAlias[], target: reflect.TypeAlias) -> bool
     throws never
 {
-    for (let existing in aliases) {
+    for (borrow existing in aliases) {
         if (existing.same_declaration(target)) {
             return true;
         }
@@ -128,27 +128,27 @@ function _of_alias_list_has(aliases: reflect.TypeAlias[], target: reflect.TypeAl
 
 function _of_class_instantiation_key(ty: reflect.Type) -> string throws never {
     match (ty.kind()) {
-        let cls: reflect.Class => {
-            let base = cls.declaration_name();
-            let args = cls.type_args();
+        borrow cls: reflect.Class => {
+            own base = cls.declaration_name();
+            own args = cls.type_args();
             if (args.is_empty()) {
                 base
             } else {
-                let parts: string[] = [];
-                for (let arg in args) {
+                own parts: string[] = [];
+                for (borrow arg in args) {
                     parts.push(arg.to_string());
                 }
                 base + "<" + parts.join(", ") + ">"
             }
         },
-        let iface: reflect.Interface => {
-            let base = iface.declaration_name();
-            let args = iface.type_args();
+        borrow iface: reflect.Interface => {
+            own base = iface.declaration_name();
+            own args = iface.type_args();
             if (args.is_empty()) {
                 base
             } else {
-                let parts: string[] = [];
-                for (let arg in args) {
+                own parts: string[] = [];
+                for (borrow arg in args) {
                     parts.push(arg.to_string());
                 }
                 base + "<" + parts.join(", ") + ">"
@@ -160,62 +160,62 @@ function _of_class_instantiation_key(ty: reflect.Type) -> string throws never {
 
 function _of_class_alias(cls: reflect.Class) -> string? throws never {
     match (cls.tag<sap.Alias>()) {
-        let a: sap.Alias => a.name,
+        borrow a: sap.Alias => a.name,
         null => null,
     }
 }
 
 function _of_class_description(cls: reflect.Class) -> string? throws never {
     match (cls.tag<sap.Description>()) {
-        let d: sap.Description => d.text,
+        borrow d: sap.Description => d.text,
         null => null,
     }
 }
 
 function _of_field_alias(field: reflect.class.Field) -> string? throws never {
     match (field.tag<sap.Alias>()) {
-        let a: sap.Alias => a.name,
+        borrow a: sap.Alias => a.name,
         null => null,
     }
 }
 
 function _of_field_description(field: reflect.class.Field) -> string? throws never {
     match (field.tag<sap.Description>()) {
-        let d: sap.Description => d.text,
+        borrow d: sap.Description => d.text,
         null => null,
     }
 }
 
 function _of_enum_alias(enm: reflect.Enum) -> string? throws never {
     match (enm.tag<sap.Alias>()) {
-        let a: sap.Alias => a.name,
+        borrow a: sap.Alias => a.name,
         null => null,
     }
 }
 
 function _of_enum_description(enm: reflect.Enum) -> string? throws never {
     match (enm.tag<sap.Description>()) {
-        let d: sap.Description => d.text,
+        borrow d: sap.Description => d.text,
         null => null,
     }
 }
 
 function _of_variant_alias(v: reflect.enum.Value) -> string? throws never {
     match (v.tag<sap.Alias>()) {
-        let a: sap.Alias => a.name,
+        borrow a: sap.Alias => a.name,
         null => null,
     }
 }
 
 function _of_variant_description(v: reflect.enum.Value) -> string? throws never {
     match (v.tag<sap.Description>()) {
-        let d: sap.Description => d.text,
+        borrow d: sap.Description => d.text,
         null => null,
     }
 }
 
 function _of_has_docs(docs: string?) -> bool throws never {
-    if let text: string = docs {
+    if (borrow text: string = docs) {
         !text.trim().is_empty()
     } else {
         false
@@ -225,15 +225,15 @@ function _of_has_docs(docs: string?) -> bool throws never {
 function _of_rendered_enum_variant_description(description: string?, docstring: string?) -> string?
     throws never
 {
-    let parts: string[] = [];
-    if let d: string = description {
-        let trimmed = d.trim();
+    own parts: string[] = [];
+    if (borrow d: string = description) {
+        own trimmed = d.trim();
         if (!trimmed.is_empty()) {
             parts.push(trimmed);
         }
     }
-    if let d: string = docstring {
-        let trimmed = d.trim();
+    if (borrow d: string = docstring) {
+        own trimmed = d.trim();
         if (!trimmed.is_empty()) {
             parts.push(trimmed);
         }
@@ -313,22 +313,22 @@ type _JsonNode = _JsonNodeLeaf
     | _JsonNodeProduct
     | _JsonNodeDef;
 
-const _OF_MAX_SHAPED_TYPES = 1024;
+global _OF_MAX_SHAPED_TYPES = 1024;
 
 class _JsonInhabitance {
     reader: _JsonReader,
-    bodies: _JsonDefBody[],
-    status_table: _JsonStatus[],
-    inhabited_table: bool[],
-    class_index: map<reflect.Type, int>,
-    enum_index: map<reflect.Type, int>,
-    alias_entries: _JsonAliasEntry[],
-    variants: map<reflect.Type, _JsonVariantInfo[]>,
-    opaque: map<reflect.Type, _JsonStatus>,
-    shaped_count: int,
+    mut bodies: _JsonDefBody[],
+    mut status_table: _JsonStatus[],
+    mut inhabited_table: bool[],
+    mut class_index: map<reflect.Type, int>,
+    mut enum_index: map<reflect.Type, int>,
+    mut alias_entries: _JsonAliasEntry[],
+    mut variants: map<reflect.Type, _JsonVariantInfo[]>,
+    mut opaque: map<reflect.Type, _JsonStatus>,
+    mut shaped_count: int,
 
     function _find_alias_index(self, alias: reflect.TypeAlias) -> int? throws never {
-        for (let entry in self.alias_entries) {
+        for (borrow entry in self.alias_entries) {
             if (entry.alias.same_declaration(alias)) {
                 return entry.index;
             }
@@ -336,9 +336,9 @@ class _JsonInhabitance {
         null
     }
 
-    function _insert(self, body: _JsonDefBody) -> int throws never {
-        let at = self.bodies.length();
-        self.bodies.push(body);
+    function _insert(mut self, own body: _JsonDefBody) -> int throws never {
+        own at = self.bodies.length();
+        self.bodies.push(own body);
         self.status_table.push(_JsonStatus.Json);
         self.inhabited_table.push(true);
         at
@@ -346,7 +346,7 @@ class _JsonInhabitance {
 
     function _node(self, ty: reflect.Type) -> _JsonNode throws never {
         match (ty.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
                 | reflect.primitive.Kind.Float
@@ -365,17 +365,17 @@ class _JsonInhabitance {
                     _ => _JsonNodeLeaf {},
                 },
             },
-            let _: reflect.Literal => _JsonNodeLeaf {},
-            let _: reflect.Enum => {
-                if let at: int = self.enum_index.get(ty) {
+            borrow _: reflect.Literal => _JsonNodeLeaf {},
+            borrow _: reflect.Enum => {
+                if (borrow at: int = self.enum_index.get(ty)) {
                     return _JsonNodeDef { index: at };
                 }
-                if let vs: _JsonVariantInfo[] = self.variants.get(ty) {
+                if (borrow vs: _JsonVariantInfo[] = self.variants.get(ty)) {
                     if (vs.is_empty()) {
                         return _JsonNodeNever {};
                     }
-                    let any_shown = false;
-                    for (let v in vs) {
+                    own any_shown = false;
+                    for (borrow v in vs) {
                         if (!v.skip) {
                             any_shown = true;
                             break;
@@ -387,12 +387,12 @@ class _JsonInhabitance {
                 }
                 _JsonNodeLeaf {}
             },
-            let ev: reflect.EnumVariant => {
-                let enum_ty = ev.enum_type().as_type();
-                if let vs: _JsonVariantInfo[] = self.variants.get(enum_ty) {
-                    let vname = ev.name();
-                    let shown = false;
-                    for (let v in vs) {
+            borrow ev: reflect.EnumVariant => {
+                own enum_ty = ev.enum_type().as_type();
+                if (borrow vs: _JsonVariantInfo[] = self.variants.get(enum_ty)) {
+                    own vname = ev.name();
+                    own shown = false;
+                    for (borrow v in vs) {
                         if (v.name == vname && !v.skip) {
                             shown = true;
                             break;
@@ -407,42 +407,42 @@ class _JsonInhabitance {
                     _JsonNodeLeaf {}
                 }
             },
-            let _: reflect.Function => _JsonNodeNoJson {},
-            let _: reflect.Interface
-                | let _: reflect.GenericInterface | let _: reflect.GenericClass => {
+            borrow _: reflect.Function => _JsonNodeNoJson {},
+            borrow _: reflect.Interface
+                | borrow _: reflect.GenericInterface | borrow _: reflect.GenericClass => {
                 match (self.opaque.get(ty)) {
                     _JsonStatus.NoJson => _JsonNodeNoJson {},
                     _JsonStatus.Empty => _JsonNodeNever {},
                     _ => _JsonNodeLeaf {},
                 }
             },
-            let _: reflect.Union => _JsonNodeUnion {
+            borrow _: reflect.Union => _JsonNodeUnion {
                 members: _of_flatten_union_members(ty),
             },
-            let arr: reflect.Array => _JsonNodeContainer {
+            borrow arr: reflect.Array => _JsonNodeContainer {
                 inner: arr.element_type(),
             },
-            let m: reflect.Map => _JsonNodeContainer {
+            borrow m: reflect.Map => _JsonNodeContainer {
                 inner: m.value_type(),
             },
-            let tup: reflect.Tuple => _JsonNodeProduct {
+            borrow tup: reflect.Tuple => _JsonNodeProduct {
                 elements: tup.element_types(),
             },
-            let _: reflect.Class => {
-                if let st: _JsonStatus = self.opaque.get(ty) {
+            borrow _: reflect.Class => {
+                if (borrow st: _JsonStatus = self.opaque.get(ty)) {
                     return match (st) {
                         _JsonStatus.NoJson => _JsonNodeNoJson {},
                         _JsonStatus.Empty => _JsonNodeNever {},
                         _JsonStatus.Json => _JsonNodeLeaf {},
                     };
                 }
-                if let at: int = self.class_index.get(ty) {
+                if (borrow at: int = self.class_index.get(ty)) {
                     return _JsonNodeDef { index: at };
                 }
                 _JsonNodeLeaf {}
             },
-            let alias: reflect.TypeAlias => {
-                if let at: int = self._find_alias_index(alias) {
+            borrow alias: reflect.TypeAlias => {
+                if (borrow at: int = self._find_alias_index(alias)) {
                     return _JsonNodeDef { index: at };
                 }
                 _JsonNodeLeaf {}
@@ -452,25 +452,25 @@ class _JsonInhabitance {
 
     function inhabited(self, ty: reflect.Type) -> bool throws never {
         match (self._node(ty)) {
-            let _: _JsonNodeLeaf | let _: _JsonNodeNoJson | let _: _JsonNodeContainer => true,
-            let _: _JsonNodeNever => false,
-            let u: _JsonNodeUnion => {
-                for (let m in u.members) {
+            borrow _: _JsonNodeLeaf | borrow _: _JsonNodeNoJson | borrow _: _JsonNodeContainer => true,
+            borrow _: _JsonNodeNever => false,
+            borrow u: _JsonNodeUnion => {
+                for (borrow m in u.members) {
                     if (self.inhabited(m)) {
                         return true;
                     }
                 }
                 false
             },
-            let p: _JsonNodeProduct => {
-                for (let elem in p.elements) {
+            borrow p: _JsonNodeProduct => {
+                for (borrow elem in p.elements) {
                     if (!self.inhabited(elem)) {
                         return false;
                     }
                 }
                 true
             },
-            let d: _JsonNodeDef => self.inhabited_table[d.index],
+            borrow d: _JsonNodeDef => self.inhabited_table[d.index],
         }
     }
 
@@ -479,117 +479,117 @@ class _JsonInhabitance {
             return _JsonStatus.Empty;
         }
         match (self._node(ty)) {
-            let _: _JsonNodeLeaf => _JsonStatus.Json,
-            let _: _JsonNodeNoJson => _JsonStatus.NoJson,
-            let _: _JsonNodeNever => _JsonStatus.Empty,
-            let u: _JsonNodeUnion => {
-                for (let m in u.members) {
+            borrow _: _JsonNodeLeaf => _JsonStatus.Json,
+            borrow _: _JsonNodeNoJson => _JsonStatus.NoJson,
+            borrow _: _JsonNodeNever => _JsonStatus.Empty,
+            borrow u: _JsonNodeUnion => {
+                for (borrow m in u.members) {
                     if (self.status(m) == _JsonStatus.Json) {
                         return _JsonStatus.Json;
                     }
                 }
                 _JsonStatus.NoJson
             },
-            let c: _JsonNodeContainer => match (self.status(c.inner)) {
+            borrow c: _JsonNodeContainer => match (self.status(c.inner)) {
                 _JsonStatus.Json | _JsonStatus.Empty => _JsonStatus.Json,
                 _JsonStatus.NoJson => _JsonStatus.NoJson,
             },
-            let p: _JsonNodeProduct => {
-                for (let elem in p.elements) {
+            borrow p: _JsonNodeProduct => {
+                for (borrow elem in p.elements) {
                     if (self.status(elem) != _JsonStatus.Json) {
                         return _JsonStatus.NoJson;
                     }
                 }
                 _JsonStatus.Json
             },
-            let d: _JsonNodeDef => self.status_table[d.index],
+            borrow d: _JsonNodeDef => self.status_table[d.index],
         }
     }
 
     function _body_inhabited(self, at: int) -> bool throws never {
         match (self.bodies[at]) {
-            let cls: _JsonDefClass => {
-                for (let ft in cls.fields) {
+            borrow cls: _JsonDefClass => {
+                for (borrow ft in cls.fields) {
                     if (!self.inhabited(ft)) {
                         return false;
                     }
                 }
                 true
             },
-            let alias: _JsonDefAlias => self.inhabited(alias.target),
-            let shaped: _JsonDefShaped => self.inhabited(shaped.target),
-            let _: _JsonDefRuntimeOwned => true,
+            borrow alias: _JsonDefAlias => self.inhabited(alias.target),
+            borrow shaped: _JsonDefShaped => self.inhabited(shaped.target),
+            borrow _: _JsonDefRuntimeOwned => true,
         }
     }
 
     function _body_status(self, at: int) -> _JsonStatus throws never {
         match (self.bodies[at]) {
-            let cls: _JsonDefClass => {
+            borrow cls: _JsonDefClass => {
                 if (cls.has_unfillable) {
                     return _JsonStatus.NoJson;
                 }
-                for (let ft in cls.fields) {
+                for (borrow ft in cls.fields) {
                     if (self.status(ft) != _JsonStatus.Json) {
                         return _JsonStatus.NoJson;
                     }
                 }
                 _JsonStatus.Json
             },
-            let alias: _JsonDefAlias => self.status(alias.target),
-            let shaped: _JsonDefShaped => self.status(shaped.target),
-            let _: _JsonDefRuntimeOwned => _JsonStatus.NoJson,
+            borrow alias: _JsonDefAlias => self.status(alias.target),
+            borrow shaped: _JsonDefShaped => self.status(shaped.target),
+            borrow _: _JsonDefRuntimeOwned => _JsonStatus.NoJson,
         }
     }
 
     function _finite(self, ty: reflect.Type, finite_table: bool[]) -> bool throws never {
         match (self._node(ty)) {
-            let _: _JsonNodeLeaf | let _: _JsonNodeContainer => true,
-            let _: _JsonNodeNoJson | let _: _JsonNodeNever => false,
-            let u: _JsonNodeUnion => {
-                for (let m in u.members) {
+            borrow _: _JsonNodeLeaf | borrow _: _JsonNodeContainer => true,
+            borrow _: _JsonNodeNoJson | borrow _: _JsonNodeNever => false,
+            borrow u: _JsonNodeUnion => {
+                for (borrow m in u.members) {
                     if (self.status(m) == _JsonStatus.Json && self._finite(m, finite_table)) {
                         return true;
                     }
                 }
                 false
             },
-            let p: _JsonNodeProduct => {
-                for (let elem in p.elements) {
+            borrow p: _JsonNodeProduct => {
+                for (borrow elem in p.elements) {
                     if (!self._finite(elem, finite_table)) {
                         return false;
                     }
                 }
                 true
             },
-            let d: _JsonNodeDef => finite_table[d.index],
+            borrow d: _JsonNodeDef => finite_table[d.index],
         }
     }
 
     function _body_finite(self, at: int, finite_table: bool[]) -> bool throws never {
         match (self.bodies[at]) {
-            let cls: _JsonDefClass => {
+            borrow cls: _JsonDefClass => {
                 if (cls.has_unfillable) {
                     return false;
                 }
-                for (let ft in cls.fields) {
+                for (borrow ft in cls.fields) {
                     if (!self._finite(ft, finite_table)) {
                         return false;
                     }
                 }
                 true
             },
-            let alias: _JsonDefAlias => self._finite(alias.target, finite_table),
-            let shaped: _JsonDefShaped => self._finite(shaped.target, finite_table),
-            let _: _JsonDefRuntimeOwned => false,
+            borrow alias: _JsonDefAlias => self._finite(alias.target, finite_table),
+            borrow shaped: _JsonDefShaped => self._finite(shaped.target, finite_table),
+            borrow _: _JsonDefRuntimeOwned => false,
         }
     }
 
-    function solve(self) -> void throws never {
-        let count = self.bodies.length();
+    function solve(mut self) -> void throws never {
+        own count = self.bodies.length();
         // Greatest fixpoint of "has a value".
         while (true) {
-            let changed = false;
-            for (let at = 0; at < count; at += 1) {
+            own changed = false;
+            for (own at = 0; at < count; at += 1) {
                 if (self.inhabited_table[at] && !self._body_inhabited(at)) {
                     self.inhabited_table[at] = false;
                     changed = true;
@@ -599,7 +599,7 @@ class _JsonInhabitance {
                 break;
             }
         }
-        for (let at = 0; at < count; at += 1) {
+        for (own at = 0; at < count; at += 1) {
             self.status_table[at] = if (self.inhabited_table[at]) {
                 _JsonStatus.Json
             } else {
@@ -610,8 +610,8 @@ class _JsonInhabitance {
         while (true) {
             // Greatest fixpoint of `Json` among inhabited definitions.
             while (true) {
-                let changed = false;
-                for (let at = 0; at < count; at += 1) {
+                own changed = false;
+                for (own at = 0; at < count; at += 1) {
                     if (
                         self.status_table[at] == _JsonStatus.Json
                             && self._body_status(at) == _JsonStatus.NoJson
@@ -625,10 +625,10 @@ class _JsonInhabitance {
                 }
             }
             // Least fixpoint of "has a finite value" among `Json` definitions.
-            let finite_table = baml.Array.filled(count, false);
+            own finite_table = baml.Array.filled(count, false);
             while (true) {
-                let changed = false;
-                for (let at = 0; at < count; at += 1) {
+                own changed = false;
+                for (own at = 0; at < count; at += 1) {
                     if (
                         self.status_table[at] == _JsonStatus.Json
                             && !finite_table[at]
@@ -642,8 +642,8 @@ class _JsonInhabitance {
                     break;
                 }
             }
-            let cyclic: int[] = [];
-            for (let at = 0; at < count; at += 1) {
+            own cyclic: int[] = [];
+            for (own at = 0; at < count; at += 1) {
                 if (self.status_table[at] == _JsonStatus.Json && !finite_table[at]) {
                     cyclic.push(at);
                 }
@@ -651,7 +651,7 @@ class _JsonInhabitance {
             if (cyclic.is_empty()) {
                 break;
             }
-            for (let at in cyclic) {
+            for (borrow at in cyclic) {
                 self.status_table[at] = _JsonStatus.NoJson;
             }
         }
@@ -661,7 +661,7 @@ class _JsonInhabitance {
 function _of_is_media_for_reader(ty: reflect.Type, reader: _JsonReader) -> bool throws never {
     match (_of_media_kind(ty)) {
         null => false,
-        let kind: _MediaKind => match (reader) {
+        borrow kind: _MediaKind => match (reader) {
             _JsonReader.Render => true,
             _JsonReader.Schema => kind != _MediaKind.Generic,
         },
@@ -669,7 +669,7 @@ function _of_is_media_for_reader(ty: reflect.Type, reader: _JsonReader) -> bool 
 }
 
 function _of_check_schema_map_keys(key: reflect.Type) -> void throws baml.errors.Unsupported {
-    let members = _of_flatten_union_members(key);
+    own members = _of_flatten_union_members(key);
     if (members.is_empty()) {
         throw baml.errors.Unsupported {
             message: "json_schema: map key type `"
@@ -677,9 +677,9 @@ function _of_check_schema_map_keys(key: reflect.Type) -> void throws baml.errors
                 + "` has no JSON object key form; a key type must be string, int, bigint, bool, enum, or literals thereof",
         };
     }
-    for (let member in members) {
-        let ok = match (member.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+    for (borrow member in members) {
+        own ok = match (member.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.String
                 | reflect.primitive.Kind.Unknown
                 | reflect.primitive.Kind.Never
@@ -688,15 +688,15 @@ function _of_check_schema_map_keys(key: reflect.Type) -> void throws baml.errors
                 | reflect.primitive.Kind.Bool => true,
                 _ => false,
             },
-            let lit: reflect.Literal => match (lit.value()) {
-                let _: string => true,
-                let _: int => true,
-                let _: bigint => true,
-                let _: bool => true,
+            borrow lit: reflect.Literal => match (lit.value()) {
+                borrow _: string => true,
+                borrow _: int => true,
+                borrow _: bigint => true,
+                borrow _: bool => true,
                 _ => false,
             },
-            let _: reflect.Enum => true,
-            let _: reflect.EnumVariant => true,
+            borrow _: reflect.Enum => true,
+            borrow _: reflect.EnumVariant => true,
             _ => false,
         };
         if (!ok) {
@@ -716,10 +716,10 @@ function _of_check_for_reader(ty: reflect.Type, reader: _JsonReader) -> void
         return;
     }
     match (ty.kind()) {
-        let m: reflect.Map => {
+        borrow m: reflect.Map => {
             _of_check_schema_map_keys(m.key_type());
         },
-        let cls: reflect.Class => {
+        borrow cls: reflect.Class => {
             if (!cls.type_args().is_empty() && _of_llm_shape(ty) == null) {
                 throw baml.errors.Unsupported {
                     message: "json_schema: generic class instance `"
@@ -739,8 +739,8 @@ function _of_opaque_status_for_reader(ty: reflect.Type, reader: _JsonReader) -> 
         return _JsonStatus.Json;
     }
     match (ty.kind()) {
-        let _: reflect.Class => _JsonStatus.Json,
-        let p: reflect.Primitive => {
+        borrow _: reflect.Class => _JsonStatus.Json,
+        borrow p: reflect.Primitive => {
             if (p.kind() == reflect.primitive.Kind.Unknown) {
                 throw baml.errors.Unsupported {
                     message: "json_schema: `unknown` admits every value, which no schema describes",
@@ -750,7 +750,7 @@ function _of_opaque_status_for_reader(ty: reflect.Type, reader: _JsonReader) -> 
                 message: "json_schema: `" + ty.to_string() + "` is not a resolved type",
             };
         },
-        let _: reflect.Interface | let _: reflect.GenericInterface => {
+        borrow _: reflect.Interface | borrow _: reflect.GenericInterface => {
             throw baml.errors.Unsupported {
                 message: "json_schema: interface type `"
                     + ty.to_string()
@@ -784,20 +784,20 @@ function _of_empty_expansion_growth(
     if (cur_args.is_empty()) {
         return 0;
     }
-    let cur_growth = 0;
-    let distinct_classes: reflect.Class[] = [];
-    let budget = 0;
-    for (let frame in within_classes) {
+    own cur_growth = 0;
+    own distinct_classes: reflect.Class[] = [];
+    own budget = 0;
+    for (borrow frame in within_classes) {
         if (!frame.type_args.is_empty()) {
-            let seen = false;
-            for (let existing in distinct_classes) {
+            own seen = false;
+            for (borrow existing in distinct_classes) {
                 if (existing.same_declaration(frame.cls)) {
                     seen = true;
                     break;
                 }
             }
             if (!seen) {
-                distinct_classes.push(frame.cls);
+                distinct_classes.push(frame.cls.clone());
                 budget += frame.type_args.length() + frame.generic_refs;
             }
         }
@@ -806,15 +806,15 @@ function _of_empty_expansion_growth(
                 cur_depth > frame.max_arg_depth
                     && _of_args_strictly_embed_under_ctor(cur_args, frame.type_args)
             ) {
-                let step = frame.growth_steps + 1;
+                own step = frame.growth_steps + 1;
                 if (step > cur_growth) {
                     cur_growth = step;
                 }
             }
         }
     }
-    let seen_cur = false;
-    for (let existing in distinct_classes) {
+    own seen_cur = false;
+    for (borrow existing in distinct_classes) {
         if (existing.same_declaration(cls)) {
             seen_cur = true;
             break;
@@ -832,11 +832,11 @@ function _of_empty_expansion_growth(
 function _of_has_empty_value(
     ty: reflect.Type,
     reader: _JsonReader,
-    within_classes: _OfEmptyClassFrame[],
-    within_aliases: reflect.TypeAlias[],
+    mut within_classes: _OfEmptyClassFrame[],
+    mut within_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
-        let p: reflect.Primitive => match (p.kind()) {
+        borrow p: reflect.Primitive => match (p.kind()) {
             reflect.primitive.Kind.Null
             | reflect.primitive.Kind.Unknown
             | reflect.primitive.Kind.Int
@@ -847,35 +847,35 @@ function _of_has_empty_value(
             | reflect.primitive.Kind.Uint8Array => true,
             _ => false,
         },
-        let _: reflect.Literal | let _: reflect.Array | let _: reflect.Map => true,
-        let enm: reflect.Enum => {
-            for (let v in enm.values()) {
+        borrow _: reflect.Literal | borrow _: reflect.Array | borrow _: reflect.Map => true,
+        borrow enm: reflect.Enum => {
+            for (borrow v in enm.values()) {
                 if (!v.has_tag<sap.Skip>()) {
                     return true;
                 }
             }
             false
         },
-        let _: reflect.EnumVariant => true,
-        let _: reflect.Union => {
-            let members = _of_flatten_union_members(ty);
-            for (let m in members) {
+        borrow _: reflect.EnumVariant => true,
+        borrow _: reflect.Union => {
+            own members = _of_flatten_union_members(ty);
+            for (borrow m in members) {
                 if (_of_is_null_ty(m)) {
                     return true;
                 }
             }
-            for (let m in members) {
-                if (_of_has_empty_value(m, reader, within_classes, within_aliases)) {
+            for (borrow m in members) {
+                if (_of_has_empty_value(m, reader, mut within_classes, mut within_aliases)) {
                     return true;
                 }
             }
             false
         },
-        let cls: reflect.Class => {
+        borrow cls: reflect.Class => {
             if (_of_is_media_for_reader(ty, reader)) {
                 return false;
             }
-            for (let frame in within_classes) {
+            for (borrow frame in within_classes) {
                 if (frame.ty == ty) {
                     return false;
                 }
@@ -883,20 +883,20 @@ function _of_has_empty_value(
             if (cls.class_kind() == reflect.class.Kind.Rust) {
                 return false;
             }
-            let cur_args = cls.type_args();
-            let cur_depth = _of_args_max_depth(cur_args);
-            let cur_generic_refs = if (cur_args.is_empty()) {
+            own cur_args = cls.type_args();
+            own cur_depth = _of_args_max_depth(cur_args);
+            own cur_generic_refs = if (cur_args.is_empty()) {
                 0
             } else {
                 _of_generic_field_count(cls)
             };
-            let cur_growth = if let g: int = _of_empty_expansion_growth(
+            own cur_growth = if (borrow g: int = _of_empty_expansion_growth(
                 cls,
                 cur_args,
                 cur_depth,
                 cur_generic_refs,
                 within_classes,
-            ) {
+            )) {
                 g
             } else {
                 // Unboundedly expanding generic recursion cannot produce a
@@ -904,38 +904,43 @@ function _of_has_empty_value(
                 return false;
             };
             within_classes.push(_OfEmptyClassFrame {
-                ty: ty,
-                cls: cls,
-                type_args: cur_args,
+                ty: ty.as_type(),
+                cls: cls.clone(),
+                type_args: own cur_args,
                 max_arg_depth: cur_depth,
                 growth_steps: cur_growth,
                 generic_refs: cur_generic_refs,
             });
-            let all = true;
-            for (let f in cls.fields()) {
-                if (!_of_has_empty_value(f.type, reader, within_classes, within_aliases)) {
+            own all = true;
+            for (own f in cls.fields()) {
+                if (!_of_has_empty_value(f.type, reader, mut within_classes, mut within_aliases)) {
                     all = false;
                     break;
                 }
             }
-            let _ = within_classes.pop();
+            own _ = within_classes.pop();
             all
         },
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
-                if (!_of_has_empty_value(elem, reader, within_classes, within_aliases)) {
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
+                if (!_of_has_empty_value(elem, reader, mut within_classes, mut within_aliases)) {
                     return false;
                 }
             }
             true
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (_of_alias_list_has(within_aliases, alias)) {
                 return false;
             }
-            within_aliases.push(alias);
-            let has = _of_has_empty_value(alias.target(), reader, within_classes, within_aliases);
-            let _ = within_aliases.pop();
+            within_aliases.push(alias.clone());
+            own has = _of_has_empty_value(
+                alias.target(),
+                reader,
+                mut within_classes,
+                mut within_aliases,
+            );
+            own _ = within_aliases.pop();
             has
         },
         _ => false,
@@ -943,30 +948,30 @@ function _of_has_empty_value(
 }
 
 function _of_json_discover(
-    analysis: _JsonInhabitance,
+    mut analysis: _JsonInhabitance,
     ty: reflect.Type,
-    ancestry: _OfEmptyClassFrame[],
+    mut ancestry: _OfEmptyClassFrame[],
 ) -> void throws baml.errors.Unsupported {
     _of_check_for_reader(ty, analysis.reader);
     match (ty.kind()) {
-        let p: reflect.Primitive => {
+        borrow p: reflect.Primitive => {
             if (p.kind() == reflect.primitive.Kind.Unknown && !analysis.opaque.has(ty)) {
-                let st = _of_opaque_status_for_reader(ty, analysis.reader);
-                let _ = analysis.opaque.set(ty, st);
+                own st = _of_opaque_status_for_reader(ty, analysis.reader);
+                own _ = analysis.opaque.set(ty.as_type(), st);
             }
         },
-        let _: reflect.Interface | let _: reflect.GenericInterface | let _: reflect.GenericClass =>
+        borrow _: reflect.Interface | borrow _: reflect.GenericInterface | borrow _: reflect.GenericClass =>
             {
                 if (!analysis.opaque.has(ty)) {
-                    let st = _of_opaque_status_for_reader(ty, analysis.reader);
-                    let _ = analysis.opaque.set(ty, st);
+                    own st = _of_opaque_status_for_reader(ty, analysis.reader);
+                    own _ = analysis.opaque.set(ty.as_type(), st);
                 }
             },
-        let enm: reflect.Enum => {
+        borrow enm: reflect.Enum => {
             if (analysis.enum_index.has(ty) || analysis.variants.has(ty)) {
                 return;
             }
-            if let shape: reflect.Type = _of_llm_shape(ty) {
+            if (borrow shape: reflect.Type = _of_llm_shape(ty)) {
                 if (analysis.shaped_count >= _OF_MAX_SHAPED_TYPES) {
                     throw baml.errors.Unsupported {
                         message: "the `sap.FromLlmOutput` shapes reached from `"
@@ -977,27 +982,27 @@ function _of_json_discover(
                     };
                 }
                 analysis.shaped_count += 1;
-                let at = analysis._insert(_JsonDefShaped { target: shape });
-                let _ = analysis.enum_index.set(ty, at);
-                _of_json_discover(analysis, shape, ancestry);
+                own at = analysis._insert(_JsonDefShaped { target: shape.as_type() });
+                own _ = analysis.enum_index.set(ty.as_type(), at);
+                _of_json_discover(mut analysis, shape, mut ancestry);
                 return;
             }
-            let vs: _JsonVariantInfo[] = [];
-            for (let v in enm.values()) {
+            own vs: _JsonVariantInfo[] = [];
+            for (borrow v in enm.values()) {
                 vs.push(_JsonVariantInfo {
                     name: v.name,
                     skip: v.has_tag<sap.Skip>(),
                 });
             }
-            let _ = analysis.variants.set(ty, vs);
+            own _ = analysis.variants.set(ty.as_type(), own vs);
         },
-        let ev: reflect.EnumVariant => {
-            let enm = ev.enum_type();
-            let enum_ty = enm.as_type();
+        borrow ev: reflect.EnumVariant => {
+            own enm = ev.enum_type();
+            own enum_ty = enm.as_type();
             if (analysis.enum_index.has(enum_ty) || analysis.variants.has(enum_ty)) {
                 return;
             }
-            if let shape: reflect.Type = _of_llm_shape(enum_ty) {
+            if (borrow shape: reflect.Type = _of_llm_shape(enum_ty)) {
                 if (analysis.shaped_count >= _OF_MAX_SHAPED_TYPES) {
                     throw baml.errors.Unsupported {
                         message: "the `sap.FromLlmOutput` shapes reached from `"
@@ -1008,50 +1013,50 @@ function _of_json_discover(
                     };
                 }
                 analysis.shaped_count += 1;
-                let at = analysis._insert(_JsonDefShaped { target: shape });
-                let _ = analysis.enum_index.set(enum_ty, at);
-                _of_json_discover(analysis, shape, ancestry);
+                own at = analysis._insert(_JsonDefShaped { target: shape.as_type() });
+                own _ = analysis.enum_index.set(own enum_ty, at);
+                _of_json_discover(mut analysis, shape, mut ancestry);
                 return;
             }
-            let vs: _JsonVariantInfo[] = [];
-            for (let v in enm.values()) {
+            own vs: _JsonVariantInfo[] = [];
+            for (borrow v in enm.values()) {
                 vs.push(_JsonVariantInfo {
                     name: v.name,
                     skip: v.has_tag<sap.Skip>(),
                 });
             }
-            let _ = analysis.variants.set(enum_ty, vs);
+            own _ = analysis.variants.set(own enum_ty, own vs);
         },
-        let _: reflect.Union => {
-            for (let member in _of_flatten_union_members(ty)) {
-                _of_json_discover(analysis, member, ancestry);
+        borrow _: reflect.Union => {
+            for (borrow member in _of_flatten_union_members(ty)) {
+                _of_json_discover(mut analysis, member, mut ancestry);
             }
         },
-        let arr: reflect.Array => {
-            _of_json_discover(analysis, arr.element_type(), ancestry);
+        borrow arr: reflect.Array => {
+            _of_json_discover(mut analysis, arr.element_type(), mut ancestry);
         },
-        let m: reflect.Map => {
-            _of_json_discover(analysis, m.value_type(), ancestry);
+        borrow m: reflect.Map => {
+            _of_json_discover(mut analysis, m.value_type(), mut ancestry);
         },
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
-                _of_json_discover(analysis, elem, ancestry);
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
+                _of_json_discover(mut analysis, elem, mut ancestry);
             }
         },
-        let cls: reflect.Class => {
+        borrow cls: reflect.Class => {
             if (_of_is_media_for_reader(ty, analysis.reader)) {
                 if (!analysis.opaque.has(ty)) {
-                    let st = _of_opaque_status_for_reader(ty, analysis.reader);
-                    let _ = analysis.opaque.set(ty, st);
+                    own st = _of_opaque_status_for_reader(ty, analysis.reader);
+                    own _ = analysis.opaque.set(ty.as_type(), st);
                 }
                 return;
             }
             if (analysis.class_index.has(ty)) {
                 return;
             }
-            let cur_args = cls.type_args();
-            let cur_depth = _of_args_max_depth(cur_args);
-            if let shape: reflect.Type = _of_llm_shape(ty) {
+            own cur_args = cls.type_args();
+            own cur_depth = _of_args_max_depth(cur_args);
+            if (borrow shape: reflect.Type = _of_llm_shape(ty)) {
                 if (analysis.shaped_count >= _OF_MAX_SHAPED_TYPES) {
                     throw baml.errors.Unsupported {
                         message: "the `sap.FromLlmOutput` shapes reached from `"
@@ -1061,18 +1066,18 @@ function _of_json_discover(
                             + " types",
                     };
                 }
-                let cur_generic_refs = if (cur_args.is_empty()) {
+                own cur_generic_refs = if (cur_args.is_empty()) {
                     0
                 } else {
                     _of_generic_type_count(shape)
                 };
-                let cur_growth = if let g: int = _of_empty_expansion_growth(
+                own cur_growth = if (borrow g: int = _of_empty_expansion_growth(
                     cls,
                     cur_args,
                     cur_depth,
                     cur_generic_refs,
                     ancestry,
-                ) {
+                )) {
                     g
                 } else {
                     throw baml.errors.Unsupported {
@@ -1082,37 +1087,37 @@ function _of_json_discover(
                     };
                 };
                 analysis.shaped_count += 1;
-                let at = analysis._insert(_JsonDefShaped { target: shape });
-                let _ = analysis.class_index.set(ty, at);
+                own at = analysis._insert(_JsonDefShaped { target: shape.as_type() });
+                own _ = analysis.class_index.set(ty.as_type(), at);
                 ancestry.push(_OfEmptyClassFrame {
-                    ty: ty,
-                    cls: cls,
-                    type_args: cur_args,
+                    ty: ty.as_type(),
+                    cls: cls.clone(),
+                    type_args: own cur_args,
                     max_arg_depth: cur_depth,
                     growth_steps: cur_growth,
                     generic_refs: cur_generic_refs,
                 });
-                _of_json_discover(analysis, shape, ancestry);
-                let _ = ancestry.pop();
+                _of_json_discover(mut analysis, shape, mut ancestry);
+                own _ = ancestry.pop();
                 return;
             }
             if (cls.class_kind() == reflect.class.Kind.Rust) {
-                let at = analysis._insert(_JsonDefRuntimeOwned {});
-                let _ = analysis.class_index.set(ty, at);
+                own at = analysis._insert(_JsonDefRuntimeOwned {});
+                own _ = analysis.class_index.set(ty.as_type(), at);
                 return;
             }
-            let cur_generic_refs = if (cur_args.is_empty()) {
+            own cur_generic_refs = if (cur_args.is_empty()) {
                 0
             } else {
                 _of_generic_field_count(cls)
             };
-            let cur_growth = if let g: int = _of_empty_expansion_growth(
+            own cur_growth = if (borrow g: int = _of_empty_expansion_growth(
                 cls,
                 cur_args,
                 cur_depth,
                 cur_generic_refs,
                 ancestry,
-            ) {
+            )) {
                 g
             } else {
                 throw baml.errors.Unsupported {
@@ -1121,46 +1126,48 @@ function _of_json_discover(
                         + "' expands unboundedly",
                 };
             };
-            let fields: reflect.Type[] = [];
-            let has_unfillable = false;
-            for (let f in cls.fields()) {
+            own fields: reflect.Type[] = [];
+            own has_unfillable = false;
+            for (own f in cls.fields()) {
                 if (!f.has_tag<sap.Skip>()) {
-                    fields.push(f.type);
+                    fields.push(f.type.as_type());
                 } else if (!has_unfillable) {
-                    if (!_of_has_empty_value(f.type, analysis.reader, [], [])) {
+                    own wc: _OfEmptyClassFrame[] = [];
+                    own wa: reflect.TypeAlias[] = [];
+                    if (!_of_has_empty_value(f.type, analysis.reader, mut wc, mut wa)) {
                         has_unfillable = true;
                     }
                 }
             }
-            let at = analysis._insert(_JsonDefClass {
-                fields: fields,
+            own at = analysis._insert(_JsonDefClass {
+                fields: fields.clone(),
                 has_unfillable: has_unfillable,
             });
-            let _ = analysis.class_index.set(ty, at);
+            own _ = analysis.class_index.set(ty.as_type(), at);
             ancestry.push(_OfEmptyClassFrame {
-                ty: ty,
-                cls: cls,
-                type_args: cur_args,
+                ty: ty.as_type(),
+                cls: cls.clone(),
+                type_args: own cur_args,
                 max_arg_depth: cur_depth,
                 growth_steps: cur_growth,
                 generic_refs: cur_generic_refs,
             });
-            for (let ft in fields) {
-                _of_json_discover(analysis, ft, ancestry);
+            for (borrow ft in fields) {
+                _of_json_discover(mut analysis, ft, mut ancestry);
             }
-            let _ = ancestry.pop();
+            own _ = ancestry.pop();
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (analysis._find_alias_index(alias) != null) {
                 return;
             }
-            let target = alias.target();
-            let at = analysis._insert(_JsonDefAlias { target: target });
+            own target = alias.target();
+            own at = analysis._insert(_JsonDefAlias { target: target.as_type() });
             analysis.alias_entries.push(_JsonAliasEntry {
-                alias: alias,
+                alias: alias.clone(),
                 index: at,
             });
-            _of_json_discover(analysis, target, ancestry);
+            _of_json_discover(mut analysis, target, mut ancestry);
         },
         _ => {},
     }
@@ -1169,23 +1176,24 @@ function _of_json_discover(
 function _of_json_inhabit_of(root_ty: reflect.Type, reader: _JsonReader) -> _JsonInhabitance
     throws baml.errors.Unsupported
 {
-    let class_index: map<reflect.Type, int> = {};
-    let enum_index: map<reflect.Type, int> = {};
-    let variants: map<reflect.Type, _JsonVariantInfo[]> = {};
-    let opaque: map<reflect.Type, _JsonStatus> = {};
-    let analysis = _JsonInhabitance {
+    own class_index: map<reflect.Type, int> = {};
+    own enum_index: map<reflect.Type, int> = {};
+    own variants: map<reflect.Type, _JsonVariantInfo[]> = {};
+    own opaque: map<reflect.Type, _JsonStatus> = {};
+    own analysis = _JsonInhabitance {
         reader: reader,
         bodies: [],
         status_table: [],
         inhabited_table: [],
-        class_index: class_index,
-        enum_index: enum_index,
+        class_index: own class_index,
+        enum_index: own enum_index,
         alias_entries: [],
-        variants: variants,
-        opaque: opaque,
+        variants: own variants,
+        opaque: own opaque,
         shaped_count: 0,
     };
-    _of_json_discover(analysis, root_ty, []);
+    own ancestry: _OfEmptyClassFrame[] = [];
+    _of_json_discover(mut analysis, root_ty, mut ancestry);
     analysis.solve();
     analysis
 }
@@ -1193,39 +1201,45 @@ function _of_json_inhabit_of(root_ty: reflect.Type, reader: _JsonReader) -> _Jso
 function _reaches_media_walk(
     ty: reflect.Type,
     analysis: _JsonInhabitance,
-    seen_classes: set<reflect.Type>,
-    seen_shaped: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
+    mut seen_classes: set<reflect.Type>,
+    mut seen_shaped: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     if (analysis.status(ty) != _JsonStatus.Json) {
         return false;
     }
-    if let shape: reflect.Type = _of_llm_shape(ty) {
-        if (seen_shaped.length() >= _OF_MAX_SHAPED_TYPES || !seen_shaped.add(ty)) {
+    if (borrow shape: reflect.Type = _of_llm_shape(ty)) {
+        if (seen_shaped.length() >= _OF_MAX_SHAPED_TYPES || !seen_shaped.add(ty.as_type())) {
             return false;
         }
-        return _reaches_media_walk(shape, analysis, seen_classes, seen_shaped, seen_aliases);
+        return _reaches_media_walk(
+            shape,
+            analysis,
+            mut seen_classes,
+            mut seen_shaped,
+            mut seen_aliases,
+        );
     }
     match (ty.kind()) {
-        let cls: reflect.Class => {
+        borrow cls: reflect.Class => {
             if (_of_media_kind(ty) != null) {
                 return true;
             }
-            if (!seen_classes.add(ty)) {
+            if (!seen_classes.add(ty.as_type())) {
                 return false;
             }
             if (cls.class_kind() == reflect.class.Kind.Rust) {
                 return false;
             }
-            for (let f in cls.fields()) {
+            for (own f in cls.fields()) {
                 if (!f.has_tag<sap.Skip>()) {
                     if (
                         _reaches_media_walk(
                             f.type,
                             analysis,
-                            seen_classes,
-                            seen_shaped,
-                            seen_aliases,
+                            mut seen_classes,
+                            mut seen_shaped,
+                            mut seen_aliases,
                         )
                     ) {
                         return true;
@@ -1234,53 +1248,67 @@ function _reaches_media_walk(
             }
             false
         },
-        let _: reflect.Union => {
-            for (let member in _of_flatten_union_members(ty)) {
+        borrow _: reflect.Union => {
+            for (borrow member in _of_flatten_union_members(ty)) {
                 if (
-                    _reaches_media_walk(member, analysis, seen_classes, seen_shaped, seen_aliases)
+                    _reaches_media_walk(
+                        member,
+                        analysis,
+                        mut seen_classes,
+                        mut seen_shaped,
+                        mut seen_aliases,
+                    )
                 ) {
                     return true;
                 }
             }
             false
         },
-        let arr: reflect.Array => {
+        borrow arr: reflect.Array => {
             _reaches_media_walk(
                 arr.element_type(),
                 analysis,
-                seen_classes,
-                seen_shaped,
-                seen_aliases,
+                mut seen_classes,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
-        let m: reflect.Map => {
+        borrow m: reflect.Map => {
             _reaches_media_walk(
                 m.value_type(),
                 analysis,
-                seen_classes,
-                seen_shaped,
-                seen_aliases,
+                mut seen_classes,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
-                if (_reaches_media_walk(elem, analysis, seen_classes, seen_shaped, seen_aliases)) {
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
+                if (
+                    _reaches_media_walk(
+                        elem,
+                        analysis,
+                        mut seen_classes,
+                        mut seen_shaped,
+                        mut seen_aliases,
+                    )
+                ) {
                     return true;
                 }
             }
             false
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (_of_alias_list_has(seen_aliases, alias)) {
                 return false;
             }
-            seen_aliases.push(alias);
+            seen_aliases.push(alias.clone());
             _reaches_media_walk(
                 alias.target(),
                 analysis,
-                seen_classes,
-                seen_shaped,
-                seen_aliases,
+                mut seen_classes,
+                mut seen_shaped,
+                mut seen_aliases,
             )
         },
         _ => false,
@@ -1288,11 +1316,11 @@ function _reaches_media_walk(
 }
 
 function _reaches_media_impl(t: reflect.Type) -> bool throws baml.errors.Unsupported {
-    let analysis = _of_json_inhabit_of(t, _JsonReader.Schema);
-    let seen_classes: set<reflect.Type> = set.new();
-    let seen_shaped: set<reflect.Type> = set.new();
-    let seen_aliases: reflect.TypeAlias[] = [];
-    _reaches_media_walk(t, analysis, seen_classes, seen_shaped, seen_aliases)
+    own analysis = _of_json_inhabit_of(t, _JsonReader.Schema);
+    own seen_classes: set<reflect.Type> = set.new();
+    own seen_shaped: set<reflect.Type> = set.new();
+    own seen_aliases: reflect.TypeAlias[] = [];
+    _reaches_media_walk(t, analysis, mut seen_classes, mut seen_shaped, mut seen_aliases)
 }
 
 class _OfEnumValue {
@@ -1332,36 +1360,40 @@ class _OfShaped {
 }
 
 class _OutputFormatContent {
-    enums: map<string, _OfEnum>,
-    enum_reference_order: string[],
-    classes: map<string, _OfClass>,
+    mut enums: map<string, _OfEnum>,
+    mut enum_reference_order: string[],
+    mut classes: map<string, _OfClass>,
     target: reflect.Type,
-    recursive_classes: set<string>,
-    recursive_type_aliases: map<string, reflect.Type>,
-    shapes: map<reflect.Type, _OfShaped>,
-    media: map<reflect.Type, _MediaKind>,
+    mut recursive_classes: set<string>,
+    mut recursive_type_aliases: map<string, reflect.Type>,
+    mut shapes: map<reflect.Type, _OfShaped>,
+    mut media: map<reflect.Type, _MediaKind>,
     json: _JsonInhabitance?,
-    build_error: string?,
+    mut build_error: string?,
 
     function media_kind(self, ty: reflect.Type) -> _MediaKind? throws never {
         match (ty.kind()) {
-            let _: reflect.Class => self.media.get(ty),
+            borrow _: reflect.Class => self.media.get(ty),
             _ => null,
         }
     }
 
-    function shaped(self, ty: reflect.Type) -> _OfShaped? throws never {
+    function shaped(self, ty: reflect.Type) -> _OfShaped? lends { self } throws never {
         if (self.shapes.length() == 0) {
-            return null;
+            lend null;
         }
         match (ty.kind()) {
-            let _: reflect.Class | let _: reflect.Enum => self.shapes.get(ty),
-            _ => null,
+            borrow _: reflect.Class | borrow _: reflect.Enum => {
+                lend self.shapes.get(ty);
+            },
+            _ => {
+                lend null;
+            },
         }
     }
 
     function fillable(self, ty: reflect.Type) -> bool throws never {
-        if let json: _JsonInhabitance = self.json {
+        if (borrow json: _JsonInhabitance = self.json) {
             json.status(ty) == _JsonStatus.Json
         } else {
             true
@@ -1369,7 +1401,7 @@ class _OutputFormatContent {
     }
 
     function empty(self, ty: reflect.Type) -> bool throws never {
-        if let json: _JsonInhabitance = self.json {
+        if (borrow json: _JsonInhabitance = self.json) {
             json.status(ty) == _JsonStatus.Empty
         } else {
             false
@@ -1380,6 +1412,7 @@ class _OutputFormatContent {
 class _OfExpansion {
     ancestor_ty: reflect.Type,
     instantiation_ty: reflect.Type,
+    implements baml.Clone {}
 }
 
 class _OfClassFrame {
@@ -1396,54 +1429,54 @@ class _OfClassFrame {
 
 function _of_collect_generic_classes(
     ty: reflect.Type,
-    seen: set<reflect.Type>,
-    seen_aliases: reflect.TypeAlias[],
-    found: set<reflect.Type>,
+    mut seen: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut found: set<reflect.Type>,
 ) -> void throws never {
     if (seen.has(ty)) {
         return;
     }
-    let _ = seen.add(ty);
+    own _ = seen.add(ty.as_type());
     match (ty.kind()) {
-        let cls: reflect.Class => {
+        borrow cls: reflect.Class => {
             if (!cls.type_args().is_empty()) {
-                let _ = found.add(ty);
+                own _ = found.add(ty.as_type());
             }
         },
-        let _: reflect.Union => {
-            for (let m in _of_flatten_union_members(ty)) {
-                _of_collect_generic_classes(m, seen, seen_aliases, found);
+        borrow _: reflect.Union => {
+            for (borrow m in _of_flatten_union_members(ty)) {
+                _of_collect_generic_classes(m, mut seen, mut seen_aliases, mut found);
             }
         },
-        let arr: reflect.Array => {
-            _of_collect_generic_classes(arr.element_type(), seen, seen_aliases, found);
+        borrow arr: reflect.Array => {
+            _of_collect_generic_classes(arr.element_type(), mut seen, mut seen_aliases, mut found);
         },
-        let m: reflect.Map => {
-            _of_collect_generic_classes(m.key_type(), seen, seen_aliases, found);
-            _of_collect_generic_classes(m.value_type(), seen, seen_aliases, found);
+        borrow m: reflect.Map => {
+            _of_collect_generic_classes(m.key_type(), mut seen, mut seen_aliases, mut found);
+            _of_collect_generic_classes(m.value_type(), mut seen, mut seen_aliases, mut found);
         },
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
-                _of_collect_generic_classes(elem, seen, seen_aliases, found);
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
+                _of_collect_generic_classes(elem, mut seen, mut seen_aliases, mut found);
             }
         },
-        let iface: reflect.Interface => {
-            for (let arg in iface.type_args()) {
-                _of_collect_generic_classes(arg, seen, seen_aliases, found);
+        borrow iface: reflect.Interface => {
+            for (borrow arg in iface.type_args()) {
+                _of_collect_generic_classes(arg, mut seen, mut seen_aliases, mut found);
             }
         },
-        let fn_ty: reflect.Function => {
-            for (let param in fn_ty.params()) {
-                _of_collect_generic_classes(param.type, seen, seen_aliases, found);
+        borrow fn_ty: reflect.Function => {
+            for (borrow param in fn_ty.params()) {
+                _of_collect_generic_classes(param.type, mut seen, mut seen_aliases, mut found);
             }
-            _of_collect_generic_classes(fn_ty.return_type(), seen, seen_aliases, found);
-            _of_collect_generic_classes(fn_ty.throws_type(), seen, seen_aliases, found);
+            _of_collect_generic_classes(fn_ty.return_type(), mut seen, mut seen_aliases, mut found);
+            _of_collect_generic_classes(fn_ty.throws_type(), mut seen, mut seen_aliases, mut found);
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (!_of_alias_list_has(seen_aliases, alias)) {
-                seen_aliases.push(alias);
-                _of_collect_generic_classes(alias.target(), seen, seen_aliases, found);
-                let _ = seen_aliases.pop();
+                seen_aliases.push(alias.clone());
+                _of_collect_generic_classes(alias.target(), mut seen, mut seen_aliases, mut found);
+                own _ = seen_aliases.pop();
             }
         },
         _ => {},
@@ -1451,18 +1484,20 @@ function _of_collect_generic_classes(
 }
 
 function _of_generic_field_count(cls: reflect.Class) -> int throws never {
-    let seen: set<reflect.Type> = set.new();
-    let found: set<reflect.Type> = set.new();
-    for (let f in cls.fields()) {
-        _of_collect_generic_classes(f.type, seen, [], found);
+    own seen: set<reflect.Type> = set.new();
+    own seen_aliases: reflect.TypeAlias[] = [];
+    own found: set<reflect.Type> = set.new();
+    for (own f in cls.fields()) {
+        _of_collect_generic_classes(f.type, mut seen, mut seen_aliases, mut found);
     }
     found.length()
 }
 
 function _of_generic_type_count(ty: reflect.Type) -> int throws never {
-    let seen: set<reflect.Type> = set.new();
-    let found: set<reflect.Type> = set.new();
-    _of_collect_generic_classes(ty, seen, [], found);
+    own seen: set<reflect.Type> = set.new();
+    own seen_aliases: reflect.TypeAlias[] = [];
+    own found: set<reflect.Type> = set.new();
+    _of_collect_generic_classes(ty, mut seen, mut seen_aliases, mut found);
     found.length()
 }
 
@@ -1487,22 +1522,22 @@ function _of_check_generic_expansion(
             error: null,
         };
     }
-    let cur_growth = 0;
-    let cur_expanded_from: _OfExpansion? = null;
-    let distinct_classes: reflect.Class[] = [];
-    let budget = 0;
-    for (let anc in ancestry) {
-        if let anc_cls: reflect.Class = anc.cls {
+    own cur_growth = 0;
+    own cur_expanded_from: _OfExpansion? = null;
+    own distinct_classes: reflect.Class[] = [];
+    own budget = 0;
+    for (borrow anc in ancestry) {
+        if (borrow anc_cls: reflect.Class = anc.cls) {
             if (!anc.type_args.is_empty()) {
-                let seen = false;
-                for (let existing in distinct_classes) {
+                own seen = false;
+                for (borrow existing in distinct_classes) {
                     if (existing.same_declaration(anc_cls)) {
                         seen = true;
                         break;
                     }
                 }
                 if (!seen) {
-                    distinct_classes.push(anc_cls);
+                    distinct_classes.push(anc_cls.clone());
                     budget += anc.type_args.length() + anc.generic_refs;
                 }
             }
@@ -1511,15 +1546,15 @@ function _of_check_generic_expansion(
                     cur_depth > anc.max_arg_depth
                         && _of_args_strictly_embed_under_ctor(cur_args, anc.type_args)
                 ) {
-                    let step = anc.growth_steps + 1;
+                    own step = anc.growth_steps + 1;
                     if (step > cur_growth) {
                         cur_growth = step;
-                        cur_expanded_from = if let prior: _OfExpansion = anc.expanded_from {
-                            prior
+                        cur_expanded_from = if (borrow prior: _OfExpansion = anc.expanded_from) {
+                            prior.clone()
                         } else {
                             _OfExpansion {
-                                ancestor_ty: anc.ty,
-                                instantiation_ty: ty,
+                                ancestor_ty: anc.ty.as_type(),
+                                instantiation_ty: ty.as_type(),
                             }
                         };
                     }
@@ -1527,8 +1562,8 @@ function _of_check_generic_expansion(
             }
         }
     }
-    let seen_cur = false;
-    for (let existing in distinct_classes) {
+    own seen_cur = false;
+    for (borrow existing in distinct_classes) {
         if (existing.same_declaration(cls)) {
             seen_cur = true;
             break;
@@ -1538,15 +1573,15 @@ function _of_check_generic_expansion(
         budget += cur_args.length() + cur_generic_refs;
     }
     if (cur_growth > budget) {
-        let report = if let prior: _OfExpansion = cur_expanded_from {
-            prior
+        own report = if (borrow prior: _OfExpansion = cur_expanded_from) {
+            prior.clone()
         } else {
             _OfExpansion {
-                ancestor_ty: ty,
-                instantiation_ty: ty,
+                ancestor_ty: ty.as_type(),
+                instantiation_ty: ty.as_type(),
             }
         };
-        let err = "Non-regular recursive generic class '"
+        own err = "Non-regular recursive generic class '"
             + cls.declaration_name()
             + "' expands from '"
             + _of_class_instantiation_key(report.ancestor_ty)
@@ -1555,62 +1590,62 @@ function _of_check_generic_expansion(
             + "'";
         return _OfExpansionCheck {
             growth_steps: cur_growth,
-            expanded_from: cur_expanded_from,
+            expanded_from: own cur_expanded_from,
             error: err,
         };
     }
     _OfExpansionCheck {
         growth_steps: cur_growth,
-        expanded_from: cur_expanded_from,
+        expanded_from: own cur_expanded_from,
         error: null,
     }
 }
 
 function _of_ctor_depth(
     ty: reflect.Type,
-    seen_aliases: reflect.TypeAlias[],
-    memo: map<reflect.Type, int>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut memo: map<reflect.Type, int>,
 ) -> int throws never {
     if (seen_aliases.is_empty()) {
-        if let cached: int = memo.get(ty) {
+        if (borrow cached: int = memo.get(ty)) {
             return cached;
         }
     }
-    let result = match (ty.kind()) {
-        let _: reflect.Union => {
-            let best = 0;
-            for (let m in _of_flatten_union_members(ty)) {
-                let d = _of_ctor_depth(m, seen_aliases, memo);
+    own result = match (ty.kind()) {
+        borrow _: reflect.Union => {
+            own best = 0;
+            for (borrow m in _of_flatten_union_members(ty)) {
+                own d = _of_ctor_depth(m, mut seen_aliases, mut memo);
                 if (d > best) {
                     best = d;
                 }
             }
             best
         },
-        let arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), seen_aliases, memo),
-        let m: reflect.Map => {
-            let kd = _of_ctor_depth(m.key_type(), seen_aliases, memo);
-            let vd = _of_ctor_depth(m.value_type(), seen_aliases, memo);
+        borrow arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), mut seen_aliases, mut memo),
+        borrow m: reflect.Map => {
+            own kd = _of_ctor_depth(m.key_type(), mut seen_aliases, mut memo);
+            own vd = _of_ctor_depth(m.value_type(), mut seen_aliases, mut memo);
             1 + (if (kd > vd) { kd } else { vd })
         },
-        let tup: reflect.Tuple => {
-            let best = 0;
-            for (let elem in tup.element_types()) {
-                let d = _of_ctor_depth(elem, seen_aliases, memo);
+        borrow tup: reflect.Tuple => {
+            own best = 0;
+            for (borrow elem in tup.element_types()) {
+                own d = _of_ctor_depth(elem, mut seen_aliases, mut memo);
                 if (d > best) {
                     best = d;
                 }
             }
             1 + best
         },
-        let cls: reflect.Class => {
-            let args = cls.type_args();
+        borrow cls: reflect.Class => {
+            own args = cls.type_args();
             if (args.is_empty()) {
                 0
             } else {
-                let best = 0;
-                for (let arg in args) {
-                    let d = _of_ctor_depth(arg, seen_aliases, memo);
+                own best = 0;
+                for (borrow arg in args) {
+                    own d = _of_ctor_depth(arg, mut seen_aliases, mut memo);
                     if (d > best) {
                         best = d;
                     }
@@ -1618,14 +1653,14 @@ function _of_ctor_depth(
                 1 + best
             }
         },
-        let iface: reflect.Interface => {
-            let args = iface.type_args();
+        borrow iface: reflect.Interface => {
+            own args = iface.type_args();
             if (args.is_empty()) {
                 0
             } else {
-                let best = 0;
-                for (let arg in args) {
-                    let d = _of_ctor_depth(arg, seen_aliases, memo);
+                own best = 0;
+                for (borrow arg in args) {
+                    own d = _of_ctor_depth(arg, mut seen_aliases, mut memo);
                     if (d > best) {
                         best = d;
                     }
@@ -1633,43 +1668,44 @@ function _of_ctor_depth(
                 1 + best
             }
         },
-        let fn_ty: reflect.Function => {
-            let best = _of_ctor_depth(fn_ty.return_type(), seen_aliases, memo);
-            let td = _of_ctor_depth(fn_ty.throws_type(), seen_aliases, memo);
+        borrow fn_ty: reflect.Function => {
+            own best = _of_ctor_depth(fn_ty.return_type(), mut seen_aliases, mut memo);
+            own td = _of_ctor_depth(fn_ty.throws_type(), mut seen_aliases, mut memo);
             if (td > best) {
                 best = td;
             }
-            for (let param in fn_ty.params()) {
-                let pd = _of_ctor_depth(param.type, seen_aliases, memo);
+            for (borrow param in fn_ty.params()) {
+                own pd = _of_ctor_depth(param.type, mut seen_aliases, mut memo);
                 if (pd > best) {
                     best = pd;
                 }
             }
             1 + best
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (_of_alias_list_has(seen_aliases, alias)) {
                 0
             } else {
-                seen_aliases.push(alias);
-                let d = _of_ctor_depth(alias.target(), seen_aliases, memo);
-                let _ = seen_aliases.pop();
+                seen_aliases.push(alias.clone());
+                own d = _of_ctor_depth(alias.target(), mut seen_aliases, mut memo);
+                own _ = seen_aliases.pop();
                 d
             }
         },
         _ => 0,
     };
     if (seen_aliases.is_empty()) {
-        let _ = memo.set(ty, result);
+        own _ = memo.set(ty.as_type(), result);
     }
     result
 }
 
 function _of_args_max_depth(args: reflect.Type[]) -> int throws never {
-    let memo: map<reflect.Type, int> = {};
-    let best = 0;
-    for (let arg in args) {
-        let d = _of_ctor_depth(arg, [], memo);
+    own memo: map<reflect.Type, int> = {};
+    own seen_aliases: reflect.TypeAlias[] = [];
+    own best = 0;
+    for (borrow arg in args) {
+        own d = _of_ctor_depth(arg, mut seen_aliases, mut memo);
         if (d > best) {
             best = d;
         }
@@ -1681,11 +1717,11 @@ function _of_args_strictly_embed_under_ctor(
     cur_args: reflect.Type[],
     anc_args: reflect.Type[],
 ) -> bool throws never {
-    let arg_count = cur_args.length();
+    own arg_count = cur_args.length();
     if (anc_args.length() != arg_count) {
         return false;
     }
-    for (let i = 0; i < arg_count; i += 1) {
+    for (own i = 0; i < arg_count; i += 1) {
         if (_of_strictly_embeds_under_ctor(cur_args[i], anc_args[i])) {
             return true;
         }
@@ -1696,16 +1732,26 @@ function _of_args_strictly_embed_under_ctor(
 function _of_strictly_embeds_under_ctor(haystack: reflect.Type, needle: reflect.Type) -> bool
     throws never
 {
-    _of_contains_under_ctor(haystack, needle, false, [], set.new(), set.new())
+    own seen_aliases: reflect.TypeAlias[] = [];
+    own seen_top: set<reflect.Type> = set.new();
+    own seen_under: set<reflect.Type> = set.new();
+    _of_contains_under_ctor(
+        haystack,
+        needle,
+        false,
+        mut seen_aliases,
+        mut seen_top,
+        mut seen_under,
+    )
 }
 
 function _of_contains_under_ctor(
     haystack: reflect.Type,
     needle: reflect.Type,
     passed_ctor: bool,
-    seen_aliases: reflect.TypeAlias[],
-    seen_top: set<reflect.Type>,
-    seen_under: set<reflect.Type>,
+    mut seen_aliases: reflect.TypeAlias[],
+    mut seen_top: set<reflect.Type>,
+    mut seen_under: set<reflect.Type>,
 ) -> bool throws never {
     if (passed_ctor && haystack == needle) {
         return true;
@@ -1715,27 +1761,27 @@ function _of_contains_under_ctor(
             if (seen_under.has(haystack)) {
                 return false;
             }
-            let _ = seen_under.add(haystack);
+            own _ = seen_under.add(haystack.as_type());
         } else {
             if (seen_top.has(haystack)) {
                 return false;
             }
-            let _ = seen_top.add(haystack);
+            own _ = seen_top.add(haystack.as_type());
         }
     }
     match (haystack.kind()) {
-        let _: reflect.Union => {
+        borrow _: reflect.Union => {
             // Union-only wrapping closes once flattened, so it does not count
             // as constructor growth.
-            for (let m in _of_flatten_union_members(haystack)) {
+            for (borrow m in _of_flatten_union_members(haystack)) {
                 if (
                     _of_contains_under_ctor(
                         m,
                         needle,
                         passed_ctor,
-                        seen_aliases,
-                        seen_top,
-                        seen_under,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
                     )
                 ) {
                     return true;
@@ -1743,73 +1789,94 @@ function _of_contains_under_ctor(
             }
             false
         },
-        let arr: reflect.Array => {
+        borrow arr: reflect.Array => {
             _of_contains_under_ctor(
                 arr.element_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             )
         },
-        let m: reflect.Map => {
+        borrow m: reflect.Map => {
             _of_contains_under_ctor(
                 m.key_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             ) || _of_contains_under_ctor(
                 m.value_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             )
         },
-        let tup: reflect.Tuple => {
-            for (let elem in tup.element_types()) {
+        borrow tup: reflect.Tuple => {
+            for (borrow elem in tup.element_types()) {
                 if (
-                    _of_contains_under_ctor(elem, needle, true, seen_aliases, seen_top, seen_under)
+                    _of_contains_under_ctor(
+                        elem,
+                        needle,
+                        true,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
+                    )
                 ) {
                     return true;
                 }
             }
             false
         },
-        let cls: reflect.Class => {
-            for (let arg in cls.type_args()) {
+        borrow cls: reflect.Class => {
+            for (borrow arg in cls.type_args()) {
                 if (
-                    _of_contains_under_ctor(arg, needle, true, seen_aliases, seen_top, seen_under)
+                    _of_contains_under_ctor(
+                        arg,
+                        needle,
+                        true,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
+                    )
                 ) {
                     return true;
                 }
             }
             false
         },
-        let iface: reflect.Interface => {
-            for (let arg in iface.type_args()) {
+        borrow iface: reflect.Interface => {
+            for (borrow arg in iface.type_args()) {
                 if (
-                    _of_contains_under_ctor(arg, needle, true, seen_aliases, seen_top, seen_under)
+                    _of_contains_under_ctor(
+                        arg,
+                        needle,
+                        true,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
+                    )
                 ) {
                     return true;
                 }
             }
             false
         },
-        let fn_ty: reflect.Function => {
-            for (let param in fn_ty.params()) {
+        borrow fn_ty: reflect.Function => {
+            for (borrow param in fn_ty.params()) {
                 if (
                     _of_contains_under_ctor(
                         param.type,
                         needle,
                         true,
-                        seen_aliases,
-                        seen_top,
-                        seen_under,
+                        mut seen_aliases,
+                        mut seen_top,
+                        mut seen_under,
                     )
                 ) {
                     return true;
@@ -1819,32 +1886,32 @@ function _of_contains_under_ctor(
                 fn_ty.return_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             ) || _of_contains_under_ctor(
                 fn_ty.throws_type(),
                 needle,
                 true,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             )
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (_of_alias_list_has(seen_aliases, alias)) {
                 return false;
             }
-            seen_aliases.push(alias);
-            let found = _of_contains_under_ctor(
+            seen_aliases.push(alias.clone());
+            own found = _of_contains_under_ctor(
                 alias.target(),
                 needle,
                 passed_ctor,
-                seen_aliases,
-                seen_top,
-                seen_under,
+                mut seen_aliases,
+                mut seen_top,
+                mut seen_under,
             );
-            let _ = seen_aliases.pop();
+            own _ = seen_aliases.pop();
             found
         },
         _ => false,
@@ -1854,18 +1921,18 @@ function _of_contains_under_ctor(
 function _of_walk_shaped(
     ty: reflect.Type,
     shape: reflect.Type,
-    content: _OutputFormatContent,
-    visited_enums: set<reflect.Type>,
-    visited_aliases: reflect.TypeAlias[],
-    ancestry: _OfClassFrame[],
+    mut content: _OutputFormatContent,
+    mut visited_enums: set<reflect.Type>,
+    mut visited_aliases: reflect.TypeAlias[],
+    mut ancestry: _OfClassFrame[],
 ) -> string? throws never {
-    for (let start = 0; start < ancestry.length(); start += 1) {
+    for (own start = 0; start < ancestry.length(); start += 1) {
         if (ancestry[start].ty == ty) {
-            let through_class = false;
-            for (let i = start; i < ancestry.length(); i += 1) {
+            own through_class = false;
+            for (own i = start; i < ancestry.length(); i += 1) {
                 if (!ancestry[i].shaped) {
                     through_class = true;
-                    let _ = content.recursive_classes.add(ancestry[i].output_name);
+                    own _ = content.recursive_classes.add(ancestry[i].output_name);
                 }
             }
             if (through_class) {
@@ -1881,31 +1948,31 @@ function _of_walk_shaped(
     if (content.shapes.has(ty)) {
         return null;
     }
-    let frame_cls: reflect.Class? = null;
-    let frame_args: reflect.Type[] = [];
-    let frame_depth = 0;
-    let frame_growth = 0;
-    let frame_generic_refs = 0;
-    let frame_expanded_from: _OfExpansion? = null;
-    if let cls: reflect.Class = ty.kind() {
-        let cur_args = cls.type_args();
-        let cur_depth = _of_args_max_depth(cur_args);
-        let cur_generic_refs = if (cur_args.is_empty()) {
+    own frame_cls: reflect.Class? = null;
+    own frame_args: reflect.Type[] = [];
+    own frame_depth = 0;
+    own frame_growth = 0;
+    own frame_generic_refs = 0;
+    own frame_expanded_from: _OfExpansion? = null;
+    if (borrow cls: reflect.Class = ty.kind()) {
+        own cur_args = cls.type_args();
+        own cur_depth = _of_args_max_depth(cur_args);
+        own cur_generic_refs = if (cur_args.is_empty()) {
             0
         } else {
             _of_generic_type_count(shape)
         };
-        let check =
+        own check =
             _of_check_generic_expansion(ty, cls, cur_args, cur_depth, cur_generic_refs, ancestry);
-        if let err: string = check.error {
+        if (borrow err: string = check.error) {
             return err;
         }
-        frame_cls = cls;
+        frame_cls = cls.clone();
         frame_args = cur_args;
         frame_depth = cur_depth;
         frame_growth = check.growth_steps;
         frame_generic_refs = cur_generic_refs;
-        frame_expanded_from = check.expanded_from;
+        frame_expanded_from = check.expanded_from.clone();
     }
     if (content.shapes.length() >= _OF_MAX_SHAPED_TYPES) {
         return "the `sap.FromLlmOutput` shapes reached from `"
@@ -1914,56 +1981,62 @@ function _of_walk_shaped(
             + `${_OF_MAX_SHAPED_TYPES}`
             + " types";
     }
-    let _ = content.shapes.set(ty, _OfShaped {
-        shape: shape,
+    own _ = content.shapes.set(ty.as_type(), _OfShaped {
+        shape: shape.as_type(),
         hint: _of_llm_shape_hint(ty),
     });
     ancestry.push(_OfClassFrame {
-        ty: ty,
-        cls: frame_cls,
-        type_args: frame_args,
+        ty: ty.as_type(),
+        cls: own frame_cls,
+        type_args: own frame_args,
         output_name: ty.to_string(),
         shaped: true,
         max_arg_depth: frame_depth,
         growth_steps: frame_growth,
         generic_refs: frame_generic_refs,
-        expanded_from: frame_expanded_from,
+        expanded_from: own frame_expanded_from,
     });
-    let err = _of_walk_ty(shape, content, visited_enums, visited_aliases, ancestry);
-    let _ = ancestry.pop();
+    own err = _of_walk_ty(
+        shape,
+        mut content,
+        mut visited_enums,
+        mut visited_aliases,
+        mut ancestry,
+    );
+    own _ = ancestry.pop();
     err
 }
 
 function _of_walk_ty(
     ty: reflect.Type,
-    content: _OutputFormatContent,
-    visited_enums: set<reflect.Type>,
-    visited_aliases: reflect.TypeAlias[],
-    ancestry: _OfClassFrame[],
+    mut content: _OutputFormatContent,
+    mut visited_enums: set<reflect.Type>,
+    mut visited_aliases: reflect.TypeAlias[],
+    mut ancestry: _OfClassFrame[],
 ) -> string? throws never {
     match (ty.kind()) {
-        let cls: reflect.Class => {
-            if let shape: reflect.Type = _of_llm_shape(ty) {
+        borrow cls: reflect.Class => {
+            if (borrow shape: reflect.Type = _of_llm_shape(ty)) {
                 return _of_walk_shaped(
                     ty,
                     shape,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 );
             }
-            if let kind: _MediaKind = _of_media_kind(ty) {
-                let _ = content.media.set(ty, kind);
+            if (borrow kind: _MediaKind = _of_media_kind(ty)) {
+                own _ = content.media.set(ty.as_type(), kind);
                 return null;
             }
-            let output_name = cls.declaration_name();
+            own output_name = cls.declaration_name();
 
-            for (let start = 0; start < ancestry.length(); start += 1) {
+            for (own start = 0; start < ancestry.length(); start += 1) {
                 if (ancestry[start].ty == ty) {
-                    for (let i = start; i < ancestry.length(); i += 1) {
+                    for (own i = start; i < ancestry.length(); i += 1) {
                         if (!ancestry[i].shaped) {
-                            let _ = content.recursive_classes.add(ancestry[i].output_name);
+                            own _ = content.recursive_classes.add(ancestry[i].output_name);
                         }
                     }
                     return null;
@@ -1975,14 +2048,14 @@ function _of_walk_ty(
             // constants such as `Shift<A, B> { next: Shift<B, int[][]>? }`).
             // Checked before formatting `output_key` so rejected expanding
             // instantiations do not materialize exponentially-sized key strings.
-            let cur_args = cls.type_args();
-            let cur_depth = _of_args_max_depth(cur_args);
-            let cur_generic_refs = if (cur_args.is_empty()) {
+            own cur_args = cls.type_args();
+            own cur_depth = _of_args_max_depth(cur_args);
+            own cur_generic_refs = if (cur_args.is_empty()) {
                 0
             } else {
                 _of_generic_field_count(cls)
             };
-            let check = _of_check_generic_expansion(
+            own check = _of_check_generic_expansion(
                 ty,
                 cls,
                 cur_args,
@@ -1990,81 +2063,83 @@ function _of_walk_ty(
                 cur_generic_refs,
                 ancestry,
             );
-            if let err: string = check.error {
+            if (borrow err: string = check.error) {
                 return err;
             }
-            let cur_growth = check.growth_steps;
-            let cur_expanded_from = check.expanded_from;
+            own cur_growth = check.growth_steps;
+            own cur_expanded_from = check.expanded_from.clone();
 
             if (cls.class_kind() == reflect.class.Kind.Rust) {
                 return null;
             }
 
-            let output_key = _of_class_instantiation_key(ty);
+            own output_key = _of_class_instantiation_key(ty);
 
-            let fields: _OfClassField[] = [];
-            for (let f in cls.fields()) {
+            own fields: _OfClassField[] = [];
+            own field_types: reflect.Type[] = [];
+            for (own f in cls.fields()) {
                 if (!f.has_tag<sap.Skip>()) {
                     fields.push(_OfClassField {
                         name: f.name,
                         alias: _of_field_alias(f),
-                        field_type: f.type,
+                        field_type: f.type.as_type(),
                         description: _of_field_description(f),
                         docstring: f.docstring(),
                     });
+                    field_types.push(f.type.as_type());
                 }
             }
 
-            let _ = content.classes.set(output_key, _OfClass {
+            own _ = content.classes.set(output_key, _OfClass {
                 name: output_name,
                 alias: _of_class_alias(cls),
                 description: _of_class_description(cls),
                 docstring: cls.docstring(),
-                fields: fields,
+                fields: own fields,
             });
 
             ancestry.push(_OfClassFrame {
-                ty: ty,
-                cls: cls,
-                type_args: cur_args,
+                ty: ty.as_type(),
+                cls: cls.clone(),
+                type_args: own cur_args,
                 output_name: output_key,
                 shaped: false,
                 max_arg_depth: cur_depth,
                 growth_steps: cur_growth,
                 generic_refs: cur_generic_refs,
-                expanded_from: cur_expanded_from,
+                expanded_from: own cur_expanded_from,
             });
-            for (let field in fields) {
-                if let err: string = _of_walk_ty(
-                    field.field_type,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
-                ) {
-                    let _ = ancestry.pop();
+            for (borrow ft in field_types) {
+                if (borrow err: string = _of_walk_ty(
+                    ft,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
+                )) {
+                    own _ = ancestry.pop();
                     return err;
                 }
             }
-            let _ = ancestry.pop();
+            own _ = ancestry.pop();
             null
         },
-        let enm: reflect.Enum => {
-            if let shape: reflect.Type = _of_llm_shape(ty) {
+        borrow enm: reflect.Enum => {
+            if (borrow shape: reflect.Type = _of_llm_shape(ty)) {
                 return _of_walk_shaped(
                     ty,
                     shape,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
                 );
             }
-            if (!visited_enums.add(ty)) {
-                let display = enm.name();
+            if (!visited_enums.add(ty.as_type())) {
+                own display = enm.name();
                 if (content.enums.has(display)) {
-                    let next_order: string[] = [];
-                    for (let existing in content.enum_reference_order) {
+                    own next_order: string[] = [];
+                    for (borrow existing in content.enum_reference_order) {
                         if (existing != display) {
                             next_order.push(existing);
                         }
@@ -2074,9 +2149,9 @@ function _of_walk_ty(
                 }
                 return null;
             }
-            let output_name = enm.name();
-            let values: _OfEnumValue[] = [];
-            for (let v in enm.values()) {
+            own output_name = enm.name();
+            own values: _OfEnumValue[] = [];
+            for (borrow v in enm.values()) {
                 if (!v.has_tag<sap.Skip>()) {
                     values.push(_OfEnumValue {
                         name: v.name,
@@ -2089,29 +2164,30 @@ function _of_walk_ty(
             if (!content.enums.has(output_name)) {
                 content.enum_reference_order.push(output_name);
             }
-            let _ = content.enums.set(output_name, _OfEnum {
+            own _ = content.enums.set(output_name, _OfEnum {
                 name: output_name,
                 alias: _of_enum_alias(enm),
                 description: _of_enum_description(enm),
                 docstring: enm.docstring(),
-                values: values,
+                values: own values,
             });
             null
         },
-        let alias: reflect.TypeAlias => {
+        borrow alias: reflect.TypeAlias => {
             if (_of_is_json_alias(alias)) {
                 if (!_of_alias_list_has(visited_aliases, alias)) {
-                    visited_aliases.push(alias);
+                    visited_aliases.push(alias.clone());
                 }
                 return null;
             }
             if (_of_alias_list_has(visited_aliases, alias)) {
                 return null;
             }
-            visited_aliases.push(alias);
-            let output_name = alias.name();
-            let target_ty = alias.target();
-            if let first: reflect.Type = content.recursive_type_aliases.get(output_name) {
+            visited_aliases.push(alias.clone());
+            own output_name = alias.name();
+            own target_ty = alias.target();
+            if (content.recursive_type_aliases.has(output_name)) {
+                borrow first = content.recursive_type_aliases[output_name];
                 if (first != target_ty) {
                     return "Type alias definitions for '"
                         + output_name
@@ -2122,63 +2198,69 @@ function _of_walk_ty(
                         + "'";
                 }
             } else {
-                let _ = content.recursive_type_aliases.set(output_name, target_ty);
+                own _ = content.recursive_type_aliases.set(output_name, target_ty.as_type());
             }
-            _of_walk_ty(target_ty, content, visited_enums, visited_aliases, ancestry)
-        },
-        let arr: reflect.Array => {
             _of_walk_ty(
-                arr.element_type(),
-                content,
-                visited_enums,
-                visited_aliases,
-                ancestry,
+                target_ty,
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
             )
         },
-        let tup: reflect.Tuple => {
-            for (let item in tup.element_types()) {
-                if let err: string = _of_walk_ty(
+        borrow arr: reflect.Array => {
+            _of_walk_ty(
+                arr.element_type(),
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
+            )
+        },
+        borrow tup: reflect.Tuple => {
+            for (borrow item in tup.element_types()) {
+                if (borrow err: string = _of_walk_ty(
                     item,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
-                ) {
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
+                )) {
                     return err;
                 }
             }
             null
         },
-        let m: reflect.Map => {
-            if let err: string = _of_walk_ty(
+        borrow m: reflect.Map => {
+            if (borrow err: string = _of_walk_ty(
                 m.key_type(),
-                content,
-                visited_enums,
-                visited_aliases,
-                ancestry,
-            ) {
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
+            )) {
                 return err;
             }
             _of_walk_ty(
                 m.value_type(),
-                content,
-                visited_enums,
-                visited_aliases,
-                ancestry,
+                mut content,
+                mut visited_enums,
+                mut visited_aliases,
+                mut ancestry,
             )
         },
-        let _: reflect.Union => {
-            for (let member in _of_flatten_union_members(ty)) {
+        borrow _: reflect.Union => {
+            for (borrow member in _of_flatten_union_members(ty)) {
                 if (!content.fillable(member)) {
                     continue;
                 }
-                if let err: string = _of_walk_ty(
+                if (borrow err: string = _of_walk_ty(
                     member,
-                    content,
-                    visited_enums,
-                    visited_aliases,
-                    ancestry,
-                ) {
+                    mut content,
+                    mut visited_enums,
+                    mut visited_aliases,
+                    mut ancestry,
+                )) {
                     return err;
                 }
             }
@@ -2188,25 +2270,25 @@ function _of_walk_ty(
     }
 }
 
-function _of_new_content(target: reflect.Type, json: _JsonInhabitance?) -> _OutputFormatContent
+function _of_new_content(target: reflect.Type, own json: _JsonInhabitance?) -> _OutputFormatContent
     throws never
 {
-    let enums: map<string, _OfEnum> = {};
-    let classes: map<string, _OfClass> = {};
-    let recursive_classes: set<string> = set.new();
-    let recursive_type_aliases: map<string, reflect.Type> = {};
-    let shapes: map<reflect.Type, _OfShaped> = {};
-    let media: map<reflect.Type, _MediaKind> = {};
+    own enums: map<string, _OfEnum> = {};
+    own classes: map<string, _OfClass> = {};
+    own recursive_classes: set<string> = set.new();
+    own recursive_type_aliases: map<string, reflect.Type> = {};
+    own shapes: map<reflect.Type, _OfShaped> = {};
+    own media: map<reflect.Type, _MediaKind> = {};
     _OutputFormatContent {
-        enums: enums,
+        enums: own enums,
         enum_reference_order: [],
-        classes: classes,
-        target: target,
-        recursive_classes: recursive_classes,
-        recursive_type_aliases: recursive_type_aliases,
-        shapes: shapes,
-        media: media,
-        json: json,
+        classes: own classes,
+        target: target.as_type(),
+        recursive_classes: own recursive_classes,
+        recursive_type_aliases: own recursive_type_aliases,
+        shapes: own shapes,
+        media: own media,
+        json: own json,
         build_error: null,
     }
 }
@@ -2214,19 +2296,35 @@ function _of_new_content(target: reflect.Type, json: _JsonInhabitance?) -> _Outp
 function _build_output_format_content(return_type: reflect.Type) -> _OutputFormatContent
     throws never
 {
-    let first = _of_new_content(return_type, null);
-    let visited_enums: set<reflect.Type> = set.new();
-    if let err: string = _of_walk_ty(return_type, first, visited_enums, [], []) {
+    own first = _of_new_content(return_type, null);
+    own visited_enums: set<reflect.Type> = set.new();
+    own visited_aliases: reflect.TypeAlias[] = [];
+    own ancestry: _OfClassFrame[] = [];
+    if (borrow err: string = _of_walk_ty(
+        return_type,
+        mut first,
+        mut visited_enums,
+        mut visited_aliases,
+        mut ancestry,
+    )) {
         first.build_error = err;
         return first;
     }
-    let json: _JsonInhabitance? = _of_json_inhabit_of(return_type, _JsonReader.Render) catch (_) {
+    own json: _JsonInhabitance? = _of_json_inhabit_of(return_type, _JsonReader.Render) catch (_) {
         baml.errors.Unsupported => null,
     };
-    if let analysis: _JsonInhabitance = json {
-        let second = _of_new_content(return_type, analysis);
-        let visited_enums2: set<reflect.Type> = set.new();
-        let _ = _of_walk_ty(return_type, second, visited_enums2, [], []);
+    if (own analysis: _JsonInhabitance = json) {
+        own second = _of_new_content(return_type, own analysis);
+        own visited_enums2: set<reflect.Type> = set.new();
+        own visited_aliases2: reflect.TypeAlias[] = [];
+        own ancestry2: _OfClassFrame[] = [];
+        own _ = _of_walk_ty(
+            return_type,
+            mut second,
+            mut visited_enums2,
+            mut visited_aliases2,
+            mut ancestry2,
+        );
         return second;
     }
     first
@@ -2316,62 +2414,83 @@ function _of_default_render_options() -> _OfRenderOptions throws never {
 
 class _RtLeaf {
     ty: reflect.Type,
+    implements baml.Clone {}
 }
 
 class _RtArray {
     inner: _RenderTy,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            _RtArray { inner: self.inner.clone() }
+        }
+    }
 }
 
 class _RtMap {
     key: reflect.Type,
     value: _RenderTy,
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            _RtMap {
+                key: self.key.clone(),
+                value: self.value.clone(),
+            }
+        }
+    }
 }
 
 class _RtUnion {
     members: _RenderTy[],
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            _RtUnion {
+                members: self.members.clone(),
+            }
+        }
+    }
 }
 
 type _RenderTy = _RtLeaf | _RtArray | _RtMap | _RtUnion;
 
 function _of_to_render_ty(ty: reflect.Type) -> _RenderTy throws never {
     match (ty.kind()) {
-        let arr: reflect.Array => _RtArray {
+        borrow arr: reflect.Array => _RtArray {
             inner: _of_to_render_ty(arr.element_type()),
         },
-        let m: reflect.Map => _RtMap {
+        borrow m: reflect.Map => _RtMap {
             key: m.key_type(),
             value: _of_to_render_ty(m.value_type()),
         },
-        let _: reflect.Union => {
-            let members: _RenderTy[] = [];
-            for (let m in _of_flatten_union_members(ty)) {
+        borrow _: reflect.Union => {
+            own members: _RenderTy[] = [];
+            for (borrow m in _of_flatten_union_members(ty)) {
                 members.push(_of_to_render_ty(m));
             }
-            _RtUnion { members: members }
+            _RtUnion { members: own members }
         },
-        _ => _RtLeaf { ty: ty },
+        _ => _RtLeaf { ty: ty.as_type() },
     }
 }
 
 function _of_rt_fillable(content: _OutputFormatContent, rt: _RenderTy) -> bool throws never {
     match (rt) {
-        let leaf: _RtLeaf => content.fillable(leaf.ty),
-        let arr: _RtArray => {
+        borrow leaf: _RtLeaf => content.fillable(leaf.ty),
+        borrow arr: _RtArray => {
             if (_of_rt_empty(content, arr.inner)) {
                 true
             } else {
                 _of_rt_fillable(content, arr.inner)
             }
         },
-        let m: _RtMap => {
+        borrow m: _RtMap => {
             if (_of_rt_empty(content, m.value)) {
                 true
             } else {
                 _of_rt_fillable(content, m.value)
             }
         },
-        let u: _RtUnion => {
-            for (let m in u.members) {
+        borrow u: _RtUnion => {
+            for (borrow m in u.members) {
                 if (_of_rt_fillable(content, m)) {
                     return true;
                 }
@@ -2383,10 +2502,10 @@ function _of_rt_fillable(content: _OutputFormatContent, rt: _RenderTy) -> bool t
 
 function _of_rt_empty(content: _OutputFormatContent, rt: _RenderTy) -> bool throws never {
     match (rt) {
-        let leaf: _RtLeaf => content.empty(leaf.ty),
-        let _: _RtArray | let _: _RtMap => false,
-        let u: _RtUnion => {
-            for (let m in u.members) {
+        borrow leaf: _RtLeaf => content.empty(leaf.ty),
+        borrow _: _RtArray | borrow _: _RtMap => false,
+        borrow u: _RtUnion => {
+            for (borrow m in u.members) {
                 if (!_of_rt_empty(content, m)) {
                     return false;
                 }
@@ -2398,52 +2517,52 @@ function _of_rt_empty(content: _OutputFormatContent, rt: _RenderTy) -> bool thro
 
 function _of_rt_answerable(content: _OutputFormatContent, rt: _RenderTy) -> _RenderTy throws never {
     match (rt) {
-        let u: _RtUnion => {
-            let kept: _RenderTy[] = [];
-            for (let m in u.members) {
+        borrow u: _RtUnion => {
+            own kept: _RenderTy[] = [];
+            for (borrow m in u.members) {
                 if (_of_rt_fillable(content, m)) {
                     kept.push(_of_rt_answerable(content, m));
                 }
             }
             if (kept.is_empty()) {
-                rt
+                rt.clone()
             } else if (kept.length() == 1) {
-                kept[0]
+                kept.pop() ?? rt.clone()
             } else {
-                _RtUnion { members: kept }
+                _RtUnion { members: own kept }
             }
         },
-        let arr: _RtArray => _RtArray {
+        borrow arr: _RtArray => _RtArray {
             inner: _of_rt_answerable(content, arr.inner),
         },
-        let m: _RtMap => _RtMap {
-            key: m.key,
+        borrow m: _RtMap => _RtMap {
+            key: m.key.as_type(),
             value: _of_rt_answerable(content, m.value),
         },
-        let leaf: _RtLeaf => leaf,
+        borrow leaf: _RtLeaf => _RtLeaf { ty: leaf.ty.as_type() },
     }
 }
 
 function _of_rt_shown(content: _OutputFormatContent, rt: _RenderTy) -> _RenderTy throws never {
     match (rt) {
-        let leaf: _RtLeaf => {
-            if let shaped: _OfShaped = content.shaped(leaf.ty) {
+        borrow leaf: _RtLeaf => {
+            if (borrow shaped: _OfShaped = content.shaped(leaf.ty)) {
                 return _of_rt_shown(content, _of_to_render_ty(shaped.shape));
             }
-            leaf
+            _RtLeaf { ty: leaf.ty.as_type() }
         },
-        let u: _RtUnion => {
-            let out: _RenderTy[] = [];
-            for (let m in u.members) {
+        borrow u: _RtUnion => {
+            own out: _RenderTy[] = [];
+            for (borrow m in u.members) {
                 out.push(_of_rt_shown(content, m));
             }
-            _RtUnion { members: out }
+            _RtUnion { members: own out }
         },
-        let arr: _RtArray => _RtArray {
+        borrow arr: _RtArray => _RtArray {
             inner: _of_rt_shown(content, arr.inner),
         },
-        let m: _RtMap => _RtMap {
-            key: m.key,
+        borrow m: _RtMap => _RtMap {
+            key: m.key.as_type(),
             value: _of_rt_shown(content, m.value),
         },
     }
@@ -2452,51 +2571,51 @@ function _of_rt_shown(content: _OutputFormatContent, rt: _RenderTy) -> _RenderTy
 function _of_rt_collect_hints(
     content: _OutputFormatContent,
     rt: _RenderTy,
-    hints: string[],
-    seen: set<reflect.Type>,
+    mut hints: string[],
+    mut seen: set<reflect.Type>,
 ) -> void throws never {
     match (rt) {
-        let leaf: _RtLeaf => {
-            if let shaped: _OfShaped = content.shaped(leaf.ty) {
-                if (!seen.add(leaf.ty)) {
+        borrow leaf: _RtLeaf => {
+            if (borrow shaped: _OfShaped = content.shaped(leaf.ty)) {
+                if (!seen.add(leaf.ty.as_type())) {
                     return;
                 }
-                if let hint: string = shaped.hint {
+                if (borrow hint: string = shaped.hint) {
                     if (!hints.includes(hint)) {
                         hints.push(hint);
                     }
                 }
-                _of_rt_collect_hints(content, _of_to_render_ty(shaped.shape), hints, seen);
+                _of_rt_collect_hints(content, _of_to_render_ty(shaped.shape), mut hints, mut seen);
                 return;
             }
         },
-        let u: _RtUnion => {
-            for (let m in u.members) {
+        borrow u: _RtUnion => {
+            for (borrow m in u.members) {
                 if (_of_rt_fillable(content, m)) {
-                    _of_rt_collect_hints(content, m, hints, seen);
+                    _of_rt_collect_hints(content, m, mut hints, mut seen);
                 }
             }
         },
-        let arr: _RtArray => {
-            _of_rt_collect_hints(content, arr.inner, hints, seen);
+        borrow arr: _RtArray => {
+            _of_rt_collect_hints(content, arr.inner, mut hints, mut seen);
         },
-        let m: _RtMap => {
-            _of_rt_collect_hints(content, m.value, hints, seen);
+        borrow m: _RtMap => {
+            _of_rt_collect_hints(content, m.value, mut hints, mut seen);
         },
     }
 }
 
 function _of_rt_is_null(rt: _RenderTy) -> bool throws never {
     match (rt) {
-        let leaf: _RtLeaf => _of_is_null_ty(leaf.ty),
+        borrow leaf: _RtLeaf => _of_is_null_ty(leaf.ty),
         _ => false,
     }
 }
 
 function _of_rt_is_inline_prim(rt: _RenderTy) -> bool throws never {
     match (rt) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.String
                 | reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Float
@@ -2512,8 +2631,8 @@ function _of_rt_is_inline_prim(rt: _RenderTy) -> bool throws never {
 
 function _of_rt_is_scalar_primitive(rt: _RenderTy) -> bool throws never {
     match (rt) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.String
                 | reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
@@ -2531,7 +2650,7 @@ function _of_rt_media_kind(content: _OutputFormatContent, rt: _RenderTy) -> _Med
     throws never
 {
     match (rt) {
-        let leaf: _RtLeaf => content.media_kind(leaf.ty),
+        borrow leaf: _RtLeaf => content.media_kind(leaf.ty),
         _ => null,
     }
 }
@@ -2547,11 +2666,11 @@ function _of_nullable_media_union_kind(
     content: _OutputFormatContent,
     variants: _RenderTy[],
 ) -> _MediaKind? throws never {
-    let kind: _MediaKind? = null;
-    let has_null = false;
-    for (let variant in variants) {
-        if let mk: _MediaKind = _of_rt_media_kind(content, variant) {
-            if let prev: _MediaKind = kind {
+    own kind: _MediaKind? = null;
+    own has_null = false;
+    for (borrow variant in variants) {
+        if (borrow mk: _MediaKind = _of_rt_media_kind(content, variant)) {
+            if (borrow prev: _MediaKind = kind) {
                 if (prev != mk) {
                     return null;
                 }
@@ -2575,18 +2694,18 @@ function _of_nullable_media_union_kind(
 function _of_is_text_or_image_union(content: _OutputFormatContent, target: _RenderTy) -> bool
     throws never
 {
-    let variants = match (target) {
-        let u: _RtUnion => u.members,
+    borrow variants = match (target) {
+        borrow u: _RtUnion => u.members,
         _ => {
             return false;
         },
     };
-    let has_string = false;
-    let has_image = false;
-    for (let variant in variants) {
-        let is_str = match (variant) {
-            let leaf: _RtLeaf => match (leaf.ty.kind()) {
-                let p: reflect.Primitive => p.kind() == reflect.primitive.Kind.String,
+    own has_string = false;
+    own has_image = false;
+    for (borrow variant in variants) {
+        own is_str = match (variant) {
+            borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+                borrow p: reflect.Primitive => p.kind() == reflect.primitive.Kind.String,
                 _ => false,
             },
             _ => false,
@@ -2609,13 +2728,13 @@ function _of_media_output_instruction(
     target: _RenderTy,
     options: _OfRenderOptions,
 ) -> string? throws never {
-    let null_type = _of_rendered_null_type(options);
-    if let kind: _MediaKind = _of_rt_media_kind(content, target) {
+    own null_type = _of_rendered_null_type(options);
+    if (borrow kind: _MediaKind = _of_rt_media_kind(content, target)) {
         return "Return an " + _of_media_kind_str(kind) + " output.";
     }
     match (target) {
-        let u: _RtUnion => {
-            if let kind: _MediaKind = _of_nullable_media_union_kind(content, u.members) {
+        borrow u: _RtUnion => {
+            if (borrow kind: _MediaKind = _of_nullable_media_union_kind(content, u.members)) {
                 return "Return an " + _of_media_kind_str(kind) + " output or " + null_type + ".";
             }
             if (_of_is_text_or_image_union(content, target)) {
@@ -2623,8 +2742,8 @@ function _of_media_output_instruction(
             }
             null
         },
-        let arr: _RtArray => {
-            if let kind: _MediaKind = _of_rt_media_kind(content, arr.inner) {
+        borrow arr: _RtArray => {
+            if (borrow kind: _MediaKind = _of_rt_media_kind(content, arr.inner)) {
                 return "Return one or more " + _of_media_kind_str(kind) + " outputs.";
             }
             if (_of_is_text_or_image_union(content, arr.inner)) {
@@ -2640,18 +2759,18 @@ function _of_compute_hoisted_enums(
     content: _OutputFormatContent,
     options: _OfRenderOptions,
 ) -> set<string> throws never {
-    let hoisted: set<string> = set.new();
-    let reversed = content.enum_reference_order.reverse();
-    let always = options.always_hoist_enums.kind == _OfSettingKind.Always
+    own hoisted: set<string> = set.new();
+    own reversed = content.enum_reference_order.reverse();
+    own always = options.always_hoist_enums.kind == _OfSettingKind.Always
         && options.always_hoist_enums.value;
-    for (let name in reversed) {
-        if let enm: _OfEnum = content.enums.get(name) {
-            let should_hoist = enm.values.length() > 6
+    for (borrow name in reversed) {
+        if (borrow enm: _OfEnum = content.enums.get(name)) {
+            own should_hoist = enm.values.length() > 6
                 || _of_has_docs(enm.description)
                 || _of_has_docs(enm.docstring)
                 || always;
             if (!should_hoist) {
-                for (let v in enm.values) {
+                for (borrow v in enm.values) {
                     if (_of_has_docs(v.description) || _of_has_docs(v.docstring)) {
                         should_hoist = true;
                         break;
@@ -2659,7 +2778,7 @@ function _of_compute_hoisted_enums(
                 }
             }
             if (should_hoist) {
-                let _ = hoisted.add(name);
+                own _ = hoisted.add(name);
             }
         }
     }
@@ -2670,21 +2789,23 @@ function _of_compute_hoisted_classes(
     content: _OutputFormatContent,
     options: _OfRenderOptions,
 ) -> set<string> throws never {
-    let hoisted: set<string> = set.new();
-    for (let name in content.recursive_classes) {
-        let _ = hoisted.add(name);
+    own hoisted: set<string> = set.new();
+    for (borrow name in content.recursive_classes.values()) {
+        own _ = hoisted.add(name);
     }
     match (options.hoist_classes.kind) {
         _OfHoistClassesKind.All => {
-            for (let key in content.classes.keys()) {
-                let _ = hoisted.add(key);
+            for (own key in content.classes.keys()) {
+                own _ = hoisted.add(key);
             }
         },
         _OfHoistClassesKind.Subset => {
-            for (let requested_name in options.hoist_classes.subset) {
-                for (let (let def_key, let cls) in content.classes.entries()) {
-                    if (def_key == requested_name || cls.name == requested_name) {
-                        let _ = hoisted.add(def_key);
+            for (borrow requested_name in options.hoist_classes.subset) {
+                for (own def_key in content.classes.keys()) {
+                    if (borrow cls: _OfClass = content.classes.get(def_key)) {
+                        if (def_key == requested_name || cls.name == requested_name) {
+                            own _ = hoisted.add(def_key);
+                        }
                     }
                 }
             }
@@ -2697,11 +2818,11 @@ function _of_compute_hoisted_classes(
 function _of_rendered_hoisted_definition_name(definition_key: string, cls: _OfClass) -> string
     throws never
 {
-    let rendered_base = cls.alias ?? cls.name;
+    own rendered_base = cls.alias ?? cls.name;
     if (definition_key == cls.name) {
         return rendered_base;
     }
-    let prefix = cls.name + "<";
+    own prefix = cls.name + "<";
     if (definition_key.starts_with(prefix)) {
         return rendered_base + definition_key.slice(cls.name.length(), definition_key.length());
     }
@@ -2711,8 +2832,8 @@ function _of_rendered_hoisted_definition_name(definition_key: string, cls: _OfCl
 function _of_rendered_hoisted_class_name(ty: reflect.Type, cls_def: _OfClass?) -> string
     throws never
 {
-    let class_key = _of_class_instantiation_key(ty);
-    if let cls: _OfClass = cls_def {
+    own class_key = _of_class_instantiation_key(ty);
+    if (borrow cls: _OfClass = cls_def) {
         _of_rendered_hoisted_definition_name(class_key, cls)
     } else {
         class_key
@@ -2724,14 +2845,14 @@ function _of_validate_hoisted_definition_names(
     hoisted_classes: set<string>,
     hoisted_enums: set<string>,
 ) -> string? throws never {
-    let by_rendered_name: map<string, string> = {};
-    for (let alias_name in content.recursive_type_aliases.keys()) {
-        let _ = by_rendered_name.set(alias_name, alias_name);
+    own by_rendered_name: map<string, string> = {};
+    for (own alias_name in content.recursive_type_aliases.keys()) {
+        own _ = by_rendered_name.set(alias_name, alias_name);
     }
-    for (let def_key in hoisted_classes) {
-        if let cls: _OfClass = content.classes.get(def_key) {
-            let rendered_name = _of_rendered_hoisted_definition_name(def_key, cls);
-            if let first: string = by_rendered_name.get(rendered_name) {
+    for (borrow def_key in hoisted_classes.values()) {
+        if (borrow cls: _OfClass = content.classes.get(def_key)) {
+            own rendered_name = _of_rendered_hoisted_definition_name(def_key, cls);
+            if (borrow first: string = by_rendered_name.get(rendered_name)) {
                 return "Output definitions '"
                     + first
                     + "' and '"
@@ -2740,24 +2861,26 @@ function _of_validate_hoisted_definition_names(
                     + rendered_name
                     + "' in the output schema";
             }
-            let _ = by_rendered_name.set(rendered_name, def_key);
+            own _ = by_rendered_name.set(rendered_name, def_key);
         }
     }
-    for (let (let def_key, let enm) in content.enums.entries()) {
+    for (own def_key in content.enums.keys()) {
         if (!hoisted_enums.has(def_key)) {
             continue;
         }
-        let rendered_name = enm.alias ?? enm.name;
-        if let first: string = by_rendered_name.get(rendered_name) {
-            return "Output definitions '"
-                + first
-                + "' and '"
-                + def_key
-                + "' both render as '"
-                + rendered_name
-                + "' in the output schema";
+        if (borrow enm: _OfEnum = content.enums.get(def_key)) {
+            own rendered_name = enm.alias ?? enm.name;
+            if (borrow first: string = by_rendered_name.get(rendered_name)) {
+                return "Output definitions '"
+                    + first
+                    + "' and '"
+                    + def_key
+                    + "' both render as '"
+                    + rendered_name
+                    + "' in the output schema";
+            }
+            own _ = by_rendered_name.set(rendered_name, def_key);
         }
-        let _ = by_rendered_name.set(rendered_name, def_key);
     }
     null
 }
@@ -2768,31 +2891,31 @@ function _of_auto_prefix(
     hoisted_classes: set<string>,
 ) -> string? throws never {
     match (target) {
-        let _: _RtArray => "Answer with a JSON Array using this schema:\n",
-        let _: _RtMap => "Answer in JSON using this " + type_word + ":\n",
-        let u: _RtUnion => {
-            let non_null: _RenderTy[] = [];
-            for (let m in u.members) {
-                if (!_of_rt_is_null(m)) {
-                    non_null.push(m);
+        borrow _: _RtArray => "Answer with a JSON Array using this schema:\n",
+        borrow _: _RtMap => "Answer in JSON using this " + type_word + ":\n",
+        borrow u: _RtUnion => {
+            own non_null_indices: int[] = [];
+            for (own i = 0; i < u.members.length(); i += 1) {
+                if (!_of_rt_is_null(u.members[i])) {
+                    non_null_indices.push(i);
                 }
             }
-            if (non_null.length() == 1 && non_null.length() < u.members.length()) {
-                let inner = non_null[0];
+            if (non_null_indices.length() == 1 && non_null_indices.length() < u.members.length()) {
+                borrow inner = u.members[non_null_indices[0]];
                 if (_of_rt_is_scalar_primitive(inner)) {
                     "Answer in JSON using this " + type_word + ":\n"
                 } else {
                     _of_auto_prefix(inner, type_word, hoisted_classes)
                         ?? ("Answer in JSON using this " + type_word + ":\n")
                 }
-            } else if (non_null.length() > 1) {
+            } else if (non_null_indices.length() > 1) {
                 "Answer in JSON using any of these " + type_word + "s:\n"
             } else {
                 "Answer in JSON using this " + type_word + ":\n"
             }
         },
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.String => null,
                 reflect.primitive.Kind.Int => "Answer as an int",
                 reflect.primitive.Kind.Bigint => "Answer as a bigint",
@@ -2800,24 +2923,24 @@ function _of_auto_prefix(
                 reflect.primitive.Kind.Bool => "Answer as a bool",
                 _ => null,
             },
-            let _: reflect.Tuple => "Answer with a JSON Array using this schema:\n",
-            let _: reflect.Class | let _: reflect.Interface => {
-                let end = if (hoisted_classes.has(_of_class_instantiation_key(leaf.ty))) {
+            borrow _: reflect.Tuple => "Answer with a JSON Array using this schema:\n",
+            borrow _: reflect.Class | borrow _: reflect.Interface => {
+                own end = if (hoisted_classes.has(_of_class_instantiation_key(leaf.ty))) {
                     " "
                 } else {
                     "\n"
                 };
                 "Answer in JSON using this " + type_word + ":" + end
             },
-            let _: reflect.Enum => "Answer with any of the categories:\n",
-            let alias: reflect.TypeAlias => {
+            borrow _: reflect.Enum => "Answer with any of the categories:\n",
+            borrow alias: reflect.TypeAlias => {
                 if (_of_is_json_alias(alias)) {
                     null
                 } else {
                     "Answer in JSON using this " + type_word + ": "
                 }
             },
-            let _: reflect.Literal => "Answer using this specific value:\n",
+            borrow _: reflect.Literal => "Answer using this specific value:\n",
             _ => null,
         },
     }
@@ -2832,7 +2955,7 @@ function _of_get_prefix(
         _OfSettingKind.Always => options.prefix.value,
         _OfSettingKind.Never => null,
         _OfSettingKind.Auto => {
-            let type_word = if (
+            own type_word = if (
                 options.hoisted_class_prefix.kind == _OfSettingKind.Always
                     && !options.hoisted_class_prefix.value.is_empty()
             ) {
@@ -2847,11 +2970,11 @@ function _of_get_prefix(
 
 function _of_render_literal(lit: reflect.Literal) -> string throws never {
     match (lit.value()) {
-        let s: string => "\"" + s + "\"",
-        let n: int => n.to_string(),
-        let n: bigint => n.to_string() + "n",
-        let f: float => f.to_string(),
-        let b: bool => b.to_string(),
+        borrow s: string => "\"" + s + "\"",
+        borrow n: int => n.to_string(),
+        borrow n: bigint => n.to_string() + "n",
+        borrow f: float => f.to_string(),
+        borrow b: bool => b.to_string(),
     }
 }
 
@@ -2875,30 +2998,30 @@ function _of_err(message: string) -> _OfRenderResult throws never {
 }
 
 function _of_render_enum(enm: _OfEnum, options: _OfRenderOptions) -> string throws never {
-    let display_name = enm.alias ?? enm.name;
-    let out = "";
-    let doc_sources: string?[] = [enm.description, enm.docstring];
-    for (let maybe_doc in doc_sources) {
-        if let doc: string = maybe_doc {
-            let trimmed = doc.trim();
+    own display_name = enm.alias ?? enm.name;
+    own out = "";
+    own doc_sources: string?[] = [enm.description, enm.docstring];
+    for (borrow maybe_doc in doc_sources) {
+        if (borrow doc: string = maybe_doc) {
+            own trimmed = doc.trim();
             if (!trimmed.is_empty()) {
-                for (let line in trimmed.lines()) {
+                for (borrow line in trimmed.lines()) {
                     out = out + "/// " + line + "\n";
                 }
             }
         }
     }
     out = out + display_name + "\n----";
-    let prefix = match (options.enum_value_prefix.kind) {
+    own prefix = match (options.enum_value_prefix.kind) {
         _OfSettingKind.Auto => "- ",
         _OfSettingKind.Always => options.enum_value_prefix.value,
         _OfSettingKind.Never => "",
     };
-    let indent = " ".repeat(prefix.length());
-    for (let v in enm.values) {
-        let value_name = v.alias ?? v.name;
-        if let docs: string = _of_rendered_enum_variant_description(v.description, v.docstring) {
-            let formatted = docs.replace_all("\r", "").replace_all("\n", "\n" + indent);
+    own indent = " ".repeat(prefix.length());
+    for (borrow v in enm.values) {
+        own value_name = v.alias ?? v.name;
+        if (borrow docs: string = _of_rendered_enum_variant_description(v.description, v.docstring)) {
+            own formatted = docs.replace_all("\r", "").replace_all("\n", "\n" + indent);
             out = out + "\n" + prefix + value_name + ": " + formatted;
         } else {
             out = out + "\n" + prefix + value_name;
@@ -2915,69 +3038,69 @@ function _of_render_class_hoisted(
     hoisted_enums: set<string>,
     skip_class_description: bool,
 ) -> _OfRenderResult throws never {
-    let fields_str: string[] = [];
-    let quote_fields = options.quote_class_fields.kind == _OfSettingKind.Always
+    own fields_str: string[] = [];
+    own quote_fields = options.quote_class_fields.kind == _OfSettingKind.Always
         && options.quote_class_fields.value;
-    for (let field in cls.fields) {
-        let rendered_ty = _of_render_type_hoisted(
+    for (borrow field in cls.fields) {
+        own rendered_ty = _of_render_type_hoisted(
             content,
             _of_to_render_ty(field.field_type),
             options,
             hoisted_classes,
             hoisted_enums,
         );
-        if let err: string = rendered_ty.error {
+        if (borrow err: string = rendered_ty.error) {
             return _of_err(err);
         }
-        let ty_str = rendered_ty.text ?? "unknown";
+        own ty_str = rendered_ty.text ?? "unknown";
         if (ty_str.includes("\n")) {
             ty_str = ty_str.replace_all("\n", "\n  ");
         }
-        let display_name = field.alias ?? field.name;
-        let field_name = if (quote_fields) {
+        own display_name = field.alias ?? field.name;
+        own field_name = if (quote_fields) {
             "\"" + display_name + "\""
         } else {
             display_name
         };
 
-        let hints: string[] = [];
-        let seen_hints: set<reflect.Type> = set.new();
+        own hints: string[] = [];
+        own seen_hints: set<reflect.Type> = set.new();
         _of_rt_collect_hints(
             content,
             _of_to_render_ty(field.field_type),
-            hints,
-            seen_hints,
+            mut hints,
+            mut seen_hints,
         );
 
-        let doc_entries: string[] = [];
-        let field_docs: string?[] = [field.description, field.docstring];
-        for (let maybe_doc in field_docs) {
-            if let doc: string = maybe_doc {
-                let trimmed = doc.trim();
+        own doc_entries: string[] = [];
+        own field_docs: string?[] = [field.description, field.docstring];
+        for (borrow maybe_doc in field_docs) {
+            if (borrow doc: string = maybe_doc) {
+                own trimmed = doc.trim();
                 if (!trimmed.is_empty()) {
                     doc_entries.push(trimmed);
                 }
             }
         }
-        for (let h in hints) {
+        for (borrow h in hints) {
             doc_entries.push(h);
         }
-        for (let doc in doc_entries) {
+        for (borrow doc in doc_entries) {
             fields_str.push("  /// " + doc.replace_all("\n", "\n  /// "));
         }
         fields_str.push("  " + field_name + ": " + ty_str + ",");
     }
 
-    let output = "{\n";
+    own output = "{\n";
     if (!skip_class_description) {
-        let wrote_docs = false;
-        let cls_docs: string?[] = [cls.description, cls.docstring];
-        for (let maybe_doc in cls_docs) {
-            if let doc: string = maybe_doc {
-                let trimmed = doc.trim();
+        own wrote_docs = false;
+        own cls_docs: string?[] = [cls.description, cls.docstring];
+        for (borrow maybe_doc in cls_docs) {
+            if (borrow doc: string = maybe_doc) {
+                own trimmed = doc.trim();
                 if (!trimmed.is_empty()) {
                     wrote_docs = true;
-                    for (let line in trimmed.lines()) {
+                    for (borrow line in trimmed.lines()) {
                         output = output + "  /// " + line + "\n";
                     }
                 }
@@ -3002,51 +3125,56 @@ function _of_render_type_hoisted(
     hoisted_classes: set<string>,
     hoisted_enums: set<string>,
 ) -> _OfRenderResult throws never {
-    let ty = if (content.shapes.length() == 0) {
-        raw_ty
+    own shown_ty: _RenderTy? = if (content.shapes.length() == 0) {
+        null
     } else {
         _of_rt_shown(content, raw_ty)
     };
+    borrow ty: _RenderTy = if (borrow s: _RenderTy = shown_ty) {
+        s
+    } else {
+        raw_ty
+    };
 
-    let or_splitter = match (options.or_splitter.kind) {
+    own or_splitter = match (options.or_splitter.kind) {
         _OfSettingKind.Always => options.or_splitter.value,
         _ => " or ",
     };
 
     match (ty) {
-        let arr: _RtArray => {
+        borrow arr: _RtArray => {
             if (_of_rt_empty(content, arr.inner)) {
                 return _of_ok("[]");
             }
-            let inner_res = _of_render_type_hoisted(
+            own inner_res = _of_render_type_hoisted(
                 content,
                 arr.inner,
                 options,
                 hoisted_classes,
                 hoisted_enums,
             );
-            if let err: string = inner_res.error {
+            if (borrow err: string = inner_res.error) {
                 return _of_err(err);
             }
-            let inner_str = inner_res.text ?? "unknown";
-            let is_hoisted = match (arr.inner) {
-                let leaf: _RtLeaf => match (leaf.ty.kind()) {
-                    let _: reflect.Class | let _: reflect.Interface => {
+            own inner_str = inner_res.text ?? "unknown";
+            own is_hoisted = match (arr.inner) {
+                borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+                    borrow _: reflect.Class | borrow _: reflect.Interface => {
                         hoisted_classes.has(_of_class_instantiation_key(leaf.ty))
                     },
-                    let alias: reflect.TypeAlias => {
+                    borrow alias: reflect.TypeAlias => {
                         content.recursive_type_aliases.has(alias.name())
                     },
                     _ => false,
                 },
                 _ => false,
             };
-            let needs_multiline = if (is_hoisted) {
+            own needs_multiline = if (is_hoisted) {
                 false
             } else {
                 match (arr.inner) {
-                    let leaf: _RtLeaf => match (leaf.ty.kind()) {
-                        let p: reflect.Primitive => match (p.kind()) {
+                    borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+                        borrow p: reflect.Primitive => match (p.kind()) {
                             reflect.primitive.Kind.String
                             | reflect.primitive.Kind.Int
                             | reflect.primitive.Kind.Float
@@ -3054,15 +3182,15 @@ function _of_render_type_hoisted(
                             | reflect.primitive.Kind.Null => false,
                             _ => true,
                         },
-                        let enm: reflect.Enum => {
+                        borrow enm: reflect.Enum => {
                             hoisted_enums.has(enm.name()) || inner_str.byte_length() > 15
                         },
-                        let _: reflect.Tuple => inner_str.includes("\n"),
+                        borrow _: reflect.Tuple => inner_str.includes("\n"),
                         _ => true,
                     },
-                    let u: _RtUnion => {
-                        let all_non_prim = true;
-                        for (let item in u.members) {
+                    borrow u: _RtUnion => {
+                        own all_non_prim = true;
+                        for (borrow item in u.members) {
                             if (_of_rt_is_inline_prim(item)) {
                                 all_non_prim = false;
                                 break;
@@ -3076,8 +3204,8 @@ function _of_render_type_hoisted(
             if (needs_multiline) {
                 _of_ok("[\n  " + inner_str.replace_all("\n", "\n  ") + "\n]")
             } else {
-                let is_union = match (arr.inner) {
-                    let _: _RtUnion => true,
+                own is_union = match (arr.inner) {
+                    borrow _: _RtUnion => true,
                     _ => false,
                 };
                 if (is_union) {
@@ -3087,67 +3215,64 @@ function _of_render_type_hoisted(
                 }
             }
         },
-        let m: _RtMap => {
+        borrow m: _RtMap => {
             if (_of_rt_empty(content, m.value)) {
                 return _of_ok("{}");
             }
-            let key_res = _of_render_type_hoisted(
+            own key_res = _of_render_type_hoisted(
                 content,
                 _of_to_render_ty(m.key),
                 options,
                 hoisted_classes,
                 hoisted_enums,
             );
-            if let err: string = key_res.error {
+            if (borrow err: string = key_res.error) {
                 return _of_err(err);
             }
-            let val_res =
+            own val_res =
                 _of_render_type_hoisted(content, m.value, options, hoisted_classes, hoisted_enums);
-            if let err: string = val_res.error {
+            if (borrow err: string = val_res.error) {
                 return _of_err(err);
             }
-            let key_str = key_res.text ?? "string";
-            let val_str = val_res.text ?? "unknown";
+            own key_str = key_res.text ?? "string";
+            own val_str = val_res.text ?? "unknown";
             match (options.map_style) {
                 _OfMapStyle.TypeParameters => _of_ok("map<" + key_str + ", " + val_str + ">"),
                 _OfMapStyle.ObjectLiteral => _of_ok("{ \"<" + key_str + ">\": " + val_str + " }"),
             }
         },
-        let u: _RtUnion => {
-            let value_variants: _RenderTy[] = [];
-            let null_variants: _RenderTy[] = [];
-            for (let v in u.members) {
-                if (!_of_rt_fillable(content, v)) {
+        borrow u: _RtUnion => {
+            own rendered: string[] = [];
+            for (borrow v in u.members) {
+                if (!_of_rt_fillable(content, v) || _of_rt_is_null(v)) {
                     continue;
                 }
-                if (_of_rt_is_null(v)) {
-                    null_variants.push(v);
-                } else {
-                    value_variants.push(v);
-                }
-            }
-            let ordered: _RenderTy[] = [];
-            for (let v in value_variants) {
-                ordered.push(v);
-            }
-            for (let v in null_variants) {
-                ordered.push(v);
-            }
-            let rendered: string[] = [];
-            for (let v in ordered) {
-                let res =
+                own res =
                     _of_render_type_hoisted(content, v, options, hoisted_classes, hoisted_enums);
-                if let err: string = res.error {
+                if (borrow err: string = res.error) {
                     return _of_err(err);
                 }
-                if let text: string = res.text {
+                if (borrow text: string = res.text) {
+                    rendered.push(text);
+                }
+            }
+            for (borrow v in u.members) {
+                if (!_of_rt_fillable(content, v) || !_of_rt_is_null(v)) {
+                    continue;
+                }
+                own res =
+                    _of_render_type_hoisted(content, v, options, hoisted_classes, hoisted_enums);
+                if (borrow err: string = res.error) {
+                    return _of_err(err);
+                }
+                if (borrow text: string = res.text) {
                     rendered.push(text);
                 }
             }
             _of_ok(rendered.join(or_splitter))
         },
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.String => _of_ok("string"),
                 reflect.primitive.Kind.Int => _of_ok("int"),
                 reflect.primitive.Kind.Bigint => _of_ok("bigint"),
@@ -3170,29 +3295,29 @@ function _of_render_type_hoisted(
                     "Type '" + leaf.ty.to_string() + "' is not supported in outputs",
                 ),
             },
-            let tup: reflect.Tuple => {
-                let rendered: string[] = [];
-                let any_multiline = false;
-                for (let item in tup.element_types()) {
-                    let res = _of_render_type_hoisted(
+            borrow tup: reflect.Tuple => {
+                own rendered: string[] = [];
+                own any_multiline = false;
+                for (borrow item in tup.element_types()) {
+                    own res = _of_render_type_hoisted(
                         content,
                         _of_to_render_ty(item),
                         options,
                         hoisted_classes,
                         hoisted_enums,
                     );
-                    if let err: string = res.error {
+                    if (borrow err: string = res.error) {
                         return _of_err(err);
                     }
-                    let text = res.text ?? "unknown";
+                    own text = res.text ?? "unknown";
                     if (text.includes("\n")) {
                         any_multiline = true;
                     }
                     rendered.push(text);
                 }
                 if (any_multiline) {
-                    let indented: string[] = [];
-                    for (let item in rendered) {
+                    own indented: string[] = [];
+                    for (borrow item in rendered) {
                         indented.push(item.replace_all("\n", "\n  "));
                     }
                     _of_ok("[\n  " + indented.join(",\n  ") + "\n]")
@@ -3200,18 +3325,18 @@ function _of_render_type_hoisted(
                     _of_ok("[" + rendered.join(", ") + "]")
                 }
             },
-            let enm: reflect.Enum => {
-                let display_name = enm.name();
+            borrow enm: reflect.Enum => {
+                own display_name = enm.name();
                 if (hoisted_enums.has(display_name)) {
-                    let shown_name = if let enm_def: _OfEnum = content.enums.get(display_name) {
+                    own shown_name = if (borrow enm_def: _OfEnum = content.enums.get(display_name)) {
                         enm_def.alias ?? display_name
                     } else {
                         display_name
                     };
                     _of_ok(shown_name)
-                } else if let enm_def: _OfEnum = content.enums.get(display_name) {
-                    let values: string[] = [];
-                    for (let v in enm_def.values) {
+                } else if (borrow enm_def: _OfEnum = content.enums.get(display_name)) {
+                    own values: string[] = [];
+                    for (borrow v in enm_def.values) {
                         values.push("'" + (v.alias ?? v.name) + "'");
                     }
                     _of_ok(values.join(or_splitter))
@@ -3219,18 +3344,18 @@ function _of_render_type_hoisted(
                     _of_ok(display_name)
                 }
             },
-            let cls: reflect.Class => {
-                let class_key = _of_class_instantiation_key(leaf.ty);
-                let base_name = cls.declaration_name();
+            borrow cls: reflect.Class => {
+                own class_key = _of_class_instantiation_key(leaf.ty);
+                own base_name = cls.declaration_name();
                 if (hoisted_classes.has(class_key)) {
-                    let def = content.classes.get(class_key) ?? content.classes.get(base_name);
+                    borrow def = content.classes.get(class_key) ?? content.classes.get(base_name);
                     return _of_ok(_of_rendered_hoisted_class_name(leaf.ty, def));
                 }
-                if let mk: _MediaKind = content.media_kind(leaf.ty) {
+                if (borrow mk: _MediaKind = content.media_kind(leaf.ty)) {
                     return _of_ok(_of_media_kind_str(mk));
                 }
-                if let cls_def: _OfClass = content.classes.get(class_key)
-                    ?? content.classes.get(base_name)
+                if (borrow cls_def: _OfClass = content.classes.get(class_key)
+                    ?? content.classes.get(base_name))
                 {
                     _of_render_class_hoisted(
                         content,
@@ -3244,15 +3369,15 @@ function _of_render_type_hoisted(
                     _of_ok(class_key)
                 }
             },
-            let iface: reflect.Interface => {
-                let class_key = _of_class_instantiation_key(leaf.ty);
-                let base_name = iface.declaration_name();
+            borrow iface: reflect.Interface => {
+                own class_key = _of_class_instantiation_key(leaf.ty);
+                own base_name = iface.declaration_name();
                 if (hoisted_classes.has(class_key)) {
-                    let def = content.classes.get(class_key) ?? content.classes.get(base_name);
+                    borrow def = content.classes.get(class_key) ?? content.classes.get(base_name);
                     return _of_ok(_of_rendered_hoisted_class_name(leaf.ty, def));
                 }
-                if let cls_def: _OfClass = content.classes.get(class_key)
-                    ?? content.classes.get(base_name)
+                if (borrow cls_def: _OfClass = content.classes.get(class_key)
+                    ?? content.classes.get(base_name))
                 {
                     _of_render_class_hoisted(
                         content,
@@ -3266,8 +3391,8 @@ function _of_render_type_hoisted(
                     _of_ok(class_key)
                 }
             },
-            let lit: reflect.Literal => _of_ok(_of_render_literal(lit)),
-            let alias: reflect.TypeAlias => _of_ok(alias.name()),
+            borrow lit: reflect.Literal => _of_ok(_of_render_literal(lit)),
+            borrow alias: reflect.TypeAlias => _of_ok(alias.name()),
             _ => _of_err(
                 "Type '" + leaf.ty.to_string() + "' is not supported in outputs",
             ),
@@ -3279,25 +3404,25 @@ function _of_render_impl(
     content: _OutputFormatContent,
     options: _OfRenderOptions,
 ) -> _OfRenderResult throws never {
-    if let err: string = content.build_error {
+    if (borrow err: string = content.build_error) {
         return _of_err(err);
     }
 
-    let answerable = _of_rt_answerable(content, _of_to_render_ty(content.target));
-    let hints: string[] = [];
-    let seen_hints: set<reflect.Type> = set.new();
-    _of_rt_collect_hints(content, answerable, hints, seen_hints);
-    let target = _of_rt_shown(content, answerable);
+    own answerable = _of_rt_answerable(content, _of_to_render_ty(content.target));
+    own hints: string[] = [];
+    own seen_hints: set<reflect.Type> = set.new();
+    _of_rt_collect_hints(content, answerable, mut hints, mut seen_hints);
+    own target = _of_rt_shown(content, answerable);
 
     if (options.prefix.kind == _OfSettingKind.Auto) {
-        if let instruction: string = _of_media_output_instruction(content, target, options) {
+        if (borrow instruction: string = _of_media_output_instruction(content, target, options)) {
             return _of_ok(instruction);
         }
     }
 
-    let target_is_string = match (target) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let p: reflect.Primitive => p.kind() == reflect.primitive.Kind.String,
+    own target_is_string = match (target) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow p: reflect.Primitive => p.kind() == reflect.primitive.Kind.String,
             _ => false,
         },
         _ => false,
@@ -3309,9 +3434,9 @@ function _of_render_impl(
         return _of_ok(hints.join("\n"));
     }
 
-    let target_is_json_alias = match (target) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let alias: reflect.TypeAlias => _of_is_json_alias(alias),
+    own target_is_json_alias = match (target) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow alias: reflect.TypeAlias => _of_is_json_alias(alias),
             _ => false,
         },
         _ => false,
@@ -3320,21 +3445,21 @@ function _of_render_impl(
         return _of_ok("Respond with valid JSON.");
     }
 
-    let hoisted_classes = _of_compute_hoisted_classes(content, options);
-    let hoisted_enums = _of_compute_hoisted_enums(content, options);
-    if let err: string = _of_validate_hoisted_definition_names(
+    own hoisted_classes = _of_compute_hoisted_classes(content, options);
+    own hoisted_enums = _of_compute_hoisted_enums(content, options);
+    if (borrow err: string = _of_validate_hoisted_definition_names(
         content,
         hoisted_classes,
         hoisted_enums,
-    ) {
+    )) {
         return _of_err(err);
     }
 
-    let prefix = _of_get_prefix(target, options, hoisted_classes);
+    own prefix = _of_get_prefix(target, options, hoisted_classes);
 
-    let target_is_simple_non_string_prim = match (target) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let p: reflect.Primitive => match (p.kind()) {
+    own target_is_simple_non_string_prim = match (target) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow p: reflect.Primitive => match (p.kind()) {
                 reflect.primitive.Kind.Int
                 | reflect.primitive.Kind.Bigint
                 | reflect.primitive.Kind.Float
@@ -3346,12 +3471,12 @@ function _of_render_impl(
         _ => false,
     };
     if (target_is_simple_non_string_prim && options.prefix.kind == _OfSettingKind.Auto) {
-        if let p: string = prefix {
+        if (borrow p: string = prefix) {
             if (hints.is_empty()) {
                 return _of_ok(p);
             }
-            let lines: string[] = [p];
-            for (let h in hints) {
+            own lines: string[] = [p];
+            for (borrow h in hints) {
                 lines.push(h);
             }
             return _of_ok(lines.join("\n"));
@@ -3359,25 +3484,25 @@ function _of_render_impl(
         return _of_ok(null);
     }
 
-    let target_enum_name: string? = match (target) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let enm: reflect.Enum => enm.name(),
+    own target_enum_name: string? = match (target) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow enm: reflect.Enum => enm.name(),
             _ => null,
         },
         _ => null,
     };
-    let target_is_hoisted_enum = if let ename: string = target_enum_name {
+    own target_is_hoisted_enum = if (borrow ename: string = target_enum_name) {
         hoisted_enums.has(ename)
     } else {
         false
     };
 
-    let enum_definitions: string[] = [];
-    for (let name in hoisted_enums) {
-        if let enm: _OfEnum = content.enums.get(name) {
-            let enum_str = _of_render_enum(enm, options);
+    own enum_definitions: string[] = [];
+    for (borrow name in hoisted_enums.values()) {
+        if (borrow enm: _OfEnum = content.enums.get(name)) {
+            own enum_str = _of_render_enum(enm, options);
             if (target_is_hoisted_enum && target_enum_name == name) {
-                if let p: string = prefix {
+                if (borrow p: string = prefix) {
                     enum_definitions.push(p + enum_str);
                 } else {
                     enum_definitions.push(enum_str);
@@ -3388,8 +3513,8 @@ function _of_render_impl(
         }
     }
 
-    let class_defs: string[] = [];
-    let hoisted_prefix = if (
+    own class_defs: string[] = [];
+    own hoisted_prefix = if (
         options.hoisted_class_prefix.kind == _OfSettingKind.Always
             && !options.hoisted_class_prefix.value.is_empty()
     ) {
@@ -3397,9 +3522,9 @@ function _of_render_impl(
     } else {
         ""
     };
-    for (let name in hoisted_classes) {
-        if let cls: _OfClass = content.classes.get(name) {
-            let body_res = _of_render_class_hoisted(
+    for (borrow name in hoisted_classes.values()) {
+        if (borrow cls: _OfClass = content.classes.get(name)) {
+            own body_res = _of_render_class_hoisted(
                 content,
                 cls,
                 options,
@@ -3407,18 +3532,18 @@ function _of_render_impl(
                 hoisted_enums,
                 true,
             );
-            if let err: string = body_res.error {
+            if (borrow err: string = body_res.error) {
                 return _of_err(err);
             }
-            let body = body_res.text ?? "{}";
-            let display_name = _of_rendered_hoisted_definition_name(name, cls);
-            let def = "";
-            let cls_docs: string?[] = [cls.description, cls.docstring];
-            for (let maybe_doc in cls_docs) {
-                if let doc: string = maybe_doc {
-                    let trimmed = doc.trim();
+            own body = body_res.text ?? "{}";
+            own display_name = _of_rendered_hoisted_definition_name(name, cls);
+            own def = "";
+            own cls_docs: string?[] = [cls.description, cls.docstring];
+            for (borrow maybe_doc in cls_docs) {
+                if (borrow doc: string = maybe_doc) {
+                    own trimmed = doc.trim();
                     if (!trimmed.is_empty()) {
-                        for (let line in trimmed.lines()) {
+                        for (borrow line in trimmed.lines()) {
                             def = def + "/// " + line + "\n";
                         }
                     }
@@ -3429,28 +3554,28 @@ function _of_render_impl(
         }
     }
 
-    let alias_defs: string[] = [];
-    for (let (let alias_name, let target_ty) in content.recursive_type_aliases.entries()) {
-        let target_res = _of_render_type_hoisted(
+    own alias_defs: string[] = [];
+    for (own (alias_name, target_ty) in content.recursive_type_aliases.entries()) {
+        own target_res = _of_render_type_hoisted(
             content,
             _of_to_render_ty(target_ty),
             options,
             hoisted_classes,
             hoisted_enums,
         );
-        if let err: string = target_res.error {
+        if (borrow err: string = target_res.error) {
             return _of_err(err);
         }
-        let target_str = target_res.text ?? "unknown";
+        own target_str = target_res.text ?? "unknown";
         alias_defs.push(hoisted_prefix + alias_name + " = " + target_str);
     }
 
-    let message_res = match (target) {
-        let leaf: _RtLeaf => match (leaf.ty.kind()) {
-            let cls: reflect.Class => {
-                let class_key = _of_class_instantiation_key(leaf.ty);
+    own message_res = match (target) {
+        borrow leaf: _RtLeaf => match (leaf.ty.kind()) {
+            borrow cls: reflect.Class => {
+                own class_key = _of_class_instantiation_key(leaf.ty);
                 if (hoisted_classes.has(class_key)) {
-                    let def = content.classes.get(class_key)
+                    borrow def = content.classes.get(class_key)
                         ?? content.classes.get(cls.declaration_name());
                     _of_ok(_of_rendered_hoisted_class_name(leaf.ty, def))
                 } else {
@@ -3463,10 +3588,10 @@ function _of_render_impl(
                     )
                 }
             },
-            let iface: reflect.Interface => {
-                let class_key = _of_class_instantiation_key(leaf.ty);
+            borrow iface: reflect.Interface => {
+                own class_key = _of_class_instantiation_key(leaf.ty);
                 if (hoisted_classes.has(class_key)) {
-                    let def = content.classes.get(class_key)
+                    borrow def = content.classes.get(class_key)
                         ?? content.classes.get(iface.declaration_name());
                     _of_ok(_of_rendered_hoisted_class_name(leaf.ty, def))
                 } else {
@@ -3479,26 +3604,26 @@ function _of_render_impl(
                     )
                 }
             },
-            let enm: reflect.Enum => {
+            borrow enm: reflect.Enum => {
                 if (target_is_hoisted_enum) {
                     _of_ok(null)
-                } else if let enm_def: _OfEnum = content.enums.get(enm.name()) {
+                } else if (borrow enm_def: _OfEnum = content.enums.get(enm.name())) {
                     _of_ok(_of_render_enum(enm_def, options))
                 } else {
                     _of_ok(enm.name())
                 }
             },
-            let alias: reflect.TypeAlias => _of_ok(alias.name()),
+            borrow alias: reflect.TypeAlias => _of_ok(alias.name()),
             _ => _of_render_type_hoisted(content, target, options, hoisted_classes, hoisted_enums),
         },
         _ => _of_render_type_hoisted(content, target, options, hoisted_classes, hoisted_enums),
     };
-    if let err: string = message_res.error {
+    if (borrow err: string = message_res.error) {
         return _of_err(err);
     }
-    let message = message_res.text;
+    own message = message_res.text;
 
-    let output = "";
+    own output = "";
     if (!enum_definitions.is_empty()) {
         output = output + enum_definitions.join("\n\n");
         if (!target_is_hoisted_enum) {
@@ -3511,7 +3636,7 @@ function _of_render_impl(
     if (!alias_defs.is_empty()) {
         output = output + alias_defs.join("\n") + "\n\n";
     }
-    if let p: string = prefix {
+    if (borrow p: string = prefix) {
         if (!target_is_hoisted_enum) {
             output = output + p;
         }
@@ -3523,13 +3648,13 @@ function _of_render_impl(
         if (!output.is_empty() && !output.ends_with("\n")) {
             output = output + "\n";
         }
-        for (let hint in hints) {
-            for (let line in hint.lines()) {
+        for (borrow hint in hints) {
+            for (borrow line in hint.lines()) {
                 output = output + "/// " + line + "\n";
             }
         }
     }
-    if let t: string = message {
+    if (borrow t: string = message) {
         output = output + t;
     }
     while (output.ends_with("\n")) {
@@ -3543,8 +3668,8 @@ function _of_render_impl(
 }
 
 function _render_output_format_default(return_type: reflect.Type) -> string throws never {
-    let content = _build_output_format_content(return_type);
-    let res = _of_render_impl(content, _of_default_render_options());
+    own content = _build_output_format_content(return_type);
+    own res = _of_render_impl(content, _of_default_render_options());
     if (res.error != null) {
         return "";
     }
@@ -3563,9 +3688,9 @@ function _render_output_format_handle(
     map_style: "angle" | "object" | OutputFormatDefault,
     render_null_as: string | null | OutputFormatDefault,
 ) -> string throws never {
-    let options = _OfRenderOptions {
+    own options = _OfRenderOptions {
         prefix: match (prefix) {
-            let s: string => _OfStringSetting {
+            borrow s: string => _OfStringSetting {
                 kind: _OfSettingKind.Always,
                 value: s,
             },
@@ -3579,7 +3704,7 @@ function _render_output_format_handle(
             },
         },
         or_splitter: match (or_splitter) {
-            let s: string => _OfStringSetting {
+            borrow s: string => _OfStringSetting {
                 kind: _OfSettingKind.Always,
                 value: s,
             },
@@ -3589,7 +3714,7 @@ function _render_output_format_handle(
             },
         },
         enum_value_prefix: match (enum_value_prefix) {
-            let s: string => _OfStringSetting {
+            borrow s: string => _OfStringSetting {
                 kind: _OfSettingKind.Always,
                 value: s,
             },
@@ -3603,7 +3728,7 @@ function _render_output_format_handle(
             },
         },
         hoisted_class_prefix: match (hoisted_class_prefix) {
-            let s: string => _OfStringSetting {
+            borrow s: string => _OfStringSetting {
                 kind: _OfSettingKind.Always,
                 value: s,
             },
@@ -3617,7 +3742,7 @@ function _render_output_format_handle(
             },
         },
         hoist_classes: match (hoist_classes) {
-            let b: bool => {
+            borrow b: bool => {
                 if (b) {
                     _OfHoistClasses {
                         kind: _OfHoistClassesKind.All,
@@ -3634,13 +3759,13 @@ function _render_output_format_handle(
                 kind: _OfHoistClassesKind.Auto,
                 subset: [],
             },
-            let classes: string[] => _OfHoistClasses {
+            borrow classes: string[] => _OfHoistClasses {
                 kind: _OfHoistClassesKind.Subset,
-                subset: classes,
+                subset: classes.clone(),
             },
         },
         always_hoist_enums: match (always_hoist_enums) {
-            let b: bool => _OfBoolSetting {
+            borrow b: bool => _OfBoolSetting {
                 kind: _OfSettingKind.Always,
                 value: b,
             },
@@ -3654,7 +3779,7 @@ function _render_output_format_handle(
             "object" | OutputFormatDefault.Auto => _OfMapStyle.ObjectLiteral,
         },
         quote_class_fields: match (quote_class_fields) {
-            let b: bool => _OfBoolSetting {
+            borrow b: bool => _OfBoolSetting {
                 kind: _OfSettingKind.Always,
                 value: b,
             },
@@ -3665,7 +3790,7 @@ function _render_output_format_handle(
         },
         // `null` renders as the default spelling: there is no "never".
         render_null_as: match (render_null_as) {
-            let s: string => _OfStringSetting {
+            borrow s: string => _OfStringSetting {
                 kind: _OfSettingKind.Always,
                 value: s,
             },
@@ -3675,8 +3800,8 @@ function _render_output_format_handle(
             },
         },
     };
-    let res = _of_render_impl(content, options);
-    if let err: string = res.error {
+    own res = _of_render_impl(content, options);
+    if (borrow err: string = res.error) {
         baml.sys.panic(err);
     }
     res.text ?? ""

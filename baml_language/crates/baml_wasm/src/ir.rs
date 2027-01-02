@@ -148,9 +148,6 @@ pub enum Inst {
     SiteId(u32),
     ReturnCall(FuncId),
     ReturnCallIndirect(TypeId),
-    /// Zero-bytecode liveness barrier keeping a boxed `(header, payload)` pair
-    /// rooted across preceding safepoints; dropped during planning.
-    KeepAlive(LocalId, LocalId),
 }
 
 impl From<Instruction<'static>> for Inst {

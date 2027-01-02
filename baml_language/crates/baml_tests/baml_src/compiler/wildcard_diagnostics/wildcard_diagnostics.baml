@@ -153,7 +153,7 @@ test "future wildcard inference preserves its precise contracts" {
 }
 
 test "throws wildcard is open to inferred errors while plain throws remains exhaustive" {
-    let open_source = `
+    own open_source = `
         class BadInput { msg: string }
         function parse(s: string) -> int throws BadInput | _ {
             let v: json = baml.json.decode(s);
@@ -164,7 +164,7 @@ test "throws wildcard is open to inferred errors while plain throws remains exha
     `;
     root.compiler.AssertHasMessage({ "open.baml": open_source }, "ParseError");
 
-    let closed_source = `
+    own closed_source = `
         class BadInput { msg: string }
         function parse(s: string) -> int throws BadInput {
             let v: json = baml.json.decode(s);

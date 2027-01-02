@@ -5,52 +5,52 @@ class TpcPoint {
 }
 
 function tpc_const_pair() -> int {
-    const (const a, const b) = (1, 2);
+    own (own a, own b) = (1, 2);
     a * 10 + b
 }
 
 function tpc_const_nested() -> int {
-    const (const a, (const b, const c)) = (1, (2, 3));
+    own (own a, (own b, own c)) = (1, (2, 3));
     a * 100 + b * 10 + c
 }
 
 function tpc_const_singleton() -> int {
-    const (const only,) = (7,);
+    own (own only,) = (7,);
     only
 }
 
 function tpc_let_mixes() -> int {
-    let (let a, const b) = (4, 5);
+    own (own a, own b) = (4, 5);
     a * 10 + b
 }
 
 function tpc_const_else(pair: (int, int)) -> int {
-    const (0, const b) = pair else { return -1; };
+    borrow (0, borrow b) = pair else { return -1; };
     b
 }
 
 function tpc_while_const(pair: (int, int)?) -> int {
-    while const (const a, _) = pair {
+    while borrow (borrow a, _) = pair {
         return a;
     }
     0
 }
 
 function tpc_for_const() -> int {
-    let total = 0;
-    for (const (const a, const b) in [(1, 2), (3, 4)]) {
+    own total = 0;
+    for (borrow (borrow a, borrow b) in [(1, 2), (3, 4)]) {
         total += a * b;
     }
     total
 }
 
 function tpc_const_class() -> int {
-    const TpcPoint { x: const px, y: (const a, const b) } = TpcPoint { x: 1, y: (2, 3) };
+    own TpcPoint { x: own px, y: (own a, own b) } = TpcPoint { x: 1, y: (2, 3) };
     px + a + b
 }
 
 function tpc_const_list() -> int {
-    const [const first, const second] = [8, 9] else { return 0; };
+    own [own first, own second] = [8, 9] else { return 0; };
     first + second
 }
 

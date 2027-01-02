@@ -18,22 +18,55 @@ class ModelTurn {
     parsed_output: ParsedOutput?,
     content: root.content.ModelBlock[],
     stop_reason: root.content.StopReason,
-    resolved_model: root.events.ModelKey?,
-    requested_model: string?,
+    mut resolved_model: root.events.ModelKey?,
+    mut requested_model: string?,
     // The calls this client made itself, oldest first. A wrapper makes none.
     calls: root.events.ModelCall[],
     child_turns: ModelTurn[],
     error: (root.errors.Failure | baml.errors.Timeout)?,
 
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            own cloned_parsed: ParsedOutput? = match (self.parsed_output) {
+                borrow p: ParsedOutput => match (p.value) {
+                    borrow c: baml.Clone => ParsedOutput { value: c.clone() },
+                    _ => null,
+                },
+                null => null,
+            };
+            own cloned_err: (root.errors.Failure | baml.errors.Timeout)? = match (self.error) {
+                borrow t: baml.errors.Timeout => t.clone(),
+                borrow f: root.errors.Failure => match (f) {
+                    borrow c: baml.Clone => match (own c.clone()) {
+                        own f2: root.errors.Failure => f2,
+                        _ => null,
+                    },
+                    _ => null,
+                },
+                null => null,
+            };
+            ModelTurn {
+                parsed_output: own cloned_parsed,
+                content: self.content.clone(),
+                stop_reason: self.stop_reason,
+                resolved_model: self.resolved_model.clone(),
+                requested_model: self.requested_model,
+                calls: self.calls.clone(),
+                child_turns: self.child_turns.clone(),
+                error: own cloned_err,
+            }
+        }
+    }
+
     /// Every call behind this turn: its own, then each child's, oldest first.
     function all_calls(self) -> root.events.ModelCall[] {
-        let out: root.events.ModelCall[] = [];
-        for (let call in self.calls) {
-            out.push(call);
+        own out: root.events.ModelCall[] = [];
+        for (borrow call in self.calls) {
+            out.push(call.clone());
         }
-        for (let child in self.child_turns) {
-            for (let call in child.all_calls()) {
-                out.push(call);
+        for (borrow child in self.child_turns) {
+            for (own call in child.all_calls()) {
+                out.push(own call);
             }
         }
         out
@@ -41,9 +74,9 @@ class ModelTurn {
 
     /// The terminal Text block — the final candidate the runner parses.
     function terminal_text(self) -> string? {
-        let out: string? = null;
-        for (let b in self.content) {
-            if let t: root.content.Text = b {
+        own out: string? = null;
+        for (borrow b in self.content) {
+            if borrow t: root.content.Text = b {
                 out = t.text;
             }
         }
@@ -53,10 +86,10 @@ class ModelTurn {
     /// The media payloads the turn produced, in order. A media-shaped output
     /// type is built from these instead of from the terminal text.
     function media(self) -> MediaPart[] {
-        let out: MediaPart[] = [];
-        for (let b in self.content) {
-            if let m: root.content.Media = b {
-                out.push(m.media);
+        own out: MediaPart[] = [];
+        for (borrow b in self.content) {
+            if borrow m: root.content.Media = b {
+                out.push(root.internal._clone_media_part(m.media));
             }
         }
         out
@@ -64,10 +97,10 @@ class ModelTurn {
 
     /// The ToolUse blocks of the turn, in order.
     function tool_uses(self) -> root.content.ToolUse[] {
-        let out: root.content.ToolUse[] = [];
-        for (let b in self.content) {
-            if let u: root.content.ToolUse = b {
-                out.push(u);
+        own out: root.content.ToolUse[] = [];
+        for (borrow b in self.content) {
+            if borrow u: root.content.ToolUse = b {
+                out.push(u.clone());
             }
         }
         out

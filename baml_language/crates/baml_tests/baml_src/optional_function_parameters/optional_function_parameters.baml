@@ -15,7 +15,7 @@ function score(
   filter: string? = null,
   chunk_size: int = query.length(),
 ) -> int {
-  let filter_bonus = if (filter == null) { 0 } else { 100 }
+  own filter_bonus = if (filter == null) { 0 } else { 100 }
   max_results + chunk_size + filter_bonus
 }
 
@@ -33,7 +33,7 @@ test "source_defaults_named_overrides_and_required_by_name" {
 
 // ─── mutable_default_array_is_fresh_per_call ─────────────────────────────────
 
-function push_default(value: int, items: int[] = []) -> int {
+function push_default(value: int, own items: int[] = []) -> int {
   items.push(value)
   items.length()
 }
@@ -53,7 +53,7 @@ function combine(x: int, a: int = 10, b: int = 100) -> int {
 }
 
 function ofp_optional_dropping_adapter_uses_defaults_for_hidden_params() -> int {
-  let f: (x: int, b?: int) -> int throws never = combine
+  own f: (x: int, b?: int) -> int throws never = combine
   f(1, b = 5)
 }
 

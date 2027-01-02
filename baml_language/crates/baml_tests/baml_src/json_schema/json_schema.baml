@@ -10,7 +10,7 @@ function schema_error(t: reflect.Type) -> string {
         baml.json.schema(t);
         "lowered"
     } catch (e) {
-        let err: baml.errors.Unsupported => err.message,
+        own err: baml.errors.Unsupported => err.message,
     }
 }
 
@@ -35,7 +35,7 @@ class SchemaBigintLiteral {
 }
 
 test "a bigint literal is its decimal string" {
-    let schema = baml.json.schema(SchemaBigintLiteral.type());
+    own schema = baml.json.schema(SchemaBigintLiteral.type());
     assert.equal(
         baml.json.stringify(baml.json.path<json>(schema, ".properties.exact")),
         "{\"type\":\"string\",\"const\":\"42\"}",
@@ -125,7 +125,7 @@ test "a union drops a class that requires a uint8array" {
 }
 
 test "a class with an optional uint8array keeps the field as null" {
-    let schema = baml.json.schema(SchemaMaybeBlob.type());
+    own schema = baml.json.schema(SchemaMaybeBlob.type());
     assert.equal(
         baml.json.stringify(baml.json.path<json>(schema, ".properties.bytes")),
         "{\"type\":\"null\"}",
@@ -161,7 +161,7 @@ test "a union drops a class whose every value is cyclic" {
 }
 
 test "a class that can end its chain lowers" {
-    let schema = baml.json.schema(SchemaChain.type());
+    own schema = baml.json.schema(SchemaChain.type());
     assert.equal(
         baml.json.path<string>(schema, ".properties.next.anyOf[0].$ref"),
         "#/$defs/json_schema.SchemaChain",
@@ -173,7 +173,7 @@ test "a class that can end its chain lowers" {
 }
 
 test "a recursive alias of lists lowers" {
-    let schema = baml.json.schema(reflect.Type.of<SchemaNested>());
+    own schema = baml.json.schema(reflect.Type.of<SchemaNested>());
     assert.equal(
         baml.json.path<string>(schema, ".$ref"),
         "#/$defs/json_schema.SchemaNested",
@@ -253,7 +253,7 @@ test "float and class map keys are rejected" {
 // ─── Media ────────────────────────────────────────────────────────────────────
 
 test "an image is the tagged media object" {
-    let schema = baml.json.schema(image.type());
+    own schema = baml.json.schema(image.type());
     assert.equal(
         baml.json.path<string>(schema, ".properties.kind.const"),
         "image",
@@ -273,11 +273,11 @@ test "an image is the tagged media object" {
 // ─── Definition names ─────────────────────────────────────────────────────────
 
 test "two classes with one name get distinct definitions" {
-    let left = reflect.Class.new("SchemaTwin", { "left": int.type() });
-    let right = reflect.Class.new("SchemaTwin", { "right": string.type() });
-    let holder = reflect.Class.new("SchemaTwins", { "first": left, "second": right });
+    own left = reflect.Class.new("SchemaTwin", { "left": int.type() });
+    own right = reflect.Class.new("SchemaTwin", { "right": string.type() });
+    own holder = reflect.Class.new("SchemaTwins", { "first": left, "second": right });
     let type Holder = holder;
-    let schema = baml.json.schema(reflect.Type.of<Holder>());
+    own schema = baml.json.schema(reflect.Type.of<Holder>());
     assert.equal(
         baml.json.path<string>(schema, ".properties.first.$ref"),
         "#/$defs/SchemaTwin",
@@ -323,7 +323,7 @@ class SchemaSkipsImage {
 }
 
 test "declared names ignore alias and skip" {
-    let schema = baml.json.schema(SchemaNamed.type());
+    own schema = baml.json.schema(SchemaNamed.type());
     assert.equal(
         baml.json
             .path<map<string, json>>(schema, ".properties")
@@ -344,7 +344,7 @@ test "declared names ignore alias and skip" {
 }
 
 test "aliased names follow alias and leave out skip" {
-    let schema = baml.json.schema(SchemaNamed.type(), naming = baml.json.Naming.Aliased);
+    own schema = baml.json.schema(SchemaNamed.type(), naming = baml.json.Naming.Aliased);
     assert.equal(
         baml.json
             .path<map<string, json>>(schema, ".properties")
@@ -368,7 +368,7 @@ test "a skipped field with no empty value has no aliased schema" {
             baml.json.schema(SchemaSkipsImage.type(), naming = baml.json.Naming.Aliased);
             "lowered"
         } catch (e) {
-            let err: baml.errors.Unsupported => err.message,
+            own err: baml.errors.Unsupported => err.message,
         },
         "field `json_schema.SchemaSkipsImage.picture` is `@sap.Skip`",
     );
@@ -383,7 +383,7 @@ test "a skipped field with no empty value has no aliased schema" {
 }
 
 function decode_named_aliased() -> string {
-    let named = baml.json.decode<SchemaNamed>(
+    own named = baml.json.decode<SchemaNamed>(
         `{"headline": "Hi", "tone": "calm", "note": "ignored", "extra": "ignored"}`,
         naming = baml.json.Naming.Aliased,
     );
@@ -395,7 +395,7 @@ test "aliased decoding reads aliases and fills skipped fields with empty values"
 }
 
 function decode_named_declared() -> string {
-    let named = baml.json.decode<SchemaNamed>(
+    own named = baml.json.decode<SchemaNamed>(
         `{"title": "Hi", "tone": "Hidden", "note": "kept", "extra": "kept"}`,
     );
     `${named.title}|${named.tone}|${named.note}|${named.extra ?? "null"}`
@@ -406,7 +406,7 @@ test "declared decoding reads declared names, skipped members included" {
 }
 
 function decode_error(text: string, aliased: bool) -> string {
-    let naming = if (aliased) {
+    own naming = if (aliased) {
         baml.json.Naming.Aliased
     } else {
         baml.json.Naming.Declared
@@ -415,8 +415,8 @@ function decode_error(text: string, aliased: bool) -> string {
         baml.json.decode<SchemaNamed>(text, naming = naming);
         "decoded"
     } catch (e) {
-        let err: baml.json.DecodeError => err.message,
-        let err: baml.json.ParseError => err.message,
+        own err: baml.json.DecodeError => err.message,
+        own err: baml.json.ParseError => err.message,
     }
 }
 
@@ -447,7 +447,7 @@ function decode_skips_image() -> string {
         baml.json.decode<SchemaSkipsImage>(`{"label": "x"}`, naming = baml.json.Naming.Aliased);
         "decoded"
     } catch (e) {
-        let err: baml.json.DecodeError => err.message,
+        own err: baml.json.DecodeError => err.message,
     }
 }
 
@@ -467,11 +467,11 @@ class SchemaLeaf {
 type SchemaTree = SchemaLeaf | SchemaTree[];
 
 function decode_tree_leaf_kind() -> string {
-    let tree = baml.json.decode<SchemaTree>(`[[{"value": 1}], {"value": 2}]`);
+    own tree = baml.json.decode<SchemaTree>(`[[{"value": 1}], {"value": 2}]`);
     match (tree) {
-        let items: SchemaTree[] => {
+        borrow items: SchemaTree[] => {
             match (items[1]) {
-                let leaf: SchemaLeaf => `leaf ${leaf.value}`,
+                borrow leaf: SchemaLeaf => `leaf ${leaf.value}`,
                 _ => "not a leaf",
             }
         },
@@ -488,7 +488,7 @@ function decode_tree_mismatch() -> string {
         baml.json.decode<SchemaTree>(`[{"value": "two"}]`);
         "decoded"
     } catch (e) {
-        let err: baml.json.DecodeError => "DecodeError",
+        own err: baml.json.DecodeError => "DecodeError",
     }
 }
 
@@ -500,7 +500,7 @@ type SchemaThunk = () -> int throws never;
 
 function decode_thunk_or_string() -> string {
     match (baml.json.decode<SchemaThunk | string>(`"x"`)) {
-        let s: string => `string ${s}`,
+        borrow s: string => `string ${s}`,
         _ => "a function",
     }
 }
@@ -515,7 +515,7 @@ class SchemaNullField {
 }
 
 function decode_null_field() -> string {
-    let value = baml.json.decode<SchemaNullField>(`{"name": "n"}`);
+    own value = baml.json.decode<SchemaNullField>(`{"name": "n"}`);
     `${value.name}|${value.nothing ?? "absent"}`
 }
 

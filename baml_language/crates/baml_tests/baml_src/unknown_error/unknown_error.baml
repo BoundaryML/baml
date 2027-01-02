@@ -1,14 +1,19 @@
 class UeKnownError {
-    message: string,
+    message: baml.sync.Mutex<string>,
 }
 
 function ue_from_known_preserves_identity() -> bool {
-    let source = UeKnownError { message: "known" };
-    let converted = baml.errors.UnknownError.from<UeKnownError>(source);
+    own msg = baml.sync.Mutex.new("known");
+    own source = UeKnownError { message: msg.clone() };
+    own converted = baml.errors.UnknownError.from<UeKnownError>(own source);
     match (converted) {
-        let known: UeKnownError => {
-            known.message = "changed";
-            source.message == "changed"
+        borrow known: UeKnownError => {
+            known.message.with((m) -> {
+                m = "changed";
+            });
+            msg.with((s) -> {
+            s == "changed"
+            })
         },
         _ => false,
     }
@@ -19,13 +24,18 @@ test "unknown_error_from_known_preserves_identity" {
 }
 
 function ue_from_recovers_wrapped_known() -> bool {
-    let source = UeKnownError { message: "known" };
-    let wrapper = baml.errors.UnknownError { data: source, message: ["boundary"] };
-    let converted = baml.errors.UnknownError.from<UeKnownError>(wrapper);
+    own msg = baml.sync.Mutex.new("known");
+    own source = UeKnownError { message: msg.clone() };
+    own wrapper = baml.errors.UnknownError { data: source, message: ["boundary"] };
+    own converted = baml.errors.UnknownError.from<UeKnownError>(own wrapper);
     match (converted) {
-        let known: UeKnownError => {
-            known.message = "changed";
-            source.message == "changed"
+        borrow known: UeKnownError => {
+            known.message.with((m) -> {
+                m = "changed";
+            });
+            msg.with((s) -> {
+            s == "changed"
+            })
         },
         _ => false,
     }
@@ -36,12 +46,15 @@ test "unknown_error_from_recovers_wrapped_known" {
 }
 
 function ue_from_does_not_double_wrap() -> bool {
-    let source = baml.errors.UnknownError { data: "raw", message: ["inner"] };
-    let converted = baml.errors.UnknownError.from<UeKnownError>(source);
-    match (converted) {
-        let wrapper: baml.errors.UnknownError => {
+    own source = baml.errors.UnknownError { data: "raw", message: ["inner"] };
+    own converted = baml.errors.UnknownError.from<UeKnownError>(own source);
+    match (own converted) {
+        own wrapper: baml.errors.UnknownError => {
             wrapper.message.push("outer");
-            source.message.length() == 2 && source.message.at(1) == "outer"
+            wrapper.message.length() == 2
+                && wrapper.message.at(0) == "inner"
+                && wrapper.message.at(1) == "outer"
+                && wrapper.data == "raw"
         },
         _ => false,
     }
@@ -52,10 +65,10 @@ test "unknown_error_from_does_not_double_wrap" {
 }
 
 function ue_with_message_wraps_once() -> bool {
-    let first = baml.errors.UnknownError.with_message<UeKnownError>("raw", "inner");
-    let second = baml.errors.UnknownError.with_message<UeKnownError>(first, "outer");
+    own first = baml.errors.UnknownError.with_message<UeKnownError>("raw", "inner");
+    own second = baml.errors.UnknownError.with_message<UeKnownError>(own first, "outer");
     match (second) {
-        let wrapper: baml.errors.UnknownError => {
+        borrow wrapper: baml.errors.UnknownError => {
             wrapper.message.length() == 2
                 && wrapper.message.at(0) == "inner"
                 && wrapper.message.at(1) == "outer"
@@ -70,13 +83,18 @@ test "unknown_error_with_message_wraps_once" {
 }
 
 function ue_with_message_recovers_wrapped_known() -> bool {
-    let source = UeKnownError { message: "known" };
-    let wrapper = baml.errors.UnknownError { data: source, message: ["boundary"] };
-    let converted = baml.errors.UnknownError.with_message<UeKnownError>(wrapper, "outer");
+    own msg = baml.sync.Mutex.new("known");
+    own source = UeKnownError { message: msg.clone() };
+    own wrapper = baml.errors.UnknownError { data: source, message: ["boundary"] };
+    own converted = baml.errors.UnknownError.with_message<UeKnownError>(own wrapper, "outer");
     match (converted) {
-        let known: UeKnownError => {
-            known.message = "changed";
-            source.message == "changed"
+        borrow known: UeKnownError => {
+            known.message.with((m) -> {
+                m = "changed";
+            });
+            msg.with((s) -> {
+            s == "changed"
+            })
         },
         _ => false,
     }
@@ -138,8 +156,9 @@ function ue_chained_normalized() -> bool {
 function ue_preserves_cause_chain() -> bool {
     ue_chained_normalized() catch_all (error, context) {
         baml.errors.UnknownError => {
-            match (context.root_cause().error) {
-                let cause: string => cause == "root",
+            borrow cause_ctx = context.root_cause();
+            match (cause_ctx.error) {
+                borrow cause: string => cause == "root",
                 _ => false,
             }
         },
@@ -167,7 +186,7 @@ function ue_gc_middle() -> bool {
 function ue_gc_normalized() -> bool {
     ue_gc_middle() catch_all (error) {
         _ => {
-            let normalized = baml.errors.UnknownError.with_message<never>(error, "outer");
+            own normalized = baml.errors.UnknownError.with_message<never>(error, "outer");
             baml.sys.collect_garbage();
             throw normalized
         },
@@ -177,8 +196,9 @@ function ue_gc_normalized() -> bool {
 function ue_context_survives_gc() -> bool {
     ue_gc_normalized() catch_all (error, context) {
         baml.errors.UnknownError => {
-            match (context.root_cause().error) {
-                let cause: UeRootCause => cause.message == "root",
+            borrow cause_ctx = context.root_cause();
+            match (cause_ctx.error) {
+                borrow cause: UeRootCause => cause.message == "root",
                 _ => false,
             }
         },
@@ -238,7 +258,7 @@ function ue_callback_boundary(
     callback: () -> bool throws unknown,
 ) -> bool throws baml.errors.UnknownError {
     ue_invoke_callback(callback) catch_all (error) {
-        _ => throw baml.errors.UnknownError.with_message<never>(error, "callback failed"),
+        _ => throw baml.errors.UnknownError.with_message<never>(own error, "callback failed"),
     }
 }
 
@@ -261,21 +281,21 @@ function ue_reflect_origin() -> bool {
 }
 
 function ue_call_reflect(
-    target: reflect.AnyFunction<Returns = bool, Throws = unknown>,
+    target: reflect.SharedFunction<Returns = bool, Throws = unknown>,
 ) -> bool {
-    reflect.call_any(target, {})
+    target.call_dynamic({})
 }
 
 function ue_reflect_boundary(
-    target: reflect.AnyFunction<Returns = bool, Throws = unknown>,
+    target: reflect.SharedFunction<Returns = bool, Throws = unknown>,
 ) -> bool throws baml.errors.UnknownError {
     ue_call_reflect(target) catch_all (error) {
-        _ => throw baml.errors.UnknownError.with_message<never>(error, "reflect call failed"),
+        _ => throw baml.errors.UnknownError.with_message<never>(own error, "reflect call failed"),
     }
 }
 
 function ue_reflect_preserves_context() -> bool {
-    let target: reflect.AnyFunction<Returns = bool, Throws = unknown> = ue_reflect_origin;
+    own target: reflect.SharedFunction<Returns = bool, Throws = unknown> = ue_reflect_origin;
     ue_reflect_boundary(target) catch_all (error, context) {
         baml.errors.UnknownError => {
             context.stack_trace.frames.some((frame: baml.errors.StackFrame) -> bool {
@@ -289,10 +309,10 @@ test "unknown_error_reflect_preserves_context" {
     assert.is_true(ue_reflect_preserves_context())
 }
 
-// The function `reflect.call_any` runs is a frame of the trace, with the line
+// The function `call_dynamic` runs is a frame of the trace, with the line
 // that threw: a function held as a typed function value is still named.
 function ue_reflect_names_callee() -> bool {
-    let target: reflect.AnyFunction<Returns = bool, Throws = unknown> = ue_reflect_origin;
+    own target: reflect.SharedFunction<Returns = bool, Throws = unknown> = ue_reflect_origin;
     ue_call_reflect(target) catch_all (error, context) {
         _ => {
             context.stack_trace.frames.some((frame: baml.errors.StackFrame) -> bool {

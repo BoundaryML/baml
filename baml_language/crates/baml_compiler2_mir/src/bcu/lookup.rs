@@ -2,7 +2,7 @@ use baml_base::{SourceFile, SourceRoot, Span};
 use baml_bcu::{BcuFileId, BcuSpan, FuncId, GlobalId, TypeDefId, mir as bcu_mir};
 use baml_compiler2_hir::{
     contributions::Definition,
-    loc::{DeclRef, FunctionLoc},
+    loc::{ClassLoc, DeclRef, FunctionLoc, ImplLoc},
 };
 use baml_compiler2_hir_ty::{
     extern_loc::{
@@ -27,6 +27,10 @@ pub enum ResolvedFunc<'db> {
         function: FunctionRef<'db>,
         index: u32,
     },
+    AutoClone {
+        impl_loc: ImplLoc<'db>,
+        class_loc: ClassLoc<'db>,
+    },
     /// A foreign function imported via `InlineMirSection::funcs` that is not
     /// publicly listed in its defining package's `PackageInterface` (e.g. a
     /// package-private helper called by an exported `inline function`).
@@ -35,6 +39,9 @@ pub enum ResolvedFunc<'db> {
 
 pub trait BcuLookup<'db> {
     fn db(&self) -> &'db dyn crate::Db;
+    fn hir_db(&self) -> &'db dyn baml_compiler2_hir::Db {
+        self.db()
+    }
     fn root(&self) -> SourceRoot;
     fn resolve_type_def(&self, id: TypeDefId) -> Option<DeclName>;
     fn find_type_def(&self, decl: &DeclName) -> Option<TypeDefId>;
@@ -46,22 +53,22 @@ pub trait BcuLookup<'db> {
 
     fn resolve_class(&self, id: TypeDefId) -> Option<ClassRef<'db>> {
         let decl = self.resolve_type_def(id)?;
-        layout::class_ref_of(self.db(), &decl)
+        layout::class_ref_of(self.hir_db(), &decl)
     }
 
     fn resolve_enum(&self, id: TypeDefId) -> Option<EnumRef<'db>> {
         let decl = self.resolve_type_def(id)?;
-        layout::enum_ref_of(self.db(), &decl)
+        layout::enum_ref_of(self.hir_db(), &decl)
     }
 
     fn resolve_interface(&self, id: TypeDefId) -> Option<InterfaceRef<'db>> {
         let decl = self.resolve_type_def(id)?;
-        layout::interface_ref_of(self.db(), &decl)
+        layout::interface_ref_of(self.hir_db(), &decl)
     }
 
     fn resolve_alias(&self, id: TypeDefId) -> Option<AliasRef<'db>> {
         let decl = self.resolve_type_def(id)?;
-        layout::alias_ref_of(self.db(), &decl)
+        layout::alias_ref_of(self.hir_db(), &decl)
     }
 
     fn resolve_function_ref(&self, id: FuncId) -> Option<FunctionRef<'db>> {
@@ -85,7 +92,7 @@ pub trait BcuLookup<'db> {
     }
 
     fn func_display_name(&self, id: FuncId) -> String {
-        let db = self.db();
+        let db = self.hir_db();
         match self.resolve_func(id) {
             Some(ResolvedFunc::Function(func_ref)) => crate::function_display_name(db, func_ref),
             Some(ResolvedFunc::GlobalInit(global_ref)) => {
@@ -111,6 +118,11 @@ pub trait BcuLookup<'db> {
                 "{}.$tag_{index}",
                 crate::function_display_name(db, function)
             ),
+            Some(ResolvedFunc::AutoClone { class_loc, .. }) => format!(
+                "{}.{}",
+                crate::class_display_name(db, DeclRef::Source(class_loc)),
+                baml_words::CLONE_METHOD
+            ),
             Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
             None => format!("<unresolved_func_{}>", id.raw()),
         }
@@ -127,7 +139,7 @@ pub trait BcuLookup<'db> {
     }
 
     fn inline_callee_short_name(&self, callee: &bcu_mir::InlineCallee) -> String {
-        let db = self.db();
+        let db = self.hir_db();
         match callee {
             bcu_mir::InlineCallee::Func(id) => match self.resolve_func(*id) {
                 Some(ResolvedFunc::Function(DeclRef::Source(func))) => {
@@ -145,6 +157,11 @@ pub trait BcuLookup<'db> {
                     None => format!("$tag_{index}"),
                 },
                 Some(ResolvedFunc::FunctionTagThunk { index, .. }) => format!("$tag_{index}"),
+                Some(ResolvedFunc::AutoClone { class_loc, .. }) => format!(
+                    "{}.{}",
+                    baml_compiler2_hir::item_data::class_data(db, class_loc).name,
+                    baml_words::CLONE_METHOD
+                ),
                 Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
@@ -167,7 +184,7 @@ pub trait BcuLookup<'db> {
     }
 
     fn inline_callee_owner_short_name(&self, callee: &bcu_mir::InlineCallee) -> String {
-        let db = self.db();
+        let db = self.hir_db();
         match callee {
             bcu_mir::InlineCallee::Func(id) => match self.resolve_func(*id) {
                 Some(ResolvedFunc::Function(DeclRef::Source(func))) => {
@@ -188,6 +205,11 @@ pub trait BcuLookup<'db> {
                     None => format!("$tag_{index}"),
                 },
                 Some(ResolvedFunc::FunctionTagThunk { index, .. }) => format!("$tag_{index}"),
+                Some(ResolvedFunc::AutoClone { class_loc, .. }) => format!(
+                    "{}.{}",
+                    baml_compiler2_hir::item_data::class_data(db, class_loc).name,
+                    baml_words::CLONE_METHOD
+                ),
                 Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
@@ -197,10 +219,11 @@ pub trait BcuLookup<'db> {
     }
 
     fn inline_callee_file(&self, callee: &bcu_mir::InlineCallee) -> Option<SourceFile> {
-        let db = self.db();
+        let db = self.hir_db();
         match self.resolve_func(callee.root_func()?)? {
             ResolvedFunc::Function(DeclRef::Source(func)) => Some(func.file(db)),
             ResolvedFunc::GlobalInit(DeclRef::Source(binding)) => Some(binding.file(db)),
+            ResolvedFunc::AutoClone { class_loc, .. } => Some(class_loc.file(db)),
             _ => None,
         }
     }

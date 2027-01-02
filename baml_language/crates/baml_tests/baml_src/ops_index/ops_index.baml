@@ -4,9 +4,9 @@
 // must agree.
 
 function direct_ops() -> bool {
-    let xs = [10, 20, 30];
-    let m: map<string, int> = { "a": 1 };
-    let bytes = b"AB";
+    own xs = [10, 20, 30];
+    own m: map<string, int> = { "a": 1 };
+    own bytes = b"AB";
     xs[1] == 20 && m["a"] == 1 && bytes[0] == 65
 }
 
@@ -14,8 +14,8 @@ test "index_direct_operators" {
     assert.is_true(direct_ops())
 }
 
-function nth<C extends baml.ops.Index<int>>(c: C, i: int) -> C.Output throws never {
-    c.index(i)
+function nth<C extends baml.ops.Index<int>>(c: C, i: int) -> C.Output lends { c } throws never {
+    lend c.index(i)
 }
 
 test "index_generic_bound_dispatch" {
@@ -24,7 +24,7 @@ test "index_generic_bound_dispatch" {
 }
 
 function assign_through_index() -> int {
-    let xs = [1, 2, 3];
+    own xs = [1, 2, 3];
     xs[0] = 9;
     xs[1] += 5;
     xs[0] + xs[1]

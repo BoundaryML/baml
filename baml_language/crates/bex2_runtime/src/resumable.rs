@@ -45,13 +45,14 @@ use crate::{
     json::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
         SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
-        check_map_key_type_serializable, collect_instance_encode_fields_rooted, empty_value_for_ty,
-        encode_map_key_str, extract_decode_error_instance, field_json_key, json_alias_head,
-        parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
-        realize_json_ty_to_type_ptr, select_tagged_union_member, select_union_member_structurally,
-        store_class_type_args, throw_json_decode_error, throw_json_parse_error,
-        throw_json_serialization_error, ty_accepts_null, ty_is_null, validate_indent,
-        value_to_json_node_fast, value_to_json_node_with_active_fast,
+        check_map_key_type_serializable, collect_instance_encode_fields_rooted,
+        drop_partial_array_elems, drop_partial_class_fields, drop_partial_map_entries,
+        empty_value_for_ty, encode_map_key_str, extract_decode_error_instance, field_json_key,
+        json_alias_head, parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast,
+        realize_json_ty, realize_json_ty_to_type_ptr, select_tagged_union_member,
+        select_union_member_structurally, store_class_type_args, throw_json_decode_error,
+        throw_json_parse_error, throw_json_serialization_error, ty_accepts_null, ty_is_null,
+        validate_indent, value_to_json_node_fast, value_to_json_node_with_active_fast,
     },
     ops::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
@@ -64,16 +65,18 @@ use crate::{
         lookup_class_hook, lookup_structural_iface, map_capacity_locked,
         map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
-        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
-        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
-        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
-        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
-        resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
+        map_finish_remove_locked, map_finish_replace_existing_locked, map_finish_set_locked,
+        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
+        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
+        map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
+        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
+        read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        resolve_custom_interface_method, resolve_virtual_trampoline,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
+    owned_value::{OwnedValue, worker_drop_sink},
 };
 
 pub(crate) const MAX_MAP_HOOK_RETRIES: u32 = 64;
@@ -1955,6 +1958,7 @@ pub(crate) enum MapOpKind {
     GetOrNull,
     Get,
     SetReturningPrev,
+    ReplaceExisting,
     Remove,
     GetOrInsert,
 }
@@ -2074,6 +2078,24 @@ struct MapOpDriver {
 }
 
 impl MapOpDriver {
+    fn drop_owned_inputs(&self, w: &mut OSWorker, pool: &RootPool) {
+        match self.kind {
+            MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert => {
+                let key = OwnedValue::new(pool.get(w, self.r_key));
+                let val = OwnedValue::new(pool.get(w, self.r_val));
+                let mut sink = worker_drop_sink(w);
+                key.drop_with(&mut sink);
+                val.drop_with(&mut sink);
+            }
+            MapOpKind::ReplaceExisting => {
+                // Key is borrowed (never owned by `ReplaceExisting`); only drop `new_val`.
+                let val = OwnedValue::new(pool.get(w, self.r_val));
+                val.drop_with(&mut worker_drop_sink(w));
+            }
+            _ => {}
+        }
+    }
+
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2086,6 +2108,7 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(res) => {
                         if w.has_exception() {
+                            self.drop_owned_inputs(w, pool);
                             return DriverStep::Done(Value::NULL);
                         }
                         match res {
@@ -2093,6 +2116,7 @@ impl MapOpDriver {
                                 self.phase = MapOpPhase::Probe { hash, retries: 0 };
                             }
                             Err(err) => {
+                                self.drop_owned_inputs(w, pool);
                                 w.throw_panic(RtPanic::UserPanic(&err));
                                 return DriverStep::Done(match self.kind {
                                     MapOpKind::Has => Value::boolean(false),
@@ -2100,6 +2124,7 @@ impl MapOpDriver {
                                     | MapOpKind::Remove
                                     | MapOpKind::Get
                                     | MapOpKind::SetReturningPrev
+                                    | MapOpKind::ReplaceExisting
                                     | MapOpKind::GetOrInsert => Value::NULL,
                                 });
                             }
@@ -2141,6 +2166,7 @@ impl MapOpDriver {
                             };
                         }
                         MapOpKind::SetReturningPrev
+                        | MapOpKind::ReplaceExisting
                         | MapOpKind::Remove
                         | MapOpKind::GetOrInsert => {
                             let tmark = w.root_mark();
@@ -2154,6 +2180,12 @@ impl MapOpDriver {
                                     w.pop_roots_to(tmark);
                                     return DriverStep::Done(Value::NULL);
                                 }
+                                if matches!(self.kind, MapOpKind::ReplaceExisting) {
+                                    unsafe { unlock_container(obj) };
+                                    w.pop_roots_to(tmark);
+                                    self.drop_owned_inputs(w, pool);
+                                    return self.finish_missing_key(w, pool);
+                                }
                                 unsafe { map_init_empty_locked(w, tr_map, obj) };
                                 w.pop_roots_to(tmark);
                                 continue;
@@ -2164,15 +2196,23 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 return DriverStep::Done(Value::NULL);
                             }
+                            if matches!(self.kind, MapOpKind::ReplaceExisting)
+                                && unsafe { (*obj).len } == 0
+                            {
+                                unsafe { unlock_container(obj) };
+                                w.pop_roots_to(tmark);
+                                self.drop_owned_inputs(w, pool);
+                                return self.finish_missing_key(w, pool);
+                            }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
                                 unsafe { map_probe_locked(w, obj, cur_key, hash) }
                             {
-                                if let Some(done) =
+                                if let Some(step) =
                                     self.apply_mut_locked(w, pool, tr_map, obj, hash, probe_res)
                                 {
                                     w.pop_roots_to(tmark);
-                                    return DriverStep::Done(done);
+                                    return step;
                                 }
                                 w.pop_roots_to(tmark);
                                 continue;
@@ -2185,7 +2225,7 @@ impl MapOpDriver {
                                 saved_used,
                             ) = unsafe { map_collect_locked_candidates(obj, hash) };
                             if raw_cands.is_empty() {
-                                if let Some(done) = self.apply_mut_locked(
+                                if let Some(step) = self.apply_mut_locked(
                                     w,
                                     pool,
                                     tr_map,
@@ -2194,7 +2234,7 @@ impl MapOpDriver {
                                     Err(first_insert_bucket),
                                 ) {
                                     w.pop_roots_to(tmark);
-                                    return DriverStep::Done(done);
+                                    return step;
                                 }
                                 w.pop_roots_to(tmark);
                                 continue;
@@ -2238,6 +2278,7 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
+                            self.drop_owned_inputs(w, pool);
                             return DriverStep::Done(Value::NULL);
                         }
                         let map_ptr = value_as_raw_ptr(pool.get(w, self.r_map)).cast::<MapObject>();
@@ -2302,6 +2343,7 @@ impl MapOpDriver {
                                         | MapOpKind::Remove
                                         | MapOpKind::Get
                                         | MapOpKind::SetReturningPrev
+                                        | MapOpKind::ReplaceExisting
                                         | MapOpKind::GetOrInsert => Value::NULL,
                                     });
                                 }
@@ -2339,6 +2381,7 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
+                            self.drop_owned_inputs(w, pool);
                             return DriverStep::Done(Value::NULL);
                         }
                         let mut probe_res = if matched {
@@ -2382,7 +2425,8 @@ impl MapOpDriver {
                                     |(&(f_ei, _, f_key), &(s_ei, _, s_rk))| {
                                         let s_key = pool.get(w, s_rk);
                                         f_ei == s_ei
-                                            && f_key.header() == s_key.header()
+                                            && f_key.without_borrowed().header()
+                                                == s_key.without_borrowed().header()
                                             && value_raw_payload(f_key) == value_raw_payload(s_key)
                                     },
                                 );
@@ -2399,6 +2443,7 @@ impl MapOpDriver {
                             w.pop_roots_to(tmark);
                             let next_retries = retries + 1;
                             if next_retries > MAX_MAP_HOOK_RETRIES {
+                                self.drop_owned_inputs(w, pool);
                                 w.throw_panic(RtPanic::UserPanic(
                                     "Map mutated concurrently or recursively during key equality comparison",
                                 ));
@@ -2410,11 +2455,11 @@ impl MapOpDriver {
                             };
                             continue;
                         }
-                        if let Some(done) =
+                        if let Some(step) =
                             self.apply_mut_locked(w, pool, tr_map, obj, hash, probe_res)
                         {
                             w.pop_roots_to(tmark);
-                            return DriverStep::Done(done);
+                            return step;
                         }
                         w.pop_roots_to(tmark);
                         self.phase = MapOpPhase::Probe { hash, retries };
@@ -2437,6 +2482,20 @@ impl MapOpDriver {
         }
     }
 
+    fn finish_missing_key(&mut self, w: &mut OSWorker, pool: &RootPool) -> DriverStep<Value> {
+        match HookExceptionFormatter::start_rooted(w, pool, self.r_key, "<key>") {
+            HookFormatStart::Ready(k_str) => {
+                w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
+                DriverStep::Done(Value::NULL)
+            }
+            HookFormatStart::NeedCall(c, fmt) => {
+                self.phase = MapOpPhase::FormatMissingKey(fmt);
+                DriverStep::Call(c)
+            }
+            HookFormatStart::Cancelled => DriverStep::Done(Value::NULL),
+        }
+    }
+
     fn finish_read_outcome(
         &mut self,
         w: &mut OSWorker,
@@ -2448,40 +2507,42 @@ impl MapOpDriver {
             (MapOpKind::Has, None) => DriverStep::Done(Value::boolean(false)),
             (MapOpKind::GetOrNull | MapOpKind::Get, Some(v)) => DriverStep::Done(v),
             (MapOpKind::GetOrNull, None) => DriverStep::Done(Value::NULL),
-            (MapOpKind::Get, None) => {
-                match HookExceptionFormatter::start_rooted(w, pool, self.r_key, "<key>") {
-                    HookFormatStart::Ready(k_str) => {
-                        w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
-                        DriverStep::Done(Value::NULL)
-                    }
-                    HookFormatStart::NeedCall(c, fmt) => {
-                        self.phase = MapOpPhase::FormatMissingKey(fmt);
-                        DriverStep::Call(c)
-                    }
-                    HookFormatStart::Cancelled => DriverStep::Done(Value::NULL),
-                }
-            }
+            (MapOpKind::Get, None) => self.finish_missing_key(w, pool),
             _ => unreachable!(),
         }
     }
 
     fn apply_mut_locked(
-        &self,
+        &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
         tr_map: usize,
         obj: *mut MapObject,
         hash: u32,
         probe_res: Result<(usize, Option<usize>), Option<usize>>,
-    ) -> Option<Value> {
+    ) -> Option<DriverStep<Value>> {
         let cur_key = pool.get(w, self.r_key);
         let res = match self.kind {
             MapOpKind::SetReturningPrev => {
                 let cur_val = pool.get(w, self.r_val);
                 unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) }
             }
+            MapOpKind::ReplaceExisting => {
+                let cur_val = pool.get(w, self.r_val);
+                return match unsafe {
+                    map_finish_replace_existing_locked(w, obj, cur_val, probe_res)
+                } {
+                    Ok(old_val) => Some(DriverStep::Done(old_val)),
+                    Err(()) => {
+                        self.drop_owned_inputs(w, pool);
+                        Some(self.finish_missing_key(w, pool))
+                    }
+                };
+            }
             MapOpKind::Remove => {
-                return Some(unsafe { map_finish_remove_locked(w, obj, probe_res) });
+                return Some(DriverStep::Done(unsafe {
+                    map_finish_remove_locked(w, obj, probe_res)
+                }));
             }
             MapOpKind::GetOrInsert => {
                 let cur_def = pool.get(w, self.r_val);
@@ -2492,15 +2553,19 @@ impl MapOpDriver {
             _ => unreachable!(),
         };
         match res {
-            Ok(v) => Some(v),
+            Ok(v) => Some(DriverStep::Done(v)),
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, tr_map, obj, next_cap) } {
-                    Some(Value::NULL)
+                    self.drop_owned_inputs(w, pool);
+                    Some(DriverStep::Done(Value::NULL))
                 } else {
                     None
                 }
             }
-            Err(None) => Some(Value::NULL),
+            Err(None) => {
+                self.drop_owned_inputs(w, pool);
+                Some(DriverStep::Done(Value::NULL))
+            }
         }
     }
 }
@@ -2541,7 +2606,7 @@ impl CompareDriver {
         hook_ret: Option<Value>,
     ) -> DriverStep<Value> {
         if let Some(ret) = hook_ret
-            && let Some(ord) = ordering_from_baml_value(ret)
+            && let Some(ord) = ordering_from_baml_value(w, self.ordering_enum, ret)
             && ord != StdOrdering::Equal
         {
             return DriverStep::Done(ordering_to_baml_value(w, self.ordering_enum, ord));
@@ -2803,7 +2868,7 @@ impl HashStructuralDriver {
             return DriverStep::Done(Value::NULL);
         }
         if let Some(r_val) = self.pending_custom_hash_r_val.take() {
-            let Some(hash_idx) = find_equals_hash_method_idx(self.equals_iface) else {
+            let Some(hash_idx) = find_equals_hash_method_idx(w, self.equals_iface) else {
                 return DriverStep::Done(Value::NULL);
             };
             let Some(call) = (unsafe {
@@ -2886,7 +2951,7 @@ impl HashStructuralDriver {
                                 | ObjectLayout::EnumVariant
                         )
                     )
-                    && let Some(hash_idx) = find_equals_hash_method_idx(self.equals_iface)
+                    && let Some(hash_idx) = find_equals_hash_method_idx(w, self.equals_iface)
                     && unsafe {
                         resolve_custom_interface_method(
                             w,
@@ -3154,7 +3219,7 @@ enum DecodeFrame {
         r_map: usize,
         entries: std::vec::IntoIter<(String, JsonNode)>,
         cur_key_str: String,
-        cur_r_key: usize,
+        cur_r_key: Option<usize>,
         key_ty: OwnedJsonTy,
         val_ty: OwnedJsonTy,
         type_args: Vec<RealizedTy<TypeHead>>,
@@ -3178,6 +3243,45 @@ struct JsonDecodeDriver {
 }
 
 impl JsonDecodeDriver {
+    fn drop_frame_children(w: &mut OSWorker, pool: &RootPool, frame: &DecodeFrame) {
+        match frame {
+            DecodeFrame::Class { class, r_inst, .. } => {
+                let partial = pool.get(w, *r_inst);
+                unsafe { drop_partial_class_fields(w, *class, partial) };
+            }
+            DecodeFrame::Array { r_arr, .. } => {
+                let partial = pool.get(w, *r_arr);
+                unsafe { drop_partial_array_elems(w, partial) };
+            }
+            DecodeFrame::Map {
+                r_map, cur_r_key, ..
+            } => {
+                if let Some(rk) = *cur_r_key {
+                    let cur_key = pool.get(w, rk);
+                    OwnedValue::new(cur_key).drop_with(&mut worker_drop_sink(w));
+                }
+                let mark = w.root_mark();
+                let cur_map = pool.get(w, *r_map);
+                let tr_map = w.push_root(cur_map);
+                unsafe { drop_partial_map_entries(w, tr_map) };
+                w.pop_roots_to(mark);
+            }
+            DecodeFrame::Tuple { elem_roots, .. } => {
+                for &r in elem_roots.iter().rev() {
+                    let elem = pool.get(w, r);
+                    OwnedValue::new(elem).drop_with(&mut worker_drop_sink(w));
+                }
+            }
+            DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_) => {}
+        }
+    }
+
+    fn drop_all_open_frames(&mut self, w: &mut OSWorker, pool: &RootPool) {
+        while let Some(frame) = self.frames.pop() {
+            Self::drop_frame_children(w, pool, &frame);
+        }
+    }
+
     fn container_depth(&self) -> usize {
         self.frames
             .iter()
@@ -3227,7 +3331,10 @@ impl JsonDecodeDriver {
                                 ctx,
                                 "from_json threw an exception",
                             ) {
-                                HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
+                                HookFormatStart::Cancelled => {
+                                    self.drop_all_open_frames(w, pool);
+                                    return DriverStep::Done(Value::NULL);
+                                }
                                 HookFormatStart::Ready(msg) => {
                                     self.pending_res = Some(Err(DecodeErr::new(msg)));
                                 }
@@ -3242,7 +3349,10 @@ impl JsonDecodeDriver {
                     }
                 }
                 Some(DecodeFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
-                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::Cancelled => {
+                        self.drop_all_open_frames(w, pool);
+                        return DriverStep::Done(Value::NULL);
+                    }
                     HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
                     HookFormatResume::Ready(msg) => {
                         self.frames.pop();
@@ -3292,7 +3402,9 @@ impl JsonDecodeDriver {
                         Err(e),
                     ) => {
                         let name = std::mem::take(cur_lookup_name);
-                        self.frames.pop();
+                        if let Some(frame) = self.frames.pop() {
+                            Self::drop_frame_children(w, pool, &frame);
+                        }
                         self.pending_res = Some(Err(e.prepend_field(&name)));
                         continue;
                     }
@@ -3303,7 +3415,9 @@ impl JsonDecodeDriver {
                     }
                     (DecodeFrame::Array { cur_idx, .. }, Err(e)) => {
                         let idx = cur_idx.saturating_sub(1);
-                        self.frames.pop();
+                        if let Some(frame) = self.frames.pop() {
+                            Self::drop_frame_children(w, pool, &frame);
+                        }
                         self.pending_res = Some(Err(e.prepend_index(idx)));
                         continue;
                     }
@@ -3317,21 +3431,25 @@ impl JsonDecodeDriver {
                         Ok(r_val),
                     ) => {
                         let cur_map = pool.get(w, *r_map);
-                        let cur_key = pool.get(w, *cur_r_key);
+                        let cur_key = cur_r_key.take().map_or(Value::NULL, |rk| pool.get(w, rk));
                         let cur_val = pool.get(w, r_val);
                         unsafe { map_set(w, cur_map, cur_key, cur_val) };
                         if let Some((exc, _)) = w.take_exception() {
                             let msg = unsafe { format_value_fast(w, exc, false) }
                                 .unwrap_or_else(|_| "map key insertion failed".to_string());
                             let k = std::mem::take(cur_key_str);
-                            self.frames.pop();
+                            if let Some(frame) = self.frames.pop() {
+                                Self::drop_frame_children(w, pool, &frame);
+                            }
                             self.pending_res = Some(Err(DecodeErr::new(msg).prepend_key(&k)));
                             continue;
                         }
                     }
                     (DecodeFrame::Map { cur_key_str, .. }, Err(e)) => {
                         let k = std::mem::take(cur_key_str);
-                        self.frames.pop();
+                        if let Some(frame) = self.frames.pop() {
+                            Self::drop_frame_children(w, pool, &frame);
+                        }
                         self.pending_res = Some(Err(e.prepend_key(&k)));
                         continue;
                     }
@@ -3340,7 +3458,9 @@ impl JsonDecodeDriver {
                     }
                     (DecodeFrame::Tuple { cur_idx, .. }, Err(e)) => {
                         let idx = cur_idx.saturating_sub(1);
-                        self.frames.pop();
+                        if let Some(frame) = self.frames.pop() {
+                            Self::drop_frame_children(w, pool, &frame);
+                        }
                         self.pending_res = Some(Err(e.prepend_index(idx)));
                         continue;
                     }
@@ -3457,7 +3577,9 @@ impl JsonDecodeDriver {
                         }
                     }
                     if let Some(err) = missing_err {
-                        self.frames.pop();
+                        if let Some(frame) = self.frames.pop() {
+                            Self::drop_frame_children(w, pool, &frame);
+                        }
                         self.pending_res = Some(Err(err));
                     } else if !queued {
                         let r_out = *r_inst;
@@ -3501,12 +3623,14 @@ impl JsonDecodeDriver {
                         } {
                             Ok(kv) => kv,
                             Err(e) => {
-                                self.frames.pop();
+                                if let Some(frame) = self.frames.pop() {
+                                    Self::drop_frame_children(w, pool, &frame);
+                                }
                                 self.pending_res = Some(Err(DecodeErr::new(e).prepend_key(&k)));
                                 continue;
                             }
                         };
-                        *cur_r_key = pool.push(w, kv);
+                        *cur_r_key = Some(pool.push(w, kv));
                         *cur_key_str = k;
                         self.pending_task = Some(DecodeTask {
                             node: v,
@@ -3847,7 +3971,7 @@ impl JsonDecodeDriver {
             r_map: pool.push(w, map),
             entries: entries.into_iter(),
             cur_key_str: String::new(),
-            cur_r_key: 0,
+            cur_r_key: None,
             key_ty,
             val_ty,
             type_args,
@@ -5090,11 +5214,24 @@ fn start_map_op_driver(
         Ok(hash) => MapOpPhase::Probe { hash, retries: 0 },
         Err(FastHashErr::NeedsResumable) => MapOpPhase::HashKey(HashDriver::new(r_key)),
         Err(FastHashErr::Unhashable(err)) => {
+            if matches!(kind, MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert) {
+                let k = OwnedValue::new(pool.get(w, r_key));
+                let v = OwnedValue::new(pool.get(w, r_val));
+                let mut sink = worker_drop_sink(w);
+                k.drop_with(&mut sink);
+                v.drop_with(&mut sink);
+            } else if matches!(kind, MapOpKind::ReplaceExisting) {
+                let v = OwnedValue::new(pool.get(w, r_val));
+                v.drop_with(&mut worker_drop_sink(w));
+            }
             w.pop_roots_to(mark);
             return step.write_done(match kind {
                 MapOpKind::Has => Value::boolean(false),
                 MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
-                MapOpKind::Get | MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert => {
+                MapOpKind::Get
+                | MapOpKind::SetReturningPrev
+                | MapOpKind::ReplaceExisting
+                | MapOpKind::GetOrInsert => {
                     w.throw_panic(RtPanic::UserPanic(&err));
                     Value::NULL
                 }

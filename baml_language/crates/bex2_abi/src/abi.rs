@@ -315,6 +315,9 @@ pub const CLASS_HOOK_EQ: &str = "$hook.eq";
 pub const CLASS_HOOK_HASH: &str = "$hook.hash";
 pub const CLASS_HOOK_TO_STRING: &str = "$hook.to_string";
 pub const CLASS_HOOK_DROP: &str = "$hook.drop";
+/// Uniform 6-arg `TrampolineFn` entry for a class's `baml.Drop.drop(last self)` method,
+/// invoked from BAML's `baml._drop_dynamic` via `BoundMethod` with zero Rust frames on the stack.
+pub const CLASS_HOOK_DROP_BAML: &str = "$hook.drop_baml";
 
 /// Looks up a compiled C-ABI hook entry point by reserved method name in
 /// `cls.methods()`, returning its raw non-null code pointer.
@@ -363,11 +366,15 @@ pub const TAG_OBJ_FUNCTION: TruncatedTypeTag = TruncatedTypeTag::from_raw(14);
 pub const TAG_OBJ_TYPE: TruncatedTypeTag = TruncatedTypeTag::from_raw(15);
 pub const TAG_OBJ_CELL: TruncatedTypeTag = TruncatedTypeTag::from_raw(16);
 pub const TAG_OBJ_GENERIC: TruncatedTypeTag = TruncatedTypeTag::from_raw(17);
+pub const TAG_OBJ_SLOT_REF: TruncatedTypeTag = TruncatedTypeTag::from_raw(18);
 
 pub const TYPE_ID_MASK: u64 = 0xFFFF_FFFF;
 const _: () =
     assert!((Value::int(0).to_words()[0] & TYPE_ID_MASK) == TruncatedTypeTag::INT.raw() as u64);
 const _: () = assert!((Value::NULL.with_panic().to_words()[0] & TYPE_ID_MASK) == 0);
+
+pub const BORROWED_BIT: u64 = (ValueHeaderFlags::BORROWED.bits() as u64) << 56;
+const _: () = assert!(Value::NULL.with_borrowed().to_words()[0] == BORROWED_BIT);
 
 pub const PANIC_BIT: u64 = (ValueHeaderFlags::IS_PANIC.bits() as u64) << 56;
 const _: () = assert!(Value::NULL.with_panic().to_words()[0] == PANIC_BIT);
@@ -438,6 +445,7 @@ pub unsafe fn object_to_value(obj: ThinPtr<Object>) -> Value {
         | ObjectLayout::HostClosure => unsafe { Value::object(TAG_OBJ_FUNCTION, obj) },
         ObjectLayout::Type => unsafe { Value::object(TAG_OBJ_TYPE, obj) },
         ObjectLayout::Cell => unsafe { Value::object(TAG_OBJ_CELL, obj) },
+        ObjectLayout::SlotRef => unsafe { Value::object(TAG_OBJ_SLOT_REF, obj) },
         _ => unsafe { Value::object(TAG_OBJ_GENERIC, obj) },
     }
 }

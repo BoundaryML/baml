@@ -13,12 +13,49 @@ function CompositeStreamSpec_spec() -> ai.FunctionSpec<string> {
     }
 }
 
-function CompositeStreamSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    CompositeStreamSpec_spec().call(client = client, on_event = on_event)
+function CompositeStreamSpec(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CompositeStreamSpec_spec().call(client = own client, on_event = own on_event)
 }
 
 class StreamProbe {
-    events: string[],
+    mut events: string[],
+}
+
+class AttemptCounter {
+    mut count: int,
+}
+
+function new_probe() -> baml.sync.Mutex<StreamProbe> {
+    baml.sync.Mutex.new(StreamProbe { events: [] })
+}
+
+function probe_push(probe: baml.sync.Mutex<StreamProbe>, ev: string) -> void {
+    probe.with((g) -> {
+    g.events.push(ev);
+    })
+}
+
+function probe_join(probe: baml.sync.Mutex<StreamProbe>) -> string {
+    probe.with((g) -> {
+    g.events.join(",")
+    })
+}
+
+function new_counter() -> baml.sync.Mutex<AttemptCounter> {
+    baml.sync.Mutex.new(AttemptCounter { count: 0 })
+}
+
+function next_count(counter: baml.sync.Mutex<AttemptCounter>) -> int {
+    counter.with((g) -> {
+    g.count += 1;
+    g.count
+    })
+}
+
+function read_count(counter: baml.sync.Mutex<AttemptCounter>) -> int {
+    counter.with((g) -> {
+    g.count
+    })
 }
 
 class ScriptedStreamClient {
@@ -32,8 +69,8 @@ class ScriptedStreamClient {
     timeout_open_attempts: int,
     timeout_pull_attempts: int,
     timeout_after_delta: bool,
-    attempts: int,
-    probe: StreamProbe,
+    attempts: baml.sync.Mutex<AttemptCounter>,
+    probe: baml.sync.Mutex<StreamProbe>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -44,7 +81,7 @@ class ScriptedStreamClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: `https://example.invalid/${self.client_id}`,
@@ -54,7 +91,7 @@ class ScriptedStreamClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn { calls: [],
                 child_turns: [],
                 content: [ai.content.Text { text: self.chunks.join("") }],
@@ -65,10 +102,9 @@ class ScriptedStreamClient {
 
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-            let _ = input;
-            self.attempts += 1;
-            let attempt = self.attempts;
-            self.probe.events.push(`open:${self.client_id}:${attempt}`);
+            borrow _ = input;
+            own attempt = next_count(self.attempts);
+            probe_push(self.probe, `open:${self.client_id}:${attempt}`);
             if (attempt <= self.fail_open_attempts) {
                 throw ai.errors.NetworkFailure { status_code: null,
                     provider: self.client_id,
@@ -80,18 +116,18 @@ class ScriptedStreamClient {
                 throw baml.errors.Timeout { message: `${self.client_id} open timed out`, duration: baml.time.Duration.from_milliseconds(10), timeout_type: "timeout" }
             }
             if (attempt <= self.timeout_open_attempts + self.timeout_pull_attempts) {
-                let probe = self.probe;
-                let client_id = self.client_id;
-                return ai.stream.TurnStream.from_event_source(() -> {
-                    probe.events.push(`pull-timeout:${client_id}:${attempt}`);
+                own probe = self.probe.clone();
+                own client_id = self.client_id;
+                return ai.stream.TurnStream.from_event_source(() -> |own probe| {
+                    probe_push(probe, `pull-timeout:${client_id}:${attempt}`);
                     throw baml.errors.Timeout { message: `${client_id} first event timed out`, duration: baml.time.Duration.from_milliseconds(10), timeout_type: "timeout" }
                 });
             }
             if (attempt <= self.fail_open_attempts + self.fail_pull_attempts) {
-                let probe = self.probe;
-                let client_id = self.client_id;
-                return ai.stream.TurnStream.from_event_source(() -> {
-                    probe.events.push(`pull-fail:${client_id}:${attempt}`);
+                own probe = self.probe.clone();
+                own client_id = self.client_id;
+                return ai.stream.TurnStream.from_event_source(() -> |own probe| {
+                    probe_push(probe, `pull-fail:${client_id}:${attempt}`);
                     throw ai.errors.NetworkFailure { status_code: null,
                         provider: client_id,
                         detail: "failed before first delta",
@@ -110,31 +146,29 @@ class ScriptedStreamClient {
                 });
             }
             if (self.timeout_after_delta) {
-                let cursor = 0;
-                let probe = self.probe;
-                let client_id = self.client_id;
-                let prefix = self.chunks.at(0) ?? "prefix";
-                return ai.stream.TurnStream.from_event_source(() -> {
-                    if (cursor == 0) {
-                        cursor += 1;
+                own cursor = new_counter();
+                own probe = self.probe.clone();
+                own client_id = self.client_id;
+                own prefix = self.chunks.at(0) ?? "prefix";
+                return ai.stream.TurnStream.from_event_source(() -> |own cursor, own probe| {
+                    if (next_count(cursor) == 1) {
                         [ai.stream.TextDelta { text: prefix }]
                     } else {
-                        probe.events.push(`partial-timeout:${client_id}:${attempt}`);
+                        probe_push(probe, `partial-timeout:${client_id}:${attempt}`);
                         throw baml.errors.Timeout { message: `${client_id} stalled after first delta`, duration: baml.time.Duration.from_milliseconds(10), timeout_type: "timeout" }
                     }
                 });
             }
             if (self.fail_after_delta) {
-                let cursor = 0;
-                let probe = self.probe;
-                let client_id = self.client_id;
-                let prefix = self.chunks.at(0) ?? "prefix";
-                return ai.stream.TurnStream.from_event_source(() -> {
-                    if (cursor == 0) {
-                        cursor += 1;
+                own cursor = new_counter();
+                own probe = self.probe.clone();
+                own client_id = self.client_id;
+                own prefix = self.chunks.at(0) ?? "prefix";
+                return ai.stream.TurnStream.from_event_source(() -> |own cursor, own probe| {
+                    if (next_count(cursor) == 1) {
                         [ai.stream.TextDelta { text: prefix }]
                     } else {
-                        probe.events.push(`partial-fail:${client_id}:${attempt}`);
+                        probe_push(probe, `partial-fail:${client_id}:${attempt}`);
                         throw ai.errors.NetworkFailure { status_code: null,
                             provider: client_id,
                             detail: "failed after first delta",
@@ -143,18 +177,18 @@ class ScriptedStreamClient {
                     }
                 });
             }
-            ai.stream.TurnStream.from_chunks(self.chunks)
+            ai.stream.TurnStream.from_chunks(self.chunks.clone())
         }
     }
 }
 
 class NonStreamingClient {
     client_id: string,
-    probe: StreamProbe,
+    probe: baml.sync.Mutex<StreamProbe>,
 
     implements ai.Client {
         function requested_model(self) -> string {
-            self.probe.events.push(`id:${self.client_id}`);
+            probe_push(self.probe, `id:${self.client_id}`);
             self.client_id
         }
         function provider(self) -> string {
@@ -162,7 +196,7 @@ class NonStreamingClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: `https://example.invalid/${self.client_id}`,
@@ -172,7 +206,7 @@ class NonStreamingClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn { calls: [],
                 child_turns: [],
                 content: [ai.content.Text { text: "not streamed" }],
@@ -183,7 +217,7 @@ class NonStreamingClient {
 }
 
 class SyntheticInvokeClient {
-    attempts: int,
+    attempts: baml.sync.Mutex<AttemptCounter>,
     cancel_immediately: bool,
 
     implements ai.Client {
@@ -195,7 +229,7 @@ class SyntheticInvokeClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/synthetic-invoke",
@@ -205,8 +239,8 @@ class SyntheticInvokeClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
-            self.attempts += 1;
+            borrow _ = input;
+            own _ = next_count(self.attempts);
             if (self.cancel_immediately) {
                 throw baml.panics.Cancelled { message: "scripted non-stream cancellation" }
             }
@@ -221,8 +255,8 @@ class SyntheticInvokeClient {
 
 function scripted_client(
     client_id: string,
-    chunks: string[],
-    probe: StreamProbe,
+    own chunks: string[],
+    own probe: baml.sync.Mutex<StreamProbe>,
     fail_open_attempts: int = 0,
     fail_pull_attempts: int = 0,
     fail_after_delta: bool = false,
@@ -243,18 +277,21 @@ function scripted_client(
         timeout_open_attempts: timeout_open_attempts,
         timeout_pull_attempts: timeout_pull_attempts,
         timeout_after_delta: timeout_after_delta,
-        attempts: 0,
+        attempts: new_counter(),
         probe: probe,
     }
 }
 
 function composite_input() -> ai.ModelTurnInput {
-    let spec = CompositeStreamSpec_spec();
+    own spec = CompositeStreamSpec_spec();
+    own toolbox = spec.tools();
+    own output_type = spec.output_type();
+    own ai.FunctionSpec<string> { prompt_template } = spec;
     ai.ModelTurnInput {
-        prompt: spec.prompt_template,
+        prompt: own prompt_template,
         journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
+        toolbox: own toolbox,
+        output_type: own output_type,
     }
 }
 
@@ -264,26 +301,26 @@ function drain_streaming(client_value: ai.stream.StreamingClient) -> string {
 
 function failure_name(error: unknown) -> string {
     match (error) {
-        let network: ai.errors.NetworkFailure => `NetworkFailure:${network.detail}`,
-        let unsafe: ai.errors.StepBudgetExceeded => `StepBudgetExceeded:${unsafe.steps}`,
-        let unsupported: ai.errors.StreamingUnsupported => {
+        borrow network: ai.errors.NetworkFailure => `NetworkFailure:${network.detail}`,
+        borrow unsafe: ai.errors.StepBudgetExceeded => `StepBudgetExceeded:${unsafe.steps}`,
+        borrow unsupported: ai.errors.StreamingUnsupported => {
             `StreamingUnsupported:${unsupported.requested_model}`
         },
-        let cancelled: baml.panics.Cancelled => `Cancelled:${cancelled.message}`,
-        let timeout: baml.errors.Timeout => `Timeout:${timeout.message}`,
+        borrow cancelled: baml.panics.Cancelled => `Cancelled:${cancelled.message}`,
+        borrow timeout: baml.errors.Timeout => `Timeout:${timeout.message}`,
         _ => `other:${error.to_string()}`,
     }
 }
 
 function retry_stream_success_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let inner = scripted_client("success", ["hel", "lo"], probe);
-    let retry = ai.clients.Retry.new(
-        inner,
+    own probe = new_probe();
+    own inner = scripted_client("success", ["hel", "lo"], probe.clone());
+    own retry = ai.clients.Retry.new(
+        own inner,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    `${drain_streaming(retry)}|${probe.events.join(",")}`
+    `${drain_streaming(retry)}|${probe_join(probe)}`
 }
 
 test "retry_stream_success" {
@@ -291,14 +328,14 @@ test "retry_stream_success" {
 }
 
 function retry_stream_retries_before_first_delta_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let inner = scripted_client("flaky", ["ok"], probe, fail_pull_attempts = 1);
-    let retry = ai.clients.Retry.new(
-        inner,
+    own probe = new_probe();
+    own inner = scripted_client("flaky", ["ok"], probe.clone(), fail_pull_attempts = 1);
+    own retry = ai.clients.Retry.new(
+        own inner,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    `${drain_streaming(retry)}|${probe.events.join(",")}`
+    `${drain_streaming(retry)}|${probe_join(probe)}`
 }
 
 test "retry_stream_retries_before_first_delta" {
@@ -309,14 +346,14 @@ test "retry_stream_retries_before_first_delta" {
 }
 
 function retry_stream_retries_when_open_fails_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let inner = scripted_client("flaky-open", ["ok"], probe, fail_open_attempts = 1);
-    let retry = ai.clients.Retry.new(
-        inner,
+    own probe = new_probe();
+    own inner = scripted_client("flaky-open", ["ok"], probe.clone(), fail_open_attempts = 1);
+    own retry = ai.clients.Retry.new(
+        own inner,
         max_attempts = 2,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    `${drain_streaming(retry)}|${probe.events.join(",")}`
+    `${drain_streaming(retry)}|${probe_join(probe)}`
 }
 
 test "retry_stream_retries_when_open_fails" {
@@ -327,22 +364,22 @@ test "retry_stream_retries_when_open_fails" {
 }
 
 function retry_stream_does_not_retry_after_delta_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let inner = scripted_client("partial", ["prefix"], probe, fail_after_delta = true);
-    let retry = ai.clients.Retry.new(
-        inner,
+    own probe = new_probe();
+    own inner = scripted_client("partial", ["prefix"], probe.clone(), fail_after_delta = true);
+    own retry = ai.clients.Retry.new(
+        own inner,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    let stream = retry.invoke_stream(composite_input());
-    let first = match (stream.next()) {
-        let batch: string[] => batch.join(""),
-        let done: ai.stream.Done => "done",
+    own stream = retry.invoke_stream(composite_input());
+    own first = match (stream.next()) {
+        borrow batch: string[] => batch.join(""),
+        borrow done: ai.stream.Done => "done",
     };
-    let second = stream.next() catch_all (e) {
+    own second = stream.next() catch_all (e) {
         _ => failure_name(e),
     };
-    `${first}|${second.to_string()}|${probe.events.join(",")}`
+    `${first}|${second.to_string()}|${probe_join(probe)}`
 }
 
 test "retry_stream_does_not_retry_after_delta" {
@@ -353,11 +390,11 @@ test "retry_stream_does_not_retry_after_delta" {
 }
 
 function fallback_stream_advances_before_first_delta_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["unused"], probe, fail_pull_attempts = 100);
-    let second = scripted_client("second", ["winner"], probe);
-    let fallback = ai.clients.Fallback { members: [first, second] };
-    `${drain_streaming(fallback)}|${probe.events.join(",")}`
+    own probe = new_probe();
+    own first = scripted_client("first", ["unused"], probe.clone(), fail_pull_attempts = 100);
+    own second = scripted_client("second", ["winner"], probe.clone());
+    own fallback = ai.clients.Fallback { members: [first, second] };
+    `${drain_streaming(fallback)}|${probe_join(probe)}`
 }
 
 test "fallback_stream_advances_before_first_delta_in_order" {
@@ -368,19 +405,19 @@ test "fallback_stream_advances_before_first_delta_in_order" {
 }
 
 function fallback_stream_does_not_advance_after_delta_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["prefix"], probe, fail_after_delta = true);
-    let second = scripted_client("second", ["winner"], probe);
-    let fallback = ai.clients.Fallback { members: [first, second] };
-    let stream = fallback.invoke_stream(composite_input());
-    let first_delta = match (stream.next()) {
-        let batch: string[] => batch.join(""),
-        let done: ai.stream.Done => "done",
+    own probe = new_probe();
+    own first = scripted_client("first", ["prefix"], probe.clone(), fail_after_delta = true);
+    own second = scripted_client("second", ["winner"], probe.clone());
+    own fallback = ai.clients.Fallback { members: [first, second] };
+    own stream = fallback.invoke_stream(composite_input());
+    own first_delta = match (stream.next()) {
+        borrow batch: string[] => batch.join(""),
+        borrow done: ai.stream.Done => "done",
     };
-    let outcome = stream.next() catch_all (e) {
+    own outcome = stream.next() catch_all (e) {
         _ => failure_name(e),
     };
-    `${first_delta}|${outcome.to_string()}|${probe.events.join(",")}`
+    `${first_delta}|${outcome.to_string()}|${probe_join(probe)}`
 }
 
 test "fallback_stream_does_not_advance_after_delta" {
@@ -394,14 +431,14 @@ test "fallback_stream_does_not_advance_after_delta" {
 // safe transport failure. After a visible delta it stays terminal, like every
 // other failure, because replaying would duplicate the prefix.
 function retry_stream_retries_timeout_before_first_delta_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let inner = scripted_client("slow-open", ["ok"], probe, timeout_open_attempts = 1);
-    let retry = ai.clients.Retry.new(
-        inner,
+    own probe = new_probe();
+    own inner = scripted_client("slow-open", ["ok"], probe.clone(), timeout_open_attempts = 1);
+    own retry = ai.clients.Retry.new(
+        own inner,
         max_attempts = 2,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    `${drain_streaming(retry)}|${probe.events.join(",")}`
+    `${drain_streaming(retry)}|${probe_join(probe)}`
 }
 
 test "retry_stream_retries_timeout_before_first_delta" {
@@ -412,11 +449,11 @@ test "retry_stream_retries_timeout_before_first_delta" {
 }
 
 function fallback_stream_advances_on_timeout_before_first_delta_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["unused"], probe, timeout_pull_attempts = 100);
-    let second = scripted_client("second", ["winner"], probe);
-    let fallback = ai.clients.Fallback { members: [first, second] };
-    `${drain_streaming(fallback)}|${probe.events.join(",")}`
+    own probe = new_probe();
+    own first = scripted_client("first", ["unused"], probe.clone(), timeout_pull_attempts = 100);
+    own second = scripted_client("second", ["winner"], probe.clone());
+    own fallback = ai.clients.Fallback { members: [first, second] };
+    `${drain_streaming(fallback)}|${probe_join(probe)}`
 }
 
 test "fallback_stream_advances_on_timeout_before_first_delta" {
@@ -427,14 +464,14 @@ test "fallback_stream_advances_on_timeout_before_first_delta" {
 }
 
 function fallback_stream_keeps_last_member_timeout_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["unused"], probe, timeout_open_attempts = 100);
-    let second = scripted_client("second", ["unused"], probe, timeout_pull_attempts = 100);
-    let fallback = ai.clients.Fallback { members: [first, second] };
-    let outcome = drain_streaming(fallback) catch_all (e) {
+    own probe = new_probe();
+    own first = scripted_client("first", ["unused"], probe.clone(), timeout_open_attempts = 100);
+    own second = scripted_client("second", ["unused"], probe.clone(), timeout_pull_attempts = 100);
+    own fallback = ai.clients.Fallback { members: [first, second] };
+    own outcome = drain_streaming(fallback) catch_all (e) {
         _ => failure_name(e),
     };
-    `${outcome}|${probe.events.join(",")}`
+    `${outcome}|${probe_join(probe)}`
 }
 
 test "fallback_stream_keeps_last_member_timeout" {
@@ -445,19 +482,19 @@ test "fallback_stream_keeps_last_member_timeout" {
 }
 
 function fallback_stream_timeout_after_delta_is_terminal_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["prefix"], probe, timeout_after_delta = true);
-    let second = scripted_client("second", ["must-not-open"], probe);
-    let fallback = ai.clients.Fallback { members: [first, second] };
-    let stream = fallback.invoke_stream(composite_input());
-    let first_delta = match (stream.next()) {
-        let batch: string[] => batch.join(""),
-        let done: ai.stream.Done => "done",
+    own probe = new_probe();
+    own first = scripted_client("first", ["prefix"], probe.clone(), timeout_after_delta = true);
+    own second = scripted_client("second", ["must-not-open"], probe.clone());
+    own fallback = ai.clients.Fallback { members: [first, second] };
+    own stream = fallback.invoke_stream(composite_input());
+    own first_delta = match (stream.next()) {
+        borrow batch: string[] => batch.join(""),
+        borrow done: ai.stream.Done => "done",
     };
-    let outcome = stream.next() catch_all (e) {
+    own outcome = stream.next() catch_all (e) {
         _ => failure_name(e),
     };
-    `${first_delta}|${outcome.to_string()}|${probe.events.join(",")}`
+    `${first_delta}|${outcome.to_string()}|${probe_join(probe)}`
 }
 
 test "fallback_stream_timeout_after_delta_is_terminal" {
@@ -468,12 +505,12 @@ test "fallback_stream_timeout_after_delta_is_terminal" {
 }
 
 function round_robin_stream_rotates_once_per_stream_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["a"], probe);
-    let second = scripted_client("second", ["b"], probe);
-    let round_robin = ai.clients.RoundRobin.new([first, second]);
-    let values = [drain_streaming(round_robin), drain_streaming(round_robin), drain_streaming(round_robin)];
-    `${values.join(",")}|${probe.events.join(",")}`
+    own probe = new_probe();
+    own first = scripted_client("first", ["a"], probe.clone());
+    own second = scripted_client("second", ["b"], probe.clone());
+    own round_robin = ai.clients.RoundRobin.new([first, second]);
+    own values = [drain_streaming(round_robin), drain_streaming(round_robin), drain_streaming(round_robin)];
+    `${values.join(",")}|${probe_join(probe)}`
 }
 
 test "round_robin_stream_rotates_once_per_stream" {
@@ -484,36 +521,36 @@ test "round_robin_stream_rotates_once_per_stream" {
 }
 
 function streaming_composites_enforce_member_capability_case() -> string {
-    let fallback_probe = StreamProbe { events: [] };
-    let nonstream = NonStreamingClient { client_id: "plain", probe: fallback_probe };
-    let streaming = scripted_client("streaming", ["ok"], fallback_probe);
-    let fallback = ai.clients.Fallback { members: [nonstream, streaming] };
-    let fallback_value = drain_streaming(fallback);
+    own fallback_probe = new_probe();
+    own nonstream = NonStreamingClient { client_id: "plain", probe: fallback_probe.clone() };
+    own streaming = scripted_client("streaming", ["ok"], fallback_probe.clone());
+    own fallback = ai.clients.Fallback { members: [nonstream, streaming] };
+    own fallback_value = drain_streaming(fallback);
 
-    let retry_probe = StreamProbe { events: [] };
-    let retry_nonstream = NonStreamingClient { client_id: "retry-plain", probe: retry_probe };
-    let retry = ai.clients.Retry.new(
-        retry_nonstream,
+    own retry_probe = new_probe();
+    own retry_nonstream = NonStreamingClient { client_id: "retry-plain", probe: retry_probe.clone() };
+    own retry = ai.clients.Retry.new(
+        own retry_nonstream,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    let retry_error = drain_streaming(retry) catch_all (e) {
+    own retry_error = drain_streaming(retry) catch_all (e) {
         _ => failure_name(e),
     };
 
-    let rr_probe = StreamProbe { events: [] };
-    let rr_nonstream = NonStreamingClient { client_id: "rr-plain", probe: rr_probe };
-    let rr_streaming = scripted_client("rr-streaming", ["next"], rr_probe);
-    let round_robin = ai.clients.RoundRobin.new([rr_nonstream, rr_streaming]);
-    let rr_error = drain_streaming(round_robin) catch_all (e) {
+    own rr_probe = new_probe();
+    own rr_nonstream = NonStreamingClient { client_id: "rr-plain", probe: rr_probe.clone() };
+    own rr_streaming = scripted_client("rr-streaming", ["next"], rr_probe.clone());
+    own round_robin = ai.clients.RoundRobin.new([rr_nonstream, rr_streaming]);
+    own rr_error = drain_streaming(round_robin) catch_all (e) {
         _ => failure_name(e),
     };
-    let rr_value = drain_streaming(round_robin);
+    own rr_value = drain_streaming(round_robin);
 
     [
-        `fallback=${fallback_value}:${fallback_probe.events.join(",")}`,
-        `retry=${retry_error}:${retry_probe.events.join(",")}`,
-        `round_robin=${rr_error},${rr_value}:${rr_probe.events.join(",")}`,
+        `fallback=${fallback_value}:${probe_join(fallback_probe)}`,
+        `retry=${retry_error}:${probe_join(retry_probe)}`,
+        `round_robin=${rr_error},${rr_value}:${probe_join(rr_probe)}`,
     ]
         .join("|")
 }
@@ -526,16 +563,16 @@ test "streaming_composites_enforce_member_capability" {
 }
 
 function streaming_composites_nest_as_capabilities_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let first = scripted_client("first", ["unused"], probe, fail_pull_attempts = 100);
-    let second = scripted_client("second", ["nested"], probe);
-    let fallback = ai.clients.Fallback { members: [first, second] };
-    let retry = ai.clients.Retry.new(
-        fallback,
+    own probe = new_probe();
+    own first = scripted_client("first", ["unused"], probe.clone(), fail_pull_attempts = 100);
+    own second = scripted_client("second", ["nested"], probe.clone());
+    own fallback = ai.clients.Fallback { members: [first, second] };
+    own retry = ai.clients.Retry.new(
+        own fallback,
         max_attempts = 2,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    `${drain_streaming(retry)}|${probe.events.join(",")}`
+    `${drain_streaming(retry)}|${probe_join(probe)}`
 }
 
 test "streaming_composites_nest_as_capabilities" {
@@ -546,14 +583,14 @@ test "streaming_composites_nest_as_capabilities" {
 }
 
 function streaming_composites_propagate_cancellation_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let cancelled = scripted_client("cancelled", ["unused"], probe, cancel_before_delta = true);
-    let backup = scripted_client("backup", ["must-not-open"], probe);
-    let fallback = ai.clients.Fallback { members: [cancelled, backup] };
-    let outcome = drain_streaming(fallback) catch (e) {
-        let cancelled: baml.panics.Cancelled => failure_name(cancelled),
+    own probe = new_probe();
+    own cancelled = scripted_client("cancelled", ["unused"], probe.clone(), cancel_before_delta = true);
+    own backup = scripted_client("backup", ["must-not-open"], probe.clone());
+    own fallback = ai.clients.Fallback { members: [cancelled, backup] };
+    own outcome = drain_streaming(fallback) catch (e) {
+        own cancelled: baml.panics.Cancelled => failure_name(cancelled),
     };
-    `${outcome}|${probe.events.join(",")}`
+    `${outcome}|${probe_join(probe)}`
 }
 
 test "streaming_composites_propagate_cancellation" {
@@ -564,17 +601,17 @@ test "streaming_composites_propagate_cancellation" {
 }
 
 function streaming_composites_do_not_retry_unsafe_failure_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let unsafe = scripted_client("unsafe", ["unused"], probe, unsafe_before_delta = true);
-    let retry = ai.clients.Retry.new(
-        unsafe,
+    own probe = new_probe();
+    own unsafe = scripted_client("unsafe", ["unused"], probe.clone(), unsafe_before_delta = true);
+    own retry = ai.clients.Retry.new(
+        own unsafe,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    let outcome = drain_streaming(retry) catch_all (e) {
+    own outcome = drain_streaming(retry) catch_all (e) {
         _ => failure_name(e),
     };
-    `${outcome}|${probe.events.join(",")}`
+    `${outcome}|${probe_join(probe)}`
 }
 
 test "streaming_composites_do_not_retry_unsafe_failure" {
@@ -585,33 +622,37 @@ test "streaming_composites_do_not_retry_unsafe_failure" {
 }
 
 function nonstream_composites_preserve_cancellation_case() -> string {
-    let retry_inner = SyntheticInvokeClient { attempts: 0, cancel_immediately: true };
-    let retry = ai.clients.Retry.new(
-        retry_inner,
+    own retry_attempts = new_counter();
+    own retry_inner = SyntheticInvokeClient { attempts: retry_attempts.clone(), cancel_immediately: true };
+    own retry = ai.clients.Retry.new(
+        own retry_inner,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     );
-    let retry_outcome = retry.invoke(composite_input()) catch_all (e) {
-        let cancelled: baml.panics.Cancelled => "cancelled",
+    own retry_outcome = retry.invoke(composite_input()) catch_all (e) {
+        own cancelled: baml.panics.Cancelled => "cancelled",
         _ => "other",
     };
 
-    let round_robin_inner = SyntheticInvokeClient { attempts: 0, cancel_immediately: true };
-    let round_robin = ai.clients.RoundRobin.new([round_robin_inner]);
-    let round_robin_outcome = round_robin.invoke(composite_input()) catch_all (e) {
-        let cancelled: baml.panics.Cancelled => "cancelled",
+    own round_robin_attempts = new_counter();
+    own round_robin_inner = SyntheticInvokeClient { attempts: round_robin_attempts.clone(), cancel_immediately: true };
+    own round_robin = ai.clients.RoundRobin.new([round_robin_inner]);
+    own round_robin_outcome = round_robin.invoke(composite_input()) catch_all (e) {
+        own cancelled: baml.panics.Cancelled => "cancelled",
         _ => "other",
     };
 
-    let fallback_inner = SyntheticInvokeClient { attempts: 0, cancel_immediately: true };
-    let fallback_backup = SyntheticInvokeClient { attempts: 0, cancel_immediately: false };
-    let fallback = ai.clients.Fallback { members: [fallback_inner, fallback_backup] };
-    let fallback_outcome = fallback.invoke(composite_input()) catch_all (e) {
-        let cancelled: baml.panics.Cancelled => "cancelled",
+    own fallback_inner_attempts = new_counter();
+    own fallback_backup_attempts = new_counter();
+    own fallback_inner = SyntheticInvokeClient { attempts: fallback_inner_attempts.clone(), cancel_immediately: true };
+    own fallback_backup = SyntheticInvokeClient { attempts: fallback_backup_attempts.clone(), cancel_immediately: false };
+    own fallback = ai.clients.Fallback { members: [fallback_inner, fallback_backup] };
+    own fallback_outcome = fallback.invoke(composite_input()) catch_all (e) {
+        own cancelled: baml.panics.Cancelled => "cancelled",
         _ => "other",
     };
 
-    `retry=${retry_outcome}:${retry_inner.attempts}|round_robin=${round_robin_outcome}:${round_robin_inner.attempts}|fallback=${fallback_outcome}:${fallback_inner.attempts}:${fallback_backup.attempts}`
+    `retry=${retry_outcome}:${read_count(retry_attempts)}|round_robin=${round_robin_outcome}:${read_count(round_robin_attempts)}|fallback=${fallback_outcome}:${read_count(fallback_inner_attempts)}:${read_count(fallback_backup_attempts)}`
 }
 
 test "nonstream_composites_preserve_typed_cancellation" {
@@ -629,7 +670,7 @@ class BacklogStreamClient {
     client_id: string,
     batches: string[][],
     fail_after_batches: bool,
-    attempts: int,
+    attempts: baml.sync.Mutex<AttemptCounter>,
 
     implements ai.Client {
         function requested_model(self) -> string {
@@ -640,7 +681,7 @@ class BacklogStreamClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            borrow _ = input;
             baml.http.Request {
                 method: "POST",
                 url: `https://example.invalid/${self.client_id}`,
@@ -650,7 +691,7 @@ class BacklogStreamClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            borrow _ = input;
             ai.ModelTurn { calls: [],
                 child_turns: [],
                 content: [ai.content.Text { text: "not streamed" }],
@@ -661,16 +702,16 @@ class BacklogStreamClient {
 
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-            let _ = input;
-            self.attempts += 1;
-            let batches = self.batches;
-            let fail_after_batches = self.fail_after_batches;
-            let client_id = self.client_id;
-            let cursor = 0;
-            ai.stream.TurnStream.from_event_source(() -> {
-                match (batches.at(cursor)) {
-                    let batch: string[] => {
-                        cursor += 1;
+            borrow _ = input;
+            own _ = next_count(self.attempts);
+            own batches = self.batches.clone();
+            own fail_after_batches = self.fail_after_batches;
+            own client_id = self.client_id;
+            own cursor = new_counter();
+            ai.stream.TurnStream.from_event_source(() -> |own batches, own cursor| {
+                own idx = next_count(cursor) - 1;
+                match (batches.at(idx)) {
+                    borrow batch: string[] => {
                         batch.map((text: string) -> ai.stream.Event {
                             ai.stream.TextDelta { text: text }
                         })
@@ -693,20 +734,21 @@ class BacklogStreamClient {
 
 function backlog_client(
     client_id: string,
-    batches: string[][],
+    own batches: string[][],
     fail_after_batches: bool = false,
+    own attempts: baml.sync.Mutex<AttemptCounter>? = null,
 ) -> BacklogStreamClient {
     BacklogStreamClient {
         client_id: client_id,
         batches: batches,
         fail_after_batches: fail_after_batches,
-        attempts: 0,
+        attempts: attempts ?? new_counter(),
     }
 }
 
-function no_backoff_retry(inner: ai.Client) -> ai.clients.Retry {
+function no_backoff_retry(own inner: ai.Client) -> ai.clients.Retry {
     ai.clients.Retry.new(
-        inner,
+        own inner,
         max_attempts = 3,
         backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
     )
@@ -718,41 +760,40 @@ function open_stream(client_value: ai.stream.StreamingClient) -> ai.stream.TurnS
 
 // Every batch the stream returns, then one more pull to show that Done
 // keeps coming once the turn is over.
-function render_batches(stream: ai.stream.TurnStream) -> string {
-    let out: string[] = [];
+function render_batches(mut stream: ai.stream.TurnStream) -> string {
+    own out: string[] = [];
     while (true) {
         match (stream.next()) {
-            let batch: string[] => {
+            borrow batch: string[] => {
                 out.push(batch.join(","));
                 null
             },
-            let done: ai.stream.Done => {
+            borrow done: ai.stream.Done => {
                 break;
             },
         };
     }
     match (stream.next()) {
-        let batch: string[] => out.push(`late:${batch.join(",")}`),
-        let done: ai.stream.Done => out.push("Done"),
+        borrow batch: string[] => out.push(`late:${batch.join(",")}`),
+        borrow done: ai.stream.Done => out.push("Done"),
     };
     out.join("|")
 }
 
 function composites_relay_member_batches_intact_case() -> string {
-    let batches = [["a", "b", "c"], ["d"]];
-    let raw = render_batches(open_stream(backlog_client("raw", batches)));
-    let retry = render_batches(open_stream(no_backoff_retry(backlog_client("retry", batches))));
-    let fallback = render_batches(
-        open_stream(ai.clients.Fallback { members: [backlog_client("fallback", batches)] }),
+    own batches = [["a", "b", "c"], ["d"]];
+    own raw_stream = open_stream(backlog_client("raw", batches.clone()));
+    own raw = render_batches(mut raw_stream);
+    own retry_stream = open_stream(no_backoff_retry(backlog_client("retry", batches.clone())));
+    own retry = render_batches(mut retry_stream);
+    own fallback_stream = open_stream(ai.clients.Fallback { members: [backlog_client("fallback", batches.clone())] });
+    own fallback = render_batches(mut fallback_stream);
+    own round_robin_stream = open_stream(ai.clients.RoundRobin.new([backlog_client("round-robin", batches.clone())]));
+    own round_robin = render_batches(mut round_robin_stream);
+    own nested_stream = open_stream(
+        no_backoff_retry(ai.clients.Fallback { members: [backlog_client("nested", own batches)] }),
     );
-    let round_robin = render_batches(
-        open_stream(ai.clients.RoundRobin.new([backlog_client("round-robin", batches)])),
-    );
-    let nested = render_batches(
-        open_stream(
-            no_backoff_retry(ai.clients.Fallback { members: [backlog_client("nested", batches)] }),
-        ),
-    );
+    own nested = render_batches(mut nested_stream);
     [`raw=${raw}`, `retry=${retry}`, `fallback=${fallback}`, `round_robin=${round_robin}`, `nested=${nested}`]
         .join(" ")
 }
@@ -768,37 +809,41 @@ test "composites_relay_member_batches_intact" {
 }
 
 test "composites_keep_single_delta_batches_for_a_consumer_that_keeps_up" {
+    own stream = open_stream(no_backoff_retry(backlog_client("steady", [["a"], ["b"], ["c"]])));
     assert.equal(
-        render_batches(open_stream(no_backoff_retry(backlog_client("steady", [["a"], ["b"], ["c"]])))),
+        render_batches(mut stream),
         "a|b|c|Done",
     )
 }
 
 function composites_do_not_replace_after_first_batch_case() -> string {
-    let retry_member = backlog_client("retry", [["a", "b"]], fail_after_batches = true);
-    let retry_stream = open_stream(no_backoff_retry(retry_member));
-    let retry_first = match (retry_stream.next()) {
-        let batch: string[] => batch.join(","),
-        let done: ai.stream.Done => "done",
+    own retry_attempts = new_counter();
+    own retry_member = backlog_client("retry", [["a", "b"]], fail_after_batches = true, attempts = retry_attempts.clone());
+    own retry_stream = open_stream(no_backoff_retry(own retry_member));
+    own retry_first = match (retry_stream.next()) {
+        borrow batch: string[] => batch.join(","),
+        borrow done: ai.stream.Done => "done",
     };
-    let retry_second = retry_stream.next() catch_all (e) {
+    own retry_second = retry_stream.next() catch_all (e) {
         _ => failure_name(e),
     };
 
-    let first = backlog_client("first", [["a", "b"]], fail_after_batches = true);
-    let second = backlog_client("second", [["must-not-open"]]);
-    let fallback_stream = open_stream(ai.clients.Fallback { members: [first, second] });
-    let fallback_first = match (fallback_stream.next()) {
-        let batch: string[] => batch.join(","),
-        let done: ai.stream.Done => "done",
+    own first_attempts = new_counter();
+    own second_attempts = new_counter();
+    own first = backlog_client("first", [["a", "b"]], fail_after_batches = true, attempts = first_attempts.clone());
+    own second = backlog_client("second", [["must-not-open"]], attempts = second_attempts.clone());
+    own fallback_stream = open_stream(ai.clients.Fallback { members: [first, second] });
+    own fallback_first = match (fallback_stream.next()) {
+        borrow batch: string[] => batch.join(","),
+        borrow done: ai.stream.Done => "done",
     };
-    let fallback_second = fallback_stream.next() catch_all (e) {
+    own fallback_second = fallback_stream.next() catch_all (e) {
         _ => failure_name(e),
     };
 
     [
-        `retry=${retry_first}|${retry_second.to_string()}|opened:${retry_member.attempts}`,
-        `fallback=${fallback_first}|${fallback_second.to_string()}|opened:${first.attempts},${second.attempts}`,
+        `retry=${retry_first}|${retry_second.to_string()}|opened:${read_count(retry_attempts)}`,
+        `fallback=${fallback_first}|${fallback_second.to_string()}|opened:${read_count(first_attempts)},${read_count(second_attempts)}`,
     ]
         .join(" ")
 }
@@ -813,20 +858,20 @@ test "composites_do_not_replace_the_stream_after_a_multi_delta_first_batch" {
 }
 
 function composite_terminal_follows_relayed_batches_case() -> string {
-    let probe = StreamProbe { events: [] };
-    let failed = scripted_client("failed", ["unused"], probe, fail_pull_attempts = 100);
-    let winner = backlog_client("winner", [["a", "b"], ["c", "d"]]);
-    let stream = open_stream(ai.clients.Fallback { members: [failed, winner] });
-    let batches = render_batches(stream);
-    let turn = stream.final_turn();
-    let children = turn.child_turns.map((child: ai.ModelTurn) -> string {
+    own probe = new_probe();
+    own failed = scripted_client("failed", ["unused"], probe.clone(), fail_pull_attempts = 100);
+    own winner = backlog_client("winner", [["a", "b"], ["c", "d"]]);
+    own stream = open_stream(ai.clients.Fallback { members: [failed, winner] });
+    own batches = render_batches(mut stream);
+    own turn = stream.final_turn();
+    own children = turn.child_turns.map((child: ai.ModelTurn) -> string {
         if (child.error == null) {
             child.terminal_text() ?? ""
         } else {
             "failed"
         }
     });
-    let complete = turn.stop_reason == ai.content.StopReason.Complete;
+    own complete = turn.stop_reason == ai.content.StopReason.Complete;
     `${batches}|terminal=${stream._saw_terminal}|text=${turn.terminal_text() ?? ""}|complete=${complete}|children=${children.join(",")}`
 }
 
@@ -840,14 +885,14 @@ test "composite_terminal_follows_relayed_batches" {
 }
 
 function render_partials(stream: ai.stream.Stream<string>) -> string {
-    let out: string[] = [];
+    own out: string[] = [];
     while (true) {
         match (stream.next()) {
-            let partial: string => {
+            borrow partial: string => {
                 out.push(partial);
                 null
             },
-            let done: ai.stream.Done => {
+            borrow done: ai.stream.Done => {
                 break;
             },
         };
@@ -856,14 +901,14 @@ function render_partials(stream: ai.stream.Stream<string>) -> string {
 }
 
 function typed_partials_follow_member_batches_case() -> string {
-    let batches = [["he", "l", "lo"]];
-    let raw = render_partials(
-        ai.stream.from_spec(CompositeStreamSpec_spec(), client = backlog_client("raw", batches)),
+    own batches = [["he", "l", "lo"]];
+    own raw = render_partials(
+        ai.stream.from_spec(CompositeStreamSpec_spec(), client = backlog_client("raw", batches.clone())),
     );
-    let wrapped = render_partials(
+    own wrapped = render_partials(
         ai.stream.from_spec(
             CompositeStreamSpec_spec(),
-            client = no_backoff_retry(backlog_client("wrapped", batches)),
+            client = no_backoff_retry(backlog_client("wrapped", own batches)),
         ),
     );
     `raw=${raw} wrapped=${wrapped}`
@@ -879,19 +924,20 @@ test "typed_partials_follow_member_batches_behind_a_composite" {
 }
 
 function empty_source_batch_case() -> string {
-    let pulls = 0;
-    let stream = ai.stream.TurnStream.from_event_source(() -> {
-        pulls += 1;
-        let none: ai.stream.Event[] = [];
+    own pulls = new_counter();
+    own pulls_handle = pulls.clone();
+    own stream = ai.stream.TurnStream.from_event_source(() -> |own pulls_handle| {
+        own _ = next_count(pulls_handle);
+        own none: ai.stream.Event[] = [];
         none
     });
-    let outcome = match (stream.next()) {
-        let batch: string[] => `batch:${batch.join(",")}`,
-        let done: ai.stream.Done => "done",
+    own outcome = match (stream.next()) {
+        borrow batch: string[] => `batch:${batch.join(",")}`,
+        borrow done: ai.stream.Done => "done",
     } catch (e) {
-        let panic: baml.panics.UserPanic => panic.message,
+        own panic: baml.panics.UserPanic => panic.message,
     };
-    `${outcome}|pulls=${pulls}`
+    `${outcome}|pulls=${read_count(pulls)}`
 }
 
 // A source with nothing ready waits instead of returning an empty batch, so

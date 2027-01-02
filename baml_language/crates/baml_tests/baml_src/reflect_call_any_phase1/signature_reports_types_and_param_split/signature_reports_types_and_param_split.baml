@@ -11,21 +11,21 @@ function search(q: string, limit: int = 10) -> string[] throws ToolError {
 }
 
 function main() -> string throws never {
-    let f: reflect.AnyFunction = search;
-    let sig = reflect.signature(f);
-    let limit = sig.opts.get("limit");
-    let limit_str = "absent";
+    own f: reflect.AnyFunction = search;
+    own sig = reflect.signature(f);
+    borrow limit = sig.opts.get("limit");
+    own limit_str = "absent";
     if (limit != null) {
         limit_str = limit.type.to_string()
     }
-    let fn_name = "unnamed";
-    let sn = sig.name;
+    own fn_name = "unnamed";
+    own sn = sig.name;
     if (sn != null) {
         fn_name = sn
     }
-    let q_name = sig.args[0].name;
-    let doc = "no-doc";
-    let d = sig.docstring;
+    own q_name = sig.args[0].name;
+    own doc = "no-doc";
+    own d = sig.docstring;
     if (d != null) {
         doc = d
     }
@@ -47,7 +47,7 @@ function main() -> string throws never {
 }
 
 test "signature_reports_types_and_param_split" {
-    let result = main();
+    own result = main();
     assert.is_true(result.starts_with("search|string[]|"));
     assert.contains(result, "ToolError|1|string|q|int|Searches the index.")
 }

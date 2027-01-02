@@ -52,7 +52,7 @@ class String {
     function length(self) -> int throws never {
         `
             bb0: {
-                _0 = heap.string_len(copy _1);
+                _0 = heap.string_len(borrow _1);
                 return;
             }
         `
@@ -93,7 +93,7 @@ class String {
     function byte_length(self) -> int throws never {
         `
             bb0: {
-                _0 = heap.string_byte_len(copy _1);
+                _0 = heap.string_byte_len(borrow _1);
                 return;
             }
         `
@@ -250,7 +250,7 @@ class String {
     function chars(self) -> string[] throws never {
         `
             bb0: {
-                _0 = heap.string_chars(copy _1);
+                _0 = heap.string_chars(borrow _1);
                 return;
             }
         `
@@ -299,7 +299,7 @@ class String {
     function slice(self, start: int, end: int) -> string throws never {
         `
             bb0: {
-                _0 = heap.string_slice(copy _1, copy _2, copy _3);
+                _0 = heap.string_slice(borrow _1, copy _2, copy _3);
                 return;
             }
         `
@@ -387,8 +387,8 @@ class String {
     /// "hi".at(99)     // null
     /// ```
     function at(self, index: int) -> string? throws never {
-        let len = self.length();
-        let i = if (index < 0) { len + index } else { index };
+        own len = self.length();
+        own i = if (index < 0) { len + index } else { index };
         if (i < 0 || i >= len) {
             null
         } else {
@@ -437,9 +437,9 @@ class String {
         if (count <= 0 || self.byte_length() == 0) {
             return "";
         }
-        let result = "";
-        let chunk = self._as_string();
-        let remaining = count;
+        own result = "";
+        own chunk = self._as_string();
+        own remaining = count;
         while (remaining > 0) {
             if (remaining % 2 == 1) {
                 result = result + chunk;
@@ -733,7 +733,7 @@ class String {
     function to_utf8(self) -> uint8array throws never {
         `
             bb0: {
-                _0 = heap.string_to_utf8(copy _1);
+                _0 = heap.string_to_utf8(borrow _1);
                 return;
             }
         `
@@ -763,7 +763,7 @@ class String {
     function from_utf8(utf8: uint8array) -> string throws root.errors.InvalidArgument {
         `
             bb0: {
-                _0 = do_not_use_heap_call string_from_utf8(copy _1) -> [bb1];
+                _0 = do_not_use_heap_call string_from_utf8(borrow _1) -> [bb1];
             }
             bb1: {
                 return;

@@ -27,11 +27,11 @@ class RmrKennel {
 }
 
 test "a field named like its interface is read before the method is called" {
-    let k = RmrKennel { RmrSpeak: RmrDog { dog_name: "Rex" }, label: "K" };
+    own k = RmrKennel { RmrSpeak: RmrDog { dog_name: "Rex" }, label: "K" };
     assert.equal(k.RmrSpeak.speak(), "dog");
     assert.equal(k.RmrSpeak.twice(), "dogdog");
     assert.equal(k.RmrSpeak.name, "Rex");
-    let f = k.RmrSpeak.speak;
+    borrow f = k.RmrSpeak.speak;
     assert.equal(f(), "dog");
     assert.equal(k.speak(), "kennel")
 }
@@ -42,39 +42,41 @@ class RmrPlain {
 }
 
 test "a method value in the middle of a path has members" {
-    let p = RmrPlain {};
+    own p = RmrPlain {};
     assert.is_true(p.speak.to_string().length() > 0);
-    let s: RmrSpeak = RmrDog { dog_name: "Rex" };
+    own s: RmrSpeak = RmrDog { dog_name: "Rex" };
     assert.is_true(s.speak.to_string().length() > 0)
 }
 
 // Interface members of a tuple's slots and of globals.
-const rmr_kennel = RmrKennel { RmrSpeak: RmrDog { dog_name: "Rex" }, label: "K" };
+global rmr_kennel = RmrKennel { RmrSpeak: RmrDog { dog_name: "Rex" }, label: "K" };
 
 test "interface members after a tuple slot or a global" {
-    let pair: (RmrDog, RmrSpeak) = (RmrDog { dog_name: "a" }, RmrDog { dog_name: "b" });
+    own pair: (RmrDog, RmrSpeak) = (RmrDog { dog_name: "a" }, RmrDog { dog_name: "b" });
     assert.equal(pair.0.speak(), "dog");
     assert.equal(pair.1.speak(), "dog");
     assert.equal(pair.1.name, "b");
-    let f = pair.1.speak;
+    borrow f = pair.1.speak;
     assert.equal(f(), "dog");
     assert.equal(rmr_kennel.RmrSpeak.speak(), "dog");
     assert.equal(rmr_kennel.RmrSpeak.name, "Rex")
 }
 
-interface NarrowedLink { f: int }
-class NarrowedLinked { g: int
-  f: int
+interface NarrowedLink { mut f: int }
+class NarrowedLinked { mut g: int
+  mut f: int
   implements NarrowedLink { f as g } }
 
 // Narrowed to the class, `x.f` is the class's own `f`, not the linked `g`.
-function narrowed_store(x: NarrowedLink) -> int[] {
+function narrowed_store(mut x: NarrowedLink) -> int[] {
   if (x is NarrowedLinked) { (x).f = 9; return [x.g, x.f]; } else { return []; }
 }
-function narrowed_add(x: NarrowedLink) -> int[] {
+function narrowed_add(mut x: NarrowedLink) -> int[] {
   if (x is NarrowedLinked) { (x).f += 9; return [x.g, x.f]; } else { return []; }
 }
 test "a store after narrowing writes the class field it names" {
-  assert.equal(narrowed_store(NarrowedLinked { g: 1, f: 2 }), [1, 9]);
-  assert.equal(narrowed_add(NarrowedLinked { g: 1, f: 2 }), [1, 11])
+  own a: NarrowedLink = NarrowedLinked { g: 1, f: 2 };
+  own b: NarrowedLink = NarrowedLinked { g: 1, f: 2 };
+  assert.equal(narrowed_store(mut a), [1, 9]);
+  assert.equal(narrowed_add(mut b), [1, 11])
 }

@@ -13,16 +13,16 @@ class CollisionKey {
 }
 
 function digest<T extends baml.ops.Equals>(value: T) -> int throws never {
-    let state = baml.hash.DefaultHasher.new();
+    own state = baml.hash.DefaultHasher.new();
     value.hash(state);
     state.finish()
 }
 
 test "map equality and hashing ignore insertion order with colliding keys" {
-    let first: map<CollisionKey, string> = {};
+    own first: map<CollisionKey, string> = {};
     first.set(CollisionKey { id: 1 }, "one");
     first.set(CollisionKey { id: 2 }, "two");
-    let second: map<CollisionKey, string> = {};
+    own second: map<CollisionKey, string> = {};
     second.set(CollisionKey { id: 2 }, "two");
     second.set(CollisionKey { id: 1 }, "one");
     assert.is_true(first == second);
@@ -47,14 +47,14 @@ class IdentityKey {
 }
 
 test "map equality and hashing honor custom key equality" {
-    let first: map<IdentityKey, int> = {};
+    own first: map<IdentityKey, int> = {};
     first.set(IdentityKey { id: 1, label: "first" }, 10);
-    let second: map<IdentityKey, int> = {};
+    own second: map<IdentityKey, int> = {};
     second.set(IdentityKey { id: 1, label: "second" }, 10);
     assert.is_true(first == second);
     assert.equal(digest(first), digest(second));
-    let outer: map<map<IdentityKey, int>, string> = {};
-    outer.set(first, "found");
+    own outer: map<map<IdentityKey, int>, string> = {};
+    outer.set(own first, "found");
     assert.equal(outer[second], "found")
 }
 
@@ -63,9 +63,9 @@ class RecursiveValue {
 }
 
 test "map value equality retains cycle detection" {
-    let first = RecursiveValue { children: {} };
+    own first = RecursiveValue { children: {} };
     first.children.set(1, first);
-    let second = RecursiveValue { children: {} };
+    own second = RecursiveValue { children: {} };
     second.children.set(1, second);
     assert.is_true(first == second);
     second.children.set(2, second);
@@ -77,16 +77,16 @@ class CyclicKey {
 }
 
 test "map key equality retains ancestor cycle detection" {
-    let first: map<CyclicKey, int> = {};
-    let k1 = CyclicKey { owner: null };
+    own first: map<CyclicKey, int> = {};
+    own k1 = CyclicKey { owner: null };
     first.set(k1, 1);
     k1.owner = first;
-    let second: map<CyclicKey, int> = {};
-    let k2 = CyclicKey { owner: null };
+    own second: map<CyclicKey, int> = {};
+    own k2 = CyclicKey { owner: null };
     second.set(k2, 1);
     k2.owner = second;
     assert.is_true(first == second);
-    let k3 = CyclicKey { owner: null };
+    own k3 = CyclicKey { owner: null };
     second.set(k3, 2);
     assert.is_true(first != second)
 }
@@ -108,10 +108,10 @@ class UpdatingKey {
 }
 
 test "value updates from key equality do not restart lookup" {
-    let entries: map<UpdatingKey, int> = {};
-    let stored = UpdatingKey { id: 1, owner: entries };
+    own entries: map<UpdatingKey, int> = {};
+    own stored = UpdatingKey { id: 1, owner: entries };
     entries.set(stored, 0);
-    let query = UpdatingKey { id: 1, owner: entries };
+    own query = UpdatingKey { id: 1, owner: entries };
     assert.equal(entries.get(query), 1);
     assert.is_true(entries.has(query));
     assert.equal(entries.get_or_insert(query, 2), 1);
@@ -133,14 +133,14 @@ class NestedKey {
 }
 
 test "deep map key equality uses an iterative worklist" {
-    let first: map<NestedKey, int> = {};
-    let second: map<NestedKey, int> = {};
-    let i = 0;
+    own first: map<NestedKey, int> = {};
+    own second: map<NestedKey, int> = {};
+    own i = 0;
     while (i < 2048) {
-        let a: map<NestedKey, int> = {};
-        let b: map<NestedKey, int> = {};
-        a.set(NestedKey { children: first }, i);
-        b.set(NestedKey { children: second }, i);
+        own a: map<NestedKey, int> = {};
+        own b: map<NestedKey, int> = {};
+        a.set(NestedKey { children: first.take_all() }, i);
+        b.set(NestedKey { children: second.take_all() }, i);
         first = a;
         second = b;
         i += 1;
@@ -164,10 +164,10 @@ class YieldingKey {
 }
 
 test "failed yielding key candidates preserve later comparisons across GC" {
-    let first: map<YieldingKey, int> = {};
+    own first: map<YieldingKey, int> = {};
     first.set(YieldingKey { id: 1 }, 10);
     first.set(YieldingKey { id: 2 }, 20);
-    let second: map<YieldingKey, int> = {};
+    own second: map<YieldingKey, int> = {};
     second.set(YieldingKey { id: 2 }, 20);
     second.set(YieldingKey { id: 1 }, 10);
     assert.is_true(first == second);

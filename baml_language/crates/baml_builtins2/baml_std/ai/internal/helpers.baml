@@ -14,38 +14,35 @@
 /// parameter scopes its definitions and references, because distinct types
 /// reached by different parameters can have the same display name.
 function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unknown> {
-    let sig = reflect.signature(handler);
-    let props: map<string, unknown> = {};
-    let required: string[] = [];
-    let definitions: map<string, unknown> = {};
-    for (let a in sig.args) {
-        let prefix = a.name + ".";
-        let accepted = if (a.type == reflect.Type.of<unknown>()) {
-            reflect.Type.of<baml.json.json>()
+    own sig = reflect.signature(handler);
+    own props: map<string, unknown> = {};
+    own required: string[] = [];
+    own definitions: map<string, unknown> = {};
+    for (borrow a in sig.args) {
+        own prefix = a.name + ".";
+        own raw_schema = if (a.type == reflect.Type.of<unknown>()) {
+            baml.json.schema(reflect.Type.of<baml.json.json>(), naming = baml.json.Naming.Aliased)
         } else {
-            a.type
+            baml.json.schema(a.type, naming = baml.json.Naming.Aliased)
         };
-        let lowered = _scope_schema_refs(
-            baml.json.schema(accepted, naming = baml.json.Naming.Aliased),
-            prefix,
-        );
-        let property = baml.json.to<map<string, unknown>>(lowered);
-        let reached = baml.json.path_or<map<string, unknown>>(lowered, ".$defs", {});
-        for (let (let name, let entry_value) in reached.entries()) {
-            let _ = definitions.set(prefix + name, entry_value);
+        own lowered = _scope_schema_refs(own raw_schema, prefix);
+        own property = baml.json.to<map<string, unknown>>(lowered);
+        own reached = baml.json.path_or<map<string, unknown>>(lowered, ".$defs", {});
+        for (own (name, entry_value) in reached.iter()) {
+            own _ = definitions.set(prefix + name, own entry_value);
         }
-        let _ = property.delete("$defs");
-        let _ = props.set(a.name, property);
+        own _ = property.delete("$defs");
+        own _ = props.set(a.name, own property);
         required.push(a.name);
     }
-    let schema: map<string, unknown> = {
+    own schema: map<string, unknown> = {
         "type": "object",
-        "properties": props,
-        "required": required,
+        "properties": own props,
+        "required": own required,
         "additionalProperties": false,
     };
     if (definitions.length() > 0) {
-        let _ = schema.set("$defs", definitions);
+        own _ = schema.set("$defs", own definitions);
     }
     schema
 }
@@ -53,31 +50,31 @@ function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unkn
 /// Rebase local definition references, including recursive references inside
 /// definitions. Other strings, such as descriptions and literal values, stay
 /// unchanged. Existing reference tokens are already JSON Pointer escaped.
-function _scope_schema_refs(schema: json, prefix: string) -> json {
-    match (schema) {
-        let object: map<string, json> => {
-            let scoped: map<string, json> = {};
-            for (let (let key, let value) in object.entries()) {
-                if let reference: string = value {
+function _scope_schema_refs(own schema: json, prefix: string) -> json {
+    match (own schema) {
+        own object: map<string, json> => {
+            own scoped: map<string, json> = {};
+            for (own (key, value) in object.entries()) {
+                if borrow reference: string = value {
                     if (key == "$ref" && reference.starts_with("#/$defs/")) {
-                        let escaped = prefix.replace_all("~", "~0").replace_all("/", "~1");
-                        let _ =
+                        own escaped = prefix.replace_all("~", "~0").replace_all("/", "~1");
+                        own _ =
                             scoped.set(key, reference.replace("#/$defs/", "#/$defs/" + escaped));
                         continue;
                     }
                 }
-                let _ = scoped.set(key, _scope_schema_refs(value, prefix));
+                own _ = scoped.set(key, _scope_schema_refs(own value, prefix));
             }
             scoped
         },
-        let items: json[] => {
-            let scoped: json[] = [];
-            for (let item in items) {
-                scoped.push(_scope_schema_refs(item, prefix));
+        own items: json[] => {
+            own scoped: json[] = [];
+            for (own item in items) {
+                scoped.push(_scope_schema_refs(own item, prefix));
             }
             scoped
         },
-        _ => schema,
+        own other => other,
     }
 }
 
@@ -121,14 +118,17 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
     // indentation/newline used to format a prompt; that whitespace is not a
     // substantive prelude. Any earlier interpolation is content, even when
     // its eventual string representation is not known here.
-    let first_role = -1;
-    for (let (let i, let value) in values.enumerate()) {
-        if (value is root.Role) {
+    own first_role = -1;
+    own i = 0;
+    own values_len = values.length();
+    while (i < values_len) {
+        if (values[i] is root.Role) {
             first_role = i;
             break;
         }
+        i += 1;
     }
-    let needs_system = if (first_role < 0) {
+    own needs_system = if (first_role < 0) {
         true
     } else if (first_role > 0) {
         true
@@ -136,30 +136,14 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
         parts[0].trim() != ""
     };
 
-    if (needs_system) {
-        let system = root.Role {
-            name: "system",
-            metadata: { "__baml_synthetic_role": "1" },
-        };
-        let llm_parts: string[] = [""];
-        for (let part in parts) {
-            llm_parts.push(part);
-        }
-        let llm_values: unknown[] = [system];
-        for (let value in values) {
-            llm_values.push(value);
-        }
-        assemble_prompt(llm_parts, llm_values)
-    } else {
-        assemble_prompt(parts, values)
-    }
+    _assemble_prompt_impl(parts, values, needs_system)
 }
 
 /// All input tokens, for a provider whose own input count (`uncached`)
 /// excludes cache reads and writes: null when it reported no input count.
 function total_input_tokens(uncached: int?, cached: int?, cache_write: int?) -> int? throws never {
     match (uncached) {
-        let n: int => n + (cached ?? 0) + (cache_write ?? 0),
+        borrow n: int => n + (cached ?? 0) + (cache_write ?? 0),
         null => null,
     }
 }
@@ -171,8 +155,8 @@ function uncached_input_tokens(total: int?, cached: int?, cache_write: int? = nu
     throws never
 {
     match (total) {
-        let t: int => {
-            let rest = t - (cached ?? 0) - (cache_write ?? 0);
+        borrow t: int => {
+            own rest = t - (cached ?? 0) - (cache_write ?? 0);
             if (rest < 0) {
                 0
             } else {
@@ -184,22 +168,23 @@ function uncached_input_tokens(total: int?, cached: int?, cache_write: int? = nu
 }
 
 function with_own_call(
-    turn: root.ModelTurn,
-    call: root.events.ModelCall,
-    usage: root.events.Usage?,
+    own turn: root.ModelTurn,
+    own call: root.events.ModelCall,
+    own usage: root.events.Usage?,
     requested_model: string?,
     resolved_model: string?,
 ) -> root.ModelTurn {
     call.usage = usage;
-    call.resolved_model = root.events.ModelKey {
+    own resolved_key = root.events.ModelKey {
         provider: call.resolved_model.provider,
         model: resolved_model ?? requested_model ?? call.resolved_model.model,
     };
+    call.resolved_model = resolved_key.clone();
     root.ModelTurn {
         ...turn,
-        resolved_model: call.resolved_model,
+        resolved_model: own resolved_key,
         requested_model: requested_model,
-        calls: [call],
+        calls: [own call],
         child_turns: [],
         error: null,
     }

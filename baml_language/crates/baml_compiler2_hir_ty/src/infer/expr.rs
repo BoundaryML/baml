@@ -170,6 +170,62 @@ impl InferenceContext<'_> {
         self.record_throw(value, &thrown);
     }
 
+    /// Checks the value expression of a `return` or `lend` statement against
+    /// the enclosing callable's return frame, handling block-scoped type
+    /// escapes and (for `lends mut`) invariant type matching.
+    pub(super) fn check_returned_value(
+        &mut self,
+        body: &ExprBody,
+        value: ExprId,
+        expected: Option<Ty>,
+        floor: usize,
+        is_mut_lend: bool,
+    ) -> Returned {
+        let expectation = Expectation::of(expected.as_ref());
+        let ty = self.infer_expr(body, value, &expectation);
+        let units = self.take_units(value);
+        let ty = if matches!(expectation, Expectation::Erroneous) {
+            // A context already diagnosed suppresses the escape too.
+            ty
+        } else if let Some(escaped) = self.frame_scoped_param(&ty, floor) {
+            // A `return`/`lend` leaves every block of its frame at once, so a
+            // value typed by a binding the frame opened is judged here, at the
+            // statement, the way a declared `throws` judges a throw: the
+            // binding is still in scope, so the closing brace would never see
+            // it, and a frame candidate carries no anchor to report at.
+            // An invariant `lends mut` cannot widen a scoped type to an outer
+            // supertype (such as `unknown`).
+            let context = (!is_mut_lend)
+                .then(|| {
+                    expected
+                        .map(|context| self.table.resolve_completely(&context))
+                        .filter(|context| self.frame_scoped_param(context, floor).is_none())
+                })
+                .flatten();
+            self.publish_scoped_value(value, &escaped, &ty, context)
+        } else if let Some(context) = &expected {
+            if is_mut_lend {
+                self.check_mut_borrow_exact(
+                    value,
+                    Some(value),
+                    &ty,
+                    context,
+                    crate::diagnostics::MutBorrowSite::Lend,
+                );
+                ty
+            } else {
+                self.check_inferred(value, ty, context)
+            }
+        } else {
+            ty
+        };
+        Returned {
+            value: Some(value),
+            ty,
+            units,
+        }
+    }
+
     /// `at` is the `return` itself, for a bare `return;` to report at. A
     /// `return` that leaves a `defer` body or an expression context
     /// ([`Self::return_escape`]) is rejected and still typed against the
@@ -186,35 +242,7 @@ impl InferenceContext<'_> {
         let frame = self.return_frame();
         let (expected, floor) = (frame.expected.clone(), frame.scoped_bindings_floor);
         let returned = match value {
-            Some(value) => {
-                let expectation = Expectation::of(expected.as_ref());
-                let ty = self.infer_expr(body, value, &expectation);
-                let units = self.take_units(value);
-                let ty = if matches!(expectation, Expectation::Erroneous) {
-                    // A context already diagnosed suppresses the escape too.
-                    ty
-                } else if let Some(escaped) = self.frame_scoped_param(&ty, floor) {
-                    // A `return` leaves every block of its frame at once, so a
-                    // value typed by a binding the frame opened is judged
-                    // here, at the return, the way a declared `throws` judges
-                    // a throw: the binding is still in scope, so the closing
-                    // brace would never see it, and a frame candidate carries
-                    // no anchor to report at.
-                    let context = expected
-                        .map(|context| self.table.resolve_completely(&context))
-                        .filter(|context| self.frame_scoped_param(context, floor).is_none());
-                    self.publish_scoped_value(value, &escaped, &ty, context)
-                } else if let Some(context) = &expected {
-                    self.check_inferred(value, ty, context)
-                } else {
-                    ty
-                };
-                Returned {
-                    value: Some(value),
-                    ty,
-                    units,
-                }
-            }
+            Some(value) => self.check_returned_value(body, value, expected, floor, false),
             // `return;` is shorthand for `return null;`.
             None => {
                 let verdict = self.unit_verdict(expected.as_ref());
@@ -770,7 +798,7 @@ impl InferenceContext<'_> {
         if let Some(element_ty) = self.expected_list_element(expected) {
             for element in elements {
                 match *element {
-                    ArrayExprElement::Item(item) => {
+                    ArrayExprElement::Item { expr: item, .. } => {
                         self.check_expr(body, item, &element_ty);
                     }
                     ArrayExprElement::Spread(operand) => {
@@ -794,7 +822,9 @@ impl InferenceContext<'_> {
             .iter()
             .map(|element| {
                 let ty = match *element {
-                    ArrayExprElement::Item(item) => self.infer_expr(body, item, &Expectation::None),
+                    ArrayExprElement::Item { expr: item, .. } => {
+                        self.infer_expr(body, item, &Expectation::None)
+                    }
                     // A rejected operand was reported; the error type keeps
                     // the join quiet.
                     ArrayExprElement::Spread(operand) => self
@@ -953,6 +983,24 @@ impl InferenceContext<'_> {
                 self.carry_units(expr, units);
                 ty
             }
+            Expr::GlobalSpawn { lambda, name, with } => {
+                if let Some(name_expr) = name {
+                    self.check_expr(body, *name_expr, &Ty::string());
+                }
+                let lambda_ty = self.infer_expr(body, *lambda, &Expectation::None);
+                self.check_global_spawn_modifiers(body, with, &lambda_ty);
+                Ty::null()
+            }
+            Expr::BindingLifetime { target } => {
+                self.infer_expr(body, *target, &Expectation::None);
+                baml_type::normalize::well_known_decl(
+                    self.lang(),
+                    baml_type::normalize::WellKnownHead::BindingLifetime,
+                )
+                .map_or_else(Ty::error, |decl| {
+                    crate::lower::class_ty(self.lang(), decl, Vec::new())
+                })
+            }
             Expr::If {
                 condition,
                 then_branch,
@@ -964,13 +1012,26 @@ impl InferenceContext<'_> {
             // `if let PAT = scrut`: the branches follow the `If` arm under
             // what the match proves.
             Expr::IfLet {
+                ownership,
                 pattern,
                 scrutinee,
                 then_branch,
                 else_branch,
             } => {
-                let facts = self.infer_pattern_test(body, *scrutinee, *pattern, false);
-                self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
+                let borrow_mut = *ownership == baml_compiler2_ast::BindingOwnership::BorrowMut;
+                let facts = self.infer_pattern_test(body, *scrutinee, *pattern, false, borrow_mut);
+                let ty = self.infer_if_branches(
+                    body,
+                    expr,
+                    *then_branch,
+                    *else_branch,
+                    expected,
+                    &facts,
+                );
+                if borrow_mut && let Some(binding) = self.narrowable_binding(body, *scrutinee) {
+                    self.flow.remove(&binding);
+                }
+                ty
             }
             Expr::QualifiedPath { member, .. } => {
                 // A fully-qualified item reference used as a VALUE. Its own
@@ -1085,8 +1146,11 @@ impl InferenceContext<'_> {
             }
             Expr::Lambda(def) => self.infer_lambda(body, expr, def, expected),
             Expr::Match {
-                scrutinee, arms, ..
-            } => self.infer_match(body, expr, *scrutinee, arms, expected),
+                scrutinee,
+                scrutinee_ownership,
+                arms,
+                ..
+            } => self.infer_match(body, expr, *scrutinee, *scrutinee_ownership, arms, expected),
             Expr::Is { scrutinee, pattern } => {
                 self.infer_is(body, *scrutinee, *pattern, TestPosition::Value)
                     .0
@@ -1117,5 +1181,53 @@ impl InferenceContext<'_> {
         self.report_unspecialized_generic_method_value(body, expr, expected, &ty);
         self.result.type_of_expr.insert(expr, ty.clone());
         ty
+    }
+
+    /// Typechecks `with` modifiers on `global_spawn` against
+    /// `baml.spawn.Modifier<T, E>` (mirroring `baml.spawn.Plan.with` used by
+    /// `spawn with ...`): each modifier transforms `(T, E)` into
+    /// `(Self.Output, Self.Error)` and records `Self.ApplyError` in the
+    /// enclosing function's throws channel.
+    fn check_global_spawn_modifiers(&mut self, body: &ExprBody, with: &[ExprId], lambda_ty: &Ty) {
+        if with.is_empty() {
+            return;
+        }
+        let modifier_iface = self
+            .lang_decl(baml_base::LangPackage::Baml, &["spawn"], "Modifier")
+            .filter(|decl| {
+                matches!(
+                    self.facts.definition_of(decl),
+                    Some(baml_compiler2_hir::contributions::Definition::Interface(_))
+                ) || crate::extern_loc::mounted_interface_loc(self.db, decl).is_some()
+            });
+        let Some(modifier_iface) = modifier_iface else {
+            for &modifier in with {
+                self.infer_expr(body, modifier, &Expectation::None);
+            }
+            return;
+        };
+        let lambda_ty = self.structurally_resolve(lambda_ty);
+        let (mut plan_t, mut plan_e) = match lambda_ty.kind() {
+            InferTy::Function { ret, throws, .. } => (ret.clone(), throws.clone()),
+            _ => (Ty::error(), Ty::error()),
+        };
+        for &modifier in with {
+            let out_ty = self.table.new_var_ty();
+            let err_ty = self.table.new_var_ty();
+            let apply_err_ty = self.table.new_var_ty();
+            let expected = Ty::intern(InferTy::Interface(
+                modifier_iface.clone(),
+                Box::new([plan_t, plan_e]),
+                Box::new([
+                    (baml_type::Name::new("Output"), out_ty.clone()),
+                    (baml_type::Name::new("Error"), err_ty.clone()),
+                    (baml_type::Name::new("ApplyError"), apply_err_ty.clone()),
+                ]),
+            ));
+            self.check_expr(body, modifier, &expected);
+            self.record_throw(modifier, &apply_err_ty);
+            plan_t = out_ty;
+            plan_e = err_ty;
+        }
     }
 }

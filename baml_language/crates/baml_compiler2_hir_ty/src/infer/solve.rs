@@ -639,6 +639,48 @@ impl InferenceContext<'_> {
         ok
     }
 
+    /// [`InferenceContext::eq_piece`] with the obligations and bounds it
+    /// deposits anchored at `anchor`.
+    pub(super) fn eq_piece_at(
+        &mut self,
+        anchor: impl Into<Option<ExprId>>,
+        a: &Ty,
+        b: &Ty,
+    ) -> bool {
+        let saved_anchor = std::mem::replace(&mut self.obligation_anchor, anchor.into());
+        let ok = self.eq_piece(a, b);
+        self.obligation_anchor = saved_anchor;
+        ok
+    }
+
+    /// Checks exact type invariance (`eq_piece`) for a mutable borrow site
+    /// (`mut` parameter, `lends mut`, or `borrow mut` binding), reporting
+    /// [`TirTypeError::MutBorrowTypeMismatch`] at `at` on mismatch.
+    pub(super) fn check_mut_borrow_exact(
+        &mut self,
+        at: impl Into<crate::diagnostics::DiagnosticLocation>,
+        anchor: Option<ExprId>,
+        got_ty: &Ty,
+        expected_ty: &Ty,
+        site: crate::diagnostics::MutBorrowSite,
+    ) {
+        if !got_ty.has_error()
+            && !expected_ty.has_error()
+            && !self.eq_piece_at(anchor, got_ty, expected_ty)
+        {
+            let expected = self.plain_finalized(expected_ty);
+            let got = self.plain_finalized(got_ty);
+            self.report_error(
+                at,
+                TirTypeError::MutBorrowTypeMismatch {
+                    expected,
+                    got,
+                    site,
+                },
+            );
+        }
+    }
+
     /// Re-drives the deferred `Sub` residue inside the finish fixpoint:
     /// a pair whose counterpart has since RESOLVED decomposes through
     /// `sub` again, landing bounds on the still-open side (`?E[] <= ?T`

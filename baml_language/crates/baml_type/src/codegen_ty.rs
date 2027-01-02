@@ -153,6 +153,7 @@ mod tests {
     #[test]
     fn canonicalization_is_recursive_in_every_container() {
         let ty = CodegenTy::Function {
+            kind: crate::ClosureKind::Shared,
             params: Box::new([CodegenFunctionParamTy::required(
                 Some(Name::new("value")),
                 CodegenTy::Class(
@@ -166,6 +167,7 @@ mod tests {
                 key: Box::new(CodegenTy::String),
                 value: Box::new(nullable_string_with_repeated_nulls()),
             }),
+            lends: None,
             throws: Box::new(nullable_string_with_repeated_nulls()),
         };
         let nullable = CodegenTy::Union(Box::new([CodegenTy::String, CodegenTy::Null]));
@@ -173,6 +175,7 @@ mod tests {
         assert_eq!(
             ty.canonicalize(),
             CodegenTy::Function {
+                kind: crate::ClosureKind::Shared,
                 params: Box::new([CodegenFunctionParamTy {
                     name: Some(Name::new("value")),
                     ty: CodegenTy::Class(
@@ -180,11 +183,13 @@ mod tests {
                         Box::new([CodegenTy::List(Box::new(nullable.clone()))])
                     ),
                     mode: FunctionParamMode::Required,
+                    ownership: crate::ParamOwnership::Look,
                 }]),
                 ret: Box::new(CodegenTy::Map {
                     key: Box::new(CodegenTy::String),
                     value: Box::new(nullable.clone()),
                 }),
+                lends: None,
                 throws: Box::new(nullable),
             }
         );

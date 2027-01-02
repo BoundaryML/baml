@@ -26,7 +26,7 @@ enum RgbColor { Red, Green, Blue }
 // ─── Basic to_string tests ───────────────────────────────────────────────────
 
 test "type_of_class_to_string" {
-    let s = reflect.Type.of<User>().to_string();
+    own s = reflect.Type.of<User>().to_string();
     assert.equal(s, "reflect_type_of.User")
 }
 
@@ -43,27 +43,27 @@ test "type_of_bool_to_string" {
 }
 
 test "type_of_array_to_string" {
-    let s = reflect.Type.of<User[]>().to_string();
+    own s = reflect.Type.of<User[]>().to_string();
     assert.equal(s, "reflect_type_of.User[]")
 }
 
 test "type_of_optional_to_string" {
-    let s = reflect.Type.of<User?>().to_string();
+    own s = reflect.Type.of<User?>().to_string();
     assert.equal(s, "reflect_type_of.User | null")
 }
 
 test "type_of_map_to_string" {
-    let s = reflect.Type.of<map<string, User>>().to_string();
+    own s = reflect.Type.of<map<string, User>>().to_string();
     assert.equal(s, "map<string, reflect_type_of.User>")
 }
 
 test "type_of_generic_class_runs_without_crash" {
-    let s = reflect.Type.of<Container<User>>().to_string();
+    own s = reflect.Type.of<Container<User>>().to_string();
     assert.equal(s, "reflect_type_of.Container<reflect_type_of.User>")
 }
 
 test "type_of_generic_class_to_string_matches_source" {
-    let matches = reflect.Type.of<Container<User>>().to_string() == "reflect_type_of.Container<reflect_type_of.User>";
+    own matches = reflect.Type.of<Container<User>>().to_string() == "reflect_type_of.Container<reflect_type_of.User>";
     assert.is_true(matches)
 }
 
@@ -90,7 +90,7 @@ function wrap_in_container<T>() -> reflect.Type {
 }
 
 test "wrap_in_container_to_string" {
-    let s = wrap_in_container<int>().to_string();
+    own s = wrap_in_container<int>().to_string();
     assert.equal(s, "reflect_type_of.Container<int>")
 }
 
@@ -108,15 +108,15 @@ test "type_of_assign_and_compare" {
     // Locals holding `type` values, compared inside a test block: the exact
     // shape the pre-#3782 lowering bug broke (locals lowered to `const null`,
     // making this compare `null == null`).
-    let a: reflect.Type = reflect.Type.of<User>();
-    let b: reflect.Type = reflect.Type.of<User>();
+    own a: reflect.Type = reflect.Type.of<User>();
+    own b: reflect.Type = reflect.Type.of<User>();
     assert.is_true(a == b)
 }
 
 // ─── Enum and union coverage ─────────────────────────────────────────────────
 
 test "type_of_enum_to_string" {
-    let s = reflect.Type.of<RgbColor>().to_string();
+    own s = reflect.Type.of<RgbColor>().to_string();
     assert.equal(s, "reflect_type_of.RgbColor")
 }
 
@@ -139,7 +139,7 @@ test "type_of_union_neq_different_member" {
 // ─── Stable identity via .to_string() ───────────────────────────────────────
 
 test "type_of_to_string_works_as_map_key" {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     m[reflect.Type.of<User>().to_string()] = 1;
     m[reflect.Type.of<int>().to_string()] = 2;
     assert.equal(m[reflect.Type.of<User>().to_string()], 1)
@@ -165,13 +165,13 @@ test "of_value_string_and_bool" {
 }
 
 test "of_value_class_instance" {
-    let u = User { name: "a" };
+    own u = User { name: "a" };
     assert.is_true(reflect.Type.of_value(u) == reflect.Type.of<User>());
     assert.equal(reflect.Type.of_value(u).to_string(), "reflect_type_of.User")
 }
 
 test "of_value_array_reports_element_type" {
-    let xs: int[] = [1, 2];
+    own xs: int[] = [1, 2];
     assert.is_true(reflect.Type.of_value(xs) == reflect.Type.of<int[]>())
 }
 
@@ -184,7 +184,7 @@ test "of_value_of_a_type_value_is_the_carrier" {
 
 test "of_value_widened_unknown_slot" {
     // Through an `unknown`-typed slot the runtime tag still drives the answer.
-    let v: unknown = 42;
+    own v: unknown = 42;
     assert.is_true(reflect.Type.of_value(v) == reflect.Type.of<int>())
 }
 
@@ -193,8 +193,8 @@ function of_value_helper(q: string) -> string throws never {
 }
 
 test "of_value_function_value_reports_function_type" {
-    let f: reflect.AnyFunction = of_value_helper;
-    let t = reflect.Type.of_value(f);
+    own f: reflect.AnyFunction = of_value_helper;
+    own t = reflect.Type.of_value(f);
     // The reconstructed signature type mentions the arrow, not `unknown`.
     assert.is_true(t != reflect.Type.of<unknown>())
 }
@@ -207,8 +207,8 @@ test "of_value_function_value_reports_function_type" {
 // reports the declared name, return type, and error type.
 
 test "reflect_signature_reports_the_declared_types" {
-    let f: reflect.AnyFunction = of_value_helper;
-    let sig = reflect.signature(f);
+    own f: reflect.AnyFunction = of_value_helper;
+    own sig = reflect.signature(f);
     // `name` is null for host and compiler-synthesized callables; a declared
     // function reports the name it was written with.
     assert.equal(sig.name ?? "<unnamed>", "of_value_helper");

@@ -11,8 +11,10 @@ function fast() -> int {
 }
 
 function main() -> int {
-    let fs = [spawn { slow() }, spawn { fast() }];
-    await baml.future.race(fs)
+    scope {
+        own fs = [spawn { slow() }, spawn { fast() }];
+        await baml.future.race(own fs)
+    }
 }
 
 test "race_returns_first_to_settle" {

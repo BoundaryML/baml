@@ -20,6 +20,7 @@ use baml_base::LangRoots;
 
 use crate::{
     Interface, ParamTy, Ty,
+    normalize::{FunctionInterfaceKind, function_interface_kind_decl},
     unify::{
         AliasEquivCtx, EnumVariants, MAX_UNIFY_DEPTH, Overlap, TypeBindings, chase_var,
         contains_bound_typevar, expand_alias_head, is_literal_subtype, nf, unify_into,
@@ -206,15 +207,36 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
         (Ty::AssociatedTypeProjection { .. }, _) | (_, Ty::AssociatedTypeProjection { .. }) => {
             Overlap::Yes
         }
-        // Two interface-existentials always possibly meet — a common implementor may
-        // exist, and never refutably so: a later-loaded package can always introduce
-        // a *new* type implementing both (the orphan rule closes the world only for
-        // already-loaded (type, interface) pairs). This includes same-name
-        // existentials with non-unifiable args: coherence admits
-        // `implement I<int> for C` alongside `implement I<string> for C` (disjoint
-        // as impls), so the existential sets `I<int>` and `I<string>` share `C`'s
-        // values.
-        (Ty::Interface(..), Ty::Interface(..)) => Overlap::Yes,
+        // `SharedFunction`, `MutFunction`, and `OnceFunction` partition function
+        // values by exact runtime capability and are pairwise disjoint.
+        (Ty::Interface(a, ..), Ty::Interface(b, ..)) => {
+            if let (Some(FunctionInterfaceKind::Exact(ka)), Some(FunctionInterfaceKind::Exact(kb))) = (
+                function_interface_kind_decl(env.lang, a),
+                function_interface_kind_decl(env.lang, b),
+            ) && ka != kb
+            {
+                Overlap::No
+            } else {
+                Overlap::Yes
+            }
+        }
+        // Builtin function-capability interfaces (`AnyFunction` / `SharedFunction` /
+        // `MutFunction` / `OnceFunction`) are compiler-derived for `Ty::Function`
+        // rather than registered in the impl oracle.
+        (iface @ Ty::Interface(head, ..), other @ Ty::Function { kind, .. })
+        | (other @ Ty::Function { kind, .. }, iface @ Ty::Interface(head, ..)) => {
+            match function_interface_kind_decl(env.lang, head) {
+                Some(FunctionInterfaceKind::Any) => Overlap::Yes,
+                Some(FunctionInterfaceKind::Exact(ek)) => {
+                    if *kind == ek {
+                        Overlap::Yes
+                    } else {
+                        Overlap::No
+                    }
+                }
+                None => interface_membership_overlap(iface, other, env),
+            }
+        }
         (iface @ Ty::Interface(..), other) | (other, iface @ Ty::Interface(..)) => {
             interface_membership_overlap(iface, other, env)
         }
@@ -423,8 +445,10 @@ mod tests {
 
     fn fn_returning(ret: Ty) -> Ty {
         Ty::Function {
+            kind: crate::ClosureKind::Shared,
             params: Box::new([]),
             ret: Box::new(ret),
+            lends: None,
             throws: Box::new(never()),
         }
     }
@@ -944,5 +968,50 @@ mod tests {
             ),
             Overlap::Yes
         );
+    }
+
+    #[test]
+    fn pattern_overlap_builtin_function_interfaces_are_pairwise_disjoint() {
+        use crate::normalize::{WellKnownHead, well_known_decl};
+
+        let lang = crate::test_roots::lang();
+        let wk = |head: WellKnownHead| {
+            Ty::Interface(
+                well_known_decl(lang, head).expect("well-known decl"),
+                Box::new([]),
+                Box::new([]),
+            )
+        };
+        let any_fn = wk(WellKnownHead::AnyFunction);
+        let shared = wk(WellKnownHead::SharedFunction);
+        let mut_fn = wk(WellKnownHead::MutFunction);
+        let once = wk(WellKnownHead::OnceFunction);
+
+        assert_eq!(pattern_overlap_plain(&shared, &mut_fn, &[]), Overlap::No);
+        assert_eq!(pattern_overlap_plain(&shared, &once, &[]), Overlap::No);
+        assert_eq!(pattern_overlap_plain(&mut_fn, &once, &[]), Overlap::No);
+        assert_eq!(pattern_overlap_plain(&shared, &any_fn, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&mut_fn, &any_fn, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&once, &any_fn, &[]), Overlap::Yes);
+
+        let fn_of = |kind: crate::ClosureKind| Ty::Function {
+            kind,
+            params: Box::new([]),
+            ret: Box::new(Ty::int()),
+            lends: None,
+            throws: Box::new(never()),
+        };
+        let f_shared = fn_of(crate::ClosureKind::Shared);
+        let f_mut = fn_of(crate::ClosureKind::Mut);
+        let f_once = fn_of(crate::ClosureKind::Once);
+
+        assert_eq!(pattern_overlap_plain(&any_fn, &f_shared, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&f_once, &any_fn, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&shared, &f_shared, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&f_mut, &mut_fn, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&once, &f_once, &[]), Overlap::Yes);
+        assert_eq!(pattern_overlap_plain(&shared, &f_once, &[]), Overlap::No);
+        assert_eq!(pattern_overlap_plain(&f_shared, &mut_fn, &[]), Overlap::No);
+        assert_eq!(pattern_overlap_plain(&mut_fn, &f_once, &[]), Overlap::No);
     }
 }

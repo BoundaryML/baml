@@ -13,21 +13,21 @@
 ///
 /// Pass `inner` to wrap another runner first — that is how a test asserts the
 /// inner runner reported failure, and it exercises runner composition.
-function expect_fail(inner: testing.TestRunner? = null) -> testing.TestRunner {
-    (run_once) -> testing.TestReportThunk {
-        let wrapped = if let runner: testing.TestRunner = inner {
-            runner(run_once)
+function expect_fail(own inner: testing.TestRunner? = null) -> testing.TestRunner {
+    (own run_once) -> testing.TestReportThunk |own inner| {
+        own wrapped = if borrow runner: testing.TestRunner = inner {
+            runner(own run_once)
         } else {
             run_once
         };
-        () -> testing.TestReport {
-            let report = wrapped();
-            let outcome: testing.Outcome = if (report.outcome == "pass") {
+        () -> testing.TestReport |own wrapped| {
+            own testing.TestReport { outcome, runs } = wrapped();
+            own inverted: testing.Outcome = if (outcome == "pass") {
                 "fail"
             } else {
                 "pass"
             };
-            testing.TestReport { outcome: outcome, runs: report.runs }
+            testing.TestReport { outcome: inverted, runs: own runs }
         }
     }
 }
@@ -38,78 +38,102 @@ function expect_fail(inner: testing.TestRunner? = null) -> testing.TestRunner {
 /// The child count is the only way to observe that a runner stopped early, so
 /// it is checked here rather than asserted: a mismatch has to surface as a
 /// failing testset, because a `TestSetRunner` is `throws never`.
-function expect_set_fail(inner: testing.TestSetRunner, ran: int) -> testing.TestSetRunner {
-    (children) -> testing.TestSetReport {
-        let report = inner(children);
-        let outcome: testing.Outcome = if (report.outcome != "pass" && report.results.length() == ran) {
+function expect_set_fail(own inner: testing.TestSetRunner, ran: int) -> testing.TestSetRunner {
+    (children) -> testing.TestSetReport |own inner| {
+        own testing.TestSetReport {
+            outcome,
+            passed,
+            failed,
+            total,
+            failed_names,
+            results,
+            result_names,
+        } = inner(children);
+        own inverted: testing.Outcome = if (outcome != "pass" && results.length() == ran) {
             "pass"
         } else {
             "fail"
         };
         testing.TestSetReport {
-            outcome: outcome,
-            passed: report.passed,
-            failed: report.failed,
-            total: report.total,
-            failed_names: report.failed_names,
-            results: report.results,
-            result_names: report.result_names,
+            outcome: inverted,
+            passed: passed,
+            failed: failed,
+            total: total,
+            failed_names: own failed_names,
+            results: own results,
+            result_names: own result_names,
         }
     }
 }
 
 testset "retry" with testing.Sequential() {
-    let attempts = 0;
+    own attempts = baml.sync.Mutex.new(0);
 
     test "passes once an attempt succeeds" with testing.Retry(3) {
-        attempts += 1;
-        assert.is_true(attempts >= 3);
+        attempts.with((a) -> {
+        a += 1;
+        assert.is_true(a >= 3);
+        })
     }
 
     test "stopped retrying at the first pass" {
-        assert.equal(attempts, 3);
+        attempts.with((a) -> {
+        assert.equal(a, 3);
+        })
     }
 }
 
 testset "retry exhausted" with testing.Sequential() {
-    let tries = 0;
+    own tries = baml.sync.Mutex.new(0);
 
     test "fails after max_attempts" with expect_fail(inner = testing.Retry(2)) {
-        tries += 1;
+        tries.with((t) -> {
+        t += 1;
         assert.is_true(false);
+        })
     }
 
     test "ran exactly max_attempts times" {
-        assert.equal(tries, 2);
+        tries.with((t) -> {
+        assert.equal(t, 2);
+        })
     }
 }
 
 // `Quorum(n, m)` runs the body `n` times and passes when at least `m` of those
 // runs passed — n is the run count, m the required passes.
 testset "quorum" with testing.Sequential() {
-    let runs = 0;
+    own runs = baml.sync.Mutex.new(0);
 
     test "passes when enough runs pass" with testing.Quorum(3, 2) {
-        runs += 1;
+        runs.with((r) -> {
+        r += 1;
         // Fails only on the third run, leaving 2 passes out of 3.
-        assert.is_true(runs != 3);
+        assert.is_true(r != 3);
+        })
     }
 
     test "ran every run, not just until the quorum was met" {
-        assert.equal(runs, 3);
+        runs.with((r) -> {
+        assert.equal(r, 3);
+        })
     }
 }
 
 testset "quorum shortfall" with testing.Sequential() {
-    let runs = 0;
+    own runs = baml.sync.Mutex.new(0);
 
     test "fails when too few runs pass" with expect_fail(inner = testing.Quorum(3, 3)) {
-        runs += 1;
-        assert.is_true(runs != 2);
+        runs.with((r) -> {
+        r += 1;
+        assert.is_true(r != 2);
+        })
     }
 
     test "still ran the full count" {
-        assert.equal(runs, 3);
+        runs.with((r) -> {
+        assert.equal(r, 3);
+        })
     }
 }
 
@@ -156,18 +180,24 @@ testset "fail fast stops at the first failure" with expect_set_fail(testing.Fail
 // Sequential runs children in registration order; each child records itself and
 // the last one checks the sequence.
 testset "sequential preserves order" with testing.Sequential() {
-    let order: string[] = [];
+    own order: baml.sync.Mutex<string[]> = baml.sync.Mutex.new([]);
 
     test "first" {
-        order.push("first");
+        order.with((o) -> {
+        o.push("first");
+        })
     }
 
     test "second" {
-        order.push("second");
+        order.with((o) -> {
+        o.push("second");
+        })
     }
 
     test "third sees the two before it" {
-        assert.equal(order.join(","), "first,second");
+        order.with((o) -> {
+        assert.equal(o.join(","), "first,second");
+        })
     }
 }
 

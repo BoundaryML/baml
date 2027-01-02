@@ -185,9 +185,22 @@ class Node {
     /// in the list of that name, or its place when the list is empty.
     _parts: Node[],
 
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            Node {
+                kind: self.kind,
+                part: self.part,
+                _id: self._id,
+                _is_changed: self._is_changed,
+                _pieces: self._pieces.clone(),
+                _parts: self._parts.clone(),
+            }
+        }
+    }
+
     /// The part called `part`, or null when it is not there: the value of a `return;`.
     function get(self, part: Part) -> Node? throws never {
-        self.list(part).at(0)
+        self.list(part).shift()
     }
 
     /// Every part called `part`: the `args` of a call.
@@ -202,8 +215,8 @@ class Node {
 
     /// Every node of a kind in it, but not in nodes of the kinds `skip`.
     function all(self, kind: Kind, skip: Kind[] = []) -> Node[] throws never {
-        let found: Node[] = [];
-        _find(self, kind, skip, found);
+        own found: Node[] = [];
+        _find(self, kind, skip, mut found);
         found
     }
 
@@ -219,8 +232,8 @@ class Node {
 
     /// Whether it calls what is written as `name`: `log.info(a)`, `first<int>(b)`.
     function is_call(self, name: string) -> bool throws never {
-        let callee = self.get("callee");
-        let named = if (callee?.kind == "GenericApplyExpr") {
+        own callee = self.get("callee");
+        own named = if (callee?.kind == "GenericApplyExpr") {
             callee?.get("base")
         } else {
             callee
@@ -230,11 +243,11 @@ class Node {
 
     /// A copy of a call that calls something else. Its type arguments stay.
     function with_callee(self, callee: string | Code) -> Node throws never {
-        let code: Code = match (callee) {
-            let text: string => Expr.new(text),
-            let code: Code => code,
+        own code: Code = match (callee) {
+            borrow text: string => Expr.new(text),
+            borrow code: Code => code.clone(),
         };
-        let old = self.get("callee");
+        own old = self.get("callee");
         if (old != null && old.kind == "GenericApplyExpr") {
             self.with("callee", old.with("base", code))
         } else {
@@ -249,14 +262,14 @@ class Node {
     /// Panics when the part is not there, like the `else` of an `if` without one:
     /// write the whole of it with a `quote`.
     function with(self, part: Part, code: Code | Code[]) -> Node throws never {
-        let copy = _with_all(self, (n) -> { n.part == part }, part, _codes(code));
+        own copy = _with_all(self, (n) -> { n.part == part }, part, _codes(code));
         if (part != "op") {
             return copy;
         }
         // Another operator does not bind as the old one did, on either side.
-        let sides: Part[] = ["lhs", "rhs", "operand"];
-        for (let side in sides) {
-            if let one: Node = copy.get(side) {
+        own sides: Part[] = ["lhs", "rhs", "operand"];
+        for (own side in sides) {
+            if own one: Node = copy.get(side) {
                 if (_parentheses(one, side) != null) {
                     copy = copy.with(side, Node { ...one, _id: 0 });
                 }
@@ -276,8 +289,13 @@ class Node {
     /// for no change, other code, or null to remove a line, an argument or another
     /// part of a list. A quote in the place of a line gives all of its lines.
     /// `skip` are kinds that it does not go into.
-    function map<E>(self, change: (Node) -> Code? throws E, skip: Kind[] = []) -> Node throws E {
-        _mapped(self, null, change, skip)[0]
+    function map<E>(
+        self,
+        mut change: mut (Node) -> Code? throws E,
+        skip: Kind[] = [],
+    ) -> Node throws E {
+        _mapped(self, null, mut change, skip).remove_at(0)
+            ?? baml.sys.panic("mapped root node produced no nodes")
     }
 
     /// The code as an expression, for what takes one.
@@ -309,43 +327,43 @@ class Node {
 }
 
 /// (internal)
-function _find(n: Node, kind: Kind, skip: Kind[], found: Node[]) -> void throws never {
+function _find(n: Node, kind: Kind, skip: Kind[], mut found: Node[]) -> void throws never {
     if (n.kind == kind) {
-        found.push(n);
+        found.push(n.clone());
     }
     if (!skip.includes(n.kind)) {
-        for (let part in n._parts) {
-            _find(part, kind, skip, found);
+        for (own i = 0; i < n._parts.length(); i += 1) {
+            _find(n._parts[i], kind, skip, mut found);
         }
     }
 }
 
 /// (internal)
 function _source_of(n: Node) -> _Source throws never {
-    let out: _Piece[] = [];
-    _write(n, out);
-    _Source { pieces: out }
+    own out: _Piece[] = [];
+    _write(n, mut out);
+    _Source { pieces: own out }
 }
 
 /// (internal)
-function _write(n: Node, out: _Piece[]) -> void throws never {
-    _append(out, n._pieces);
-    for (let part in n._parts) {
-        _write(part, out);
+function _write(n: Node, mut out: _Piece[]) -> void throws never {
+    _append(mut out, n._pieces.clone());
+    for (own i = 0; i < n._parts.length(); i += 1) {
+        _write(n._parts[i], mut out);
     }
 }
 
 // ─── Making nodes ────────────────────────────────────────────────────────────
 
 /// (internal)
-function _made(kind: Kind, part: Part?, text: string, parts: Node[]) -> Node throws never {
+function _made(kind: Kind, part: Part?, text: string, own parts: Node[]) -> Node throws never {
     Node {
         kind: kind,
         part: part,
         _id: 0,
         _is_changed: true,
         _pieces: if (text == "") { [] } else { [_made_up(text)] },
-        _parts: parts,
+        _parts: own parts,
     }
 }
 
@@ -353,12 +371,12 @@ function _made(kind: Kind, part: Part?, text: string, parts: Node[]) -> Node thr
 function _head_of(name: Name) -> Node throws never {
     Node {
         ..._made("Name", "head", "", []),
-        _pieces: name._source.pieces,
+        _pieces: name._source.pieces.clone(),
     }
 }
 
 /// (internal) `n` as the part `part` of a new node, between two texts.
-function _around(kind: Kind, before: string, part: Part, n: Node, after: string) -> Node
+function _around(kind: Kind, before: string, part: Part, own n: Node, after: string) -> Node
     throws never
 {
     _made(kind, null, "", [
@@ -371,9 +389,9 @@ function _around(kind: Kind, before: string, part: Part, n: Node, after: string)
 /// (internal)
 function _in_braces(n: Node) -> Node throws never {
     if (n.kind == "Block") {
-        n
+        n.clone()
     } else {
-        _around("Block", "{ ", "tail", n, " }")
+        _around("Block", "{ ", "tail", n.clone(), " }")
     }
 }
 
@@ -413,24 +431,24 @@ function _parentheses(n: Node, part: Part?) -> Kind? throws never {
 /// (internal) `code` as a node that can stand where `old` was.
 function _node_for(code: Code, old: Node) -> Node throws never {
     match (code) {
-        let node: Node => node,
-        let expr: Expr => expr.node(),
-        let type: Type => type.node(),
-        let name: Name => {
-            let head = _head_of(name);
+        borrow node: Node => node.clone(),
+        borrow expr: Expr => expr.node(),
+        borrow type: Type => type.node(),
+        borrow name: Name => {
+            own head = _head_of(name);
             match (old.kind) {
                 "Name" | "DottedName" => head,
-                "PathType" => _made("PathType", null, "", [head]),
-                _ => _made("PathExpr", null, "", [head]),
+                "PathType" => _made("PathType", null, "", [own head]),
+                _ => _made("PathExpr", null, "", [own head]),
             }
         },
-        let block: Block => {
-            let node = block.node();
-            let lines = node.lines();
+        borrow block: Block => {
+            own node = block.node();
+            own lines = node.lines();
             if (old.kind == "Block") {
                 node
             } else if (lines.length() == 1 && lines[0].part == "tail") {
-                lines[0]
+                lines.remove_at(0) ?? baml.sys.panic("lines has length 1")
             } else {
                 Node {
                     ...node,
@@ -445,29 +463,29 @@ function _node_for(code: Code, old: Node) -> Node throws never {
 /// (internal) `code` as a list.
 function _codes(code: Code | Code[]) -> Code[] throws never {
     match (code) {
-        let codes: Code[] => codes,
-        let code: Code => [code],
+        borrow codes: Code[] => codes.clone(),
+        borrow code: Code => [code.clone()],
     }
 }
 
 /// (internal) What `code` is where `old` was in a node of the kind `owner`. Only a
 /// line can become several.
 function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
-    if let same: Node = code {
+    if borrow same: Node = code {
         if (same._id != 0 && same._id == old._id) {
-            return [same];
+            return [same.clone()];
         }
     }
     // A block in place of a block keeps its variables to itself. After a `${`, a
     // `for` is another one.
     if (old.is_line() && old.kind != "Block" && owner != "TemplateInterp") {
-        if let block: Block = code {
-            let lines = block.node().lines().map((n) -> { _fitted(n, old) });
+        if borrow block: Block = code {
+            own lines = block.node().lines().map((n) -> { _fitted(n, old) });
             // The comments before `old` go before the first.
             return [
                 ...lines.slice(0, 1),
                 ...lines.slice(1, lines.length()).map((n) -> {
-                    Node { ...n, _id: 0 }
+                    Node { ...n.clone(), _id: 0 }
                 }),
             ];
         }
@@ -477,16 +495,16 @@ function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
 
 /// (internal) `n` with what it needs where `old` was.
 function _fitted(n: Node, old: Node) -> Node throws never {
-    let is_line = old.is_line();
-    let parentheses = _parentheses(n, old.part);
-    let in_parentheses = if (parentheses == null) {
-        n
+    own is_line = old.is_line();
+    own parentheses = _parentheses(n, old.part);
+    own in_parentheses = if (parentheses == null) {
+        n.clone()
     } else {
-        _around(parentheses, "(", "inner", n, ")")
+        _around(parentheses, "(", "inner", n.clone(), ")")
     };
-    let is_template = ["Token", "TemplateInterp", "TemplateFor", "TemplateIf"].includes(n.kind);
-    let fitted = if (!is_template && ["parts", "then_parts"].includes(old.part ?? "")) {
-        _around("TemplateInterp", "${", "tail", in_parentheses, "}")
+    own is_template = ["Token", "TemplateInterp", "TemplateFor", "TemplateIf"].includes(n.kind);
+    own fitted = if (!is_template && ["parts", "then_parts"].includes(old.part ?? "")) {
+        _around("TemplateInterp", "${", "tail", own in_parentheses, "}")
     } else if (old.kind == "Name" && n.kind != "Name") {
         baml.sys.panic(
             `\`${n}\` cannot stand for the name \`${old}\`: replace all of the code that the name is in`,
@@ -495,19 +513,19 @@ function _fitted(n: Node, old: Node) -> Node throws never {
         _in_braces(n)
     } else if (old.part == "else_branch") {
         if (n.kind == "IfExpr" || n.kind == "IfLetExpr") {
-            n
+            n.clone()
         } else {
             _in_braces(n)
         }
     } else if (old.part == "args" && (old.kind == "Arg" || old.kind == "Text") && n.kind != "Arg") {
         _made("Arg", null, "", [
             Node {
-                ...n,
+                ...n.clone(),
                 part: "value",
             },
         ])
     } else if (is_line && n.is_line()) {
-        n
+        n.clone()
     } else {
         in_parentheses
     };
@@ -547,97 +565,100 @@ function _separator(owner: Kind, part: Part?) -> string? throws never {
 /// (internal) `new` where the list `old` was, both with what is between the parts.
 /// The separator and the comments before a part stay with it.
 function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
-    let name = old[0].part;
-    let separator = _separator(owner, name);
-    let is_block = old[0].is_line();
+    own name = old[0].part;
+    own separator = _separator(owner, name);
+    own is_block = old[0].is_line();
     if (separator == null && new.length() != 1) {
         baml.sys.panic(
             `the \`${name ?? owner}\` of a \`${owner}\` is one piece of code, not ${new.length()}`,
         );
     }
-    let before: map<int, Node[]> = {};
-    let texts: Node[] = [];
-    for (let n in old) {
+    own before: map<int, Node[]> = {};
+    own texts: Node[] = [];
+    for (own i = 0; i < old.length(); i += 1) {
+        borrow n = old[i];
         if (n.kind == "Text") {
-            texts.push(n);
+            texts.push(n.clone());
         } else {
             if (n._id != 0) {
-                before.set(n._id, texts);
+                before.set(n._id, texts.take_all());
+            } else {
+                texts.clear();
             }
-            texts = [];
         }
     }
-    let between = _made("Text", name, separator ?? "", []);
+    own between = _made("Text", name, separator ?? "", []);
     // The `.` after the head of a path.
-    let is_led = old
+    own is_led = old
         .slice(0, old.find_index((n) -> { n.kind != "Text" }) ?? 0)
         .some((n) -> { n.part != null });
-    let out: Node[] = [];
-    for (let i = 0; i < new.length(); i += 1) {
-        let own = before.get(new[i]._id) ?? [];
-        if ((i > 0 || is_led) && !own.some((n) -> { n.part != null })) {
-            out.push(between);
+    own out: Node[] = [];
+    for (own i = 0; i < new.length(); i += 1) {
+        own leading = before.get(new[i]._id)?.clone() ?? [];
+        if ((i > 0 || is_led) && !leading.some((n) -> { n.part != null })) {
+            out.push(between.clone());
         }
-        for (let n in own) {
+        for (own n in leading) {
             if (i > 0 || is_led || n.part == null) {
-                out.push(n);
+                out.push(own n);
             }
         }
-        out.push(new[i]);
+        out.push(new[i].clone());
     }
     // Without a `;`, `{ }` would be a map, and the last line a value.
     if (is_block && (new.is_empty() || new[new.length() - 1].part == "stmts")) {
-        out.push(between);
+        out.push(own between);
     } else if (new.is_empty()) {
         out.push(_made("Text", name, "", []));
     } else if (new.length() == 1 && ["TupleExpr", "TupleType", "TuplePattern"].includes(owner)) {
         // `(1)` is `1`.
-        out.push(between);
+        out.push(own between);
     }
     out
 }
 
 /// (internal) A copy in which `change` says what stands for each part, or `n` itself
 /// when that is null, for no change, for all of them.
-function _with_parts<E>(n: Node, change: (Node) -> Node[]? throws E) -> Node throws E {
-    let changes: Node[]?[] = n._parts.map(change);
+function _with_parts<E>(n: Node, mut change: mut (Node) -> Node[]? throws E) -> Node throws E {
+    own changes: Node[]?[] = n._parts.map(mut change);
     if (!changes.some((new) -> { new != null })) {
-        return n;
+        return n.clone();
     }
-    let is_same_list = (a: Node, b: Node) -> bool throws never {
+    borrow is_same_list = (a: Node, b: Node) -> bool throws never {
         a.part == b.part || a.is_line() && b.is_line()
     };
-    let out: Node[] = [];
-    let i = 0;
+    own out: Node[] = [];
+    own i = 0;
     while (i < n._parts.length()) {
-        let first = n._parts[i];
-        let last = i;
+        borrow first = n._parts[i];
+        own last = i;
         if (first.part != null) {
             last = n._parts.find_last_index((other) -> { is_same_list(first, other) }) ?? i;
         }
-        let old = n._parts.slice(i, last + 1);
-        let is_new = false;
-        let parts: Node[] = [];
-        for (let one in old) {
-            let new = changes[i];
+        own old = n._parts.slice(i, last + 1);
+        own is_new = false;
+        own parts: Node[] = [];
+        for (own j = 0; j < old.length(); j += 1) {
+            borrow one = old[j];
+            borrow new = changes[i];
             if (new != null) {
                 is_new = true;
-                _append(parts, new);
+                _append(mut parts, new.clone());
             } else if (one.kind != "Text") {
-                parts.push(one);
+                parts.push(one.clone());
             }
             i += 1;
         }
-        _append(out, if (is_new) {
+        _append(mut out, if (is_new) {
             _list(n.kind, old, parts)
         } else {
             old
         });
     }
     Node {
-        ...n,
+        ...n.clone(),
         _is_changed: true,
-        _parts: out,
+        _parts: own out,
     }
 }
 
@@ -645,57 +666,62 @@ function _with_parts<E>(n: Node, change: (Node) -> Node[]? throws E) -> Node thr
 function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, codes: Code[]) -> Node
     throws never
 {
-    let first = n._parts.find(is_old)
+    borrow first = n._parts.find((one) -> { is_old(one) })
         ?? baml.sys.panic(`\`${n}\` has no \`${part}\`: write all of it with a quote`);
-    let old = n.children().filter(is_old);
-    let ids = codes.map((code) -> {
+    own old = n.children().filter((one) -> { is_old(one) });
+    own ids = codes.map((code) -> {
         match (code) {
-            let node: Node => node._id,
+            borrow node: Node => node._id,
             _ => 0,
         }
     });
-    let placed: Node[] = [];
-    for (let i = 0; i < codes.length(); i += 1) {
+    own placed: Node[] = [];
+    for (own i = 0; i < codes.length(); i += 1) {
         // Where it was, or the place of one that is gone, or a new place.
-        let at = old.find((one) -> { one._id != 0 && one._id == ids[i] })
+        own at = old.find((one) -> { one._id != 0 && one._id == ids[i] })?.clone()
             ?? old.slice(i, i + 1).find((one) -> {
                 !ids.includes(one._id)
-            })
-            ?? Node { ...first, _id: 0 };
+            })?.clone()
+            ?? Node { ...first.clone(), _id: 0 };
         if (at.is_line() && i == codes.length() - 1) {
-            at = Node {
+            own at_tail = Node {
                 ...at,
                 part: "tail",
             };
+            _append(mut placed, _placed(codes[i], at_tail, n.kind));
+        } else {
+            _append(mut placed, _placed(codes[i], at, n.kind));
         }
-        _append(placed, _placed(codes[i], at, n.kind));
     }
     // All of them stand for the first old one.
-    let is_placed = false;
-    _with_parts(n, (one) -> {
+    own is_placed = false;
+    _with_parts(n, (one) -> |mut is_placed| {
         if (!is_old(one)) {
             null
         } else if (is_placed) {
             []
         } else {
             is_placed = true;
-            placed
+            placed.clone()
         }
     })
 }
 
 /// (internal) What `change` makes of `n`, which is in a node of the kind `owner`.
-function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, skip: Kind[]) -> Node[]
-    throws E
-{
-    let inner = if (skip.includes(n.kind)) {
-        n
+function _mapped<E>(
+    n: Node,
+    owner: Kind?,
+    mut change: mut (Node) -> Code? throws E,
+    skip: Kind[],
+) -> Node[] throws E {
+    own inner = if (skip.includes(n.kind)) {
+        n.clone()
     } else {
-        _with_parts(n, (part) -> {
+        _with_parts(n, (part) -> |mut change| {
             if (part.kind == "Text" || part.kind == "Token") {
                 return null;
             }
-            let parts = _mapped(part, n.kind, change, skip);
+            own parts = _mapped(part, n.kind, mut change, skip);
             if (parts.length() != 1 || parts[0]._is_changed) {
                 parts
             } else {
@@ -703,7 +729,7 @@ function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, ski
             }
         })
     };
-    match (change(inner)) {
+    match (own change(inner)) {
         null => {
             if (owner != null && _separator(owner, n.part) != null) {
                 []
@@ -718,7 +744,7 @@ function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, ski
                 baml.sys.panic(`\`${n}\` cannot be removed: its value is used`)
             }
         },
-        let code: Code => _placed(code, n, owner),
+        own code: Code => _placed(code, n, owner),
     }
 }
 
@@ -751,21 +777,21 @@ function _is_name(n: Node?, name: Name) -> bool throws never {
     if (n == null) {
         return false;
     }
-    let source = _source_of(n);
+    own source = _source_of(n);
     source == name._source && source.pieces[0].file == name._source.pieces[0].file
 }
 
 /// (internal)
 function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
-    let fail = () -> never throws never {
+    borrow fail = () -> never throws never {
         baml.sys.panic(
             `cannot rename \`${from}\` to \`${to}\`: \`${n}\` would mean something else`,
         )
     };
-    let is_path = n.kind == "PathExpr";
+    own is_path = n.kind == "PathExpr";
     // `Order { total }` is `Order { total: total }`.
-    let is_short_field = n.kind == "ObjectField" && n.get("value") == null;
-    let used: Node? = if (is_path) {
+    own is_short_field = n.kind == "ObjectField" && n.get("value") == null;
+    own used: Node? = if (is_path) {
         n.get("head")
     } else if (is_short_field) {
         n.get("key")
@@ -779,22 +805,22 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
         return if (is_path) {
             n.with("head", to)
         } else {
-            let value = _made("PathExpr", "value", "", [_head_of(to)]);
+            own value = _made("PathExpr", "value", "", [_head_of(to)]);
             Node {
-                ...n,
+                ...n.clone(),
                 _is_changed: true,
-                _parts: [...n._parts, _made("Text", null, ": ", []), value],
+                _parts: [...n._parts.clone(), _made("Text", null, ": ", []), own value],
             }
         };
     }
     if (is_path) {
-        return n;
+        return n.clone();
     }
-    let declaring: Part[] = ["pattern", "params", "binding", "trace", "header", "open"];
-    let outside: Part[] = ["init", "scrutinee", "iter", "else_branch", "header", "open"];
-    let is_declared = false;
-    for (let part in n.children()) {
-        let name = part.part ?? "body";
+    own declaring: Part[] = ["pattern", "params", "binding", "trace", "header", "open"];
+    own outside: Part[] = ["init", "scrutinee", "iter", "else_branch", "header", "open"];
+    own is_declared = false;
+    for (own part in n.children()) {
+        own name = part.part ?? "body";
         if (declaring.includes(name)) {
             is_declared = is_declared || _declares(part, from);
             if (_declares(part, to)) {
@@ -812,9 +838,9 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
     ) {
         fail();
     }
-    let is_after = false;
-    _with_parts(n, (part) -> {
-        let name = part.part ?? "body";
+    own is_after = false;
+    _with_parts(n, (part) -> |mut is_after| {
+        own name = part.part ?? "body";
         if (
             is_after
                 || n.kind == "QuoteExpr"
@@ -825,9 +851,9 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
         }
         // What comes after it is about that variable.
         is_after = part.kind == "LetStmt" && _declares(part, from);
-        let renamed = _renamed(part, from, to);
+        own renamed = _renamed(part, from, to);
         if (renamed._is_changed) {
-            [renamed]
+            [own renamed]
         } else {
             null
         }
@@ -866,13 +892,13 @@ rust function _reply(message: string) -> string? throws never
 function _ask(wanted: "a block" | "an expression" | "a type", source: _Source) -> Node
     throws never
 {
-    let pieces = source.pieces;
-    let question = _Question {
+    borrow pieces = source.pieces;
+    own question = _Question {
         wanted: wanted,
-        pieces: pieces,
+        pieces: pieces.clone(),
     };
-    let tree = {
-        let reply: string = _reply(`parse ${baml.json.stringify(question)}`) else {
+    own tree = {
+        own reply: string = _reply(`parse ${baml.json.stringify(question)}`) else {
             baml.sys.panic(
                 "only a macro can look into code, while the compiler runs it",
             )
@@ -881,35 +907,51 @@ function _ask(wanted: "a block" | "an expression" | "a type", source: _Source) -
     } catch (e) {
         _ => baml.sys.panic(`the compiler did not answer: ${e}`),
     };
-    if let error: string = tree.error {
+    if borrow error: string = tree.error {
         baml.sys.panic(`\`${source.text()}\` is not ${wanted}: ${error}`);
     }
     // Two trees of the same code have the same numbers, which other trees do not
     // have. They are too small to overflow.
-    let state = baml.hash.DefaultHasher.new();
+    own state = baml.hash.DefaultHasher.new();
     wanted.hash(state);
-    for (let piece in pieces) {
+    for (own i = 0; i < pieces.length(); i += 1) {
+        borrow piece = pieces[i];
         `${piece.file}:${piece.at}:${piece.text}`.hash(state);
     }
-    let first = (state.finish() >> 2 & (1 << 61) - 1) + 1;
-    let nodes: Node[] = [];
-    for (let i = 0; i < tree.nodes.length(); i += 3) {
-        let node = Node {
-            kind: tree.kinds[tree.nodes[i]],
-            part: tree.parts[tree.nodes[i + 1]],
-            _id: first + nodes.length(),
-            _is_changed: false,
-            _pieces: [],
-            _parts: [],
-        };
-        if (i > 0) {
-            nodes[tree.nodes[i + 2]]._parts.push(node);
+    own first = (state.finish() >> 2 & (1 << 61) - 1) + 1;
+    own node_count = tree.nodes.length() / 3;
+    own node_pieces: _Piece[][] = baml.Array.generate(node_count, (_) -> _Piece[] { [] });
+    for (own i = 0; i < tree.texts.length(); i += 1) {
+        borrow piece = pieces[tree.places[3 * i + 1]];
+        node_pieces[tree.places[3 * i]].push(
+            _cut(piece, tree.texts[i], tree.places[3 * i + 2]),
+        );
+    }
+    own node_parts: Node[][] = baml.Array.generate(node_count, (_) -> Node[] { [] });
+    own idx = node_count - 1;
+    while (idx >= 0) {
+        own my_parts: Node[] = [];
+        while (true) {
+            match (own node_parts[idx].pop()) {
+                own child: Node => {
+                    my_parts.push(own child);
+                },
+                null => break,
+            }
         }
-        nodes.push(node);
+        own node = Node {
+            kind: tree.kinds[tree.nodes[3 * idx]],
+            part: tree.parts[tree.nodes[3 * idx + 1]],
+            _id: first + idx,
+            _is_changed: false,
+            _pieces: node_pieces[idx].take_all(),
+            _parts: own my_parts,
+        };
+        if (idx == 0) {
+            return node;
+        }
+        node_parts[tree.nodes[3 * idx + 2]].push(own node);
+        idx -= 1;
     }
-    for (let i = 0; i < tree.texts.length(); i += 1) {
-        let piece = pieces[tree.places[3 * i + 1]];
-        nodes[tree.places[3 * i]]._pieces.push(_cut(piece, tree.texts[i], tree.places[3 * i + 2]));
-    }
-    nodes[0]
+    baml.sys.panic("tree has no root node")
 }

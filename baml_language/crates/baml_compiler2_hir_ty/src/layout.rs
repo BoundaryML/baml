@@ -216,6 +216,41 @@ pub fn class_fields<'db>(
         .collect()
 }
 
+/// The class's fields in declaration (= slot) order as `(name, is_mut, ty)`,
+/// typed in the class's own generic frame ([`class_generic_params`]), working
+/// uniformly for both source classes and mounted/external classes.
+pub fn class_fields_with_mutability<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+) -> Vec<(Name, bool, Ty)> {
+    match class {
+        DeclRef::Source(class) => {
+            let data = item_data::class_data(db, class);
+            resolve_class_fields(db, class)
+                .iter()
+                .zip(&data.fields)
+                .map(|((name, ty), fd)| (name.clone(), fd.is_mut, ty.clone()))
+                .collect()
+        }
+        DeclRef::External(class) => extern_class_row(db, class)
+            .body
+            .fields()
+            .iter()
+            .map(|(name, ty, attrs)| (name.clone(), attrs.is_mut, ty.clone()))
+            .collect(),
+    }
+}
+
+/// Resolve `(name, is_mut, ty)` for every field of `decl` (either a source
+/// class or a mounted/external class), typed in the class's generic frame.
+pub fn resolve_any_class_fields(
+    db: &dyn baml_compiler2_hir::Db,
+    decl: &DeclName,
+) -> Option<Vec<(Name, bool, Ty)>> {
+    let class = class_ref_of(db, decl)?;
+    Some(class_fields_with_mutability(db, class))
+}
+
 pub fn class_field_count<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> usize {
     declared_class_fields(db, class).count()
 }
@@ -308,6 +343,44 @@ pub fn drop_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> 
         baml_compiler2_hir::package::lang_roots(db),
         baml_base::DROP_INTERFACE,
     )
+}
+
+pub fn clone_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
+    baml_type::normalize::well_known_decl(
+        baml_compiler2_hir::package::lang_roots(db),
+        baml_type::normalize::WellKnownHead::Clone,
+    )
+}
+
+/// Returns `Some(class)` when `block` is an auto-derived
+/// `implements baml.Clone {}` block (empty method list on a non-rust class).
+pub fn is_auto_derive_clone_impl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ImplLoc<'db>,
+    interface_head: &DeclName,
+    for_ty_pattern: &baml_type::Ty,
+) -> Option<ClassLoc<'db>> {
+    if clone_interface_head(db).as_ref() != Some(interface_head) {
+        return None;
+    }
+    if !item_data::impl_block_data(db, block).methods.is_empty() {
+        return None;
+    }
+    let class = item_data::impl_enclosing_class(db, block).or_else(|| match for_ty_pattern {
+        baml_type::Ty::Class(decl, _) => match class_ref_of(db, decl)? {
+            DeclRef::Source(class) => Some(class),
+            DeclRef::External(_) => None,
+        },
+        _ => None,
+    })?;
+    item_data::class_data(db, class)
+        .rust_type
+        .is_none()
+        .then_some(class)
+}
+
+pub fn class_has_drop_impl<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassLoc<'db>) -> bool {
+    drop_interface_head(db).is_some_and(|head| class_in_body_impl_for(db, class, &head).is_some())
 }
 
 /// The interface `block` implements.
@@ -947,6 +1020,52 @@ pub fn interface_field_ty<'db>(
             .fields
             .get(index)
             .map(|(_, ty, ..)| ty.clone()),
+    }
+}
+
+/// The interface's declared fields as `(name, is_mut, ty)`, typed in the
+/// interface's generic frame, working uniformly for both source and
+/// mounted/external interfaces.
+pub fn interface_fields_with_mutability<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<(Name, bool, Ty)> {
+    match interface {
+        DeclRef::Source(interface) => {
+            let data = item_data::interface_data(db, interface);
+            crate::interfaces::resolve_interface_fields(db, interface)
+                .iter()
+                .zip(&data.fields)
+                .map(|((name, ty), fd)| (name.clone(), fd.is_mut, ty.clone()))
+                .collect()
+        }
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .fields
+            .iter()
+            .map(|(name, ty, attrs)| (name.clone(), attrs.is_mut, ty.clone()))
+            .collect(),
+    }
+}
+
+/// Resolve `(name, is_mut, ty)` for every field of `decl` (either a source
+/// interface or a mounted/external interface).
+pub fn resolve_any_interface_fields(
+    db: &dyn baml_compiler2_hir::Db,
+    decl: &DeclName,
+) -> Option<Vec<(Name, bool, Ty)>> {
+    let interface = interface_ref_of(db, decl)?;
+    Some(interface_fields_with_mutability(db, interface))
+}
+
+/// The interface's declared generic parameters (excluding `Self`), working
+/// uniformly for both source and mounted/external interfaces.
+pub fn interface_generic_params<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> Vec<ParamTy> {
+    match interface {
+        DeclRef::Source(interface) => crate::lower::interface_declared_params(db, interface),
+        DeclRef::External(interface) => extern_interface_row(db, interface).generic_params.to_vec(),
     }
 }
 

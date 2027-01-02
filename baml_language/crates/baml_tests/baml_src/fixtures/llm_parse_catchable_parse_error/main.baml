@@ -9,7 +9,7 @@
 // (shared with the network/streaming path), so the documented
 // `catch (baml.errors.ParseError)` pattern was flagged E0063 `unreachable arm`.
 //
-const GPT4o = openai.ResponsesClient.new(
+global GPT4o = openai.ResponsesClient.new(
     model = "gpt-4o",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -30,14 +30,18 @@ function ExtractInvoice_spec(text: string) -> ai.FunctionSpec<Invoice> {
         spec_name: "ExtractInvoice",
         target_function: ExtractInvoice,
         args: { "text": text },
-        default_client: ai.clients.resolve(GPT4o),
+        default_client: ai.clients.resolve(openai.ResponsesClient.new(
+            model = "gpt-4o",
+            api_key = "test-key",
+            base_url = "http://localhost:1234",
+        )),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`extract an invoice from ${text}`,
     }
 }
 
-function ExtractInvoice(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Invoice {
-    ExtractInvoice_spec(text = text).call(client = client, on_event = on_event)
+function ExtractInvoice(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> Invoice {
+    ExtractInvoice_spec(text = text).call(client = own client, on_event = own on_event)
 }
 
 function ExtractInvoice_parse(json: string) -> Invoice {

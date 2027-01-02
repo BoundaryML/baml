@@ -80,7 +80,7 @@ class TimeZoneOffset {
                 message: "TimeZoneOffset out of range: must be within ±24 hours",
             };
         }
-        let nanoseconds = (hours * 60 + minutes) * 60 * 1000000000;
+        own nanoseconds = (hours * 60 + minutes) * 60 * 1000000000;
         if (nanoseconds > 86400000000000 || nanoseconds < -86400000000000) {
             throw root.errors.InvalidArgument {
                 message: "TimeZoneOffset out of range: must be within ±24 hours",
@@ -113,9 +113,9 @@ class TimeZoneOffset {
     function from_timezone(timezone: string, at: Instant) -> TimeZoneOffset
         throws UnknownTimezoneError
     {
-        match (_tz_offset_at(timezone, at._nanoseconds)) {
+        match (own _tz_offset_at(timezone, at._nanoseconds)) {
             null => throw UnknownTimezoneError { timezone: timezone },
-            let offset => TimeZoneOffset {
+            own offset => TimeZoneOffset {
                 _nanoseconds: offset ?? 0,
             },
         }
@@ -157,13 +157,13 @@ class TimeZoneOffset {
     function from_duration(duration: Duration) -> TimeZoneOffset
         throws root.errors.InvalidArgument
     {
-        let ns = duration._nanoseconds;
+        own ns = duration._nanoseconds;
         if (ns < -86400000000000n || ns > 86400000000000n) {
             throw root.errors.InvalidArgument {
                 message: "TimeZoneOffset out of range: must be within ±24 hours",
             };
         }
-        let offset_ns = ns.to_int() catch (_) {
+        own offset_ns = ns.to_int() catch (_) {
             root.errors.InvalidArgument => {
                 throw root.errors.InvalidArgument {
                     message: "TimeZoneOffset out of range: must be within ±24 hours",

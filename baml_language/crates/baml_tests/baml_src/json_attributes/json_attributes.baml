@@ -34,7 +34,7 @@ class Config {
     id: string,
     type: string,
     @baml.json.Flatten
-    extra: map<string, json>,
+    mut extra: map<string, json>,
 }
 
 class Plain {
@@ -132,25 +132,25 @@ class BindingOther {
 type AnyBinding = Storage | Queue | Ai | BindingOther
 
 function binding(text: string) -> string {
-    let read = baml.json.decode<AnyBinding>(text) catch (e) {
+    own read = baml.json.decode<AnyBinding>(text) catch (e) {
         baml.json.DecodeError => return "error",
         baml.json.ParseError => return "parse error",
     };
-    let parsed = baml.json.to<AnyBinding>(baml.json.parse(text)) catch (e) {
+    own parsed = baml.json.to<AnyBinding>(baml.json.parse(text)) catch (e) {
         baml.json.DecodeError => return "error",
         baml.json.ParseError => return "parse error",
     };
     match (parsed) {
-        let b: Storage => {}
-        let b: Queue => {}
-        let b: Ai => {}
-        let b: BindingOther => {}
+        borrow b: Storage => {}
+        borrow b: Queue => {}
+        borrow b: Ai => {}
+        borrow b: BindingOther => {}
     }
     match (read) {
-        let b: Storage => "s3",
-        let b: Queue => "sqs",
-        let b: Ai => "ai",
-        let b: BindingOther => "other",
+        borrow b: Storage => "s3",
+        borrow b: Queue => "sqs",
+        borrow b: Ai => "ai",
+        borrow b: BindingOther => "other",
     }
 }
 
@@ -165,14 +165,14 @@ function read_network(text: string) -> Network throws baml.json.ParseError | bam
 }
 
 function kind(text: string) -> string {
-    let network = read_network(text) catch (e) {
+    own network = read_network(text) catch (e) {
         baml.json.DecodeError => return "error",
         baml.json.ParseError => return "parse error",
     };
     match (network) {
-        let n: ByoVpc => "byo " + n.vpcId,
-        let n: UseDefault => "default",
-        let n: NetworkOther => "other " + n.type,
+        borrow n: ByoVpc => "byo " + n.vpcId,
+        borrow n: UseDefault => "default",
+        borrow n: NetworkOther => "other " + n.type,
     }
 }
 
@@ -199,11 +199,11 @@ testset "json attributes" {
         assert.equal(kind(`{"type":"byo-vpc-aws","vpcId":"v","privateSubnets":[]}`), "error");
     }
     test "the fallback writes what it read" {
-        let text = `{"foo":1,"type":"future"}`;
+        own text = `{"foo":1,"type":"future"}`;
         assert.equal(out(read_network(text)), text);
     }
     test "omit nulls and renames write" {
-        let n = ByoVpc { privateSubnets: ["a"], securityGroups: null, type: "byo-vpc-aws", vpcId: "v" };
+        own n = ByoVpc { privateSubnets: ["a"], securityGroups: null, type: "byo-vpc-aws", vpcId: "v" };
         assert.equal(out(n), `{"private_subnet_ids":["a"],"type":"byo-vpc-aws","vpc_id":"v"}`);
     }
     test "omit nulls is the class's own" {
@@ -211,10 +211,10 @@ testset "json attributes" {
         assert.equal(out(Settings { network: null, name: "x" }), `{"name":"x"}`);
     }
     test "a flattened class in a union is not skipped" {
-        let c = baml.json.decode<Config | Plain2>(`{"id":"i","type":"t","a":1}`);
+        own c = baml.json.decode<Config | Plain2>(`{"id":"i","type":"t","a":1}`);
         match (c) {
-            let c: Config => { assert.equal(c.extra.length(), 1); }
-            let p: Plain2 => { assert.equal(p.id, "not this member"); }
+            borrow c: Config => { assert.equal(c.extra.length(), 1); }
+            borrow p: Plain2 => { assert.equal(p.id, "not this member"); }
         }
     }
     test "a flatten field shares no key with a renamed field" {
@@ -222,13 +222,13 @@ testset "json attributes" {
         assert.equal(out(FlattenLast { id: "i", extra: {"a": 1} }), `{"extra":"i","a":1}`);
     }
     test "only the tag decides: a wrong literal elsewhere fails as that member" {
-        let wrong = baml.json.decode<Scope>(`{"type":"manager","role":"viewer"}`) catch (e) {
+        own wrong = baml.json.decode<Scope>(`{"type":"manager","role":"viewer"}`) catch (e) {
             baml.json.DecodeError => TaggedScope { role: "admin", type: "manager" },
             baml.json.ParseError => OtherScope { type: "UNKNOWN", raw: {} },
         };
         match (wrong) {
-            let t: TaggedScope => { assert.equal(t.role, "admin"); }
-            let o: OtherScope => { assert.equal(o.type, "this is not an unknown member"); }
+            borrow t: TaggedScope => { assert.equal(t.role, "admin"); }
+            borrow o: OtherScope => { assert.equal(o.type, "this is not an unknown member"); }
         }
     }
     test "a second tag is read when the first leaves several members" {
@@ -244,19 +244,19 @@ testset "json attributes" {
         assert.equal(binding(`{"type":"storage","service":null}`), "error");
     }
     test "a flatten map is a copy that refuses a cycle" {
-        let src = baml.json.parse(`{"id":"i","type":"t","n":{"a":1}}`);
-        let c = baml.json.to<Config>(src);
-        match (c.extra["n"]) {
-            let m: map<string, json> => { m["a"] = 2; }
+        own src = baml.json.parse(`{"id":"i","type":"t","n":{"a":1}}`);
+        own c = baml.json.to<Config>(src);
+        match (borrow mut c.extra["n"]) {
+            borrow mut m: map<string, json> => { m["a"] = 2; }
             _ => {}
         }
         assert.equal(baml.json.stringify(src), `{"id":"i","type":"t","n":{"a":1}}`);
     }
     test "a tag of the fallback's kind reaches the fallback" {
-        let read = baml.json.decode<StringTag | NumberFallback>(`{"code":2}`);
+        own read = baml.json.decode<StringTag | NumberFallback>(`{"code":2}`);
         match (read) {
-            let s: StringTag => { assert.equal(s.code, "not this member"); }
-            let n: NumberFallback => { assert.equal(n.raw.length(), 1); }
+            borrow s: StringTag => { assert.equal(s.code, "not this member"); }
+            borrow n: NumberFallback => { assert.equal(n.raw.length(), 1); }
         }
     }
     test "a flatten key beside an omitted field is written" {
@@ -266,21 +266,21 @@ testset "json attributes" {
         assert.equal(out(Binding { region: null, bucket: null }), `{"region":null}`);
     }
     test "a union inside a class" {
-        let s = baml.json.decode<Settings>(`{"network":{"type":"future"}}`);
+        own s = baml.json.decode<Settings>(`{"network":{"type":"future"}}`);
         assert.equal(out(s), `{"network":{"type":"future"}}`);
     }
     test "flatten reads and writes" {
-        let text = `{"id":"i","type":"t","a":{"k":1},"b":null}`;
-        let c = baml.json.decode<Config>(text);
+        own text = `{"id":"i","type":"t","a":{"k":1},"b":null}`;
+        own c = baml.json.decode<Config>(text);
         assert.equal(c.extra.length(), 2);
         assert.equal(out(c), text);
     }
     test "to reads the same as decode" {
-        let c = baml.json.to<Config>(baml.json.parse(`{"id":"i","type":"t","a":1}`));
+        own c = baml.json.to<Config>(baml.json.parse(`{"id":"i","type":"t","a":1}`));
         assert.equal(c.extra.length(), 1);
     }
     test "a declared field beats a flattened key" {
-        let c = Config { id: "real", type: "t", extra: {"id": "from-extra", "b": 1} };
+        own c = Config { id: "real", type: "t", extra: {"id": "from-extra", "b": 1} };
         assert.equal(out(c), `{"id":"real","type":"t","b":1}`);
     }
     test "enum rename" {
@@ -289,7 +289,7 @@ testset "json attributes" {
     }
     test "rename beats alias" {
         assert.equal(out(Both { value: "x" }), `{"wire":"x"}`);
-        let aliased = baml.json.stringify(Both { value: "x" }, naming = baml.json.Naming.Aliased);
+        own aliased = baml.json.stringify(Both { value: "x" }, naming = baml.json.Naming.Aliased);
         assert.equal(aliased, `{"wire":"x"}`);
     }
 }

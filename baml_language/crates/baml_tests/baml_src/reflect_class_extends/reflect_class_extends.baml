@@ -74,8 +74,8 @@ class ExtNotAnInterface {
 }
 
 function ext_field_names(class_t: reflect.Class) -> string {
-    let names = "";
-    for (let field in class_t.fields()) {
+    own names = "";
+    for (borrow field in class_t.fields()) {
         if (names != "") {
             names += ",";
         }
@@ -85,9 +85,9 @@ function ext_field_names(class_t: reflect.Class) -> string {
 }
 
 test "extends_adds_the_interface_fields_then_the_given_ones" {
-    let foo_t = reflect.Class.extends<ExtFoo>("Foo", { "c": int.type() });
+    own foo_t = reflect.Class.extends<ExtFoo>("Foo", { "c": int.type() });
     let type Foo = foo_t.as_type();
-    let foo: ExtFoo = baml.json.decode<Foo>(`{"a":1,"b":2,"c":3}`) else {
+    own foo: ExtFoo = baml.json.decode<Foo>(`{"a":1,"b":2,"c":3}`) else {
         throw "the extended class does not implement ExtFoo"
     };
     assert.equal(ext_field_names(foo_t), "a,b,c");
@@ -96,8 +96,8 @@ test "extends_adds_the_interface_fields_then_the_given_ones" {
 }
 
 test "extends_implements_the_requires_closure_base_first" {
-    let foo_bar_t = reflect.Class.extends<ExtFooBar>("FooBar", { "d": float.type() });
-    let ty = foo_bar_t.as_type();
+    own foo_bar_t = reflect.Class.extends<ExtFooBar>("FooBar", { "d": float.type() });
+    own ty = foo_bar_t.as_type();
     assert.equal(ext_field_names(foo_bar_t), "a,b,c,d");
     assert.is_true(ty.implements(reflect.Type.of<ExtHasA>()));
     assert.is_true(ty.implements(reflect.Type.of<ExtHasB>()));
@@ -105,8 +105,8 @@ test "extends_implements_the_requires_closure_base_first" {
 }
 
 test "extends_takes_a_diamond_interface_once" {
-    let diamond_t = reflect.Class.extends<ExtDiamond>("Diamond", { "d": int.type() });
-    let ty = diamond_t.as_type();
+    own diamond_t = reflect.Class.extends<ExtDiamond>("Diamond", { "d": int.type() });
+    own ty = diamond_t.as_type();
     assert.equal(ext_field_names(diamond_t), "a,left,right,d");
     assert.is_true(ty.implements(reflect.Type.of<ExtHasA>()));
     assert.is_true(ty.implements(reflect.Type.of<ExtLeft>()));
@@ -115,26 +115,26 @@ test "extends_takes_a_diamond_interface_once" {
 }
 
 test "extends_takes_kind_views_as_field_types" {
-    let item_t = reflect.Class.new("ExtItem", { "x": int.type() });
-    let list_t = reflect.Class.extends<ExtFoo>("ItemList", { "first": item_t, "items": item_t.array() });
+    own item_t = reflect.Class.new("ExtItem", { "x": int.type() });
+    own list_t = reflect.Class.extends<ExtFoo>("ItemList", { "first": item_t, "items": item_t.array() });
     assert.equal(ext_field_names(list_t), "a,b,first,items");
     assert.is_true(list_t.fields()[2].type == item_t.as_type());
     assert.is_true(list_t.fields()[3].type == item_t.array().as_type())
 }
 
 test "extends_keeps_interface_field_docs" {
-    let foo_bar_t = reflect.Class.extends<ExtFooBar>(
+    own foo_bar_t = reflect.Class.extends<ExtFooBar>(
         "FooBar",
         { "d": int.type() },
     );
-    let source = foo_bar_t.to_baml();
+    own source = foo_bar_t.to_baml();
     assert.contains(source, "  /// The a field.\n  a: int\n");
     assert.contains(source, "  d: int")
 }
 
 test "extends_realizes_generic_requirements" {
-    let box_t = reflect.Class.extends<ExtNamedBox<int>>("NamedBox", {});
-    let ty = box_t.as_type();
+    own box_t = reflect.Class.extends<ExtNamedBox<int>>("NamedBox", {});
+    own ty = box_t.as_type();
     assert.equal(ext_field_names(box_t), "value,name");
     assert.is_true(box_t.fields()[0].type == int.type());
     assert.is_true(ty.implements(reflect.Type.of<ExtBox<int>>()));
@@ -142,15 +142,15 @@ test "extends_realizes_generic_requirements" {
 }
 
 test "extends_realizes_associated_field_types" {
-    let keyed_t = reflect.Class.extends<ExtKeyed<Key = string>>("Keyed", {});
+    own keyed_t = reflect.Class.extends<ExtKeyed<Key = string>>("Keyed", {});
     assert.equal(ext_field_names(keyed_t), "key");
     assert.is_true(keyed_t.fields()[0].type == string.type());
     assert.is_true(keyed_t.implements(reflect.Type.of<ExtKeyed<Key = string>>()))
 }
 
 test "extends_merges_a_field_two_interfaces_declare_at_one_type" {
-    let shares_t = reflect.Class.extends<ExtSharesA>("SharesA", {});
-    let ty = shares_t.as_type();
+    own shares_t = reflect.Class.extends<ExtSharesA>("SharesA", {});
+    own ty = shares_t.as_type();
     assert.equal(ext_field_names(shares_t), "a");
     assert.is_true(ty.implements(reflect.Type.of<ExtHasA>()));
     assert.is_true(ty.implements(reflect.Type.of<ExtAlsoA>()));
@@ -158,16 +158,16 @@ test "extends_merges_a_field_two_interfaces_declare_at_one_type" {
 }
 
 test "extends_adopts_interface_default_methods" {
-    let greeter_t = reflect.Class.extends<ExtGreeter>("Greeter", {});
+    own greeter_t = reflect.Class.extends<ExtGreeter>("Greeter", {});
     let type Greeter = greeter_t.as_type();
-    let greeter: ExtGreeter = baml.json.decode<Greeter>(`{"name":"Ada"}`) else {
+    own greeter: ExtGreeter = baml.json.decode<Greeter>(`{"name":"Ada"}`) else {
         throw "the extended class does not implement ExtGreeter"
     };
     assert.equal(greeter.greet(), "hello, Ada")
 }
 
 test "extends_rejects_a_given_field_an_interface_declares" {
-    let result = reflect.Class.extends<ExtFooBar>("FooBar", { "b": string.type() }) catch (e) {
+    own result = reflect.Class.extends<ExtFooBar>("FooBar", { "b": string.type() }) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].message
     };
     if (result is string) {
@@ -179,7 +179,7 @@ test "extends_rejects_a_given_field_an_interface_declares" {
 }
 
 test "extends_rejects_a_field_two_interfaces_declare_at_different_types" {
-    let result = reflect.Class.extends<ExtConflict>("Conflict", {}) catch (e) {
+    own result = reflect.Class.extends<ExtConflict>("Conflict", {}) catch (e) {
         reflect.errors.CompilationError => `${e.diagnostics.length()}|${e.diagnostics[0].message}`
     };
     if (result is string) {
@@ -191,10 +191,10 @@ test "extends_rejects_a_field_two_interfaces_declare_at_different_types" {
 }
 
 test "extends_rejects_an_interface_with_a_bodyless_method" {
-    let direct = reflect.Class.extends<ExtDescribed>("Described", {}) catch (e) {
+    own direct = reflect.Class.extends<ExtDescribed>("Described", {}) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].message
     };
-    let required = reflect.Class.extends<ExtRequiresDescribed>("Described", {}) catch (e) {
+    own required = reflect.Class.extends<ExtRequiresDescribed>("Described", {}) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].message
     };
     if (direct is string) {
@@ -212,10 +212,10 @@ test "extends_rejects_an_interface_with_a_bodyless_method" {
 }
 
 test "extends_rejects_a_type_that_is_not_an_interface" {
-    let primitive = reflect.Class.extends<int>("NotExtended", {}) catch (e) {
+    own primitive = reflect.Class.extends<int>("NotExtended", {}) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].message
     };
-    let class_arg = reflect.Class.extends<ExtNotAnInterface>("NotExtended", {}) catch (e) {
+    own class_arg = reflect.Class.extends<ExtNotAnInterface>("NotExtended", {}) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].message
     };
     if (primitive is string) {

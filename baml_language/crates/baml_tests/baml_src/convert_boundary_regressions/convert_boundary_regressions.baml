@@ -38,21 +38,21 @@ class GenericBox<T> {
     value: T,
 }
 
-const Dummy = openai.ChatClient.new(model = "gpt-4")
+global Dummy = openai.ChatClient.new(model = "gpt-4")
 
 function GenericExtract_spec<T>(text: string) -> ai.FunctionSpec<GenericBox<T>> {
     ai.FunctionSpec<GenericBox<T>> {
         spec_name: "GenericExtract",
         target_function: GenericExtract<T>,
         args: { "text": text },
-        default_client: ai.clients.resolve(Dummy),
+        default_client: openai.ChatClient.new(model = "gpt-4"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`x`,
     }
 }
 
-function GenericExtract<T>(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> GenericBox<T> {
-    GenericExtract_spec<T>(text = text).call(client = client, on_event = on_event)
+function GenericExtract<T>(text: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> GenericBox<T> {
+    GenericExtract_spec<T>(text = text).call(client = own client, on_event = own on_event)
 }
 
 test "generic spec with a generic output compiles" {

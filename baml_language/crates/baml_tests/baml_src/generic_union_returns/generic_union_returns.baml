@@ -30,29 +30,29 @@ function parse_model_step<T>(raw: string) -> ModelStep<T> {
 }
 
 function model_step_flattens_union_type_arg() -> bool {
-    let step = parse_model_step<FinalValue | string>(`"done"`);
+    own step = parse_model_step<FinalValue | string>(`"done"`);
     match (step.outcome) {
-        let value: string => value == "done",
-        let value: FinalValue => value.value == "never",
-        let calls: PendingCalls => calls.calls.length() == 99,
+        borrow value: string => value == "done",
+        borrow value: FinalValue => value.value == "never",
+        borrow calls: PendingCalls => calls.calls.length() == 99,
     }
 }
 
 function sap_parses_optional_json_null() -> bool {
-    let parsed = sap.parse<json?>(`null`);
+    own parsed = sap.parse<json?>(`null`);
     match (parsed) {
         null => true,
-        let value: json => value == "never",
+        borrow value: json => value == "never",
     }
 }
 
 function sap_parses_optional_json_value() -> bool {
-    let parsed = sap.parse<json?>(`true`);
+    own parsed = sap.parse<json?>(`true`);
     parsed == true
 }
 
 function sap_nullable_container_types_are_preserved() -> bool {
-    let parsed = sap.parse<ParsedNullableContainers>(
+    own parsed = sap.parse<ParsedNullableContainers>(
         `
             {
                   "empty_json": [],
@@ -64,14 +64,14 @@ function sap_nullable_container_types_are_preserved() -> bool {
     );
     // These annotations are the static regression: SAP must preserve each
     // declared container type through the nullable wrapper.
-    let empty_json: json[]? = parsed.empty_json;
-    let metadata: map<string, json>? = parsed.metadata;
-    let children: ParsedChild[]? = parsed.children;
-    let statuses: ParsedStatus[]? = parsed.statuses;
-    let empty_ok = (empty_json?.length() ?? -1) == 0;
-    let map_ok = (metadata?.length() ?? 0) == 1;
-    let children_ok = children?.at(0)?.name == "first";
-    let statuses_ok = statuses?.at(0) == ParsedStatus.Ready;
+    borrow empty_json: json[]? = parsed.empty_json;
+    borrow metadata: map<string, json>? = parsed.metadata;
+    borrow children: ParsedChild[]? = parsed.children;
+    borrow statuses: ParsedStatus[]? = parsed.statuses;
+    own empty_ok = (empty_json?.length() ?? -1) == 0;
+    own map_ok = (metadata?.length() ?? 0) == 1;
+    own children_ok = children?.at(0)?.name == "first";
+    own statuses_ok = statuses?.at(0) == ParsedStatus.Ready;
     empty_ok && map_ok && children_ok && statuses_ok
 }
 

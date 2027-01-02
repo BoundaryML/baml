@@ -1,7 +1,7 @@
 class TpiName { name: string }
-class TpiCounter { n: int }
+class TpiCounter { mut n: int }
 
-function tpi_counted(counter: TpiCounter) -> (int, string)? {
+function tpi_counted(mut counter: TpiCounter) -> (int, string)? {
     counter.n += 1;
     (counter.n, "x")
 }
@@ -11,17 +11,18 @@ function tpi_nullable_element(t: (TpiName?, int)) -> string? { t.0?.name }
 function tpi_nested(t: ((int,)?, int)) -> int? { t.0?.0 }
 
 function tpi_child_mutation() -> (int[], string) {
-    let tuple = ([1], "a");
-    tuple.0.push(2);
-    tuple.0[0] = 3;
-    tuple
+    own tuple = ([1], "a");
+    own (own xs, own s) = tuple;
+    xs.push(2);
+    xs[0] = 3;
+    (xs, s)
 }
 
 function tpi_nested_slots(t: ((int, string), bool)) -> string { t.0.1 }
 function tpi_narrow_union(t: (int, string) | (float, string)) -> string {
     match t {
-        let ints: (int, string) => ints.1,
-        let floats: (float, string) => floats.1,
+        own ints: (int, string) => ints.1,
+        own floats: (float, string) => floats.1,
     }
 }
 
@@ -31,8 +32,8 @@ function tpi_fields_from_tuple(t: (int, string)) -> TpiFields {
 }
 
 test "tuple_dot_access" {
-    let counter = TpiCounter { n: 0 };
-    assert.equal(tpi_counted(counter)?.0, 1)
+    own counter = TpiCounter { n: 0 };
+    assert.equal(tpi_counted(mut counter)?.0, 1)
     assert.equal(counter.n, 1)
     assert.equal(tpi_optional((1, "a")), "a")
     assert.equal(tpi_optional(null), null)

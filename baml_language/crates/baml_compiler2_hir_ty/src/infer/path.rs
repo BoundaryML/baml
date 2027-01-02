@@ -229,7 +229,10 @@ impl<'db> InferenceContext<'db> {
                 return None;
             };
             let class = self.declared_class(&self.lower.resolve_type(head, class)?)?;
-            crate::method_resolution::class_method(self.db, class, member)
+            crate::method_resolution::class_method(self.db, class, member).filter(|&method| {
+                matches!(head, PathHead::Lang(_))
+                    || crate::method_resolution::function_visible_to(self.db, self.viewer(), method)
+            })
         };
         let failed = (1..segments.len()).rev().find(|&cut| {
             let prefix = &segments[..cut];
@@ -350,7 +353,10 @@ impl<'db> InferenceContext<'db> {
         // The interface's own declaration of `member`, required and default
         // alike. Its frame is `[Self] ++ interface generics ++ the method's
         // own generics`.
-        let method = crate::method_resolution::interface_method(self.db, interface, member)?;
+        let method = crate::method_resolution::interface_method(self.db, interface, member)
+            .filter(|&m| {
+                crate::method_resolution::function_visible_to(self.db, self.viewer(), m)
+            })?;
         let interface_name = crate::layout::interface_head(self.db, interface);
         let frame = callable_generic_frame(self.db, method);
         let (owner_params, own_params) = frame.params.split_at(frame.own_start);
@@ -633,7 +639,16 @@ impl<'db> InferenceContext<'db> {
                         return None;
                     };
                     let interface = crate::layout::interface_ref_of(this.db, name)?;
-                    crate::method_resolution::interface_method(this.db, interface, member)?;
+                    crate::method_resolution::interface_method(this.db, interface, member).filter(
+                        |&m| {
+                            matches!(head, PathHead::Lang(_))
+                                || crate::method_resolution::function_visible_to(
+                                    this.db,
+                                    this.viewer(),
+                                    m,
+                                )
+                        },
+                    )?;
                     let written = WrittenQualifier {
                         qself: None,
                         generics: generics.to_vec(),
@@ -678,7 +693,10 @@ impl<'db> InferenceContext<'db> {
             [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
         ) && self.lower.resolve_type(head, prefix).is_none()
             && self.lower.resolve_value(head, prefix).is_some();
-        let method = crate::method_resolution::class_method(self.db, class, member);
+        let method = crate::method_resolution::class_method(self.db, class, member).filter(|&m| {
+            matches!(head, PathHead::Lang(_))
+                || crate::method_resolution::function_visible_to(self.db, self.viewer(), m)
+        });
         if static_only && method.is_none_or(|method| callable_takes_self(self.db, method)) {
             return None;
         }

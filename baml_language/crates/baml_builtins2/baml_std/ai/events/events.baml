@@ -1,6 +1,16 @@
 class RunStarted {
     spec_name: string,
     arguments: map<string, unknown>,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            own cloned: map<string, unknown> = baml.internal.clone_unknown_map(self.arguments);
+            RunStarted {
+                spec_name: self.spec_name,
+                arguments: own cloned,
+            }
+        }
+    }
 }
 
 /// A user turn: text and media, in order. The runner records the opening
@@ -12,6 +22,8 @@ class UserMessage {
     /// Merged verbatim into inference requests' `message` objects.
     metadata: map<string, baml.json.json>,
 
+    implements baml.Clone {}
+
     function new(text: string) -> UserMessage {
         UserMessage {
             content: [root.content.Text { text: text }],
@@ -22,12 +34,12 @@ class UserMessage {
     /// A turn from ordinary values: text, the `image` / `audio` / `video` /
     /// `pdf` primitives, or blocks already built (see `ai.content.blocks`).
     function of(
-        items: (string | image | audio | video | pdf | root.content.Text | root.content.Media)[],
-        metadata: map<string, baml.json.json> = {},
+        own items: (string | image | audio | video | pdf | root.content.Text | root.content.Media)[],
+        own metadata: map<string, baml.json.json> = {},
     ) -> UserMessage {
         UserMessage {
-            content: root.content.blocks(items),
-            metadata: metadata,
+            content: root.content.blocks(own items),
+            metadata: own metadata,
         }
     }
 
@@ -42,12 +54,24 @@ class AssistantMessage {
     content: root.content.ModelBlock[],
     resolved_model: ModelKey?,
     requested_model: string?,
+    implements baml.Clone {}
 }
 
 class ToolRequested {
     id: string,
     name: string,
     args: map<string, unknown>,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            own cloned: map<string, unknown> = baml.internal.clone_unknown_map(self.args);
+            ToolRequested {
+                id: self.id,
+                name: self.name,
+                args: own cloned,
+            }
+        }
+    }
 }
 
 /// A tool's result: its output text, plus any media the tool produced (a
@@ -55,6 +79,8 @@ class ToolRequested {
 class ToolCompleted {
     id: string,
     content: root.content.Block[],
+
+    implements baml.Clone {}
 
     /// `output` is the tool's result serialized as JSON text.
     function new(id: string, output: string) -> ToolCompleted {
@@ -68,11 +94,11 @@ class ToolCompleted {
     /// `pdf` primitives, or blocks already built (see `ai.content.blocks`).
     function of(
         id: string,
-        items: (string | image | audio | video | pdf | root.content.Text | root.content.Media)[],
+        own items: (string | image | audio | video | pdf | root.content.Text | root.content.Media)[],
     ) -> ToolCompleted {
         ToolCompleted {
             id: id,
-            content: root.content.blocks(items),
+            content: root.content.blocks(own items),
         }
     }
 
@@ -86,6 +112,7 @@ class ToolCompleted {
 class ToolFailed {
     id: string,
     message: string,
+    implements baml.Clone {}
 }
 
 /// The tokens a model call reported. Every count is null when the provider
@@ -102,6 +129,19 @@ class Usage {
     /// reads and writes, whichever way the provider counts them. Null when
     /// the provider cannot tell.
     uncached_input_tokens: int?,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            Usage {
+                input_tokens: self.input_tokens,
+                output_tokens: self.output_tokens,
+                cached_input_tokens: self.cached_input_tokens,
+                reasoning_tokens: self.reasoning_tokens,
+                cache_write_input_tokens: self.cache_write_input_tokens,
+                uncached_input_tokens: self.uncached_input_tokens,
+            }
+        }
+    }
 }
 
 /// Who answered and billed: the client's provider id (`"anthropic"`,
@@ -112,6 +152,15 @@ class Usage {
 class ModelKey {
     provider: string,
     model: string?,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            ModelKey {
+                provider: self.provider,
+                model: self.model,
+            }
+        }
+    }
 }
 
 // Usage lists stand in for `map<ModelKey, Usage>` until SDK generators and
@@ -121,19 +170,28 @@ class ModelKey {
 /// One model's usage: the counts its calls reported, summed.
 class ModelUsage {
     resolved_model: ModelKey,
-    usage: Usage,
+    mut usage: Usage,
+
+    implements baml.Clone {
+        function clone(self) -> Self throws never {
+            ModelUsage {
+                resolved_model: self.resolved_model.clone(),
+                usage: self.usage.clone(),
+            }
+        }
+    }
 }
 
 /// The usage `calls` reported, summed per model, in the order models first
 /// appear. A turn's total is `call_usage(turn.all_calls())`.
 function call_usage(calls: ModelCall[]) -> ModelUsage[] {
-    let out: ModelUsage[] = [];
-    for (let call in calls) {
-        if let u: Usage = call.usage {
-            merge_usage(out, [
+    own out: ModelUsage[] = [];
+    for (borrow call in calls) {
+        if borrow u: Usage = call.usage {
+            merge_usage(mut out, [
                 ModelUsage {
-                    resolved_model: call.resolved_model,
-                    usage: u,
+                    resolved_model: call.resolved_model.clone(),
+                    usage: u.clone(),
                 },
             ]);
         }
@@ -143,32 +201,36 @@ function call_usage(calls: ModelCall[]) -> ModelUsage[] {
 
 /// The usage `usage` lists for `model`, or null when it lists none.
 function usage_for(usage: ModelUsage[], model: ModelKey) -> Usage? {
-    usage.find((entry: ModelUsage) -> bool {
-        entry.resolved_model == model
-    })?.usage
+    for (borrow entry in usage) {
+        if (entry.resolved_model == model) {
+            return entry.usage.clone();
+        }
+    }
+    null
 }
 
 /// Add every entry of `from` into `into`, summing the counts of a model both
 /// list. A nullable count stays null only when both sides are null. `into`
 /// keeps one entry per model, in the order models first appear.
-function merge_usage(into: ModelUsage[], from: ModelUsage[]) -> void {
-    for (let added in from) {
-        let existing = into.find((entry: ModelUsage) -> bool {
-            entry.resolved_model == added.resolved_model
-        });
-        match (existing) {
-            let entry: ModelUsage => {
-                entry.usage = _sum_usage(entry.usage, added.usage);
-                null
-            },
-            null => {
-                into.push(ModelUsage {
-                    resolved_model: added.resolved_model,
-                    usage: added.usage,
-                });
-                null
-            },
-        };
+function merge_usage(mut into: ModelUsage[], from: ModelUsage[]) -> void {
+    for (borrow added in from) {
+        own found = false;
+        own i = 0;
+        own n = into.length();
+        while (i < n) {
+            if (into[i].resolved_model == added.resolved_model) {
+                into[i].usage = _sum_usage(into[i].usage, added.usage);
+                found = true;
+                break;
+            }
+            i += 1;
+        }
+        if (!found) {
+            into.push(ModelUsage {
+                resolved_model: added.resolved_model.clone(),
+                usage: added.usage.clone(),
+            });
+        }
     }
 }
 
@@ -196,12 +258,14 @@ function _sum_count(a: int?, b: int?) -> int? {
 
 class FinalProduced {
     value_json: string,
+    implements baml.Clone {}
 }
 
 class Timing {
     start_time: baml.time.Instant?,
-    duration: baml.time.Duration?,
-    ttft: baml.time.Duration?,
+    mut duration: baml.time.Duration?,
+    mut ttft: baml.time.Duration?,
+    implements baml.Clone {}
 }
 
 /// Response snapshot; baml.http.Response holds a native body handle and
@@ -210,6 +274,7 @@ class HttpResponse {
     status: int,
     headers: map<string, string>,
     body: string?,
+    implements baml.Clone {}
 }
 
 /// Raw SSE data field, streams only. Duplicates ai.stream.SseEvent's shape so
@@ -218,19 +283,21 @@ class SseEventRecord {
     event: string?,
     data: string?,
     id: string?,
+    implements baml.Clone {}
 }
 
 class ModelCall {
-    resolved_model: ModelKey,
-    usage: Usage?,
-    timing: Timing,
+    mut resolved_model: ModelKey,
+    mut usage: Usage?,
+    mut timing: Timing,
     // The request as sent; only when capture_wire. It carried credentials, so
     // credential headers and URL secrets are redacted (see
     // `ai.wire.redact_request_headers` and `ai.wire.redact_url_secrets`).
     // Null for a call that is not an HTTP request.
     http_request: baml.http.Request?,
     http_response: HttpResponse?,
-    sse_responses: SseEventRecord[]?,
+    mut sse_responses: SseEventRecord[]?,
+    implements baml.Clone {}
 }
 
 type Event = RunStarted
@@ -246,9 +313,9 @@ type Event = RunStarted
 /// A null listener stays null; callers `if let` and skip emission entirely.
 /// `E` accepts fallible listeners (host callables included); the wrapper
 /// swallows whatever they throw, hence the `throws never` on the returned type.
-function guard<E>(listener: ((Event) -> void throws E)?) -> ((Event) -> void throws never)? {
-    if let cb: (Event) -> void throws E = listener {
-        (e: Event) -> void {
+function guard<E>(own listener: ((Event) -> void throws E)?) -> ((Event) -> void throws never)? {
+    if own cb: (Event) -> void throws E = listener {
+        (e: Event) -> void |own cb| {
             cb(e) catch_all (err) {
                 _ => {},
             }

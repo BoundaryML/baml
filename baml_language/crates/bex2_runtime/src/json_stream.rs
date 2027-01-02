@@ -2243,6 +2243,11 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
             None => None,
         };
 
+        if cls_ref.drop_hook().get().is_some() {
+            *self.side_err = Some(StreamSideErr::Fallback);
+            return Err(de::Error::custom("drop class uses non-speculative decoder"));
+        }
+
         let mark = self.w.root_mark();
         let inst = unsafe { self.w.alloc_instance_val(self.class) };
         let r_inst = self.w.push_root(inst);
@@ -3059,6 +3064,11 @@ unsafe fn decode_baml_val_depth(
                 w.pop_roots_to(mark);
                 return DirectToOutcome::Fallback;
             };
+            if cls_ref.drop_hook().get().is_some() {
+                active.pop();
+                w.pop_roots_to(mark);
+                return DirectToOutcome::Fallback;
+            }
             let inst = unsafe { w.alloc_instance_val(class) };
             let r_inst = w.push_root(inst);
             store_class_type_args(w, r_inst, ta_count, &child_type_args);

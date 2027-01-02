@@ -24,7 +24,8 @@ use crate::task::{
     BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET,
     PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
     PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
-    PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_YIELD,
+    PARK_OP_MUTEX_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+    PARK_OP_SPAWN_PLAN, PARK_OP_YIELD,
 };
 
 /// Calls `run(data)` on the stack of the worker's thread, which is larger than
@@ -97,8 +98,8 @@ mod aarch64_impl {
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
         OSWorker, PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
         PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
-        PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_YIELD,
-        baml_rt_park_invalid_state,
+        PARK_OP_MUTEX_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+        PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, baml_rt_park_invalid_state,
     };
 
     /// Transitions from `worker.scheduler_sp` onto `task.sp`, sets `x21 = worker`,
@@ -518,14 +519,30 @@ mod aarch64_impl {
             ret_sched = sym return_to_scheduler,
         );
     }
+    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn baml_rt_mutex_wait(
+        _mutex_hdr: u64,
+        _mutex_pay: u64,
+        _shielded_flag: usize,
+    ) {
+        naked_asm!(
+            "mov x3, xzr",
+            "mov w9, #{OP}",
+            "b {ret_sched}",
+            OP = const PARK_OP_MUTEX_WAIT,
+            ret_sched = sym return_to_scheduler,
+        );
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
 pub use aarch64_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_task_boot_trampoline,
-    baml_rt_yield, call_on_scheduler_stack, enter_task, return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait,
+    baml_rt_mutex_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
+    baml_rt_spawn_plan, baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack,
+    enter_task, return_to_scheduler,
 };
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
@@ -541,8 +558,8 @@ mod x86_64_sysv_impl {
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
         OSWorker, PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
         PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
-        PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_YIELD,
-        baml_rt_park_invalid_state,
+        PARK_OP_MUTEX_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+        PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, baml_rt_park_invalid_state,
     };
 
     /// Transitions from `worker.scheduler_sp` onto `task.sp` (`rdi = worker`, `rsi = task`),
@@ -920,14 +937,26 @@ mod x86_64_sysv_impl {
             ret_sched = sym return_to_scheduler,
         );
     }
+    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn baml_rt_mutex_wait(_: usize, _: usize, _: usize) {
+        naked_asm!(
+            "xor ecx, ecx",
+            "mov r10d, {OP}",
+            "jmp {ret_sched}",
+            OP = const PARK_OP_MUTEX_WAIT,
+            ret_sched = sym return_to_scheduler,
+        );
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 pub use x86_64_sysv_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_task_boot_trampoline,
-    baml_rt_yield, call_on_scheduler_stack, enter_task, return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait,
+    baml_rt_mutex_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
+    baml_rt_spawn_plan, baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack,
+    enter_task, return_to_scheduler,
 };
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -1022,12 +1051,17 @@ mod stub_impl {
     ) {
         unimplemented!("baml_rt_channel_wait not yet implemented on this target");
     }
+    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+    pub unsafe extern "C" fn baml_rt_mutex_wait(_: usize, _: usize, _: usize) {
+        unimplemented!("baml_rt_mutex_wait not yet implemented on this target");
+    }
 }
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 pub use stub_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_task_boot_trampoline,
-    baml_rt_yield, call_on_scheduler_stack, enter_task, return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait,
+    baml_rt_mutex_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
+    baml_rt_spawn_plan, baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack,
+    enter_task, return_to_scheduler,
 };

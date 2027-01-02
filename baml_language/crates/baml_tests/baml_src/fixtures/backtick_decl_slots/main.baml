@@ -6,7 +6,7 @@
 // string's auto-dedented (BEP-049 §12) runtime value. This file is already in
 // canonical form, so `baml fmt` leaves it unchanged.
 
-const Fast = openai.ResponsesClient.new(
+global Fast = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
 );
@@ -17,7 +17,10 @@ function Greet_spec(name: string) -> ai.FunctionSpec<string> {
         spec_name: "Greet",
         target_function: Greet,
         args: { "name": name },
-        default_client: ai.clients.resolve(Fast),
+        default_client: ai.clients.resolve(openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = "test-key",
+        )),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
         Say hello to ${name}.
@@ -25,12 +28,12 @@ function Greet_spec(name: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function Greet(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    Greet_spec(name = name).call(client = client, on_event = on_event)
+function Greet(name: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    Greet_spec(name = name).call(client = own client, on_event = own on_event)
 }
 
-function Greet_stream(name: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<string> {
-    ai.stream.from_spec<string>(Greet_spec(name = name), client = client, on_event = on_event)
+function Greet_stream(name: string, client: ai.stream.StreamingClient? = null, own on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<string> {
+    ai.stream.from_spec<string>(Greet_spec(name = name), client = client, on_event = own on_event)
 }
 
 function Greet_render_prompt(name: string) -> ai.Prompt {

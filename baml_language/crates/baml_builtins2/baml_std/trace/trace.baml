@@ -181,6 +181,7 @@ rust function current_context() -> Context throws never
 /// An invalid span target, parent, or activation of a closed span.
 class SpanError {
     message: string,
+    implements baml.Clone {}
 }
 
 /// An operation whose lifetime the code that starts it owns, instead of one

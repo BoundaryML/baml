@@ -24,13 +24,13 @@ class Error {
 }
 
 function _hash_ints(xs: int[], state: root.hash.Hasher) -> void throws never {
-    for (let x in xs) {
+    for (borrow x in xs) {
         x.hash(state);
     }
 }
 
 function _cmp_ints(a: int[], b: int[]) -> root.ops.Ordering throws never {
-    let i = 0;
+    own i = 0;
     while (i < a.length()) {
         if (a[i] != b[i]) {
             return a[i].cmp(b[i]);
@@ -73,7 +73,7 @@ class Ipv4 {
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            let o = self.octets;
+            borrow o = self.octets;
             `${o.0}.${o.1}.${o.2}.${o.3}`
         }
     }
@@ -84,15 +84,15 @@ class Ipv4 {
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            let o = self.octets;
+            borrow o = self.octets;
             _hash_ints([o.0, o.1, o.2, o.3], state)
         }
     }
 
     implements root.ops.Compare {
         function cmp(self, other: Self) -> root.ops.Ordering throws never {
-            let a = self.octets;
-            let b = other.octets;
+            borrow a = self.octets;
+            borrow b = other.octets;
             _cmp_ints([a.0, a.1, a.2, a.3], [b.0, b.1, b.2, b.3])
         }
     }
@@ -105,7 +105,7 @@ class Ipv6 {
 
     /// Unbracketed canonical RFC 5952 IPv6 address (e.g. `"::1"`, `"2001:db8::1"`).
     function address(self) -> string throws never {
-        let s = self.segments;
+        borrow s = self.segments;
         _format_ipv6(s.0, s.1, s.2, s.3, s.4, s.5, s.6, s.7)
     }
 
@@ -121,15 +121,15 @@ class Ipv6 {
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            let s = self.segments;
+            borrow s = self.segments;
             _hash_ints([s.0, s.1, s.2, s.3, s.4, s.5, s.6, s.7], state)
         }
     }
 
     implements root.ops.Compare {
         function cmp(self, other: Self) -> root.ops.Ordering throws never {
-            let a = self.segments;
-            let b = other.segments;
+            borrow a = self.segments;
+            borrow b = other.segments;
             _cmp_ints([a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7], [
                 b.0,
                 b.1,
@@ -149,9 +149,9 @@ type Host = Domain | Ipv4 | Ipv6;
 
 function _host_to_str(h: Host?) -> string? throws never {
     match (h) {
-        let d: Domain => d.name,
-        let v4: Ipv4 => v4.to_string(),
-        let v6: Ipv6 => v6.to_string(),
+        borrow d: Domain => d.name,
+        borrow v4: Ipv4 => v4.to_string(),
+        borrow v6: Ipv6 => v6.to_string(),
         null => null,
     }
 }
@@ -182,6 +182,12 @@ rust "std_url" class Origin {
     rust function _eq(self, other: Origin) -> bool throws never
 
     rust function _hash_key(self) -> uint8array throws never
+
+    implements root.Clone {
+        function clone(self) -> Self throws never {
+            root.internal.clone_handle(self)
+        }
+    }
 
     implements root.ToString {
         function to_string(self) -> string throws never {
@@ -237,7 +243,7 @@ rust "std_url" class Url {
 
     function domain(self) -> string? throws never {
         match (self.host()) {
-            let d: Domain => d.name,
+            borrow d: Domain => d.name,
             _ => null,
         }
     }
@@ -257,13 +263,13 @@ rust "std_url" class Url {
 
     function query_pairs(self) -> (string, string)[] throws never {
         match (self.query()) {
-            let q: string => form_urldecode(q),
+            borrow q: string => form_urldecode(q),
             null => [],
         }
     }
 
     function query_param(self, name: string) -> string? throws never {
-        for (let pair in self.query_pairs()) {
+        for (borrow pair in self.query_pairs()) {
             if (pair.0 == name) {
                 return pair.1;
             }
@@ -306,9 +312,9 @@ rust "std_url" class Url {
     }
 
     function append_query_pair(self, key: string, value: string) -> Url throws never {
-        let encoded = form_urlencode([(key, value)]);
+        own encoded = form_urlencode([(key, value)]);
         match (self.query()) {
-            let q: string => if (q == "") {
+            borrow q: string => if (q == "") {
                 self.with_query(encoded)
             } else {
                 self.with_query(`${q}&${encoded}`)
@@ -319,6 +325,12 @@ rust "std_url" class Url {
 
     //rust:allow_object_writes
     rust function with_fragment(self, fragment: string?) -> Url throws never
+
+    implements root.Clone {
+        function clone(self) -> Self throws never {
+            root.internal.clone_handle(self)
+        }
+    }
 
     implements root.ToString {
         function to_string(self) -> string throws never {

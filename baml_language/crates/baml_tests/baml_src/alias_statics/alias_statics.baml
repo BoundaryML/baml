@@ -17,7 +17,7 @@ interface Buildable {
 class Box<T> {
     item: T
 
-    function of(item: T) -> Box<T> throws never {
+    function of(own item: T) -> Box<T> throws never {
         Box { item: item }
     }
 
@@ -60,7 +60,7 @@ test "alias_of_a_pinning_alias_pins_the_same_arguments" {
 }
 
 test "instance_method_called_statically_through_a_pinning_alias" {
-    let b = Box { item: 5 };
+    own b = Box { item: 5 };
     assert.equal(IntBox.tagged(b, "x"), "int+string")
 }
 

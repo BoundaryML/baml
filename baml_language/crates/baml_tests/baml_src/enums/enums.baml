@@ -25,7 +25,7 @@ function enums_return_variant() -> EnumsShape {
 
 // Helper: binds enum variant to a local before returning — safe inside a function.
 function enums_assign_variant() -> EnumsShape {
-    let s = EnumsShape.Rectangle;
+    own s = EnumsShape.Rectangle;
     s
 }
 

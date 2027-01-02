@@ -1,6 +1,8 @@
 pub mod bcu;
+mod borrow_ctx;
 mod builder;
 mod dispatch;
+mod elaborate;
 mod escape;
 mod impl_rules;
 mod inference_provider;
@@ -18,6 +20,7 @@ pub use bcu::{
     BcuLookup, BcuResolveError, BcuResolver, ModuleInterner, ResolvedFunc,
     export_inline_mir_for_bmeta, func_id_for_function, lower_package,
 };
+pub use borrow_ctx::{check_body_borrows, check_body_pre_mir};
 pub use impl_rules::bound_sort_key_decl;
 pub use ir::*;
 pub use lower::{

@@ -161,7 +161,7 @@ function mpc_library() -> reflect.Package {
 }
 
 function mpc_consumer() -> reflect.Package {
-    let app = mpc_library();
+    own app = mpc_library();
     reflect.Package.compile(
         {
             "main.baml": `
@@ -178,8 +178,8 @@ function mpc_consumer() -> reflect.Package {
                 }
 
                 function classify(n: int) -> string {
-                    let value = app.parse_positive(n) catch (error) {
-                        let typed: app.ParseError => {
+                    own value = app.parse_positive(n) catch (error) {
+                        own typed: app.ParseError => {
                             return typed.message
                         }
                     }
@@ -191,28 +191,28 @@ function mpc_consumer() -> reflect.Package {
                 }
 
                 function exercise() -> string {
-                    let direct = app.add(1, 2)
-                    let reference = apply(app.add, 20, 22)
-                    let callback = app.apply_callback(plus_one)
+                    own direct = app.add(1, 2)
+                    own reference = apply(app.add, 20, 22)
+                    own callback = app.apply_callback(plus_one)
 
-                    let widget = app.Widget { x: 40, label: "hello" }
-                    let class_result = widget.x + app.widget_x(widget) + widget.get_x() - 2 * 40 + 2
-                    let class_impl = widget.describe()
-                    let out_of_body = app.Plain { text: "out-of-body" }.describe()
+                    own widget = app.Widget { x: 40, label: "hello" }
+                    own class_result = widget.x + app.widget_x(widget) + widget.get_x() - 2 * 40 + 2
+                    own class_impl = widget.describe()
+                    own out_of_body = app.Plain { text: "out-of-body" }.describe()
 
-                    let merged = app.Bag { n: 40 }.merge(app.Bag { n: 2 }).n
-                    let existential: app.Describable = app.Widget { x: 1, label: "via-existential" }
-                    let existential_result = existential.describe()
+                    own merged = app.Bag { n: 40 }.merge(app.Bag { n: 2 }).n
+                    own existential: app.Describable = app.Widget { x: 1, label: "via-existential" }
+                    own existential_result = existential.describe()
 
-                    let generic_user = app.tag_of(Mine { v: 1 })
-                    let blanket_member = Mine { v: 1 }.tag()
+                    own generic_user = app.tag_of(Mine { v: 1 })
+                    own blanket_member = Mine { v: 1 }.tag()
 
-                    let caught = classify(7) + ":" + classify(0 - 5)
-                    let user_bound = combine(
+                    own caught = classify(7) + ":" + classify(0 - 5)
+                    own user_bound = combine(
                         app.Bag { n: 30 },
                         app.Bag { n: 12 },
                     ).n
-                    let ufcs = app.Widget.describe(
+                    own ufcs = app.Widget.describe(
                         app.Widget { x: 1, label: "l" },
                     )
 
@@ -237,9 +237,9 @@ function mpc_consumer() -> reflect.Package {
 }
 
 test "mounted source-less package calls preserve the complete surface" {
-    let consumer = mpc_consumer();
+    own consumer = mpc_consumer();
     assert.equal(consumer.diagnostics().length(), 0);
-    let exercise = consumer.get_function<() -> string>("root.exercise");
+    own exercise = consumer.get_function<() -> string>("root.exercise");
     assert.equal(
         exercise(),
         "3|42|42|42|hello|out-of-body|42|via-existential|any|any|ok:negative|42|l",
@@ -251,8 +251,8 @@ test "mounted source-less package calls preserve the complete surface" {
 // mounted interface row, not that stub, must therefore drive `T = app.Bag` so
 // the unannotated `.n` access lowers as a class field rather than map access.
 test "mounted generic return retains its concrete class type" {
-    let app = mpc_library();
-    let consumer = reflect.Package.compile(
+    own app = mpc_library();
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 function main() -> int throws never {
@@ -265,7 +265,7 @@ test "mounted generic return retains its concrete class type" {
         },
         packages = { "app": app },
     );
-    let main = consumer.get_function<() -> int>("root.main");
+    own main = consumer.get_function<() -> int>("root.main");
     assert.equal(main(), 42)
 }
 
@@ -275,8 +275,8 @@ test "mounted generic return retains its concrete class type" {
 // taking the receiver as its first argument — the roads a source static and
 // `Widget.describe` take, never a bare constant naming the interface slot.
 test "mounted impl statics and method values take the source roads" {
-    let app = mpc_library();
-    let consumer = reflect.Package.compile(
+    own app = mpc_library();
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 function static_call() -> int throws never {
@@ -284,7 +284,7 @@ test "mounted impl statics and method values take the source roads" {
                 }
 
                 function value_reference() -> string throws never {
-                    let f = app.Widget.describe;
+                    own f = app.Widget.describe;
                     f(app.Widget { x: 1, label: "v" })
                 }
             `,
@@ -292,9 +292,9 @@ test "mounted impl statics and method values take the source roads" {
         packages = { "app": app },
     );
     assert.equal(consumer.diagnostics().length(), 0);
-    let static_call = consumer.get_function<() -> int>("root.static_call");
+    own static_call = consumer.get_function<() -> int>("root.static_call");
     assert.equal(static_call(), 3);
-    let value_reference = consumer.get_function<() -> string>("root.value_reference");
+    own value_reference = consumer.get_function<() -> string>("root.value_reference");
     assert.equal(value_reference(), "v")
 }
 
@@ -304,22 +304,22 @@ test "mounted impl statics and method values take the source roads" {
 // and the interface-qualified and written-qualifier spellings against a
 // mounted interface resolve — its default method included.
 test "mounted impl methods as values and through qualified spellings" {
-    let app = mpc_library();
-    let consumer = reflect.Package.compile(
+    own app = mpc_library();
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 function annotated_value() -> string throws never {
-                    let f: (app.Widget, int) -> string throws never = app.Widget.tag_as;
+                    own f: (app.Widget, int) -> string throws never = app.Widget.tag_as;
                     f(app.Widget { x: 1, label: "w" }, 7)
                 }
 
                 function turbofish_value() -> string throws never {
-                    let f = app.Widget.tag_as<string>;
+                    own f = app.Widget.tag_as<string>;
                     f(app.Widget { x: 2, label: "t" }, "eight")
                 }
 
                 function bounded_value() -> int throws never {
-                    let f: (app.Widget, app.Pebble) -> int throws never = app.Widget.of;
+                    own f: (app.Widget, app.Pebble) -> int throws never = app.Widget.of;
                     f(app.Widget { x: 40, label: "b" }, app.Pebble { weight: 2 })
                 }
 
@@ -335,15 +335,15 @@ test "mounted impl methods as values and through qualified spellings" {
         packages = { "app": app },
     );
     assert.equal(consumer.diagnostics().length(), 0);
-    let annotated_value = consumer.get_function<() -> string>("root.annotated_value");
+    own annotated_value = consumer.get_function<() -> string>("root.annotated_value");
     assert.equal(annotated_value(), "w:int");
-    let turbofish_value = consumer.get_function<() -> string>("root.turbofish_value");
+    own turbofish_value = consumer.get_function<() -> string>("root.turbofish_value");
     assert.equal(turbofish_value(), "t:other");
-    let bounded_value = consumer.get_function<() -> int>("root.bounded_value");
+    own bounded_value = consumer.get_function<() -> int>("root.bounded_value");
     assert.equal(bounded_value(), 42);
-    let interface_qualified_call = consumer.get_function<() -> string>("root.interface_qualified_call");
+    own interface_qualified_call = consumer.get_function<() -> string>("root.interface_qualified_call");
     assert.equal(interface_qualified_call(), "hi q");
-    let written_qualifier_default = consumer.get_function<() -> string>("root.written_qualifier_default");
+    own written_qualifier_default = consumer.get_function<() -> string>("root.written_qualifier_default");
     assert.equal(written_qualifier_default(), "hi dhi d")
 }
 
@@ -351,8 +351,8 @@ test "mounted impl methods as values and through qualified spellings" {
 // virtual field road keyed on the row), and a mounted class's INHERENT
 // static resolves type-keyed on the class — neither goes through an impl.
 test "mounted interface fields read through an existential and inherent statics resolve" {
-    let app = mpc_library();
-    let consumer = reflect.Package.compile(
+    own app = mpc_library();
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 function read_label(l: app.Labeled) -> string throws never {
@@ -371,7 +371,7 @@ test "mounted interface fields read through an existential and inherent statics 
         packages = { "app": app },
     );
     assert.equal(consumer.diagnostics().length(), 0);
-    let main = consumer.get_function<() -> string>("root.main");
+    own main = consumer.get_function<() -> string>("root.main");
     assert.equal(main(), "lbl:0")
 }
 
@@ -383,7 +383,7 @@ test "mounted interface fields read through an existential and inherent statics 
 // library is this block's own, so the shared one's surface tests stay
 // independent of it.
 test "an alias of a mounted class qualifies its statics" {
-    let app = reflect.Package.compile(
+    own app = reflect.Package.compile(
         {
             "lib.baml": `
                 interface Makeable {
@@ -407,7 +407,7 @@ test "an alias of a mounted class qualifies its statics" {
                 class Box<T> {
                     item: T
 
-                    function of(item: T) -> Box<T> throws never {
+                    function of(own item: T) -> Box<T> throws never {
                         Box { item: item }
                     }
 
@@ -423,7 +423,7 @@ test "an alias of a mounted class qualifies its statics" {
         },
     );
     assert.equal(app.diagnostics().length(), 0);
-    let consumer = reflect.Package.compile(
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 type Mine = app.Maker
@@ -443,7 +443,7 @@ test "an alias of a mounted class qualifies its statics" {
         packages = { "app": app },
     );
     assert.equal(consumer.diagnostics().length(), 0);
-    let main = consumer.get_function<() -> string>("root.main");
+    own main = consumer.get_function<() -> string>("root.main");
     assert.equal(main(), "6:8:7:int:5:12:string")
 }
 
@@ -461,18 +461,18 @@ test "a recursive alias of a mounted package crosses the mount" {
     // the alias its stub file never declares. That is the stub lane's own
     // defect and dies with stub generation; add the return-position form to
     // this block then.
-    let app = reflect.Package.compile(
+    own app = reflect.Package.compile(
         {
             "lib.baml": `
                 type Tree = int | Tree[]
 
                 function depth(t: Tree) -> int throws never {
                     match (t) {
-                        let n: int => 0,
-                        let xs: Tree[] => {
-                            let best = 0;
-                            for (let x in xs) {
-                                let d = depth(x);
+                        borrow n: int => 0,
+                        borrow xs: Tree[] => {
+                            own best = 0;
+                            for (borrow x in xs) {
+                                own d = depth(x);
                                 if (d > best) { best = d; }
                             }
                             best + 1
@@ -483,11 +483,11 @@ test "a recursive alias of a mounted package crosses the mount" {
         },
     );
     assert.equal(app.diagnostics().length(), 0);
-    let consumer = reflect.Package.compile(
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 function main() -> int throws never {
-                    let t: app.Tree = [1, [2, [3]]];
+                    own t: app.Tree = [1, [2, [3]]];
                     app.depth(t)
                 }
             `,
@@ -495,6 +495,6 @@ test "a recursive alias of a mounted package crosses the mount" {
         packages = { "app": app },
     );
     assert.equal(consumer.diagnostics().length(), 0);
-    let main = consumer.get_function<() -> int>("root.main");
+    own main = consumer.get_function<() -> int>("root.main");
     assert.equal(main(), 3)
 }

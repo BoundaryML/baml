@@ -91,9 +91,9 @@ class ResponsesClient {
     ///   not include `${ctx.output_format()}`.
     function new(
         model: string = "gpt-4o-mini",
-        api_key: ai.Credential? = null,
-        base_url: ai.Credential? = null,
-        timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
+        own api_key: ai.Credential? = null,
+        own base_url: ai.Credential? = null,
+        own timeout: baml.time.Duration | ai.LlmTimeoutOptions | null = null,
         temperature: float? = null,
         top_p: float? = null,
         max_output_tokens: int? = null,
@@ -102,17 +102,17 @@ class ResponsesClient {
         verbosity: string? = null,
         parallel_tool_calls: bool? = null,
         store: bool = false,
-        request_body: baml.json.json? = null,
-        headers: map<string, string>? = null,
-        query_params: map<string, string>? = null,
+        own request_body: baml.json.json? = null,
+        own headers: map<string, string>? = null,
+        own query_params: map<string, string>? = null,
         capture_wire: bool = true,
         structured_output: bool = false,
     ) -> ResponsesClient {
         ResponsesClient {
             model: model,
-            api_key: api_key,
-            base_url: base_url,
-            timeout: timeout,
+            api_key: own api_key,
+            base_url: own base_url,
+            timeout: own timeout,
             temperature: temperature,
             top_p: top_p,
             max_output_tokens: max_output_tokens,
@@ -121,9 +121,9 @@ class ResponsesClient {
             verbosity: verbosity,
             parallel_tool_calls: parallel_tool_calls,
             store: store,
-            request_body: request_body,
-            headers: headers,
-            query_params: query_params,
+            request_body: own request_body,
+            headers: own headers,
+            query_params: own query_params,
             capture_wire: capture_wire,
             structured_output: structured_output,
         }
@@ -138,7 +138,7 @@ class ResponsesClient {
     /// `ai.errors.normalize` wrapper below, so an unset variable would take the
     /// process down instead of surfacing as an `ai.errors.Failure`.
     function resolved_api_key(self) -> string {
-        if let k: string = ai.wire.resolve_credential(self.api_key, "OPENAI_API_KEY") {
+        if own k: string = ai.wire.resolve_credential(self.api_key, "OPENAI_API_KEY") {
             return k;
         }
         throw ai.errors.InvalidRequest {
@@ -172,13 +172,13 @@ class ResponsesClient {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             root.internal.preview(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
+                _ => throw ai.errors.normalize(own e),
             }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             root.internal.invoke(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }
@@ -186,7 +186,7 @@ class ResponsesClient {
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
             root.internal.invoke_stream(self, input) catch_all (e) {
-                _ => throw ai.errors.normalize_invoke(e),
+                _ => throw ai.errors.normalize_invoke(own e),
             }
         }
     }

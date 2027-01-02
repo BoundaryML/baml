@@ -3,12 +3,12 @@ function assert_code_and_messages(
     code: string,
     needles: string[],
 ) -> void throws never {
-    for (let diagnostic in root.compiler.CompileDiagnostics(files)) {
+    for (borrow diagnostic in root.compiler.CompileDiagnostics(files)) {
         if (diagnostic.code != code) {
             continue;
         }
-        let matches = true;
-        for (let needle in needles) {
+        own matches = true;
+        for (borrow needle in needles) {
             if (!diagnostic.message.includes(needle)) {
                 matches = false;
             }
@@ -57,7 +57,7 @@ test "AnyClass blanket bound does not expose members on nonclasses" {
 test "runtime names accept what a declaration may be called" {
     // Contextual keywords are names in source (`class C { prompt: string }`),
     // so a runtime-built class takes them too; a reserved keyword is not.
-    let built = reflect.Class.new(
+    own built = reflect.Class.new(
         "Probe",
         {
             "prompt": string.type(),
@@ -67,14 +67,14 @@ test "runtime names accept what a declaration may be called" {
         },
     );
     assert.equal(built.name(), "Probe");
-    let rejected = reflect.Class.new("Nope", { "class": int.type() }) catch (error) {
+    own rejected = reflect.Class.new("Nope", { "class": int.type() }) catch (error) {
         reflect.errors.CompilationError => error.diagnostics[0].code,
     };
     assert.equal(rejected, "E0010")
 }
 
 test "an in-body implements block belongs to its own class, not a namesake" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "main.baml": `
                 interface Sized { function size(self) -> int }
@@ -86,7 +86,7 @@ test "an in-body implements block belongs to its own class, not a namesake" {
             `,
         },
     );
-    let codes = diagnostics.map((diagnostic) -> string { diagnostic.code });
+    own codes = diagnostics.map((diagnostic) -> string { diagnostic.code });
     assert.is_true(codes.includes("E0011"));
     assert.is_true(!codes.includes("E0129"))
 }

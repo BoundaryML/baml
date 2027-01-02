@@ -26,14 +26,14 @@
 // `baml.env.Ref`, not a string. If the desugar regressed to `get_or_panic`,
 // this would fail to compile with a string-vs-Ref mismatch.
 function EnvRefOf() -> baml.env.Ref {
-    let r = env.BAML_TEST_ENV_REF_SOME_VAR;
+    own r = env.BAML_TEST_ENV_REF_SOME_VAR;
     r
 }
 
 // The reference carries the NAME, never a value — reading it is io-free, so
 // this works whether or not the variable is set.
 function EnvRefName() -> string {
-    let r = env.BAML_TEST_ENV_REF_SOME_VAR;
+    own r = env.BAML_TEST_ENV_REF_SOME_VAR;
     r.name
 }
 
@@ -42,13 +42,13 @@ function EnvRefName() -> string {
 // `.get()` on an unset variable is null (no panic) — the difference from the
 // old eager desugar, which threw `baml.panics.UserPanic` on the `env.X` itself.
 function EnvRefUnsetGet() -> string? {
-    let r = env.BAML_TEST_ENV_REF_UNSET;
+    own r = env.BAML_TEST_ENV_REF_UNSET;
     r.get()
 }
 
 // `.or(fallback)` yields the fallback for an unset variable.
 function EnvRefUnsetOr() -> string {
-    let r = env.BAML_TEST_ENV_REF_UNSET;
+    own r = env.BAML_TEST_ENV_REF_UNSET;
     r.or("fallback-value")
 }
 
@@ -59,7 +59,7 @@ function EnvRefGetChain() -> string {
 
 // A reference built by name is the same thing the sugar produces.
 function EnvRefExplicit() -> string {
-    let r = baml.env.ref("BAML_TEST_ENV_REF_UNSET");
+    own r = baml.env.ref("BAML_TEST_ENV_REF_UNSET");
     r.or("explicit-fallback")
 }
 
@@ -69,7 +69,7 @@ function EnvRefExplicit() -> string {
 // do io. With the old eager desugar the `env.X` read here aborted startup with
 // `InitFailed`; with the late-bound `Ref` the field just holds the name, and
 // the credential is read when a request is built.
-const EnvRefDesugarClient = openai.ResponsesClient.new(
+global EnvRefDesugarClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.BAML_TEST_ENV_REF_UNSET,
     base_url = "http://localhost:1234",
@@ -80,7 +80,7 @@ const EnvRefDesugarClient = openai.ResponsesClient.new(
 // `EnvRefDesugarClient.requested_model()` reports `unresolved name: requested_model` — so bind it to an
 // `ai.Client` local first and dispatch through the interface.)
 function EnvRefClientId() -> string {
-    let c: ai.Client = EnvRefDesugarClient;
+    borrow c: ai.Client = EnvRefDesugarClient;
     c.requested_model()
 }
 
@@ -91,14 +91,18 @@ function EnvRefDesugarFn_spec() -> ai.FunctionSpec<string> {
         spec_name: "EnvRefDesugarFn",
         target_function: EnvRefDesugarFn,
         args: {},
-        default_client: ai.clients.resolve(EnvRefDesugarClient),
+        default_client: openai.ResponsesClient.new(
+            model = "gpt-4o-mini",
+            api_key = env.BAML_TEST_ENV_REF_UNSET,
+            base_url = "http://localhost:1234",
+        ),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`hi`,
     }
 }
 
-function EnvRefDesugarFn(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    EnvRefDesugarFn_spec().call(client = client, on_event = on_event)
+function EnvRefDesugarFn(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefDesugarFn_spec().call(client = own client, on_event = own on_event)
 }
 
 // The client expression is resolved when the FUNCTION is called (when it builds
@@ -126,8 +130,8 @@ function EnvRefDynClientFn_spec() -> ai.FunctionSpec<string> {
     }
 }
 
-function EnvRefDynClientFn(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    EnvRefDynClientFn_spec().call(client = client, on_event = on_event)
+function EnvRefDynClientFn(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefDynClientFn_spec().call(client = own client, on_event = own on_event)
 }
 
 function EnvRefDynClientId() -> string {
@@ -153,8 +157,8 @@ function EnvRefBadClientFn_spec() -> ai.FunctionSpec<string> {
     }
 }
 
-function EnvRefBadClientFn(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
-    EnvRefBadClientFn_spec().call(client = client, on_event = on_event)
+function EnvRefBadClientFn(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefBadClientFn_spec().call(client = own client, on_event = own on_event)
 }
 
 // THE TIMING PROOF. The client expression lives in the function that builds the

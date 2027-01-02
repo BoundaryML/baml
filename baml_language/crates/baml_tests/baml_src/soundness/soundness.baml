@@ -14,7 +14,7 @@
 
 // Used by cross_block_field_mutation.
 class SoundBox {
-    v: int
+    mut v: int
 }
 
 function sound_id(x: int) -> int { x }
@@ -31,8 +31,8 @@ function phi_right_operand_sub() -> int {
 
 // Cross-block field mutation: copy t = b.v BEFORE b.v is mutated.
 function cross_block_field_mutation_helper() -> int {
-    let b = SoundBox { v: 1 };
-    let t = b.v;
+    own b = SoundBox { v: 1 };
+    own t = b.v;
     if (1 == 1) {
     }
     b.v = 2;
@@ -41,8 +41,8 @@ function cross_block_field_mutation_helper() -> int {
 
 // Cross-block let mutation with c = true.
 function cross_block_let_mutation_true(c: bool) -> int {
-    let a = 1;
-    let b = a;
+    own a = 1;
+    own b = a;
     if (c) {
         a = 2;
     }
@@ -50,8 +50,8 @@ function cross_block_let_mutation_true(c: bool) -> int {
 }
 
 // Cross-block param mutation with c = true, p = 10.
-function cross_block_param_mutation_helper(c: bool, p: int) -> int {
-    let x = p;
+function cross_block_param_mutation_helper(c: bool, own p: int) -> int {
+    own x = p;
     if (c) {
         p = 2;
     }
@@ -59,16 +59,16 @@ function cross_block_param_mutation_helper(c: bool, p: int) -> int {
 }
 
 // Copy of a mutable parameter: y = x; x = 2; y should still be the original.
-function copy_of_mutable_param_helper(x: int) -> int {
-    let y = x;
+function copy_of_mutable_param_helper(own x: int) -> int {
+    own y = x;
     x = 2;
     y
 }
 
 // Transitive copy: t = p; x = t — still unaffected by later p = 2.
-function transitive_param_copy_mutation_helper(c: bool, p: int) -> int {
-    let t = p;
-    let x = t;
+function transitive_param_copy_mutation_helper(c: bool, own p: int) -> int {
+    own t = p;
+    own x = t;
     if (c) {
         p = 2;
     }
@@ -83,7 +83,7 @@ function sound_fail() -> int {
 }
 
 function multiple_defs_preserve_side_effects_helper() -> int {
-    let x = sound_fail();
+    own x = sound_fail();
     x = 2;
     x
 }
