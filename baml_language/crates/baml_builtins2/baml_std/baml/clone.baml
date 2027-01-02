@@ -25,6 +25,9 @@
 /// Unlike `baml.deep_copy`, which copies any value structurally, `clone` runs
 /// the implementations. It doesn't track sharing: an object that a list holds
 /// twice becomes two objects.
+///
+/// When another interface also gives a type a `clone`, a call says which one it
+/// means: `value.upcast<Copier>().clone()`.
 interface Clone {
     /// Returns a value equal in content to `self` that shares nothing with it
     /// that can change.

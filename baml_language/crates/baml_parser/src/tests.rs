@@ -1013,6 +1013,8 @@ fn a_scope_is_a_block_and_scope_is_a_name() {
         "function f() -> int { if scope { 1 } else { 2 } }",
         "function f() -> int { while scope { 1 } 2 }",
         "function f() -> int { own y = scope\n { 1 } }",
+        "function f() -> scope { (scope\n {}) }",
+        "function f() -> scope { (scope /*\n*/ {}) }",
     ] {
         assert_eq!(errors(source), "", "{source}");
         assert!(!tree(source).contains("ScopeExpr"), "{source}");

@@ -498,6 +498,45 @@ test "with modifiers work inside a scope, and a cancelled task does not fail it"
     assert.equal(scope_with_modifiers(), [-1])
 }
 
+class ScopeRes {
+    log: string[],
+
+    implements baml.Drop {
+        function drop(last self) -> void throws never {
+            self.log.push("drop");
+        }
+    }
+}
+
+function scope_failure_beside_a_res(log: string[]) -> void {
+    own _res = ScopeRes { log: log };
+    own started = ScopeFlag { set: false };
+    scope {
+        spawn {
+            defer {
+                baml.sys.collect_garbage();
+                baml.sys.collect_garbage();
+                scope_sleep(50n);
+                log.push("task cleaned up");
+            }
+            started.set = true;
+            scope_sleep(60000n);
+        };
+        scope_wait_for(started);
+        throw "failed";
+    }
+}
+test "an object around a failing scope lives until the scope's tasks are over" {
+    own log: string[] = [];
+    scope_failure_beside_a_res(log) catch (_) { _ => null };
+    assert.equal(log[0], "task cleaned up")
+}
+
+test "a scope without a value renders nothing in a template string" {
+    assert.equal(`a${scope { own _x = 1; }}b`, "ab");
+    assert.equal(`a${scope { 1 }}b`, "a1b")
+}
+
 // ─── `scope` as a name ───────────────────────────────────────────────────────
 
 class ScopeNamed { scope: int }

@@ -3,6 +3,8 @@
 
 class MediaServer {
     hits: int,
+    /// Requests are counted one at a time.
+    counting: baml.sync.Semaphore,
     /// Told when the first request has arrived.
     arrived: baml.sync.Channel<int>,
     /// The first request is answered once this holds a value.
@@ -11,8 +13,10 @@ class MediaServer {
     later_status: int,
 
     function answer(self) -> baml.http.Response {
-        self.hits += 1;
-        own hit = self.hits;
+        own hit = self.counting.with(() -> int {
+            self.hits += 1;
+            self.hits
+        });
         if (hit == 1) {
             self.arrived.send(hit);
             self.open.recv();
@@ -25,6 +29,7 @@ class MediaServer {
 function media_server(later_status: int) -> MediaServer {
     MediaServer {
         hits: 0,
+        counting: baml.sync.Semaphore.new(1),
         arrived: baml.sync.Channel.unbounded(),
         open: baml.sync.Channel.unbounded(),
         later_status: later_status,

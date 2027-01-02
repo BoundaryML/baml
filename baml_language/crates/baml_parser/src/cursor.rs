@@ -355,7 +355,12 @@ impl<'t> Cursor<'t> {
 
     pub(crate) fn has_newline_ahead(&self) -> bool {
         let to = self.nth(0).unwrap_or_else(|| self.eof_idx());
-        (self.end().0..to.0)
+        self.has_newline(self.end(), to)
+    }
+
+    /// Whether a line ends between `from` and `to`, in a comment or outside one.
+    fn has_newline(&self, from: TokenIdx, to: TokenIdx) -> bool {
+        (from.0..to.0)
             .map(TokenIdx)
             .any(|i| match self.input.tokens.kind(i) {
                 TokenKind::Newline => true,
@@ -374,8 +379,6 @@ impl<'t> Cursor<'t> {
         let (Some(from), Some(to)) = (self.sig(i), self.sig(j)) else {
             return false;
         };
-        (from.0 + 1..to.0)
-            .map(TokenIdx)
-            .any(|raw| self.input.tokens.kind(raw) == TokenKind::Newline)
+        self.has_newline(TokenIdx(from.0 + 1), to)
     }
 }

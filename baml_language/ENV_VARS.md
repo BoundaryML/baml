@@ -58,7 +58,7 @@ Runtime scheduler and heap controls for native executables/libraries (`bex2_sche
 |---|---|
 | `BAML_WORKERS` | Number of scheduler worker threads (`1` to `64`). Default: `available_parallelism().clamp(1, 64)`. |
 | `BAML_TASK_STACK_KB` | Usable stack size in KiB for spawned tasks (page-aligned, minimum `64 KiB`). |
-| `BAML_FINALIZER_SHUTDOWN_TIMEOUT_MS` | Timeout in milliseconds for draining `baml.Cleanup` finalizers on shutdown. Default `5000`. |
+| `BAML_FINALIZER_SHUTDOWN_TIMEOUT_MS` | Timeout in milliseconds for draining `baml.Drop` finalizers on shutdown. Default `5000`. |
 | `BAML_WASM_MAX_HEAP` | Maximum WebAssembly linear-memory heap size in bytes (read by the `bex2_wasm` Node.js runner). |
 
 Manifest validation in `btel_settings` still reserves `BAML_GC_GROWTH` and `BAML_GC_MIN_GROWTH` under `[build.env_var_names]` (and rejects `[telemetry.bridge.gc]` or renaming `[telemetry.bridge.env_var_names]` to those names), though the current `bex2_heap` collector does not read `BAML_GC_GROWTH` or `BAML_GC_MIN_GROWTH` at runtime.

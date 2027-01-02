@@ -756,6 +756,10 @@ class Array<T> {
     /// The returned array is independent of `self`; the elements are moved
     /// as-is, not copied. `O(n)`.
     ///
+    /// It isn't one step for other tasks: an element that another task adds
+    /// during the call can be lost. Tasks that share an array must take turns,
+    /// the ones that add to it too.
+    ///
     /// # Examples
     /// ```baml
     /// own xs = [1, 2, 3];
@@ -1204,6 +1208,10 @@ class Map<K, V> {
     /// so every other reference to it observes the empty map too. The returned
     /// map is independent of `self`; the keys and values are moved as-is, not
     /// copied. `O(n)`.
+    ///
+    /// It isn't one step for other tasks: an entry that another task adds
+    /// during the call can be lost. Tasks that share a map must take turns, the
+    /// ones that add to it too.
     ///
     /// # Examples
     /// ```baml

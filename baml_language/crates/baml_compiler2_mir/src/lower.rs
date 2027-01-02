@@ -2975,6 +2975,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if let Some(bodies) = bodies {
             self.end_value(Place::local(bodies));
         }
+        // The names around the scope live until the wait is over.
+        self.emit_keep_alives_to_depth(0);
         self.builder
             .rethrow(Operand::Copy(Place::Local(error)), context);
         self.builder.end_out_of_line(out_of_line);

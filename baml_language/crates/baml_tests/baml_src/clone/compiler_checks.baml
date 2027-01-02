@@ -36,6 +36,29 @@ test "a program's own Clone and clone keep their meaning" {
     ` })
 }
 
+/// A program whose own interface gives `int` a `clone` too.
+function two_clones(call: string) -> string throws never {
+    `
+        interface Copier {
+            function clone(self) -> string throws never
+        }
+        implement Copier for int {
+            function clone(self) -> string throws never { "copied" }
+        }
+        function main(value: int) -> string throws never {
+            ${call}
+        }
+    `
+}
+
+test "a second clone on a built-in type is called through its interface" {
+    root.compiler.AssertCompiles({ "main.baml": two_clones("value.upcast<Copier>().clone()") });
+    root.compiler.AssertHasMessage(
+        { "main.baml": two_clones("value.clone()") },
+        "method `clone` on class `int` is declared by multiple interfaces: `Copier`, `baml.Clone`",
+    )
+}
+
 // ─── what is refused ──────────────────────────────────────────────────────────
 
 function twice_of(argument: string) -> string throws never {

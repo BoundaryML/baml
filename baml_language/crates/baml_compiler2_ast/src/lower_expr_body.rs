@@ -624,6 +624,7 @@ impl LoweringContext {
             Expr::Block { tail_expr, .. } => {
                 tail_expr.map(|t| self.is_unit_tail(t)).unwrap_or(true)
             }
+            Expr::Scope { body, .. } => self.is_unit_tail(*body),
             _ => false,
         }
     }

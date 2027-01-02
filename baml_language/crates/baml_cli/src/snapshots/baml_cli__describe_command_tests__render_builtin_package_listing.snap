@@ -4,12 +4,12 @@ expression: output
 ---
 class            baml.Bigint                      <builtin>/baml/bigint.baml:26
 class            baml.Bool                        <builtin>/baml/bool.baml:2
-interface        baml.Clone                       <builtin>/baml/clone.baml:28
+interface        baml.Clone                       <builtin>/baml/clone.baml:31
 class            baml.Array                       <builtin>/baml/containers.baml:26
-class            baml.Map                         <builtin>/baml/containers.baml:942
-class            baml.Set                         <builtin>/baml/containers.baml:1236
-interface        baml.Summable                    <builtin>/baml/containers.baml:1400
-interface        baml.FloatStats                  <builtin>/baml/containers.baml:1469
+class            baml.Map                         <builtin>/baml/containers.baml:946
+class            baml.Set                         <builtin>/baml/containers.baml:1244
+interface        baml.Summable                    <builtin>/baml/containers.baml:1408
+interface        baml.FloatStats                  <builtin>/baml/containers.baml:1477
 interface        baml.ToString                    <builtin>/baml/conversions.baml:24
 interface        baml.ToJson                      <builtin>/baml/conversions.baml:225
 interface        baml.FromJson                    <builtin>/baml/conversions.baml:276
@@ -187,11 +187,11 @@ class            baml.json.Flatten                <builtin>/baml/json/tags.baml:
 class            baml.json.Fallback               <builtin>/baml/json/tags.baml:32
 class            baml.json.OmitNulls              <builtin>/baml/json/tags.baml:43
 interface        baml.media.Media                 <builtin>/baml/media/media.baml:11
-function         baml.media.mime_for              <builtin>/baml/media/media.baml:129
-class            baml.media.Pdf                   <builtin>/baml/media/media.baml:348
-class            baml.media.Audio                 <builtin>/baml/media/media.baml:479
-class            baml.media.Video                 <builtin>/baml/media/media.baml:610
-class            baml.media.Image                 <builtin>/baml/media/media.baml:741
+function         baml.media.mime_for              <builtin>/baml/media/media.baml:132
+class            baml.media.Pdf                   <builtin>/baml/media/media.baml:351
+class            baml.media.Audio                 <builtin>/baml/media/media.baml:482
+class            baml.media.Video                 <builtin>/baml/media/media.baml:613
+class            baml.media.Image                 <builtin>/baml/media/media.baml:744
 class            baml.net.TcpStream               <builtin>/baml/net/net.baml:5
 class            baml.net.TcpListener             <builtin>/baml/net/net.baml:66
 class            baml.net.UdpSocket               <builtin>/baml/net/net.baml:87

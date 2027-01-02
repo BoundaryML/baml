@@ -16,8 +16,10 @@ interface Media requires reflect.AnyClass {
     _name: string?,
 
     // No lock: `bytes()` stores only `_bytes`, `refresh()` alone stores
-    // `_base64`, and the text is read first. So a fetch that began before a
-    // refresh and ends after it cannot bring the old content back.
+    // `_base64`, and the text wins. So a fetch that began before a refresh and
+    // ends after it cannot bring the old content back. `refresh()` stores the
+    // text before it clears the bytes, and `bytes()` looks in the opposite
+    // order, so it always finds one of the two.
 
     /// Returns the raw content: the base64 text decoded, else the held bytes,
     /// else the content fetched from the URL, which is kept. Each call returns
@@ -32,10 +34,11 @@ interface Media requires reflect.AnyClass {
     function bytes(self) -> uint8array
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
+        own bytes = self._bytes;
         if own text: string = self._base64 {
             return uint8array.from_base64(text);
         }
-        if own held: uint8array = self._bytes {
+        if own held: uint8array = bytes {
             return held.slice(0, held.length());
         }
         own fetched = _fetch(self._url);

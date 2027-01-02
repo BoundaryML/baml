@@ -772,7 +772,29 @@ impl FormatNode for ObjectLiteral {
 }
 
 fn object_head<'a>(f: &Formatter<'a>, id: Id<ObjectLiteral>) -> Doc<'a> {
-    f.docs.concat([f.alt(f.tree.get(id).ctor), Doc::SPACE])
+    let node = f.tree.get(id);
+    let separator = if opens_a_block_on_one_line(f, node) {
+        Doc::HARD_LINE
+    } else {
+        Doc::SPACE
+    };
+    f.docs.concat([f.alt(node.ctor), separator])
+}
+
+/// `scope⏎{ }` constructs a class named `scope`, and `scope { }` waits for
+/// tasks: where the line break says which one it is, it stays. So with `quote`.
+fn opens_a_block_on_one_line(f: &Formatter<'_>, node: &ObjectLiteral) -> bool {
+    let tokens = f.tree.tokens();
+    let ctor = f.tree.arenas().span(node.ctor.node_id());
+    let Some(word) = ctor.iter().next() else {
+        return false;
+    };
+    let gap = text_size::TextRange::new(
+        tokens.text_range(ctor).end(),
+        tokens.range(node.l.idx).start(),
+    );
+    matches!(tokens.kind(word), TokenKind::Scope | TokenKind::Quote)
+        && f.tree.text()[gap].contains('\n')
 }
 
 fn object_parts<'a>(f: &Formatter<'a>, id: Id<ObjectLiteral>) -> Doc<'a> {
