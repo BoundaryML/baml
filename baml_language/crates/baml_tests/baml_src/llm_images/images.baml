@@ -38,12 +38,16 @@ function ImagesDraw_spec(subject: string) -> ai.FunctionSpec<image> {
         default_client: openai.ImageClient.new(model = "gpt-image-1"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        A studio photograph of ${subject}.
-    `,
+            A studio photograph of ${subject}.
+        `,
     }
 }
 
-function ImagesDraw(subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
+function ImagesDraw(
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image {
     ImagesDraw_spec(subject = subject).call(client = own client, on_event = own on_event)
 }
 
@@ -55,12 +59,16 @@ function ImagesDrawSet_spec(subject: string) -> ai.FunctionSpec<image[]> {
         default_client: openai.ImageClient.new(model = "gpt-image-1"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        Two studio photographs of ${subject}.
-    `,
+            Two studio photographs of ${subject}.
+        `,
     }
 }
 
-function ImagesDrawSet(subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image[] {
+function ImagesDrawSet(
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image[] {
     ImagesDrawSet_spec(subject = subject).call(client = own client, on_event = own on_event)
 }
 
@@ -72,12 +80,16 @@ function ImagesDrawOrSay_spec(subject: string) -> ai.FunctionSpec<string | image
         default_client: openai.ImageClient.new(model = "gpt-image-1"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        A studio photograph of ${subject}, or a sentence explaining why not.
-    `,
+            A studio photograph of ${subject}, or a sentence explaining why not.
+        `,
     }
 }
 
-function ImagesDrawOrSay(subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string | image {
+function ImagesDrawOrSay(
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string | image {
     ImagesDrawOrSay_spec(subject = subject).call(client = own client, on_event = own on_event)
 }
 
@@ -89,13 +101,21 @@ function ImagesRedraw_spec(source: image, subject: string) -> ai.FunctionSpec<im
         default_client: openai.ImageClient.new(model = "gpt-image-1"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        Redraw ${source} as ${subject}.
-    `,
+            Redraw ${source} as ${subject}.
+        `,
     }
 }
 
-function ImagesRedraw(source: image, subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
-    ImagesRedraw_spec(source = source, subject = subject).call(client = own client, on_event = own on_event)
+function ImagesRedraw(
+    source: image,
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image {
+    ImagesRedraw_spec(source = source, subject = subject).call(
+        client = own client,
+        on_event = own on_event,
+    )
 }
 
 function GatewayRedraw_spec(source: image, subject: string) -> ai.FunctionSpec<image> {
@@ -106,13 +126,21 @@ function GatewayRedraw_spec(source: image, subject: string) -> ai.FunctionSpec<i
         default_client: vercel.AiGatewayImageClient.new(model = "openai/gpt-image-1"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        Redraw ${source} as ${subject}.
-    `,
+            Redraw ${source} as ${subject}.
+        `,
     }
 }
 
-function GatewayRedraw(source: image, subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
-    GatewayRedraw_spec(source = source, subject = subject).call(client = own client, on_event = own on_event)
+function GatewayRedraw(
+    source: image,
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image {
+    GatewayRedraw_spec(source = source, subject = subject).call(
+        client = own client,
+        on_event = own on_event,
+    )
 }
 
 function GatewayRedrawAudio_spec(clip: audio) -> ai.FunctionSpec<image> {
@@ -123,12 +151,16 @@ function GatewayRedrawAudio_spec(clip: audio) -> ai.FunctionSpec<image> {
         default_client: vercel.AiGatewayImageClient.new(model = "openai/gpt-image-1"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        Draw what you hear in ${clip}.
-    `,
+            Draw what you hear in ${clip}.
+        `,
     }
 }
 
-function GatewayRedrawAudio(clip: audio, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
+function GatewayRedrawAudio(
+    clip: audio,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image {
     GatewayRedrawAudio_spec(clip = clip).call(client = own client, on_event = own on_event)
 }
 
@@ -140,12 +172,16 @@ function GatewayDraw_spec(subject: string) -> ai.FunctionSpec<image> {
         default_client: vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        A studio photograph of ${subject}.
-    `,
+            A studio photograph of ${subject}.
+        `,
     }
 }
 
-function GatewayDraw(subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
+function GatewayDraw(
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image {
     GatewayDraw_spec(subject = subject).call(client = own client, on_event = own on_event)
 }
 
@@ -157,12 +193,16 @@ function GatewayDrawSet_spec(subject: string) -> ai.FunctionSpec<image[]> {
         default_client: vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        Two studio photographs of ${subject}.
-    `,
+            Two studio photographs of ${subject}.
+        `,
     }
 }
 
-function GatewayDrawSet(subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image[] {
+function GatewayDrawSet(
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image[] {
     GatewayDrawSet_spec(subject = subject).call(client = own client, on_event = own on_event)
 }
 
@@ -294,11 +334,7 @@ test "openai_images_default_model" {
 function openai_images_url_mode_inlines() -> string {
     root.llm_mock.mock_json_serve(
         [
-            root.llm_mock.MockResponse.with_headers(
-                200,
-                "hello",
-                { "content-type": "image/jpeg" },
-            ),
+            root.llm_mock.MockResponse.with_headers(200, "hello", { "content-type": "image/jpeg" }),
         ],
         (assets: root.llm_mock.MockJsonServer) -> {
             own canned = `{"created":1,"data":[{"url":"${assets.base_url()}/img-1.png"}]}`;
@@ -311,9 +347,8 @@ function openai_images_url_mode_inlines() -> string {
                         base_url = mock.base_url(),
                         response_format = "url",
                     );
-                    own picture = ai.Agent.new(client = own cl)
-                        .run(ImagesDraw_spec("a lamp"))
-                        .value;
+                    own picture =
+                        ai.Agent.new(client = own cl).run(ImagesDraw_spec("a lamp")).value;
                     `${picture.base64()}`
                         + `|${picture.mime_type() ?? "?"}`
                         + `|fetches=${assets.request_count()}`
@@ -324,7 +359,10 @@ function openai_images_url_mode_inlines() -> string {
 }
 
 test "openai_images_url_mode_inlines" {
-    assert.equal(openai_images_url_mode_inlines(), "aGVsbG8=|image/jpeg|fetches=1")
+    assert.equal(
+        openai_images_url_mode_inlines(),
+        "aGVsbG8=|image/jpeg|fetches=1",
+    )
 }
 
 // …and a link that does not resolve is a typed, retry-safe transport failure,
@@ -344,18 +382,17 @@ function openai_images_url_fetch_failure() -> string {
                         response_format = "url",
                     );
                     {
-                        own pic = ai.Agent.new(client = own cl)
-                            .run(ImagesDraw_spec("a lamp"))
-                            .value;
+                        own pic =
+                            ai.Agent.new(client = own cl).run(ImagesDraw_spec("a lamp")).value;
                         pic.base64()
                     } catch_all (e) {
-                            own down: ai.errors.NetworkFailure => {
-                                `NetworkFailure ${down.provider}`
-                                    + `|${down.detail.ends_with("returned HTTP 404")}`
-                                    + `|${down.retry_safety()}`
-                            },
-                            _ => `unexpected error class: ${e.to_string()}`,
-                        }
+                        own down: ai.errors.NetworkFailure => {
+                            `NetworkFailure ${down.provider}`
+                                + `|${down.detail.ends_with("returned HTTP 404")}`
+                                + `|${down.retry_safety()}`
+                        },
+                        _ => `unexpected error class: ${e.to_string()}`,
+                    }
                 },
             )
         },
@@ -419,9 +456,8 @@ function openai_images_list_output() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            own pictures = ai.Agent.new(client = own cl)
-                .run(ImagesDrawSet_spec("a brass desk lamp"))
-                .value;
+            own pictures =
+                ai.Agent.new(client = own cl).run(ImagesDrawSet_spec("a brass desk lamp")).value;
             own encoded: string[] = [];
             for (borrow mut picture in pictures) {
                 encoded.push(picture.base64());
@@ -446,15 +482,14 @@ function openai_images_union_output() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            own answer = ai.Agent.new(client = own cl)
-                .run(ImagesDrawOrSay_spec("a brass desk lamp"))
-                .value;
+            own answer =
+                ai.Agent.new(client = own cl).run(ImagesDrawOrSay_spec("a brass desk lamp")).value;
             // The image member narrows the ordinary way — `match` on the
             // primitive media type. (Kind-precise narrowing of the media
             // primitives is covered exhaustively in `media_union_narrowing`.)
-            match (answer) {
-                borrow text: string => `text:${text}`,
-                borrow picture: image => `image:${picture.base64()}|${picture.mime_type() ?? "?"}`,
+            match (own answer) {
+                own text: string => `text:${text}`,
+                own picture: image => `image:${picture.base64()}|${picture.mime_type() ?? "?"}`,
             }
         },
     )
@@ -479,8 +514,7 @@ function openai_images_mixed_shape_error() -> string {
             );
             ai.Agent.new(client = own cl)
                 .run(ImagesDrawOrSay_spec("a lamp"))
-                .value
-                .to_string() catch_all (e) {
+                .value.to_string() catch_all (e) {
                     own failed: ai.errors.ParseFailed => failed.raw_output,
                     _ => `unexpected error class: ${e.to_string()}`,
                 }
@@ -576,12 +610,16 @@ function ImagesMaybeDraw_spec(subject: string) -> ai.FunctionSpec<image?> {
         default_client: openai.ChatClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        A studio photograph of ${subject}, if you can make one.
-    `,
+            A studio photograph of ${subject}, if you can make one.
+        `,
     }
 }
 
-function ImagesMaybeDraw(subject: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image? {
+function ImagesMaybeDraw(
+    subject: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image? {
     ImagesMaybeDraw_spec(subject = subject).call(client = own client, on_event = own on_event)
 }
 
@@ -597,12 +635,11 @@ function images_optional_accepts_absence() -> string {
         [root.llm_mock.MockResponse.ok(_images_text_answer())],
         (mock: root.llm_mock.MockJsonServer) -> {
             own cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
-            own answer = ai.Agent.new(client = own cl)
-                .run(ImagesMaybeDraw_spec("a brass desk lamp"))
-                .value;
-            match (answer) {
+            own answer =
+                ai.Agent.new(client = own cl).run(ImagesMaybeDraw_spec("a brass desk lamp")).value;
+            match (own answer) {
                 null => "null",
-                borrow picture: image => `image:${picture.base64()}`,
+                own picture: image => `image:${picture.base64()}`,
             } catch_all (e) {
                 _ => `unexpected: ${e.to_string()}`,
             }
@@ -620,9 +657,8 @@ function images_list_accepts_absence() -> string {
         [root.llm_mock.MockResponse.ok(_images_text_answer())],
         (mock: root.llm_mock.MockJsonServer) -> {
             own cl = openai.ChatClient.new(api_key = "test-key", base_url = mock.base_url());
-            own pictures = ai.Agent.new(client = own cl)
-                .run(ImagesDrawSet_spec("a brass desk lamp"))
-                .value;
+            own pictures =
+                ai.Agent.new(client = own cl).run(ImagesDrawSet_spec("a brass desk lamp")).value;
             `count=${pictures.length()}` catch_all (e) {
                 _ => `unexpected: ${e.to_string()}`,
             }
@@ -654,7 +690,10 @@ function images_required_rejects_absence() -> string {
 }
 
 test "images_required_rejects_absence" {
-    assert.equal(images_required_rejects_absence(), "ParseFailed|I cannot draw that.")
+    assert.equal(
+        images_required_rejects_absence(),
+        "ParseFailed|I cannot draw that.",
+    )
 }
 
 // Media INPUT is rejected before anything is sent: /images/generations takes
@@ -671,14 +710,13 @@ function openai_images_media_input_rejected() -> string {
             );
             own source = baml.media.Image.from_base64("aGVsbG8=", "image/png");
             own detail = {
-                own pic = ai.Agent.new(client = own cl)
-                    .run(ImagesRedraw_spec(source, "a lamp"))
-                    .value;
+                own pic =
+                    ai.Agent.new(client = own cl).run(ImagesRedraw_spec(source, "a lamp")).value;
                 pic.base64()
             } catch_all (e) {
-                    own invalid: ai.errors.InvalidRequest => invalid.detail,
-                    _ => `unexpected error class: ${e.to_string()}`,
-                };
+                own invalid: ai.errors.InvalidRequest => invalid.detail,
+                _ => `unexpected error class: ${e.to_string()}`,
+            };
             `${detail}|requests=${mock.request_count()}`
         },
     )
@@ -694,7 +732,8 @@ test "openai_images_media_input_rejected" {
 // A 401 must classify as an invalid request, never as a retry-safe transport
 // failure (replaying a 401 is pure waste; replaying a 400 is worse).
 function openai_images_http_error_taxonomy() -> string {
-    own canned = `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`;
+    own canned =
+        `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`;
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.error(401, canned)],
         (mock: root.llm_mock.MockJsonServer) -> {
@@ -738,9 +777,8 @@ function gateway_images_request_shape() -> string {
                 // trailing slash trimmed, "/image-model" appended
                 base_url = `${mock.base_url()}/v4/ai/`,
             );
-            own picture = ai.Agent.new(client = own cl)
-                .run(GatewayDraw_spec("a brass desk lamp"))
-                .value;
+            own picture =
+                ai.Agent.new(client = own cl).run(GatewayDraw_spec("a brass desk lamp")).value;
             own sent = mock.last_request();
             own body = sent.json();
             `${sent.method} ${sent.path()}`
@@ -783,11 +821,12 @@ function gateway_images_output_format_mime() -> string {
                 n = 2,
                 size = "1024x1024",
                 seed = 7,
-                request_body = { "providerOptions": { "blackForestLabs": { "outputFormat": "jpeg" } } },
+                request_body = {
+                    "providerOptions": { "blackForestLabs": { "outputFormat": "jpeg" } },
+                },
             );
-            own pictures = ai.Agent.new(client = own cl)
-                .run(GatewayDrawSet_spec("a brass desk lamp"))
-                .value;
+            own pictures =
+                ai.Agent.new(client = own cl).run(GatewayDrawSet_spec("a brass desk lamp")).value;
             own body = mock.last_request().json();
             own mimes: string[] = [];
             for (borrow picture in pictures) {
@@ -821,9 +860,7 @@ function gateway_images_data_url_payload() -> string {
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            own picture = ai.Agent.new(client = own cl)
-                .run(GatewayDraw_spec("a lamp"))
-                .value;
+            own picture = ai.Agent.new(client = own cl).run(GatewayDraw_spec("a lamp")).value;
             `${picture.mime_type() ?? "?"}|${picture.base64()}`
         },
     )
@@ -866,12 +903,11 @@ test "gateway_images_data_url_not_base64" {
 // The v4 protocol's `usage` object is surfaced as the turn's usage (sys_llm
 // dropped it), and an unfamiliar `warnings[]` variant must not fail the decode.
 /// `input/output` of the usage a run billed to one image model.
-function _images_usage(
-    usage: ai.events.ModelUsage[],
-    provider: string,
-    model: string,
-) -> string {
-    own u = ai.events.usage_for(usage, ai.events.ModelKey { provider: provider, model: model });
+function _images_usage(usage: ai.events.ModelUsage[], provider: string, model: string) -> string {
+    own u = ai.events.usage_for(usage, ai.events.ModelKey {
+        provider: provider,
+        model: model,
+    });
     `${u?.input_tokens ?? -1}/${u?.output_tokens ?? -1}`
 }
 
@@ -887,8 +923,7 @@ function gateway_images_usage() -> string {
             );
             own result = ai.Agent.new(client = own cl).run(GatewayDraw_spec("a lamp"));
             own b64 = result.value.clone().base64();
-            `${b64}`
-                + `|${_images_usage(result.usage, "ai-gateway-images", "bfl/flux-2-pro")}`
+            `${b64}` + `|${_images_usage(result.usage, "ai-gateway-images", "bfl/flux-2-pro")}`
         },
     )
 }
@@ -903,33 +938,27 @@ test "gateway_images_usage" {
 // warning union names either a feature/setting or a free-text message.
 function gateway_images_warning_lines() -> string {
     own rendered: string[] = [
-        vercel.internal.gateway_images_warning_text(
-            vercel.internal.GwImagesWarning {
-                type: "unsupported",
-                feature: "seed",
-                details: "the provider ignores seed",
-                setting: null,
-                message: null,
-            },
-        ),
-        vercel.internal.gateway_images_warning_text(
-            vercel.internal.GwImagesWarning {
-                type: "deprecated",
-                feature: null,
-                details: null,
-                setting: "aspectRatio",
-                message: "use size instead",
-            },
-        ),
-        vercel.internal.gateway_images_warning_text(
-            vercel.internal.GwImagesWarning {
-                type: null,
-                feature: null,
-                details: null,
-                setting: null,
-                message: null,
-            },
-        ),
+        vercel.internal.gateway_images_warning_text(vercel.internal.GwImagesWarning {
+            type: "unsupported",
+            feature: "seed",
+            details: "the provider ignores seed",
+            setting: null,
+            message: null,
+        }),
+        vercel.internal.gateway_images_warning_text(vercel.internal.GwImagesWarning {
+            type: "deprecated",
+            feature: null,
+            details: null,
+            setting: "aspectRatio",
+            message: "use size instead",
+        }),
+        vercel.internal.gateway_images_warning_text(vercel.internal.GwImagesWarning {
+            type: null,
+            feature: null,
+            details: null,
+            setting: null,
+            message: null,
+        }),
     ];
     rendered.join("\n")
 }
@@ -959,17 +988,11 @@ function gateway_images_image_input_files() -> string {
             );
             own agent = ai.Agent.new(client = own cl);
             own inline_source = baml.media.Image.from_base64("aGVsbG8=", "image/jpeg");
-            own edited = agent
-                .run(GatewayRedraw_spec(inline_source, "a lamp"))
-                .value;
+            own edited = agent.run(GatewayRedraw_spec(inline_source, "a lamp")).value;
             own inline_body = mock.last_request().json();
-            own remote_source = baml.media.Image.from_url(
-                "https://example.invalid/cat.png",
-                "image/png",
-            );
-            own _ = agent
-                .run(GatewayRedraw_spec(remote_source, "a lamp"))
-                .value;
+            own remote_source =
+                baml.media.Image.from_url("https://example.invalid/cat.png", "image/png");
+            own _ = agent.run(GatewayRedraw_spec(remote_source, "a lamp")).value;
             own remote_body = mock.last_request().json();
             `type=${baml.json.path<string>(inline_body, ".files[0].type")}`
                 + `|mediaType=${baml.json.path<string>(inline_body, ".files[0].mediaType")}`
@@ -998,13 +1021,12 @@ test "gateway_images_image_input_files" {
 function gateway_images_audio_input_rejected() -> string {
     own cl = vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro", api_key = "test-key");
     own clip = baml.media.Audio.from_base64("aGVsbG8=", "audio/mpeg");
-    vercel.internal.gateway_images_render(
-        cl,
-        _images_turn_input(GatewayRedrawAudio_spec(clip)),
-    ).url catch_all (e) {
-        own invalid: ai.errors.InvalidRequest => invalid.detail,
-        _ => `unexpected error class: ${e.to_string()}`,
-    }
+    vercel.internal
+        .gateway_images_render(cl, _images_turn_input(GatewayRedrawAudio_spec(clip)))
+        .url catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => invalid.detail,
+            _ => `unexpected error class: ${e.to_string()}`,
+        }
 }
 
 test "gateway_images_audio_input_rejected" {
@@ -1110,12 +1132,13 @@ function gateway_images_default_endpoint() -> string {
     own cl = vercel.AiGatewayImageClient.new(
         model = "bfl/flux-2-pro",
         api_key = "test-key",
-        request_body = { "n": 2, "providerOptions": { "blackForestLabs": { "outputFormat": "jpeg" } } },
+        request_body = {
+            "n": 2,
+            "providerOptions": { "blackForestLabs": { "outputFormat": "jpeg" } },
+        },
     );
-    own req = vercel.internal.gateway_images_render(
-        cl,
-        _images_turn_input(GatewayDraw_spec("a lamp")),
-    );
+    own req =
+        vercel.internal.gateway_images_render(cl, _images_turn_input(GatewayDraw_spec("a lamp")));
     own body = baml.json.parse(req.body);
     `${req.method} ${req.url}`
         + `|n=${baml.json.path_or<int>(body, ".n", 0)}`
@@ -1134,7 +1157,9 @@ test "gateway_images_default_endpoint" {
 // ─── streaming is unsupported, and says so ───────────────────────────────────
 
 function _stream_openai_images() -> string {
-    own final_value = ai.stream.from_spec<image>(ImagesDraw_spec("a lamp")).final();
+    own final_value = ai.stream
+        .from_spec<image>(ImagesDraw_spec("a lamp"))
+        .final();
     `streamed:${final_value}`
 }
 
@@ -1150,7 +1175,9 @@ test "openai_images_streaming_unsupported" {
 }
 
 function _stream_gateway_images() -> string {
-    own final_value = ai.stream.from_spec<image>(GatewayDraw_spec("a lamp")).final();
+    own final_value = ai.stream
+        .from_spec<image>(GatewayDraw_spec("a lamp"))
+        .final();
     `streamed:${final_value}`
 }
 
@@ -1162,10 +1189,7 @@ function gateway_images_streaming_unsupported() -> string {
 }
 
 test "gateway_images_streaming_unsupported" {
-    assert.equal(
-        gateway_images_streaming_unsupported(),
-        "bfl/flux-2-pro",
-    )
+    assert.equal(gateway_images_streaming_unsupported(), "bfl/flux-2-pro")
 }
 
 // ─── missing credentials ─────────────────────────────────────────────────────
@@ -1217,15 +1241,22 @@ testset "missing_key" {
             assert.equal(openai_images_missing_key(), "InvalidRequest openai-images")
         }
     } else {
-        log.warn("missing_key::openai_images not registered: OPENAI_API_KEY is set")
+        log.warn(
+            "missing_key::openai_images not registered: OPENAI_API_KEY is set",
+        )
     }
 
     if (baml.env.get("AI_GATEWAY_API_KEY") == null) {
         test "gateway_images" {
-            assert.equal(gateway_images_missing_key(), "InvalidRequest ai-gateway-images")
+            assert.equal(
+                gateway_images_missing_key(),
+                "InvalidRequest ai-gateway-images",
+            )
         }
     } else {
-        log.warn("missing_key::gateway_images not registered: AI_GATEWAY_API_KEY is set")
+        log.warn(
+            "missing_key::gateway_images not registered: AI_GATEWAY_API_KEY is set",
+        )
     }
 }
 
@@ -1239,12 +1270,15 @@ function LiveDrawSquare_spec() -> ai.FunctionSpec<image> {
         default_client: openai.ImageClient.new(model = "gpt-image-2.6-sunburst"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        A plain solid red square centered on a white background. No text.
-    `,
+            A plain solid red square centered on a white background. No text.
+        `,
     }
 }
 
-function LiveDrawSquare(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> image {
+function LiveDrawSquare(
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> image {
     LiveDrawSquare_spec().call(client = own client, on_event = own on_event)
 }
 
@@ -1269,7 +1303,9 @@ testset "live" with testing.Sequential() {
             assert.equal(live_openai_images_draws(), "true|image/png")
         }
     } else {
-        log.warn("live::openai_images not registered: OPENAI_API_KEY is unset")
+        log.warn(
+            "live::openai_images not registered: OPENAI_API_KEY is unset",
+        )
     }
 
     // No gateway live leaf: AI_GATEWAY_API_KEY is not in Infisical, so there is
@@ -1290,7 +1326,9 @@ function _images_media_input(own spec: ai.FunctionSpec<image>) -> ai.ModelTurnIn
     ai.ModelTurnInput {
         prompt: own prompt_template,
         journal: ai.Journal {
-            log: [ai.events.UserMessage.of(["make it warmer", root.llm_mock.media_png()])],
+            log: [
+                ai.events.UserMessage.of(["make it warmer", root.llm_mock.media_png()]),
+            ],
         },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: own output_type,
@@ -1299,10 +1337,12 @@ function _images_media_input(own spec: ai.FunctionSpec<image>) -> ai.ModelTurnIn
 
 function openai_images_journal_image_rejected() -> string {
     own cl = openai.ImageClient.new(model = "gpt-image-1", api_key = "test-key");
-    openai.internal.images_render(cl, _images_media_input(ImagesDraw_spec("a lamp"))).url catch_all (e) {
-        own invalid: ai.errors.InvalidRequest => invalid.detail,
-        _ => `unexpected error class: ${e.to_string()}`,
-    }
+    openai.internal
+        .images_render(cl, _images_media_input(ImagesDraw_spec("a lamp")))
+        .url catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => invalid.detail,
+            _ => `unexpected error class: ${e.to_string()}`,
+        }
 }
 
 test "openai_images_journal_image_rejected" {
@@ -1315,13 +1355,16 @@ test "openai_images_journal_image_rejected" {
 function gateway_images_journal_image_accepted() -> string {
     own cl = vercel.AiGatewayImageClient.new(model = "bfl/flux-2-pro", api_key = "test-key");
     own body = baml.json.parse(
-        vercel.internal.gateway_images_render(cl, _images_media_input(GatewayDraw_spec("a lamp"))).body,
+        vercel.internal
+            .gateway_images_render(cl, _images_media_input(GatewayDraw_spec("a lamp")))
+            .body,
     );
     [
         baml.json.path<string>(body, ".prompt"),
         baml.json.path<string>(body, ".files[0].type"),
         baml.json.path<string>(body, ".files[0].data"),
-    ].join("|")
+    ]
+    .join("|")
 }
 
 test "gateway_images_journal_image_accepted" {

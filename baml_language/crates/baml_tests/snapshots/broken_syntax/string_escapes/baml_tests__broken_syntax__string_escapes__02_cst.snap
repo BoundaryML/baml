@@ -164,7 +164,7 @@ SourceFile@366..891
     body: Block@683..854
       l: LBrace "{" @683..684
       stmts: LetStmt@687..703
-        introducer: Let "let" @687..690
+        kw: Let "let" @687..690
         pattern: BindingPattern@691..692
           name: Name@691..692
             token: Word "s" @691..692
@@ -173,7 +173,7 @@ SourceFile@366..891
           token: String "\"bad\\d\"" @695..702
         semi: Semicolon ";" @702..703
       stmts: LetStmt@706..730
-        introducer: Let "let" @706..709
+        kw: Let "let" @706..709
         pattern: BindingPattern@710..711
           name: Name@710..711
             token: Word "b" @710..711
@@ -182,7 +182,7 @@ SourceFile@366..891
           token: ByteString "b\"\\u{41}é\\x80\"" @714..729
         semi: Semicolon ";" @729..730
       stmts: LetStmt@733..806
-        introducer: Let "let" @733..736
+        kw: Let "let" @733..736
         pattern: BindingPattern@737..738
           name: Name@737..738
             token: Word "t" @737..738
@@ -204,7 +204,7 @@ SourceFile@366..891
               header: ParenForInHeader@762..776
                 l: LParen "(" @762..763
                 header: ForInHeader@763..775
-                  introducer: Let "let" @763..766
+                  kw: Let "let" @763..766
                   pattern: BindingPattern@767..768
                     name: Name@767..768
                       token: Word "y" @767..768
@@ -236,7 +236,7 @@ SourceFile@366..891
           close: BacktickEnd "`" @804..805
         semi: Semicolon ";" @805..806
       stmts: LetStmt@809..823
-        introducer: Let "let" @809..812
+        kw: Let "let" @809..812
         pattern: BindingPattern@813..814
           name: Name@813..814
             token: Word "r" @813..814
@@ -245,7 +245,7 @@ SourceFile@366..891
           token: RawString "r\"\\d\"" @817..822
         semi: Semicolon ";" @822..823
       stmts: LetStmt@826..848
-        introducer: Let "let" @826..829
+        kw: Let "let" @826..829
         pattern: BindingPattern@830..831
           name: Name@830..831
             token: Word "o" @830..831
@@ -271,7 +271,7 @@ SourceFile@366..891
     body: Block@869..891
       l: LBrace "{" @869..870
       stmts: LetStmt@873..889
-        introducer: Let "let" @873..876
+        kw: Let "let" @873..876
         pattern: BindingPattern@877..884
           name: Name@877..884
             token: Word "_unused" @877..884

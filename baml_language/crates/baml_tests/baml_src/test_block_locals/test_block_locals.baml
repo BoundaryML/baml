@@ -12,7 +12,7 @@ interface TblSpeaker {
 }
 
 class TblLoud {
-    mut tag: string
+    mut tag: string,
     implements TblSpeaker {
         function speak(self) -> string throws never {
             "loud " + self.tag
@@ -46,7 +46,7 @@ test "test_block_local_interface_typed_value" {
 
 test "test_block_local_bound_method" {
     own l = TblLoud { tag: "e" };
-    own f = l.speak;
+    borrow f = l.speak;
     assert.equal(f(), "loud e")
 }
 

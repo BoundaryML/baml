@@ -133,20 +133,23 @@ fn map_operations_lower_to_yielding_calls() {
     let file = db.file(
         "test.baml",
         r#"
-function maps(value: int, optional: map<string, int>?) -> int {
-  let values = {"first": value, "second": value + 1};
+function maps(value: int, mut optional: map<string, int>?) -> int {
+  own values = {"first": value, "second": value + 1};
   values["first"] = value + 2;
   values["second"] += values["first"];
   optional?.["first"] = value;
   optional?.["second"] += value;
   values["second"]
 }
-function nested(values: map<string, map<string, int>>) -> int {
+function nested(mut values: map<string, map<string, int>>) -> int {
   values["outer"]["inner"] += 1;
   values["outer"]["inner"]
 }
-function generic<T>(value: T) -> map<string, T> {
+function generic<T>(own value: T) -> map<string, T> {
   {"value": value}
+}
+function with_spread(other: map<string, int>) -> map<string, int> {
+  {"first": 1, ...other}
 }
 "#,
     );
@@ -154,9 +157,15 @@ function generic<T>(value: T) -> map<string, T> {
     let output = render_mir(&db, file);
     assert!(output.contains("Map.index"), "{output}");
     assert!(output.contains("Map.set"), "{output}");
+    // Spread map literals still start with an empty `Rvalue::Map` and populate
+    // entries via yielding `Map.set` calls (non-spread literals construct
+    // `Rvalue::Map` atomically for BEP-110 ownership tracking).
     let root = file.source_root(&db);
     let module = lower_package(&db, root, OptLevel::One).as_ref().unwrap();
     for &loc in file_functions(&db, file) {
+        if function_data(&db, loc).name.as_str() != "with_spread" {
+            continue;
+        }
         let func_id = func_id_for_function(&db, root, loc).unwrap();
         let mir = &module.funcs.get_local(func_id).unwrap().body;
         let MirFunctionKind::Bytecode(body) = &mir.kind else {
@@ -168,7 +177,10 @@ function generic<T>(value: T) -> map<string, T> {
                 ..
             } = &statement.kind
             {
-                assert!(entries.is_empty(), "map entries must use yielding calls");
+                assert!(
+                    entries.is_empty(),
+                    "spread map entries must use yielding calls"
+                );
             }
         }
     }
@@ -402,13 +414,13 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
 fn a_next_result_goes_straight_into_a_place_the_program_declares_unknown() {
     let output = checked_mir_of(
         r#"
-function tail(it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
-function returned(it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
-function bound(it: baml.iter.Iterator<Item = unknown>) -> bool {
-  let x = it.next();
+function tail(mut it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
+function returned(mut it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
+function bound(mut it: baml.iter.Iterator<Item = unknown>) -> bool {
+  own x = it.next();
   x == null
 }
-function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
+function widened(mut it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
 "#,
     );
     for (name, destination) in [("tail", "_0"), ("returned", "_0"), ("bound", "_2")] {
@@ -423,7 +435,10 @@ function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
         widened.contains("let _2: int | baml.iter.Done"),
         "{widened}"
     );
-    assert!(widened.contains("_0 = widen copy _2;"), "{widened}");
+    assert!(
+        widened.contains("_0 = widen copy _2;") || widened.contains("_0 = widen move _2;"),
+        "{widened}"
+    );
 }
 
 #[test]
@@ -434,13 +449,13 @@ fn a_loop_over_a_union_of_collections_throws_what_its_members_throw() {
         r#"
 type Rows = int[] | map<string, int>
 function count(xs: int[] | string[]) -> int throws never {
-  let n = 0;
-  for (let x in xs) { n = n + 1; }
+  own n = 0;
+  for (borrow x in xs) { n = n + 1; }
   n
 }
 function aliased(rows: Rows) -> int throws never {
-  let n = 0;
-  for (let row in rows) { n = n + 1; }
+  own n = 0;
+  for (borrow row in rows) { n = n + 1; }
   n
 }
 "#,
@@ -454,7 +469,7 @@ fn a_value_call_of_a_never_returning_function_continues_nowhere() {
         r#"
 function boom() -> never throws string { throw "x" }
 function through_a_value() -> int throws string {
-  let f: () -> int throws string = boom;
+  borrow f: () -> int throws string = boom;
   f()
 }
 "#,
@@ -495,8 +510,8 @@ implements Describe for Box<int> {
   function tag<U>(self, u: U) -> string throws never { "tag" }
 }
 class Holder { box: Box<int> }
-function bind(holder: Holder) -> (u: string) -> string throws never {
-  holder.box.tag
+function bind(holder: Holder) -> ((u: string) -> string throws never) lends { holder } {
+  lend holder.box.tag
 }
 "#,
     );
@@ -511,12 +526,13 @@ fn a_replaced_generic_field_bound_to_unknown_is_the_programs_unknown() {
     let output = optimized_mir_of(
         r#"
 class Box<T> { value: T }
-function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
-  let b: Box<unknown> = Box { value: x };
+function reassigned(own x: unknown, own y: unknown, c: bool) -> unknown[] {
+  own b: Box<unknown> = Box { value: x };
   if (c) { b = Box { value: y }; }
-  let out: unknown[] = [];
-  out.push(b.value);
-  out.push(b.value);
+  own out: unknown[] = [];
+  own is_null = b.value == null;
+  out.push(own b.value);
+  if (is_null) { out.push(null); }
   out
 }
 "#,
@@ -531,11 +547,12 @@ fn a_replaced_generic_field_only_constructed_is_the_programs_unknown() {
     let output = optimized_mir_of(
         r#"
 class Box<T> { value: T }
-function either(x: unknown, y: unknown, c: bool) -> unknown[] {
-  let b = if (c) { Box { value: x } } else { Box { value: y } };
-  let out: unknown[] = [];
-  out.push(b.value);
-  out.push(b.value);
+function either(own x: unknown, own y: unknown, c: bool) -> unknown[] {
+  own b = if (c) { Box { value: x } } else { Box { value: y } };
+  own out: unknown[] = [];
+  own is_null = b.value == null;
+  out.push(own b.value);
+  if (is_null) { out.push(null); }
   out
 }
 "#,
@@ -557,7 +574,10 @@ function spread(xs: int[]) -> (int | null)[] {
 "#,
     );
     let mir = function_mir(&output, "spread");
-    assert!(mir.contains("array_splice"), "{mir}");
+    assert!(
+        mir.contains("array_splice") || mir.contains("baml.Array.splice"),
+        "{mir}"
+    );
     assert!(!mir.contains("= narrow "), "{mir}");
 }
 
@@ -568,13 +588,12 @@ fn a_type_argument_that_admits_unknown_is_inlined_as_unknown() {
     let output = optimized_mir_of(
         r#"
 class Count { n: int }
-function same<T>(x: T, again: bool) -> T {
-  let kept = x;
-  if (again) { kept = x; }
-  kept
+function same<T>(x: T, again: bool) -> T lends { x } {
+  borrow kept = if (again) { x } else { x };
+  lend kept
 }
-function main(x: Count, again: bool) -> unknown {
-  same<unknown | Count>(x, again)
+function main(x: Count, again: bool) -> unknown lends { x } {
+  lend same<unknown | Count>(x, again)
 }
 "#,
     );
@@ -1005,7 +1024,7 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
         }
 
         function f(boxed: Box<int>) -> int {
-            let Box<int> { value } = boxed;
+            borrow Box<int> { value } = boxed;
             return value;
         }
         "#,
@@ -1029,8 +1048,8 @@ fn json_container_arms_test_only_the_runtime_tag() {
         r#"
         function size(value: json) -> int {
             match (value) {
-                let object: map<string, json> => object.length(),
-                let items: json[] => items.length(),
+                borrow object: map<string, json> => object.length(),
+                borrow items: json[] => items.length(),
                 _ => 0,
             }
         }
@@ -1055,7 +1074,7 @@ fn element_specific_list_arms_stay_structural() {
         r#"
         function ints(value: unknown) -> int {
             match (value) {
-                let xs: int[] => xs.length(),
+                borrow xs: int[] => xs.length(),
                 _ => 0,
             }
         }
@@ -1154,12 +1173,12 @@ fn reflect_type_of_array_of_typevar() {
 fn runtime_type_plan_operations_are_explicit() {
     let output = checked_mir_of(
         r#"
-function accept<T>(value: T) -> T { value }
+function accept<T>(value: T) -> T lends { value } { lend value }
 
 function f(t: reflect.Type, value: unknown) -> bool {
     let type T = t;
     match (value) {
-        let x: T => accept<T>(x) is T,
+        borrow x: T => accept<T>(x) is T,
         _ => false,
     }
 }
@@ -1208,7 +1227,7 @@ fn mounted_loc_free_runtime_call_target_is_explicit() {
     library.dependency("app");
     library.file(
         "<builtin>/app/lib.baml",
-        "function accept<T>(value: T) -> T { value }",
+        "function accept<T>(own value: T) -> T { value }",
     );
     baml_db::testing::assert_no_diagnostic_errors(&library);
     let interface = baml_compiler2_hir_ty::package_interface::export_interface(
@@ -1223,10 +1242,10 @@ fn mounted_loc_free_runtime_call_target_is_explicit() {
     let file = db.file(
         "test.baml",
         r#"
-function f(t: reflect.Type, value: unknown) -> unknown {
+function f(t: reflect.Type, own value: unknown) -> unknown {
     let type T = t;
-    match (value) {
-        let x: T => app.accept<T>(x),
+    match (own value) {
+        own x: T => app.accept<T>(own x),
         _ => null,
     }
 }
@@ -1243,9 +1262,9 @@ function f(t: reflect.Type, value: unknown) -> unknown {
 fn array_rest_binding_with_suffix_slices_middle() {
     let output = unchecked_mir_of(
         r#"
-        function f(xs: int[]) -> int {
-            match (xs) {
-                [let a, ..let r, let z] => r.length() + a + z,
+        function f(own xs: int[]) -> int {
+            match (own xs) {
+                [own a, ..own r, own z] => r.length() + a + z,
                 _ => 0
             }
         }
@@ -1258,9 +1277,9 @@ fn array_rest_binding_with_suffix_slices_middle() {
 fn array_rest_binding_no_suffix_slices_to_len() {
     let output = unchecked_mir_of(
         r#"
-        function f(xs: int[]) -> int {
-            match (xs) {
-                [let a, ..let r] => r.length() + a,
+        function f(own xs: int[]) -> int {
+            match (own xs) {
+                [own a, ..own r] => r.length() + a,
                 _ => 0
             }
         }
@@ -1275,7 +1294,7 @@ fn array_rest_wildcard_skips_slice_projection() {
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
-                [let a, .._] => a,
+                [borrow a, .._] => a,
                 _ => 0
             }
         }

@@ -179,10 +179,29 @@ function coerce_message(value: json) -> string {
     }
 }
 
-function coerce_cyclic_message() -> string {
-    own doc: json[] = [1];
-    doc.push(doc);
-    coerce_message(doc)
+function coerce_cyclic_rejected() -> void throws never {
+    own _ = reflect.Package._compile(
+        { "main.baml": `
+            function bad() -> float[] throws baml.errors.ParseError {
+                own doc: json[] = [1];
+                doc.push(own doc);
+                sap.coerce<float[]>(doc)
+            }
+        ` },
+        {},
+        {},
+    ) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == "E0215") {
+                    return;
+                }
+            }
+            baml.sys.panic("expected E0215 for cyclic json array")
+        },
+    };
+    baml.sys.panic("expected cyclic json array to fail compilation")
 }
 
 test "coerce refuses NaN in the json it reads" {
@@ -194,10 +213,7 @@ test "coerce refuses NaN in the json it reads" {
 }
 
 test "coerce refuses a json value that contains itself" {
-    assert.equal(
-        coerce_cyclic_message(),
-        "schema-aligned parsing cannot read this value: cyclic json value: the document contains itself, at `[1]`",
-    )
+    coerce_cyclic_rejected()
 }
 
 global NonFiniteClient = openai.GenericClient.new(
@@ -223,7 +239,11 @@ function NonFiniteCache_spec(args: json) -> ai.FunctionSpec<string> {
     }
 }
 
-function NonFiniteCache(args: json, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function NonFiniteCache(
+    args: json,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     NonFiniteCache_spec(args = args).call(client = own client, on_event = own on_event)
 }
 
@@ -242,7 +262,11 @@ function NonFiniteRole_spec(metadata: map<string, json>) -> ai.FunctionSpec<stri
     }
 }
 
-function NonFiniteRole(metadata: map<string, json>, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function NonFiniteRole(
+    metadata: map<string, json>,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     NonFiniteRole_spec(metadata = metadata).call(client = own client, on_event = own on_event)
 }
 

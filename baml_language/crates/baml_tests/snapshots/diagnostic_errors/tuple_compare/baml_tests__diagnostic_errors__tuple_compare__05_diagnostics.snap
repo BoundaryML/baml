@@ -26,6 +26,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ──────
     ╰────
 
+  [type] E0209
+
+  × `x` is borrowed, not owned
+    ╭─[tuple_compare.baml:15:5]
+ 15 │     x
+    ·     ─
+    ╰────
+
   [type] E0001
 
   × type `(int, uint8array)` does not implement interface `baml.ops.Compare`

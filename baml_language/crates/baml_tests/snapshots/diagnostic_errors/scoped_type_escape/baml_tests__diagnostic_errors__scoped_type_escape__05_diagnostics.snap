@@ -2,6 +2,32 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × `v` is borrowed, not owned
+    ╭─[scoped_type_escape.baml:11:23]
+ 11 │     if (fail) { throw Boom<T> { payload: v } }
+    ·                       ──────────────────────
+    ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[scoped_type_escape.baml:16:5]
+ 16 │ ╭─▶     match (v) {
+ 17 │ │           let x: T => x,
+ 18 │ │           _ => throw "not a T",
+ 19 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[scoped_type_escape.baml:17:9]
+ 17 │         let x: T => x,
+    ·         ────────
+    ╰────
+
   [type] E0172
 
   × scoped type `T` cannot leave the block that binds it
@@ -101,6 +127,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[scoped_type_escape.baml:96:5]
  96 │     risky<T>(as_t<T>("x"), true)
     ·     ─────
+    ╰────
+
+  [type] E0209
+
+  × `v` is borrowed, not owned
+    ╭─[scoped_type_escape.baml:99:45]
+ 99 │ function ident<T>(v: T) -> T throws never { v }
+    ·                                             ─
     ╰────
 
   [type] E0097

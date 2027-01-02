@@ -2,6 +2,58 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[existential_one_self.baml:36:13]
+ 36 │ ╭─▶             match (other) {
+ 37 │ │                   let p: P => self.v + p.v,
+ 38 │ │                   null => self.v,
+ 39 │ ╰─▶             }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[existential_one_self.baml:37:17]
+ 37 │                 let p: P => self.v + p.v,
+    ·                 ────────
+    ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[existential_one_self.baml:42:13]
+ 42 │ ╭─▶             match (other) {
+ 43 │ │                   let p: P => self.v + p.v,
+ 44 │ │                   let n: int => self.v + n,
+ 45 │ ╰─▶             }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[existential_one_self.baml:43:17]
+ 43 │                 let p: P => self.v + p.v,
+    ·                 ────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[existential_one_self.baml:44:17]
+ 44 │                 let n: int => self.v + n,
+    ·                 ──────────
+    ╰────
+
+  [type] E0209
+
+  × `self` is borrowed, not owned
+    ╭─[existential_one_self.baml:47:52]
+ 47 │         function boxed(self) -> P[] throws never { [self] }
+    ·                                                    ──────
+    ╰────
+
   [type] E0001
 
   × method `pair` on interface `Pairable` has no `self` receiver, so it cannot be called on a value — qualify the type instead: `(SomeImplementor as Pairable).pair(...)`

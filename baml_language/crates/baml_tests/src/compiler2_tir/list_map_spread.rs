@@ -80,8 +80,10 @@ fn list_spread_of_a_nullable_list_names_the_remedy() {
         diags[0].1.contains("`null` is not spread as an empty list"),
         "{diags:#?}"
     );
-    assert_accepted("function f(xs: int[]?) -> int[] { [...(xs ?? [])] }");
-    assert_accepted("function f(xs: int[]?) -> int[] { if (xs != null) { [...xs] } else { [] } }");
+    assert_accepted("function f(own xs: int[]?) -> int[] { [...(xs ?? [])] }");
+    assert_accepted(
+        "function f(own xs: int[]?) -> int[] { if (xs != null) { [...xs] } else { [] } }",
+    );
 }
 
 #[test]
@@ -107,7 +109,7 @@ fn list_spread_rejects_a_union_of_lists() {
 #[test]
 fn list_spread_rejects_unknown() {
     assert_invalid_operand(
-        "function f(xs: unknown) -> unknown[] { [...xs] }",
+        "function f(own xs: unknown) -> unknown[] { [...xs] }",
         "unknown",
         "list",
     );
@@ -116,14 +118,14 @@ fn list_spread_rejects_unknown() {
 #[test]
 fn list_spread_rejects_json() {
     assert_invalid_operand(
-        "function f(xs: baml.json.json) -> baml.json.json[] { [...xs] }",
+        "function f(own xs: baml.json.json) -> baml.json.json[] { [...xs] }",
         "baml.json.json",
         "list",
     );
     assert_accepted(
-        r#"function f(xs: baml.json.json) -> baml.json.json[] {
-    match (xs) {
-        let items: baml.json.json[] => [...items],
+        r#"function f(own xs: baml.json.json) -> baml.json.json[] {
+    match (own xs) {
+        own items: baml.json.json[] => [...items],
         _ => [],
     }
 }"#,
@@ -133,7 +135,7 @@ fn list_spread_rejects_json() {
 #[test]
 fn list_spread_rejects_a_recursive_union_alias() {
     assert_invalid_operand(
-        "type Tree = int | Tree[];\nfunction f(xs: Tree) -> Tree[] { [...xs] }",
+        "type Tree = int | Tree[];\nfunction f(own xs: Tree) -> Tree[] { [...xs] }",
         "Tree",
         "list",
     );
@@ -169,13 +171,17 @@ fn list_spread_rejects_a_scalar_and_a_string() {
 
 #[test]
 fn list_spread_rejects_a_type_variable() {
-    assert_invalid_operand("function f<T>(xs: T) -> unknown[] { [...xs] }", "T", "list");
     assert_invalid_operand(
-        "function f<T extends baml.iter.Iterable<Item = int>>(xs: T) -> unknown[] { [...xs] }",
+        "function f<T>(own xs: T) -> unknown[] { [...xs] }",
         "T",
         "list",
     );
-    assert_accepted("function f<T>(xs: T[]) -> T[] { [...xs] }");
+    assert_invalid_operand(
+        "function f<T extends baml.iter.Iterable<Item = int>>(own xs: T) -> unknown[] { [...xs] }",
+        "T",
+        "list",
+    );
+    assert_accepted("function f<T>(own xs: T[]) -> T[] { [...xs] }");
 }
 
 #[test]
@@ -204,13 +210,13 @@ fn list_spread_does_not_relax_invariance_of_the_operand_itself() {
     assert_mismatch(
         r#"interface Animal { function name(self) -> string throws never }
 class Dog { implements Animal { function name(self) -> string throws never { "d" } } }
-function f(dogs: Dog[]) -> Animal[] { dogs }"#,
+function f(own dogs: Dog[]) -> Animal[] { dogs }"#,
         "expected `Animal[]`, found `Dog[]`",
     );
     assert_accepted(
         r#"interface Animal { function name(self) -> string throws never }
 class Dog { implements Animal { function name(self) -> string throws never { "d" } } }
-function f(dogs: Dog[]) -> Animal[] { [...dogs] }"#,
+function f(own dogs: Dog[]) -> Animal[] { [...dogs] }"#,
     );
 }
 
@@ -274,11 +280,13 @@ function f() -> int[] {
 #[test]
 fn map_spread_rejects_a_nullable_map() {
     assert_invalid_operand(
-        "function f(m: map<string, int>?) -> map<string, int> { { ...m } }",
+        "function f(own m: map<string, int>?) -> map<string, int> { { ...m } }",
         "map<string, int> | null",
         "map",
     );
-    assert_accepted("function f(m: map<string, int>?) -> map<string, int> { { ...(m ?? {}) } }");
+    assert_accepted(
+        "function f(own m: map<string, int>?) -> map<string, int> { { ...(m ?? {}) } }",
+    );
 }
 
 #[test]
@@ -302,14 +310,14 @@ fn map_spread_rejects_unknown() {
 #[test]
 fn map_spread_rejects_json() {
     assert_invalid_operand(
-        "function f(m: baml.json.json) -> map<string, baml.json.json> { { ...m } }",
+        "function f(own m: baml.json.json) -> map<string, baml.json.json> { { ...m } }",
         "baml.json.json",
         "map",
     );
     assert_accepted(
-        r#"function f(m: baml.json.json) -> map<string, baml.json.json> {
-    match (m) {
-        let entries: map<string, baml.json.json> => ({ ...entries }),
+        r#"function f(own m: baml.json.json) -> map<string, baml.json.json> {
+    match (own m) {
+        own entries: map<string, baml.json.json> => ({ ...entries }),
         _ => ({}),
     }
 }"#,
@@ -353,11 +361,11 @@ fn map_spread_rejects_a_list() {
 #[test]
 fn map_spread_rejects_a_type_variable() {
     assert_invalid_operand(
-        r#"function f<T>(m: T) -> map<string, unknown> { { "a": 1, ...m } }"#,
+        r#"function f<T>(own m: T) -> map<string, unknown> { { "a": 1, ...m } }"#,
         "T",
         "map",
     );
-    assert_accepted("function f<K, V>(m: map<K, V>) -> map<K, V> { { ...m } }");
+    assert_accepted("function f<K, V>(own m: map<K, V>) -> map<K, V> { { ...m } }");
 }
 
 #[test]

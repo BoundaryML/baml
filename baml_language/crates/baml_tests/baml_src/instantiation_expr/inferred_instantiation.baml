@@ -6,21 +6,37 @@
 // value through a handle, passing it back) is in
 // `bex_engine/tests/implicit_function_values.rs`.
 
-function inferred_id<T>(own x: T) -> T { x }
+function inferred_id<T>(own x: T) -> T {
+    x
+}
 
-function inferred_reflect<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
+function inferred_reflect<T>(x: T) -> string {
+    reflect.Type.of<T>().to_string()
+}
 
-function inferred_empty<T>() -> T[] { [] }
+function inferred_empty<T>() -> T[] {
+    []
+}
 
-function inferred_apply<T>(x: T, f: (T) -> T) -> T { f(x) }
+function inferred_apply<T>(x: T, f: (T) -> T) -> T {
+    f(x)
+}
 
-function get_inferred_id() -> (own int) -> int throws never { inferred_id }
+function get_inferred_id() -> (own int) -> int throws never {
+    inferred_id
+}
 
-function get_inferred_reflect() -> (int) -> string throws never { inferred_reflect }
+function get_inferred_reflect() -> (int) -> string throws never {
+    inferred_reflect
+}
 
-function get_inferred_empty() -> () -> string[] throws never { inferred_empty }
+function get_inferred_empty() -> () -> string[] throws never {
+    inferred_empty
+}
 
-function apply_reflect(f: (int) -> string throws never) -> string { f(4) }
+function apply_reflect(f: (int) -> string throws never) -> string {
+    f(4)
+}
 
 // The value is a member of exactly its own instantiation: the open generic
 // would be a member of neither.
@@ -70,14 +86,22 @@ test "an_inferred_instantiation_over_an_enclosing_type_parameter_resolves_it" {
 }
 
 class InferredHolder {
-    function pick<U>(self, own u: U) -> U { u }
-    function make<U>(own u: U) -> U { u }
-    function reflect_own<U>(self, u: U) -> string { reflect.Type.of<U>().to_string() }
+    function pick<U>(self, own u: U) -> U {
+        u
+    }
+    function make<U>(own u: U) -> U {
+        u
+    }
+    function reflect_own<U>(self, u: U) -> string {
+        reflect.Type.of<U>().to_string()
+    }
 }
 
 class InferredBox<T> {
-    v: T
-    function wrap(own x: T) -> InferredBox<T> { InferredBox { v: x } }
+    v: T,
+    function wrap(own x: T) -> InferredBox<T> {
+        InferredBox { v: x }
+    }
 }
 
 test "an_inferred_static_method_value_has_its_specialized_type" {
@@ -92,20 +116,20 @@ test "an_inferred_unbound_method_value_has_its_specialized_type" {
 
 test "an_inferred_bound_method_value_has_its_specialized_type" {
     own h = InferredHolder {};
-    own f: (own int) -> int throws never = h.pick;
+    borrow f: (own int) -> int throws never = h.pick;
     assert.is_true(f is (own int) -> int throws never)
 }
 
 test "an_inferred_bound_method_value_equals_the_written_instantiation" {
     own h = InferredHolder {};
-    own f: (own int) -> int throws never = h.pick;
+    borrow f: (own int) -> int throws never = h.pick;
     assert.is_true(f == h.pick<int>);
     assert.is_true(!(f == h.pick<string>))
 }
 
 test "an_inferred_bound_method_value_seeds_its_own_type_argument" {
     own h = InferredHolder {};
-    own f: (bool) -> string throws never = h.reflect_own;
+    borrow f: (bool) -> string throws never = h.reflect_own;
     assert.equal(f(true), "bool")
 }
 
@@ -123,17 +147,20 @@ interface InferredPicker {
 
 class InferredChooser {}
 
-implements InferredPicker for InferredChooser {
-    function choose<U>(self, own u: U) -> U throws never { u }
+implement InferredPicker for InferredChooser {
+    function choose<U>(self, own u: U) -> U throws never {
+        u
+    }
 }
 
-function inferred_choose_through<T extends InferredPicker>(t: T) -> (own int) -> int throws never {
-    t.choose
+function inferred_choose_through<T extends InferredPicker>(t: T) -> bool throws never {
+    borrow f: (own int) -> int throws never = t.choose;
+    f is (own int) -> int throws never
 }
 
 test "an_inferred_interface_method_value_has_its_specialized_type" {
     own c = InferredChooser {};
-    own f: (own int) -> int throws never = c.choose;
+    borrow f: (own int) -> int throws never = c.choose;
     assert.is_true(f is (own int) -> int throws never);
-    assert.is_true(inferred_choose_through(c) is (own int) -> int throws never)
+    assert.is_true(inferred_choose_through(c))
 }

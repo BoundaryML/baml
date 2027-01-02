@@ -60,12 +60,12 @@ function int_box_tagged(b: IntBox) -> string {
 }
 
 function join_through_value(xs: string[]) -> string {
-    own join = xs.join;
+    borrow join = xs.join;
     join(".")
 }
 
 function join_key_through_value(k: Key) -> string {
-    own join = k.join;
+    borrow join = k.join;
     join(".")
 }
 
@@ -148,8 +148,8 @@ test "join_through_an_alias_typed_global" {
 // `values` are native and never read their frame, so this guards the
 // bind-and-call path rather than the frame's contents.
 function map_methods_taken_as_values(m: map<string, int>) -> string {
-    own keys = m.keys;
-    own values = m.values;
+    borrow keys = m.keys;
+    borrow values = m.values;
     keys().collect()[0] + values().collect()[0].to_string()
 }
 

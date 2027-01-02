@@ -773,7 +773,7 @@ function f(xs: int[]?) -> int? {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "xs?.push"),
-        "(item: int) -> int throws never"
+        "(own item: int) -> int throws never"
     );
 }
 
@@ -946,7 +946,7 @@ function f(xs: int[]) -> null {
         // the value slot `U` stays the error sentinel (the unspecialized
         // value report owns it), while `E` occurs only in `throws`
         // positions, so it is an effect and its empty default is `never`.
-        "(f: (int) -> !error throws never) -> !error[] throws never"
+        "(mut f: mut (int) -> !error throws never) -> !error[] throws never"
     );
 }
 

@@ -1,5 +1,5 @@
 class CollisionKey {
-    id: int
+    id: int,
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -33,7 +33,7 @@ test "map equality and hashing ignore insertion order with colliding keys" {
 
 class IdentityKey {
     id: int,
-    label: string
+    label: string,
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -48,9 +48,21 @@ class IdentityKey {
 
 test "map equality and hashing honor custom key equality" {
     own first: map<IdentityKey, int> = {};
-    first.set(IdentityKey { id: 1, label: "first" }, 10);
+    first.set(
+        IdentityKey {
+            id: 1,
+            label: "first",
+        },
+        10,
+    );
     own second: map<IdentityKey, int> = {};
-    second.set(IdentityKey { id: 1, label: "second" }, 10);
+    second.set(
+        IdentityKey {
+            id: 1,
+            label: "second",
+        },
+        10,
+    );
     assert.is_true(first == second);
     assert.equal(digest(first), digest(second));
     own outer: map<map<IdentityKey, int>, string> = {};
@@ -58,68 +70,87 @@ test "map equality and hashing honor custom key equality" {
     assert.equal(outer[second], "found")
 }
 
-class RecursiveValue {
-    children: map<int, RecursiveValue>
+function assert_map_compile_error(source: string, expected_code: string) -> void throws never {
+    own _ = reflect.Package._compile({ "main.baml": source }, {}, {}) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == expected_code) {
+                    return;
+                }
+            }
+            baml.sys.panic(`expected diagnostic ${expected_code}`)
+        },
+    };
+    baml.sys.panic(`expected compilation error ${expected_code}`)
 }
 
 test "map value equality retains cycle detection" {
-    own first = RecursiveValue { children: {} };
-    first.children.set(1, first);
-    own second = RecursiveValue { children: {} };
-    second.children.set(1, second);
-    assert.is_true(first == second);
-    second.children.set(2, second);
-    assert.is_true(first != second)
-}
-
-class CyclicKey {
-    owner: map<CyclicKey, int>?
+    assert_map_compile_error(
+        `
+            class RecursiveValue {
+                mut children: map<int, RecursiveValue>,
+            }
+            function bad() -> bool {
+                own first = RecursiveValue { children: {} };
+                first.children.set(1, own first);
+                first == first
+            }
+        `,
+        "E0215",
+    )
 }
 
 test "map key equality retains ancestor cycle detection" {
-    own first: map<CyclicKey, int> = {};
-    own k1 = CyclicKey { owner: null };
-    first.set(k1, 1);
-    k1.owner = first;
-    own second: map<CyclicKey, int> = {};
-    own k2 = CyclicKey { owner: null };
-    second.set(k2, 1);
-    k2.owner = second;
-    assert.is_true(first == second);
-    own k3 = CyclicKey { owner: null };
-    second.set(k3, 2);
-    assert.is_true(first != second)
-}
-
-class UpdatingKey {
-    id: int,
-    owner: map<UpdatingKey, int>
-
-    implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never {
-            self.owner.set(self, 1);
-            self.id == other.id
-        }
-
-        function hash(self, state: baml.hash.Hasher) -> void throws never {
-            self.id.hash(state)
-        }
-    }
+    assert_map_compile_error(
+        `
+            class CyclicKey {
+                mut owner: map<CyclicKey, int>?,
+            }
+            function bad() -> bool {
+                own first: map<CyclicKey, int> = {};
+                own k1 = CyclicKey { owner: null };
+                first.set(own k1, 1);
+                k1.owner = first;
+                first == first
+            }
+        `,
+        "E0206",
+    )
 }
 
 test "value updates from key equality do not restart lookup" {
-    own entries: map<UpdatingKey, int> = {};
-    own stored = UpdatingKey { id: 1, owner: entries };
-    entries.set(stored, 0);
-    own query = UpdatingKey { id: 1, owner: entries };
-    assert.equal(entries.get(query), 1);
-    assert.is_true(entries.has(query));
-    assert.equal(entries.get_or_insert(query, 2), 1);
-    assert.equal(entries.delete(query), 1)
+    assert_map_compile_error(
+        `
+            class UpdatingKey {
+                id: int,
+                mut owner: map<UpdatingKey, int>,
+
+                implements baml.ops.Equals {
+                    function eq(self, other: Self) -> bool throws never {
+                        self.owner.set(own self, 1);
+                        self.id == other.id
+                    }
+
+                    function hash(self, state: baml.hash.Hasher) -> void throws never {
+                        self.id.hash(state)
+                    }
+                }
+            }
+            function bad() -> int? {
+                own entries: map<UpdatingKey, int> = {};
+                own stored = UpdatingKey { id: 1, owner: entries };
+                entries.set(own stored, 0);
+                own query = UpdatingKey { id: 1, owner: entries };
+                entries.get(query)
+            }
+        `,
+        "E0206",
+    )
 }
 
 class NestedKey {
-    children: map<NestedKey, int>
+    children: map<NestedKey, int>,
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
@@ -139,8 +170,18 @@ test "deep map key equality uses an iterative worklist" {
     while (i < 2048) {
         own a: map<NestedKey, int> = {};
         own b: map<NestedKey, int> = {};
-        a.set(NestedKey { children: first.take_all() }, i);
-        b.set(NestedKey { children: second.take_all() }, i);
+        a.set(
+            NestedKey {
+                children: first.take_all(),
+            },
+            i,
+        );
+        b.set(
+            NestedKey {
+                children: second.take_all(),
+            },
+            i,
+        );
         first = a;
         second = b;
         i += 1;
@@ -149,7 +190,7 @@ test "deep map key equality uses an iterative worklist" {
 }
 
 class YieldingKey {
-    id: int
+    id: int,
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {

@@ -7,20 +7,33 @@ interface DirGate {}
 
 interface DirPick {}
 
-interface DirChoice<T> { type Item }
+interface DirChoice<T> {
+    type Item;
+}
 
-implements<T extends DirGate> DirPick for T {}
+implement<T extends DirGate> DirPick for T {}
 
 test "dynamic_registration_rejects_blanket_activated_by_same_batch" {
-    own gate = reflect.Interface.implementation<DirGate>();
-    own pick = reflect.Interface.implementation<DirPick>();
-    for (borrow batch in [[gate, pick], [pick, gate]]) {
+    for (
+        borrow batch in [
+            [
+                reflect.Interface.implementation<DirGate>(),
+                reflect.Interface.implementation<DirPick>(),
+            ],
+            [
+                reflect.Interface.implementation<DirPick>(),
+                reflect.Interface.implementation<DirGate>(),
+            ],
+        ]
+    ) {
         own rejected = {
             reflect.Class.new("Adapter", {}, implementations = batch);
             false
         } catch (e) {
             reflect.errors.CompilationError => {
-                e.diagnostics[0].message.includes("overlapping implementations")
+                e
+                    .diagnostics[0]
+                    .message.includes("overlapping implementations")
             },
         };
         assert.is_true(rejected);
@@ -29,38 +42,35 @@ test "dynamic_registration_rejects_blanket_activated_by_same_batch" {
 
 test "dynamic_registration_associated_outputs_do_not_disambiguate" {
     own rejected = {
-        reflect.Class.new(
-            "Adapter",
-            {},
-            implementations = [
-                reflect.Interface.implementation<DirChoice<int, Item = int>>(),
-                reflect.Interface.implementation<DirChoice<int, Item = string>>(),
-            ],
-        );
+        reflect.Class.new("Adapter", {}, implementations = [
+            reflect.Interface.implementation<DirChoice<int, Item = int>>(),
+            reflect.Interface.implementation<DirChoice<int, Item = string>>(),
+        ]);
         false
     } catch (e) {
         reflect.errors.CompilationError => {
-            e.diagnostics[0].message.includes("overlapping implementations")
+            e
+                .diagnostics[0]
+                .message.includes("overlapping implementations")
         },
     };
     assert.is_true(rejected);
 }
 
 test "dynamic_registration_distinct_inputs_and_inapplicable_blanket_are_allowed" {
-    own adapter = reflect.Class
-        .new(
-            "Adapter",
-            {},
-            implementations = [
-                reflect.Interface.implementation<DirPick>(),
-                reflect.Interface.implementation<DirChoice<int, Item = int>>(),
-                reflect.Interface.implementation<DirChoice<string, Item = string>>(),
-            ],
-        )
-        .as_type();
+    own adapter = reflect.Class.new("Adapter", {}, implementations = [
+        reflect.Interface.implementation<DirPick>(),
+        reflect.Interface.implementation<DirChoice<int, Item = int>>(),
+        reflect.Interface.implementation<DirChoice<string, Item = string>>(),
+    ])
+    .as_type();
     assert.is_true(adapter.implements(reflect.Type.of<DirPick>()));
-    assert.is_true(adapter.implements(reflect.Type.of<DirChoice<int, Item = int>>()));
-    assert.is_true(adapter.implements(reflect.Type.of<DirChoice<string, Item = string>>()));
+    assert.is_true(
+        adapter.implements(reflect.Type.of<DirChoice<int, Item = int>>()),
+    );
+    assert.is_true(
+        adapter.implements(reflect.Type.of<DirChoice<string, Item = string>>()),
+    );
     assert.is_true(!adapter.implements(reflect.Type.of<DirGate>()));
 }
 
@@ -68,37 +78,41 @@ test "dynamic_registration_rejected_batch_leaves_builder_retryable" {
     own builder = reflect.Class.builder("Adapter");
     own pending = builder.type();
     own rejected = {
-        builder.build(
-            implementations = [
-                reflect.Interface.implementation<DirGate>(),
-                reflect.Interface.implementation<DirPick>(),
-            ],
-        );
+        builder.build(implementations = [
+            reflect.Interface.implementation<DirGate>(),
+            reflect.Interface.implementation<DirPick>(),
+        ]);
         false
     } catch (e) {
         reflect.errors.CompilationError => {
-            e.diagnostics[0].message.includes("overlapping implementations")
+            e
+                .diagnostics[0]
+                .message.includes("overlapping implementations")
         },
     };
     assert.is_true(rejected);
     assert.is_true(pending.resolved() == null);
-    own built = builder.build(implementations = [reflect.Interface.implementation<DirPick>()]).as_type();
+    own built = builder
+        .build(implementations = [
+            reflect.Interface.implementation<DirPick>(),
+        ])
+        .as_type();
     assert.equal(pending.resolved(), built);
     assert.is_true(built.implements(reflect.Type.of<DirPick>()));
 }
 
 interface DirGreeter {
-    function greet(self) -> string throws never { "hello" }
+    function greet(self) -> string throws never {
+        "hello"
+    }
 }
 
 // Returns only an instance: the class and its witness rules stay reachable
 // through the instance alone, never through a type value the caller holds.
 function dir_greeter_instance() -> DirGreeter {
-    own adapter = reflect.Class.new(
-        "Adapter",
-        {},
-        implementations = [reflect.Interface.implementation<DirGreeter>()],
-    );
+    own adapter = reflect.Class.new("Adapter", {}, implementations = [
+        reflect.Interface.implementation<DirGreeter>(),
+    ]);
     let type Adapter = adapter;
     own instance: Adapter = baml.json.to<Adapter>({});
     match (own instance) {

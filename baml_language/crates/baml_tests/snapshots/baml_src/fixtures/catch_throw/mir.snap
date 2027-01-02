@@ -11,6 +11,7 @@ fn user.fixtures.catch_throw.SingleCatchWildcard(x: int) -> string {
     let _4: bool
 
     bb0 [unwind bb4]: {
+        _2 = const null;
         goto -> bb1;
     }
 
@@ -58,6 +59,8 @@ fn user.fixtures.catch_throw.CatchWithFallback(x: int) -> string {
     let _7: bool
 
     bb0 [unwind bb8]: {
+        _2 = const null;
+        _4 = const null;
         goto -> bb1;
     }
 

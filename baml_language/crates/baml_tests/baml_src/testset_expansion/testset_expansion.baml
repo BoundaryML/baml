@@ -85,8 +85,9 @@ testset "loop variable as name" with expect_children(["a", "b"]) {
 // Indexing a `let`-bound array works both in a test's name and in its body.
 testset "indexed let" with expect_children(["case: a"]) {
     own cases: string[] = ["a", "b", "c"];
+    own first = cases[0];
     test "case: " + cases[0] {
-        assert.equal(cases[0], "a")
+        assert.equal(first, "a")
     }
 }
 

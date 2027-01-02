@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:22:29]
+ 22 │         Holder<IntOut> { v: let s: string } => 1,
+    ·                             ─────────────
+    ╰────
+
   [type] E0001
 
   × mismatched types

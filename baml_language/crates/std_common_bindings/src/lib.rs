@@ -26,6 +26,7 @@ pub enum Panic<'s> {
     AllocFailure(::baml_native_rt::Root<'s, crate::panics::AllocFailure::Instance>),
     AssertionFailed(::baml_native_rt::Root<'s, crate::panics::AssertionFailed::Instance>),
     Cancelled(::baml_native_rt::Root<'s, crate::panics::Cancelled::Instance>),
+    Deadlock(::baml_native_rt::Root<'s, crate::panics::Deadlock::Instance>),
     DivisionByZero(::baml_native_rt::Root<'s, crate::panics::DivisionByZero::Instance>),
     Exit(::baml_native_rt::Root<'s, crate::panics::Exit::Instance>),
     HostContractViolation(
@@ -36,6 +37,7 @@ pub enum Panic<'s> {
     InvalidFieldAccess(::baml_native_rt::Root<'s, crate::panics::InvalidFieldAccess::Instance>),
     MapKeyNotFound(::baml_native_rt::Root<'s, crate::panics::MapKeyNotFound::Instance>),
     NegativeBitShift(::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>),
+    ReentrantLock(::baml_native_rt::Root<'s, crate::panics::ReentrantLock::Instance>),
     SdkPanic(::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>),
     Todo(::baml_native_rt::Root<'s, crate::panics::Todo::Instance>),
@@ -49,6 +51,7 @@ pub enum Panic<'s> {
         AllocFailure,
         AssertionFailed,
         Cancelled,
+        Deadlock,
         DivisionByZero,
         Exit,
         HostContractViolation,
@@ -57,6 +60,7 @@ pub enum Panic<'s> {
         InvalidFieldAccess,
         MapKeyNotFound,
         NegativeBitShift,
+        ReentrantLock,
         SdkPanic,
         StackOverflow,
         Todo,
@@ -69,6 +73,7 @@ pub enum AsyncPanic<'s> {
     AllocFailure(::baml_native_rt::AsyncRoot<'s, crate::panics::AllocFailure::Instance>),
     AssertionFailed(::baml_native_rt::AsyncRoot<'s, crate::panics::AssertionFailed::Instance>),
     Cancelled(::baml_native_rt::AsyncRoot<'s, crate::panics::Cancelled::Instance>),
+    Deadlock(::baml_native_rt::AsyncRoot<'s, crate::panics::Deadlock::Instance>),
     DivisionByZero(::baml_native_rt::AsyncRoot<'s, crate::panics::DivisionByZero::Instance>),
     Exit(::baml_native_rt::AsyncRoot<'s, crate::panics::Exit::Instance>),
     HostContractViolation(
@@ -81,6 +86,7 @@ pub enum AsyncPanic<'s> {
     ),
     MapKeyNotFound(::baml_native_rt::AsyncRoot<'s, crate::panics::MapKeyNotFound::Instance>),
     NegativeBitShift(::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>),
+    ReentrantLock(::baml_native_rt::AsyncRoot<'s, crate::panics::ReentrantLock::Instance>),
     SdkPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>),
     Todo(::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>),
@@ -88,16 +94,17 @@ pub enum AsyncPanic<'s> {
     UserPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>),
 }
 ::baml_native_rt::__std_throws!(
-    async AsyncPanic < '_ >, true, [AllocFailure, AssertionFailed, Cancelled,
+    async AsyncPanic < '_ >, true, [AllocFailure, AssertionFailed, Cancelled, Deadlock,
     DivisionByZero, Exit, HostContractViolation, HostUnavailable, IndexOutOfBounds,
-    InvalidFieldAccess, MapKeyNotFound, NegativeBitShift, SdkPanic, StackOverflow, Todo,
-    Unreachable, UserPanic]
+    InvalidFieldAccess, MapKeyNotFound, NegativeBitShift, ReentrantLock, SdkPanic,
+    StackOverflow, Todo, Unreachable, UserPanic]
 );
 #[derive(Debug)]
 pub enum OwnedPanic {
     AllocFailure(crate::panics::AllocFailure::Owned),
     AssertionFailed(crate::panics::AssertionFailed::Owned),
     Cancelled(crate::panics::Cancelled::Owned),
+    Deadlock(crate::panics::Deadlock::Owned),
     Exit(crate::panics::Exit::Owned),
     HostContractViolation(crate::panics::HostContractViolation::Owned),
     HostUnavailable(crate::panics::HostUnavailable::Owned),
@@ -105,6 +112,7 @@ pub enum OwnedPanic {
     InvalidFieldAccess(crate::panics::InvalidFieldAccess::Owned),
     MapKeyNotFound(crate::panics::MapKeyNotFound::Owned),
     NegativeBitShift(crate::panics::NegativeBitShift::Owned),
+    ReentrantLock(crate::panics::ReentrantLock::Owned),
     SdkPanic(crate::panics::SdkPanic::Owned),
     StackOverflow(crate::panics::StackOverflow::Owned),
     Todo(crate::panics::Todo::Owned),
@@ -118,6 +126,7 @@ pub enum OwnedPanic {
         AllocFailure,
         AssertionFailed,
         Cancelled,
+        Deadlock,
         Exit,
         HostContractViolation,
         HostUnavailable,
@@ -125,6 +134,7 @@ pub enum OwnedPanic {
         InvalidFieldAccess,
         MapKeyNotFound,
         NegativeBitShift,
+        ReentrantLock,
         SdkPanic,
         StackOverflow,
         Todo,
@@ -1511,6 +1521,26 @@ pub mod panics {
             )
         }
     }
+    pub mod Deadlock {
+        pub struct Instance;
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_8_Deadlock);
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_8_Deadlock, [message]);
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_8_Deadlock,
+                [message]
+            )
+        }
+    }
     pub mod DivisionByZero {
         pub struct Instance;
         ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_14_DivisionByZero);
@@ -1683,6 +1713,26 @@ pub mod panics {
             ::baml_native_rt::__std_alloc!(
                 __gc,
                 __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
+                [message]
+            )
+        }
+    }
+    pub mod ReentrantLock {
+        pub struct Instance;
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_13_ReentrantLock);
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_13_ReentrantLock, [message]);
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_13_ReentrantLock,
                 [message]
             )
         }

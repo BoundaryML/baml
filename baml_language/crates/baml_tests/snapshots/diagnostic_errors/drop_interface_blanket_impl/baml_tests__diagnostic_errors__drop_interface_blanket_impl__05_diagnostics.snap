@@ -11,8 +11,8 @@ source: crates/baml_tests/src/generated_tests.rs
  4 │ ╰─▶ }
    ╰────
   ╰─▶   ☞ conflicting implementation is here
-           ╭─[sys.baml:146:16]
-       146 │     implements root.Drop {
+           ╭─[sync.baml:327:16]
+       327 │     implements root.Drop {
            ·                ─────────
            ╰────
 
@@ -30,4 +30,12 @@ source: crates/baml_tests/src/generated_tests.rs
    ╭─[drop_interface_blanket_impl.baml:2:14]
  2 │ implement<T> baml.Drop for T {
    ·              ─────────
+   ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: T) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: T) -> null throws never
+   ╭─[drop_interface_blanket_impl.baml:3:5]
+ 3 │     function drop(self) -> void throws never {}
+   ·     ───────────────────────────────────────────
    ╰────

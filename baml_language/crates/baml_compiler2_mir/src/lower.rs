@@ -5219,9 +5219,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn lower_let_body_inner(&mut self) -> Lowered<(MirBody<PreMir>, PreMirMeta)> {
-        let value_ty = self
-            .let_loc
-            .and_then(|binding| global_runtime_type(self.db, binding));
+        let value_ty = self.let_loc.and_then(|binding| {
+            if self.lenient_for_borrowck {
+                if let_body(self.db, binding).is_none() {
+                    return Some(RuntimeTy::Null);
+                }
+                let value = baml_compiler2_hir_ty::globals::global_value_type(self.db, binding)?;
+                let root = file_package(self.db, binding.file(self.db)).root;
+                let facts = baml_compiler2_hir_ty::facts::Facts::new(self.db, root);
+                let normalized = baml_type::normalize::normalize(&value, &facts);
+                Some(
+                    self.runtime()
+                        .convert(&erase_slotless_effect_params(&normalized)),
+                )
+            } else {
+                global_runtime_type(self.db, binding)
+            }
+        });
         let ret_ty = match (value_ty, self.body.root_expr) {
             (Some(value), _) => value,
             (None, Some(root)) => {
@@ -15006,8 +15020,8 @@ impl LoweringContext<'_, '_> {
                     let cleanup_depth = loop_ctx.cleanup_depth;
                     self.emit_pre_cleanups_to_depth(cleanup_depth);
                     self.builder.goto(target);
+                    self.enter_dead_block();
                 }
-                self.enter_dead_block();
             }
 
             AstStmt::Defer { .. } => {
@@ -15803,7 +15817,7 @@ impl LoweringContext<'_, '_> {
             .unwrap_or(scrutinee);
         let deferred_commit = if let AstPattern::Or(parts) = self.body.patterns[arm.pattern].clone()
         {
-            self.declare_or_pattern_bindings(arm.pattern, arm.pattern, site)?;
+            self.declare_or_pattern_bindings(arm.pattern, arm.pattern, site, arm_ownership)?;
             self.lower_or_pattern_assign_existing(
                 scrutinee,
                 &parts,
@@ -17773,7 +17787,7 @@ impl LoweringContext<'_, '_> {
                     if bindings.is_empty() {
                         return Ok(());
                     }
-                    self.declare_or_pattern_bindings(pat_id, root, site)?;
+                    self.declare_or_pattern_bindings(pat_id, root, site, default_ownership)?;
                 }
                 let failure = self.builder.create_block();
                 self.lower_or_pattern_assign_existing(
@@ -18086,12 +18100,31 @@ impl LoweringContext<'_, '_> {
         pat_id: AstPatId,
         root: AstPatId,
         site: DefinitionSite,
+        default_ownership: baml_compiler2_ast::BindingOwnership,
     ) -> Lowered<()> {
         let mut bindings = Vec::new();
         self.collect_pattern_bindings(pat_id, &mut bindings);
         for (name, bind_pat) in bindings {
             let ty = self.pat_ty(bind_pat)?;
-            self.declare_binding(root, site, &name, ty)?;
+            let pat_tir = self.tir_pat_type(bind_pat).ok().cloned();
+            let eff_ownership = match &self.body.patterns[bind_pat] {
+                AstPattern::Bind {
+                    ownership, is_mut, ..
+                } => ownership.unwrap_or(if *is_mut {
+                    baml_compiler2_ast::BindingOwnership::BorrowMut
+                } else {
+                    default_ownership
+                }),
+                _ => default_ownership,
+            };
+            let local_kind = match eff_ownership {
+                baml_compiler2_ast::BindingOwnership::Own
+                | baml_compiler2_ast::BindingOwnership::Let
+                | baml_compiler2_ast::BindingOwnership::Const => LocalKind::Own,
+                baml_compiler2_ast::BindingOwnership::BorrowMut => LocalKind::BorrowMut,
+                baml_compiler2_ast::BindingOwnership::Borrow => LocalKind::Borrow,
+            };
+            self.declare_binding_with_kind(root, site, &name, ty, pat_tir, local_kind)?;
         }
         Ok(())
     }
@@ -18652,11 +18685,8 @@ pub(crate) fn build_pre_mir_for_owner<'db>(
                 };
                 let p_ty = ctx.convert_tir_ty_for_runtime(&param.ty);
                 let tmp = ctx.checked_temp(p_ty);
-                let _ = ctx.lower_expr_with_mode(
-                    default_ref.expr(),
-                    Place::local(tmp),
-                    AccessMode::Own,
-                );
+                ctx.lower_expr_with_mode(default_ref.expr(), Place::local(tmp), AccessMode::Own)
+                    .ok()?;
             }
             ctx.assign_constant(Place::local(ret), Constant::Null);
             ctx.close_body(ctx.state.current_scope, None);
@@ -18693,7 +18723,7 @@ pub(crate) fn build_pre_mir_for_owner<'db>(
             let ret = ctx.declare_local(Some(Name::new("_0")), RuntimeTy::Null);
             ctx.open_body();
             if let Some(root) = ctx.body.root_expr {
-                let _ = ctx.lower_expr(root, Place::local(ret));
+                ctx.lower_expr(root, Place::local(ret)).ok()?;
             } else {
                 ctx.assign_constant(Place::local(ret), Constant::Null);
             }

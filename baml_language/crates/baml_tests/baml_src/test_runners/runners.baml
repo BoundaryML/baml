@@ -22,12 +22,11 @@ function expect_fail(own inner: testing.TestRunner? = null) -> testing.TestRunne
         };
         () -> testing.TestReport |own wrapped| {
             own testing.TestReport { outcome, runs } = wrapped();
-            own inverted: testing.Outcome = if (outcome == "pass") {
-                "fail"
-            } else {
-                "pass"
-            };
-            testing.TestReport { outcome: inverted, runs: own runs }
+            own inverted: testing.Outcome = if (outcome == "pass") { "fail" } else { "pass" };
+            testing.TestReport {
+                outcome: inverted,
+                runs: own runs,
+            }
         }
     }
 }
@@ -66,73 +65,89 @@ function expect_set_fail(own inner: testing.TestSetRunner, ran: int) -> testing.
     }
 }
 
+global retry_attempts = baml.sync.Mutex.new(0);
+
 testset "retry" with testing.Sequential() {
-    own attempts = baml.sync.Mutex.new(0);
+    retry_attempts.with((a) -> {
+        a = 0;
+    });
 
     test "passes once an attempt succeeds" with testing.Retry(3) {
-        attempts.with((a) -> {
-        a += 1;
-        assert.is_true(a >= 3);
+        retry_attempts.with((a) -> {
+            a += 1;
+            assert.is_true(a >= 3);
         })
     }
 
     test "stopped retrying at the first pass" {
-        attempts.with((a) -> {
-        assert.equal(a, 3);
+        retry_attempts.with((a) -> {
+            assert.equal(a, 3);
         })
     }
 }
 
+global retry_exhausted_tries = baml.sync.Mutex.new(0);
+
 testset "retry exhausted" with testing.Sequential() {
-    own tries = baml.sync.Mutex.new(0);
+    retry_exhausted_tries.with((t) -> {
+        t = 0;
+    });
 
     test "fails after max_attempts" with expect_fail(inner = testing.Retry(2)) {
-        tries.with((t) -> {
-        t += 1;
-        assert.is_true(false);
+        retry_exhausted_tries.with((t) -> {
+            t += 1;
+            assert.is_true(false);
         })
     }
 
     test "ran exactly max_attempts times" {
-        tries.with((t) -> {
-        assert.equal(t, 2);
+        retry_exhausted_tries.with((t) -> {
+            assert.equal(t, 2);
         })
     }
 }
 
 // `Quorum(n, m)` runs the body `n` times and passes when at least `m` of those
 // runs passed — n is the run count, m the required passes.
+global quorum_runs = baml.sync.Mutex.new(0);
+
 testset "quorum" with testing.Sequential() {
-    own runs = baml.sync.Mutex.new(0);
+    quorum_runs.with((r) -> {
+        r = 0;
+    });
 
     test "passes when enough runs pass" with testing.Quorum(3, 2) {
-        runs.with((r) -> {
-        r += 1;
-        // Fails only on the third run, leaving 2 passes out of 3.
-        assert.is_true(r != 3);
+        quorum_runs.with((r) -> {
+            r += 1;
+            // Fails only on the third run, leaving 2 passes out of 3.
+            assert.is_true(r != 3);
         })
     }
 
     test "ran every run, not just until the quorum was met" {
-        runs.with((r) -> {
-        assert.equal(r, 3);
+        quorum_runs.with((r) -> {
+            assert.equal(r, 3);
         })
     }
 }
 
+global quorum_shortfall_runs = baml.sync.Mutex.new(0);
+
 testset "quorum shortfall" with testing.Sequential() {
-    own runs = baml.sync.Mutex.new(0);
+    quorum_shortfall_runs.with((r) -> {
+        r = 0;
+    });
 
     test "fails when too few runs pass" with expect_fail(inner = testing.Quorum(3, 3)) {
-        runs.with((r) -> {
-        r += 1;
-        assert.is_true(r != 2);
+        quorum_shortfall_runs.with((r) -> {
+            r += 1;
+            assert.is_true(r != 2);
         })
     }
 
     test "still ran the full count" {
-        runs.with((r) -> {
-        assert.equal(r, 3);
+        quorum_shortfall_runs.with((r) -> {
+            assert.equal(r, 3);
         })
     }
 }
@@ -179,24 +194,28 @@ testset "fail fast stops at the first failure" with expect_set_fail(testing.Fail
 
 // Sequential runs children in registration order; each child records itself and
 // the last one checks the sequence.
+global sequential_order: baml.sync.Mutex<string[]> = baml.sync.Mutex.new([]);
+
 testset "sequential preserves order" with testing.Sequential() {
-    own order: baml.sync.Mutex<string[]> = baml.sync.Mutex.new([]);
+    sequential_order.with((o) -> {
+        o.clear();
+    });
 
     test "first" {
-        order.with((o) -> {
-        o.push("first");
+        sequential_order.with((o) -> {
+            o.push("first");
         })
     }
 
     test "second" {
-        order.with((o) -> {
-        o.push("second");
+        sequential_order.with((o) -> {
+            o.push("second");
         })
     }
 
     test "third sees the two before it" {
-        order.with((o) -> {
-        assert.equal(o.join(","), "first,second");
+        sequential_order.with((o) -> {
+            assert.equal(o.join(","), "first,second");
         })
     }
 }
@@ -204,7 +223,7 @@ testset "sequential preserves order" with testing.Sequential() {
 // A body that throws a declared error fails its test rather than escaping the
 // runner.
 function throw_boom() -> void throws string {
-    throw "boom"
+    throw "boom";
 }
 
 test "a typed throw fails the test" with expect_fail() {

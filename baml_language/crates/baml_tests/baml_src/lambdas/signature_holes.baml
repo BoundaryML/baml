@@ -13,7 +13,9 @@ test "lambda_return_hole_matches_omitted_and_explicit" {
 test "lambda_nested_return_hole" {
     own values = () -> map<string, _> { { "a": 1 } };
     assert.equal(values().get("a"), 1);
-    assert.is_true(reflect.signature(values).returns == reflect.Type.of<map<string, int>>())
+    assert.is_true(
+        reflect.signature(values).returns == reflect.Type.of<map<string, int>>(),
+    )
 }
 
 test "lambda_parameter_and_return_from_context" {
@@ -24,9 +26,13 @@ test "lambda_parameter_and_return_from_context" {
 }
 
 test "lambda_throws_hole" {
-    own fail = () -> int throws _ { throw "failed" };
+    own fail = () -> int throws _ {
+        throw "failed";
+    };
     assert.equal(reflect.signature(fail).errors.to_string(), "string");
-    own result = fail() catch (e) { string => 42 };
+    own result = fail() catch (e) {
+        string => 42,
+    };
     assert.equal(result, 42)
 }
 
@@ -42,7 +48,7 @@ test "lambda_hole_preserves_enclosing_generic_frame" {
 }
 
 test "lambda_explicit_unknown_is_not_an_unsolved_hole" {
-    own opaque = (own x: unknown) -> unknown { own x };
+    own opaque = (own x: unknown) -> unknown { x };
     assert.equal(reflect.signature(opaque).returns.to_string(), "unknown");
     assert.is_true(opaque(1) is int)
 }

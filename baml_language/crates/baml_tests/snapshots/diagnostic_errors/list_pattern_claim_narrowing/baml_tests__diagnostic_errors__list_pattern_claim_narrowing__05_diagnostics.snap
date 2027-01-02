@@ -11,6 +11,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                          ╰── expected `T`, found `A[] | T`
     ╰────
 
+  [type] E0209
+
+  × `d` is borrowed, not owned
+    ╭─[main.baml:22:14]
+ 22 │         _ => d,
+    ·              ─
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -20,6 +28,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                 ╰── expected `T`, found `A[] | T`
     ╰────
 
+  [type] E0209
+
+  × `d` is borrowed, not owned
+    ╭─[main.baml:30:14]
+ 30 │         _ => d,
+    ·              ─
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -27,6 +43,14 @@ source: crates/baml_tests/src/generated_tests.rs
  37 │         [A { value }] => x,
     ·                          ┬
     ·                          ╰── expected `T`, found `(string | A)[] | T`
+    ╰────
+
+  [type] E0209
+
+  × `d` is borrowed, not owned
+    ╭─[main.baml:38:14]
+ 38 │         _ => d,
+    ·              ─
     ╰────
 
   [type] E0007

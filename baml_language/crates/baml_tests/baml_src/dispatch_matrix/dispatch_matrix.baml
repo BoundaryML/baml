@@ -59,17 +59,17 @@ class Quiet {
     implements Speaker {}
 }
 
-implements Speaker for int {
+implement Speaker for int {
     function speak(self) -> string throws never {
         "int"
     }
 }
 
 class Pack<T> {
-    leader: T
+    leader: T,
 }
 
-implements<T> Speaker for Pack<T> {
+implement<T> Speaker for Pack<T> {
     function speak(self) -> string throws never {
         "pack of " + reflect.Type.of<T>().to_string()
     }
@@ -116,15 +116,18 @@ function through_interface(s: Speaker) -> string throws never {
 
 function row5_virtual() -> string throws never {
     through_interface(Loud {})
-        + "|" + through_interface(Quiet {})
-        + "|" + through_interface(3)
-        + "|" + through_interface(Pack { leader: true })
+        + "|"
+        + through_interface(Quiet {})
+        + "|"
+        + through_interface(3)
+        + "|"
+        + through_interface(Pack { leader: true })
 }
 
 // Row 6: a bound reference taken from an interface-typed value dispatches
 // like the virtual call it defers.
 function row6_virtual_bound_ref(s: Speaker) -> string throws never {
-    own f = s.speak;
+    borrow f = s.speak;
     f()
 }
 
@@ -132,9 +135,9 @@ function row6_virtual_bound_ref(s: Speaker) -> string throws never {
 // rule's realized frame — provided and adopted alike.
 function row7_static_bound_refs() -> string throws never {
     own l = Loud {};
-    own provided = l.speak;
+    borrow provided = l.speak;
     own q = Quiet {};
-    own adopted = q.speak;
+    borrow adopted = q.speak;
     provided() + "|" + adopted()
 }
 
@@ -236,14 +239,14 @@ function row13_shim_to_string() -> string throws never {
 // fail with `UnresolvedVirtualCall` the first time the call ran. 14b and 14c
 // each reproduced exactly that before the roads learned to decline.
 interface Formatting {
-    formatter: (int) -> string throws never
+    formatter: (int) -> string throws never,
     function present(self) -> string throws never {
         "presented " + (self.formatter)(1)
     }
 }
 
 class Card {
-    formatter: (int) -> string throws never
+    formatter: (int) -> string throws never,
     implements Formatting {
         function present(self) -> string throws never {
             "card " + (default.formatter)(7)
@@ -254,21 +257,27 @@ class Card {
 // Adopts `present`, so calling it EXECUTES the interface's default body and
 // with it the `(self.formatter)(1)` field call.
 class Plain {
-    formatter: (int) -> string throws never
+    formatter: (int) -> string throws never,
     implements Formatting {}
 }
 
 function make_formatting() -> Formatting throws never {
-    Plain { formatter: (n: int) -> string { "made " + n.to_string() } }
+    Plain {
+        formatter: (n: int) -> string { "made " + n.to_string() },
+    }
 }
 
 function row14_default_field_call() -> string throws never {
-    own c = Card { formatter: (n: int) -> string { "num " + n.to_string() } };
+    own c = Card {
+        formatter: (n: int) -> string { "num " + n.to_string() },
+    };
     c.present()
 }
 
 function row14b_adopted_default_field_call() -> string throws never {
-    own p = Plain { formatter: (n: int) -> string { "plain " + n.to_string() } };
+    own p = Plain {
+        formatter: (n: int) -> string { "plain " + n.to_string() },
+    };
     p.present()
 }
 
@@ -286,14 +295,14 @@ function row14c_member_access_field_call() -> string throws never {
 // dispatch, and an existential with pins carries exactly that request.
 // Reflection observes the bindings.
 interface Sized<T, E> {
-    type Output = T
-    type Error = E
-    function sizes(self) -> string throws never
+    type Output = T;
+    type Error = E;
+    function sizes(self) -> string throws never;
 }
 
 class Bare {}
 
-implements<T, E> Sized<T, E> for Bare {
+implement<T, E> Sized<T, E> for Bare {
     function sizes(self) -> string throws never {
         reflect.Type.of<T>().to_string() + "/" + reflect.Type.of<E>().to_string()
     }
@@ -326,7 +335,7 @@ test "row5 virtual dispatch realizes every rule kind's frame" {
 }
 
 test "row6 virtual bound reference dispatches like the call" {
-    assert.equal(row6_virtual_bound_ref(Loud {}), "loud")
+    assert.equal(row6_virtual_bound_ref(Loud {}), "loud");
     assert.equal(row6_virtual_bound_ref(Quiet {}), "default")
 }
 
@@ -345,7 +354,7 @@ test "row9 same-interface union dispatches on the shared interface" {
 test "row10 bare type-qualified members resolve through the impl" {
     // Asserted separately: a provided/adopted swap must fail, not cancel
     // out inside a sum.
-    assert.equal(row10_provided(), 10)
+    assert.equal(row10_provided(), 10);
     assert.equal(row10_adopted(), 0)
 }
 
@@ -354,8 +363,8 @@ test "row11 written qualifier resolves the same member" {
 }
 
 test "row12 interface-qualified calls infer Self from the argument" {
-    assert.equal(row12_interface_qualified(), "loud")
-    assert.equal(row12_interface_qualified_dynamic(Quiet {}), "default")
+    assert.equal(row12_interface_qualified(), "loud");
+    assert.equal(row12_interface_qualified_dynamic(Quiet {}), "default");
     assert.equal(row12_interface_qualified_dynamic(3), "int")
 }
 

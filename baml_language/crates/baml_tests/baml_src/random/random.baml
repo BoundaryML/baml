@@ -32,7 +32,12 @@ test "chacha_same_seed_same_stream" {
 }
 
 test "random_returns_the_requested_byte_count" {
-    assert.equal(baml.random.Xoshiro256PlusPlus.new(seed = random_seed()).random(16).length(), 16)
+    assert.equal(
+        baml.random.Xoshiro256PlusPlus.new(seed = random_seed())
+            .random(16)
+            .length(),
+        16,
+    )
 }
 
 // `SystemRandom.random` is a native IO function: the call has to reach the
@@ -58,18 +63,24 @@ function draw_bytes(rng: baml.random.Rng, count: int) -> int {
 
 test "rng_dispatches_to_a_seeded_implementor" {
     assert.equal(
-        draw_int(baml.random.Xoshiro256PlusPlus.new(seed = random_seed()).upcast<baml.random.Rng>()),
+        draw_int(
+            baml.random.Xoshiro256PlusPlus.new(seed = random_seed()).upcast<baml.random.Rng>(),
+        ),
         baml.random.Xoshiro256PlusPlus.new(seed = random_seed()).random_int(),
     )
 }
 
 test "rng_dispatches_to_system_random" {
-    assert.equal(draw_bytes(baml.random.SystemRandom.get().upcast<baml.random.Rng>(), 24), 24)
+    assert.equal(
+        draw_bytes(baml.random.SystemRandom.get().upcast<baml.random.Rng>(), 24),
+        24,
+    )
 }
 
 // A native IO method torn off its receiver is still callable as a value.
 function system_random_method_value(count: int) -> int {
-    own f = baml.random.SystemRandom.get().random;
+    own rng = baml.random.SystemRandom.get();
+    borrow f = rng.random;
     f(count).length()
 }
 

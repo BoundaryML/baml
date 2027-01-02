@@ -85,9 +85,9 @@ macro_rules! heap_op_table {
                 TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
                 OsThreadHash = os_thread_hash(thread) => [os_thread_hash(M, V(0))];
-                SlotRefNewCell = slot_ref_new_cell(cell) => [slot_ref_new_cell(M, V(0))];
-                SlotRefNewField = slot_ref_new_field(obj, field_idx) => [slot_ref_new_field(M, V(0), I(1))];
-                SlotRefNewMapEntry = slot_ref_new_map_entry(map, key) => [slot_ref_new_map_entry(M, V(0), V(1))];
+                SlotRefNewCell = slot_ref_new_cell(cell) escape BOX_RECEIVER => [slot_ref_new_cell(M, V(0))];
+                SlotRefNewField = slot_ref_new_field(obj, field_idx) escape IDENTITY => [slot_ref_new_field(M, V(0), I(1))];
+                SlotRefNewMapEntry = slot_ref_new_map_entry(map, key) escape KEY_RECEIVER => [slot_ref_new_map_entry(M, V(0), V(1))];
                 SlotRefNewMutex = slot_ref_new_mutex(mutex) => [slot_ref_new_mutex(M, V(0))];
                 MutexNew = mutex_new(init, elem_ty) => [mutex_new(M, Class(Mutex), Payload(1), V(0))];
                 MutexClone = mutex_clone(mutex) => [mutex_clone(M, V(0))];
@@ -110,8 +110,8 @@ macro_rules! heap_op_table {
                 ChannelSenderInc = channel_sender_inc(ch) => [channel_sender_inc(V(0))];
                 ChannelSenderDec = channel_sender_dec(ch) => [channel_sender_dec(M, V(0))];
                 ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
-                DropBegin = drop_begin(obj) => [drop_begin(V(0))];
-                DropFinish = drop_finish(obj) => [drop_finish(V(0))];
+                DropBegin = drop_begin(obj) escape READS => [drop_begin(V(0))];
+                DropFinish = drop_finish(obj) escape READS => [drop_finish(V(0))];
                 ClosureMarkDropThunk = closure_mark_drop_thunk(closure) => [closure_mark_drop_thunk(V(0))];
                 ClosureTakeDropThunk = closure_take_drop_thunk(closure) => [closure_take_drop_thunk(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
@@ -167,9 +167,9 @@ macro_rules! heap_op_table {
                 DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
                 OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
                 OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
-                SlotRefNewArrayElem = slot_ref_new_array_elem(arr, idx) => [slot_ref_new_array_elem(M, V(0), I(1))];
-                SlotRefLoad = slot_ref_load(slot_ref) => [slot_ref_load(M, V(0))];
-                SlotRefStore = slot_ref_store(slot_ref, val) => [slot_ref_store(M, V(0), V(1))];
+                SlotRefNewArrayElem = slot_ref_new_array_elem(arr, idx) escape IDENTITY => [slot_ref_new_array_elem(M, V(0), I(1))];
+                SlotRefLoad = slot_ref_load(slot_ref) escape ELEMENT => [slot_ref_load(M, V(0))];
+                SlotRefStore = slot_ref_store(slot_ref, val) escape STORES_ARG1 => [slot_ref_store(M, V(0), V(1))];
             }
             /// Suspending heap/scheduler operation that may yield the current task.
             ///
@@ -378,6 +378,9 @@ pub enum HeapEscapeReturn {
     Nothing,
     Receiver,
     Element,
+    /// Returns a fresh container whose contents hold `args[0]` itself (e.g.
+    /// `slot_ref_new_cell(cell)` where `slot_ref_load` returns `cell`).
+    BoxReceiver,
     /// Returns a fresh container holding `args[0]`'s contents plus the contents
     /// of each extra container argument index listed here.
     Fresh(&'static [usize]),
@@ -427,6 +430,10 @@ impl HeapEscapeEffect {
     pub const ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, false, false);
     pub const STORES_ARG1: Self = Self::new(&[1], HeapEscapeReturn::Nothing, false, false);
     pub const LEAKS_CONTENTS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, true);
+    /// Returns a fresh box whose contents hold `args[0]` itself.
+    pub const BOX_RECEIVER: Self = Self::new(&[], HeapEscapeReturn::BoxReceiver, false, false);
+    /// Compares and stores `args[1]` as a map key and returns a handle aliasing `args[0]`.
+    pub const KEY_RECEIVER: Self = Self::new(&[1], HeapEscapeReturn::Receiver, true, false);
     pub const KEY_LOOKUP: Self = Self::new(&[], HeapEscapeReturn::Nothing, true, false);
     pub const KEY_ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, true, false);
     pub const KEY_STORE: Self = Self::new(&[1, 2], HeapEscapeReturn::Element, true, false);

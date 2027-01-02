@@ -19,13 +19,17 @@ function WireEcho_spec(question: string) -> ai.FunctionSpec<string> {
         default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        Reply with exactly one word.
-        ${question}
-    `,
+            Reply with exactly one word.
+            ${question}
+        `,
     }
 }
 
-function WireEcho(question: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function WireEcho(
+    question: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     WireEcho_spec(question = question).call(client = own client, on_event = own on_event)
 }
 
@@ -37,19 +41,19 @@ class WireCallBox {
     implements baml.Clone {}
 
     function new() -> WireCallBox {
-        WireCallBox { call: baml.sync.Mutex.new<ai.events.ModelCall?>(null) }
+        WireCallBox {
+            call: baml.sync.Mutex.new<ai.events.ModelCall?>(null),
+        }
     }
 
     function set(self, own c: ai.events.ModelCall) -> void {
-        self.call.with((slot) -> {
-        slot = c;
+        self.call.with((slot) -> |own c| {
+            slot = c;
         })
     }
 
     function take(self) -> ai.events.ModelCall? {
-        self.call.with((slot) -> {
-        slot.clone()
-        })
+        self.call.with((slot) -> { slot.clone() })
     }
 }
 
@@ -76,7 +80,7 @@ function _wire_unary_run(capture: bool) -> string {
             );
             own value = WireEcho("Say pong.", client = own cl, on_event = own cb);
             own call = box.take() ?? baml.sys.panic("no ModelCall was delivered");
-            own resp = call.http_response ?? baml.sys.panic("no http_response on the record");
+            borrow resp = call.http_response ?? baml.sys.panic("no http_response on the record");
             own req_state = match (call.http_request) {
                 borrow req: baml.http.Request => {
                     // Redaction scrubs the query-param value but keeps the rest
@@ -92,13 +96,30 @@ function _wire_unary_run(capture: bool) -> string {
                 req_state,
                 `status=${resp.status}`,
                 match (resp.body) {
-                    borrow text: string => if (text.includes("pong")) { "respbody=set" } else { "respbody=wrong" },
+                    borrow text: string => if (text.includes("pong")) {
+                        "respbody=set"
+                    } else {
+                        "respbody=wrong"
+                    },
                     null => "respbody=null",
                 },
-                if (call.sse_responses == null) { "sse=null" } else { "sse=set" },
-                if (resp.headers.get("content-type") == null) { "hdr=missing" } else { "hdr=set" },
-                if (call.timing.duration == null) { "dur=null" } else { "dur=set" },
-            ].join("|")
+                if (call.sse_responses == null) {
+                    "sse=null"
+                } else {
+                    "sse=set"
+                },
+                if (resp.headers.get("content-type") == null) {
+                    "hdr=missing"
+                } else {
+                    "hdr=set"
+                },
+                if (call.timing.duration == null) {
+                    "dur=null"
+                } else {
+                    "dur=set"
+                },
+            ]
+            .join("|")
         },
     )
 }
@@ -123,8 +144,12 @@ function _wire_stream_run(capture: bool) -> string {
     own completed = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}],"usage":{"input_tokens":3,"output_tokens":1}}}`;
     root.llm_mock.mock_sse_serve(
         [
-            root.llm_mock.sse_data(`{"type":"response.output_text.delta","item_id":"msg_1","delta":"po"}`),
-            root.llm_mock.sse_data(`{"type":"response.output_text.delta","item_id":"msg_1","delta":"ng"}`),
+            root.llm_mock.sse_data(
+                `{"type":"response.output_text.delta","item_id":"msg_1","delta":"po"}`,
+            ),
+            root.llm_mock.sse_data(
+                `{"type":"response.output_text.delta","item_id":"msg_1","delta":"ng"}`,
+            ),
             root.llm_mock.sse_data(completed),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
@@ -141,28 +166,39 @@ function _wire_stream_run(capture: bool) -> string {
                 base_url = mock.base_url(),
                 capture_wire = capture,
             );
-            own stream = ai.stream.from_spec<string>(
-                WireEcho_spec("Say pong."),
-                client = cl,
-                on_event = own cb,
-            );
+            own stream = ai.stream
+                .from_spec<string>(WireEcho_spec("Say pong."), client = cl, on_event = own cb);
             own value = stream.final();
             own call = box.take() ?? baml.sys.panic("settle delivered no ModelCall");
-            own resp = call.http_response ?? baml.sys.panic("no http_response on the stream record");
+            borrow resp =
+                call.http_response ?? baml.sys.panic("no http_response on the stream record");
             own sse_state = match (call.sse_responses) {
                 borrow records: ai.events.SseEventRecord[] => {
-                    if (records.length() > 0) { "sse=set" } else { "sse=empty" }
+                    if (records.length() > 0) {
+                        "sse=set"
+                    } else {
+                        "sse=empty"
+                    }
                 },
                 null => "sse=null",
             };
             [
                 value,
-                if (call.timing.ttft == null) { "ttft=null" } else { "ttft=set" },
-                if (call.timing.duration == null) { "dur=null" } else { "dur=set" },
+                if (call.timing.ttft == null) {
+                    "ttft=null"
+                } else {
+                    "ttft=set"
+                },
+                if (call.timing.duration == null) {
+                    "dur=null"
+                } else {
+                    "dur=set"
+                },
                 `status=${resp.status}`,
                 `ct=${resp.headers.get("content-type") ?? "missing"}`,
                 sse_state,
-            ].join("|")
+            ]
+            .join("|")
         },
     )
 }

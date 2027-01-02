@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+   ╭─[main.baml:8:14]
+ 8 │         age: let item,
+   ·              ────────
+   ╰────
+
   [hir] E0094
 
   × duplicate binding `item` in pattern
@@ -14,6 +22,30 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                   ╰── `item` bound again here
    ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+   ╭─[main.baml:9:15]
+ 9 │         name: let item,
+   ·               ────────
+   ╰────
+
+  [type] E0209
+
+  × `person` is borrowed, not owned
+    ╭─[main.baml:10:9]
+ 10 │     } = person;
+    ·         ──────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:16:15]
+ 16 │         name: let item,
+    ·               ────────
+    ╰────
+
   [hir] E0094
 
   × duplicate binding `item` in pattern
@@ -24,6 +56,30 @@ source: crates/baml_tests/src/generated_tests.rs
  17 │         age: let item,
     ·              ────┬───
     ·                  ╰── `item` bound again here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:17:14]
+ 17 │         age: let item,
+    ·              ────────
+    ╰────
+
+  [type] E0209
+
+  × `person` is borrowed, not owned
+    ╭─[main.baml:18:9]
+ 18 │     } = person;
+    ·         ──────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:24:14]
+ 24 │         age: let item,
+    ·              ────────
     ╰────
 
   [hir] E0094
@@ -38,6 +94,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                   ╰── `item` bound again here
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:25:15]
+ 25 │         name: let item,
+    ·               ────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:35:15]
+ 35 │         name: let item,
+    ·               ────────
+    ╰────
+
   [hir] E0094
 
   × duplicate binding `item` in pattern
@@ -48,4 +120,12 @@ source: crates/baml_tests/src/generated_tests.rs
  36 │         age: let item,
     ·              ────┬───
     ·                  ╰── `item` bound again here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:36:14]
+ 36 │         age: let item,
+    ·              ────────
     ╰────

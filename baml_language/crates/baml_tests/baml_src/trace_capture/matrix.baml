@@ -8,15 +8,25 @@ function matrix_fail(own value: unknown) -> unknown throws unknown {
 
 /// baml:$trace=trace.span
 function matrix_hook_span(own value: unknown, fail: bool) -> unknown throws unknown {
-    if (fail) { throw value; } else { value }
+    if (fail) {
+        throw value;
+    } else {
+        value
+    }
 }
 
 /// baml:$trace=trace.empty_span
 function matrix_hook_empty_span(own value: unknown, fail: bool) -> unknown throws unknown {
-    if (fail) { throw value; } else { value }
+    if (fail) {
+        throw value;
+    } else {
+        value
+    }
 }
 
-function matrix_hook_defaults(own value: unknown, empty: bool, fail: bool) -> unknown throws unknown {
+function matrix_hook_defaults(own value: unknown, empty: bool, fail: bool) -> unknown
+    throws unknown
+{
     if (empty) {
         matrix_hook_empty_span(own value, fail)
     } else {
@@ -33,11 +43,23 @@ function matrix_span_defaults(
 ) -> unknown throws unknown {
     own options = if (chained) {
         own base = trace.span(inputs = true);
-        if (empty) { base.empty_span() } else { base.span() }
+        if (empty) {
+            base.empty_span()
+        } else {
+            base.span()
+        }
     } else {
-        if (empty) { trace.empty_span() } else { trace.span() }
+        if (empty) {
+            trace.empty_span()
+        } else {
+            trace.span()
+        }
     };
-    own attachment = if (reserved) { options.reserve() } else { options };
+    own attachment = if (reserved) {
+        options.reserve()
+    } else {
+        options
+    };
     if (fail) {
         matrix_fail(own value, $trace = attachment)
     } else {
@@ -54,7 +76,11 @@ function matrix_case(
     fail: bool,
 ) -> unknown throws unknown {
     own options = trace.span(inputs = inputs, output = output, error = error);
-    own attachment = if (reserved) { options.reserve() } else { options };
+    own attachment = if (reserved) {
+        options.reserve()
+    } else {
+        options
+    };
     if (fail) {
         matrix_fail(own value, $trace = attachment)
     } else {
@@ -75,7 +101,11 @@ function matrix_mode(mode: string, expected_span: bool, reserved: bool) -> strin
         "default" => options.mode(null),
         _ => options,
     };
-    own attachment = if (reserved) { configured.reserve() } else { configured };
+    own attachment = if (reserved) {
+        configured.reserve()
+    } else {
+        configured
+    };
     matrix_observed(mode, expected_span, $trace = attachment)
 }
 
@@ -88,7 +118,10 @@ function matrix_omitted() -> string? {
 }
 
 function matrix_explicit_null() -> string? {
-    matrix_default(value = null, $trace = trace.span(inputs = true, output = true))
+    matrix_default(
+        value = null,
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 function matrix_named_target(first: string, second: string) -> string {
@@ -119,7 +152,10 @@ function matrix_caught_target(value: string) -> unknown {
 }
 
 function matrix_caught() -> unknown {
-    matrix_caught_target("inside", $trace = trace.span(inputs = true, output = true, error = true))
+    matrix_caught_target(
+        "inside",
+        $trace = trace.span(inputs = true, output = true, error = true),
+    )
 }
 
 function matrix_parent(value: string) -> unknown {
@@ -127,12 +163,19 @@ function matrix_parent(value: string) -> unknown {
 }
 
 function matrix_nested(hidden: bool) -> unknown {
-    own options = if (hidden) { trace.hidden() } else { trace.span(inputs = true, output = true) };
+    own options = if (hidden) {
+        trace.hidden()
+    } else {
+        trace.span(inputs = true, output = true)
+    };
     matrix_parent("parent", $trace = options)
 }
 
 function matrix_parent_no_capture() -> unknown {
-    matrix_parent("parent", $trace = trace.span(inputs = false, output = false, error = false))
+    matrix_parent(
+        "parent",
+        $trace = trace.span(inputs = false, output = false, error = false),
+    )
 }
 
 function matrix_spawned() -> unknown {
@@ -169,11 +212,43 @@ function matrix_mutate(own node: MatrixNode) -> MatrixNode {
     node
 }
 
+function matrix_assert_cycle_rejected() -> void throws never {
+    own _ = reflect.Package._compile(
+        { "main.baml": `
+            class MatrixNode {
+                mut value: int,
+                mut next: MatrixNode?,
+            }
+            function bad() -> MatrixNode {
+                own node = MatrixNode { value: 1, next: null };
+                node.next = node;
+                node
+            }
+        ` },
+        {},
+        {},
+    ) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == "E0206") {
+                    return;
+                }
+            }
+            baml.sys.panic("expected E0206 for cyclic MatrixNode")
+        },
+    };
+    baml.sys.panic("expected cyclic MatrixNode to fail compilation")
+}
+
 function matrix_cycle(cycle: bool) -> int {
-    own node = MatrixNode { value: 1, next: null };
     if (cycle) {
-        node.next = node;
+        matrix_assert_cycle_rejected();
     }
+    own node = MatrixNode {
+        value: 1,
+        next: null,
+    };
     own result = matrix_mutate(own node, $trace = trace.span(inputs = true, output = true));
     result.value = 3;
     result.value
@@ -185,13 +260,19 @@ enum MatrixChoice {
 }
 
 function matrix_enum() -> unknown {
-    matrix_echo(MatrixChoice.Second, $trace = trace.span(inputs = true, output = true))
+    matrix_echo(
+        MatrixChoice.Second,
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 function matrix_aliases() -> unknown {
     own shared: int[] = [1, 2];
     own values: int[][] = [shared.clone(), shared];
-    matrix_echo(own values, $trace = trace.span(inputs = true, output = true))
+    matrix_echo(
+        own values,
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 function matrix_map(empty: bool) -> unknown {
@@ -200,7 +281,10 @@ function matrix_map(empty: bool) -> unknown {
         values["first"] = 1;
         values["second"] = 2;
     }
-    matrix_echo(own values, $trace = trace.span(inputs = true, output = true))
+    matrix_echo(
+        own values,
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 function matrix_panic_target(value: string) -> string {
@@ -208,7 +292,10 @@ function matrix_panic_target(value: string) -> string {
 }
 
 function matrix_panic(error: bool?) -> string {
-    matrix_panic_target("captured panic", $trace = trace.span(inputs = true, error = error))
+    matrix_panic_target(
+        "captured panic",
+        $trace = trace.span(inputs = true, error = error),
+    )
 }
 
 function matrix_cancel_target(value: string) -> string {
@@ -218,7 +305,10 @@ function matrix_cancel_target(value: string) -> string {
 }
 
 function matrix_cancel(error: bool?) -> string {
-    matrix_cancel_target("cancelled input", $trace = trace.span(inputs = true, error = error))
+    matrix_cancel_target(
+        "cancelled input",
+        $trace = trace.span(inputs = true, error = error),
+    )
 }
 
 class MatrixMethod {
@@ -232,7 +322,7 @@ class MatrixMethod {
 function matrix_method(bound: bool) -> string {
     own receiver = MatrixMethod { prefix: "method:" };
     if (bound) {
-        own call = receiver.echo;
+        borrow call = receiver.echo;
         call("input", $trace = trace.span(inputs = true, output = true))
     } else {
         receiver.echo("input", $trace = trace.span(inputs = true, output = true))
@@ -250,17 +340,27 @@ function matrix_optional_target(value: string) -> string {
 }
 
 function matrix_optional_call(call: ((value: string) -> string)?) -> string? {
-    call?.("optional", $trace = trace.span(inputs = true, output = true))
+    call?.(
+        "optional",
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 function matrix_optional(present: bool) -> string? {
-    own call = if (present) { matrix_optional_target } else { null };
+    own call = if (present) {
+        matrix_optional_target
+    } else {
+        null
+    };
     matrix_optional_call(call)
 }
 
 function matrix_empty_array() -> unknown {
     own values: int[] = [];
-    matrix_echo(own values, $trace = trace.span(inputs = true, output = true))
+    matrix_echo(
+        own values,
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 class MatrixBox<T> {
@@ -282,7 +382,10 @@ function matrix_union(use_string: bool) -> int | string {
 }
 
 function matrix_opaque() -> int {
-    matrix_echo(trace.options(), $trace = trace.span(inputs = true, output = true));
+    matrix_echo(
+        trace.options(),
+        $trace = trace.span(inputs = true, output = true),
+    );
     1
 }
 
@@ -297,7 +400,11 @@ function matrix_llm_spec(value: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function matrix_llm(value: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function matrix_llm(
+    value: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     matrix_llm_spec(value = value).call(client = own client, on_event = own on_event)
 }
 
@@ -310,12 +417,12 @@ function matrix_llm_policy(
 ) -> string {
     own cl = openai.ChatClient.new(api_key = "test", base_url = base_url);
     own options = trace.span(inputs = inputs, output = output, error = error);
-    own attachment = if (reserved) { options.reserve() } else { options };
-    matrix_llm(
-        "llm input",
-        client = own cl,
-        $trace = attachment,
-    )
+    own attachment = if (reserved) {
+        options.reserve()
+    } else {
+        options
+    };
+    matrix_llm("llm input", client = own cl, $trace = attachment)
 }
 
 function matrix_native_rejected(call: () -> trace.SpanId?) -> unknown {
@@ -326,8 +433,14 @@ function matrix_native_rejected(call: () -> trace.SpanId?) -> unknown {
         _ => true,
     };
     assert.equal(rejected, true);
-    assert.equal(matrix_echo("untraced after native"), "untraced after native");
-    matrix_echo("native rejected", $trace = trace.span(inputs = true, output = true))
+    assert.equal(
+        matrix_echo("untraced after native"),
+        "untraced after native",
+    );
+    matrix_echo(
+        "native rejected",
+        $trace = trace.span(inputs = true, output = true),
+    )
 }
 
 function matrix_native_cleanup() -> unknown {

@@ -2,146 +2,229 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [type] E0195
+  [type] E0120
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × method `drop` has signature (self: R) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: R) -> null throws never
+    ╭─[drop_interface_explicit_calls.baml:11:28]
+ 11 │     implements baml.Drop { function drop(self) -> void throws never {} }
+    ·                            ───────────────────────────────────────────
+    ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: Both) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: Both) -> null throws never
+    ╭─[drop_interface_explicit_calls.baml:16:28]
+ 16 │     implements baml.Drop { function drop(self) -> void throws never {} }
+    ·                            ───────────────────────────────────────────
+    ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: SelfDrop) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: SelfDrop) -> null throws never
+    ╭─[drop_interface_explicit_calls.baml:20:9]
+ 20 │         function drop(self) -> void throws never { self.drop(); }
+    ·         ─────────────────────────────────────────────────────────
+    ╰────
+
+  [type] E0209
+
+  × `self` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:20:52]
  20 │         function drop(self) -> void throws never { self.drop(); }
-    ·                                                    ─────────
+    ·                                                    ───────────
     ╰────
 
-  [type] E0195
+  [type] E0120
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × method `drop` has signature (self: Box<T>) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: Box<T>) -> null throws never
+    ╭─[drop_interface_explicit_calls.baml:26:9]
+ 26 │         function drop(self) -> void throws never {}
+    ·         ───────────────────────────────────────────
+    ╰────
+
+  [type] E0209
+
+  × `r` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:30:35]
  30 │ function f_direct(r: R) -> void { r.drop(); }
-    ·                                   ──────
+    ·                                   ────────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `r` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:31:38]
  31 │ function f_optional(r: R?) -> void { r?.drop(); }
-    ·                                      ───────
+    ·                                      ─────────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `r` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:32:42]
  32 │ function f_defer(r: R) -> void { defer { r.drop(); } }
-    ·                                          ──────
+    ·                                          ────────
     ╰────
 
-  [type] E0195
+  [type] E0221
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × an `own` value cannot contain a `borrow`
     ╭─[drop_interface_explicit_calls.baml:33:57]
  33 │ function f_bound_val(r: R) -> () -> void throws never { r.drop }
     ·                                                         ──────
     ╰────
 
-  [type] E0195
+  [type] E0221
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × an `own` value cannot contain a `borrow`
     ╭─[drop_interface_explicit_calls.baml:34:69]
  34 │ function f_nested_bound_val(h: Holder) -> () -> void throws never { h.r.drop }
     ·                                                                     ────────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `r` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:35:38]
  35 │ function f_ufcs_call(r: R) -> void { R.drop(r); }
-    ·                                      ──────
+    ·                                      ─────────
     ╰────
 
-  [type] E0195
+  [type] E0217
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
-    ╭─[drop_interface_explicit_calls.baml:36:53]
+  × callee takes ownership; write `own` at the call site
+    ╭─[drop_interface_explicit_calls.baml:35:45]
+ 35 │ function f_ufcs_call(r: R) -> void { R.drop(r); }
+    ·                                             ─
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[drop_interface_explicit_calls.baml:36:51]
  36 │ function f_ufcs_val() -> (R) -> void throws never { R.drop }
-    ·                                                     ──────
+    ·                                                   ─────┬────
+    ·                                                        ╰── expected `(R) -> null throws never`, found `(last self: R) -> null throws never`
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `r` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:37:39]
  37 │ function f_iface_call(r: R) -> void { baml.Drop.drop(r); }
-    ·                                       ──────────────
+    ·                                       ─────────────────
     ╰────
 
-  [type] E0195
+  [type] E0217
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
-    ╭─[drop_interface_explicit_calls.baml:38:54]
+  × callee takes ownership; write `own` at the call site
+    ╭─[drop_interface_explicit_calls.baml:37:54]
+ 37 │ function f_iface_call(r: R) -> void { baml.Drop.drop(r); }
+    ·                                                      ─
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[drop_interface_explicit_calls.baml:38:52]
  38 │ function f_iface_val() -> (R) -> void throws never { baml.Drop.drop }
-    ·                                                      ──────────────
+    ·                                                    ─────────┬────────
+    ·                                                             ╰── expected `(R) -> null throws never`, found `(last self: !error) -> null throws never`
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `r` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:39:38]
  39 │ function f_qual_call(r: R) -> void { (R as baml.Drop).drop(r); }
-    ·                                      ─────────────────────
+    ·                                      ────────────────────────
     ╰────
 
-  [type] E0195
+  [type] E0217
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
-    ╭─[drop_interface_explicit_calls.baml:40:53]
+  × callee takes ownership; write `own` at the call site
+    ╭─[drop_interface_explicit_calls.baml:39:60]
+ 39 │ function f_qual_call(r: R) -> void { (R as baml.Drop).drop(r); }
+    ·                                                            ─
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[drop_interface_explicit_calls.baml:40:51]
  40 │ function f_qual_val() -> (R) -> void throws never { (R as baml.Drop).drop }
-    ·                                                     ─────────────────────
+    ·                                                   ────────────┬────────────
+    ·                                                               ╰── expected `(R) -> null throws never`, found `(last self: R) -> null throws never`
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `x` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:41:75]
  41 │ function f_generic_call<T extends baml.Drop>(x: T) -> void throws never { x.drop(); }
-    ·                                                                           ──────
+    ·                                                                           ────────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `x` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:42:80]
  42 │ function f_generic_val<T extends baml.Drop>(x: T) -> () -> void throws never { x.drop }
     ·                                                                                ──────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `x` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:43:58]
  43 │ function f_dyn_call(x: baml.Drop) -> void throws never { x.drop(); }
-    ·                                                          ──────
+    ·                                                          ────────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `x` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:44:63]
  44 │ function f_dyn_val(x: baml.Drop) -> () -> void throws never { x.drop }
     ·                                                               ──────
     ╰────
 
-  [type] E0195
+  [type] E0209
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
+  × `b` is borrowed, not owned
     ╭─[drop_interface_explicit_calls.baml:47:5]
  47 │     (Both as baml.Drop).drop(b);
-    ·     ────────────────────────
+    ·     ───────────────────────────
     ╰────
 
-  [type] E0195
+  [type] E0217
 
-  × cannot explicitly call or reference `baml.Drop.drop`; drop finalizers are invoked automatically by the garbage collector
-    ╭─[drop_interface_explicit_calls.baml:51:5]
- 51 │     b.drop();
-    ·     ──────
+  × callee takes ownership; write `own` at the call site
+    ╭─[drop_interface_explicit_calls.baml:47:30]
+ 47 │     (Both as baml.Drop).drop(b);
+    ·                              ─
+    ╰────
+
+  [type] E0213
+
+  × `b.items` goes through a frozen field
+    ╭─[drop_interface_explicit_calls.baml:52:5]
+ 52 │     b.items.push(Item {});
+    ·     ────────────
+    ╰────
+
+  [type] E0207
+
+  × `b` was dropped
+    ╭─[drop_interface_explicit_calls.baml:52:5]
+ 52 │     b.items.push(Item {});
+    ·     ────────────
+    ╰────
+
+  [type] E0207
+
+  × `b` was dropped
+    ╭─[drop_interface_explicit_calls.baml:52:5]
+ 52 │     b.items.push(Item {});
+    ·     ─────────────────────
     ╰────

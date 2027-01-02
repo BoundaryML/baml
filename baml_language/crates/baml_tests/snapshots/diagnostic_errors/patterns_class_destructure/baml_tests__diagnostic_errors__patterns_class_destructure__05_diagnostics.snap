@@ -10,6 +10,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──────────────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_class_destructure.baml:41:14]
+ 41 │         age: let first,
+    ·              ─────────
+    ╰────
+
   [hir] E0012
 
   × duplicate field `age` in class destructure pattern
@@ -20,6 +28,14 @@ source: crates/baml_tests/src/generated_tests.rs
  42 │         age: let second
     ·         ─┬─
     ·          ╰── field `age` destructured again here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_class_destructure.baml:42:14]
+ 42 │         age: let second
+    ·              ──────────
     ╰────
 
   [hir] E0012
@@ -42,6 +58,34 @@ source: crates/baml_tests/src/generated_tests.rs
  60 │         flexible_age: let age
     ·                       ───┬───
     ·                          ╰── `age` bound again here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_class_destructure.baml:60:23]
+ 60 │         flexible_age: let age
+    ·                       ───────
+    ╰────
+
+  [type] E0206
+
+  × `_6` was given to `field`
+    ╭─[patterns_class_destructure.baml:70:5]
+ 70 │ ╭─▶     let SameNameOuter {
+ 71 │ │           field: let field: SameNameInner { field }
+ 72 │ │       } = SameNameOuter {
+ 73 │ │           field: SameNameInner { field: 1 },
+ 74 │ │           other: SameNameInner { field: 2 }
+ 75 │ ╰─▶     };
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_class_destructure.baml:71:16]
+ 71 │         field: let field: SameNameInner { field }
+    ·                ──────────────────────────────────
     ╰────
 
   [hir] E0094
@@ -107,6 +151,23 @@ source: crates/baml_tests/src/generated_tests.rs
      ·         ───
      ╰────
 
+  [type] E0209
+
+  × `boxed` is borrowed, not owned
+     ╭─[patterns_class_destructure.baml:140:5]
+ 140 │ ╭─▶     match (boxed) {
+ 141 │ │           let value: Box => 1
+ 142 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[patterns_class_destructure.baml:141:9]
+ 141 │         let value: Box => 1
+     ·         ──────────────
+     ╰────
+
   [type] E0001
 
   × type `Box` expects 1 type argument(s), got 0
@@ -123,12 +184,36 @@ source: crates/baml_tests/src/generated_tests.rs
      ·         ─────────────
      ╰────
 
+  [type] E0209
+
+  × `boxed` is borrowed, not owned
+     ╭─[patterns_class_destructure.baml:146:25]
+ 146 │     let Box { value } = boxed;
+     ·                         ─────
+     ╰────
+
+  [type] E0209
+
+  × `boxed` is borrowed, not owned
+     ╭─[patterns_class_destructure.baml:151:30]
+ 151 │     let Box<int> { value } = boxed;
+     ·                              ─────
+     ╰────
+
   [type] E0111
 
   × refutable pattern in let binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:164:9]
  164 │     let Person { age } = v;
      ·         ──────────────
+     ╰────
+
+  [type] E0209
+
+  × `v` is borrowed, not owned
+     ╭─[patterns_class_destructure.baml:164:26]
+ 164 │     let Person { age } = v;
+     ·                          ─
      ╰────
 
   [type] E0111
@@ -247,6 +332,23 @@ source: crates/baml_tests/src/generated_tests.rs
      ·         ────────────────────────────────────────────────────────────────
      ╰────
 
+  [type] E0206
+
+  × `_5` was given to `value`
+     ╭─[patterns_class_destructure.baml:263:5]
+ 263 │ ╭─▶     let Box<SameNameInner> {
+ 264 │ │           value: let value: SameNameInner { field: let value }
+ 265 │ ╰─▶     } = boxed;
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[patterns_class_destructure.baml:264:16]
+ 264 │         value: let value: SameNameInner { field: let value }
+     ·                ─────────────────────────────────────────────
+     ╰────
+
   [hir] E0094
 
   × duplicate binding `value` in pattern
@@ -255,6 +357,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                ──────────────────────┬──────────────────────┬
      ·                                      │                      ╰── `value` bound again here
      ·                                      ╰── `value` first bound here
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[patterns_class_destructure.baml:264:50]
+ 264 │         value: let value: SameNameInner { field: let value }
+     ·                                                  ─────────
      ╰────
 
   [type] E0001
@@ -290,4 +400,37 @@ source: crates/baml_tests/src/generated_tests.rs
  289 │         let Person { age: string } = p;
      ·                           ───┬──
      ·                              ╰── expected `int`, found `string`
+     ╰────
+
+  [type] E0209
+
+  × `p` is borrowed, not owned
+     ╭─[patterns_class_destructure.baml:289:38]
+ 289 │         let Person { age: string } = p;
+     ·                                      ─
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[patterns_class_destructure.baml:305:72]
+ 305 │     let Person { /* open */ age /* before colon */ : /* after colon */ let years /* before comma */, /* after comma */ address: Address { /* nested */ zip } /* before close */ } = input;
+     ·                                                                        ─────────
+     ╰────
+
+  [type] E0206
+
+  × `input` was given away
+     ╭─[patterns_class_destructure.baml:316:5]
+ 316 │ ╭─▶     match (input) {
+ 317 │ │           Person { /* match open */ age: let years /* trailing field */, /* trailing comma */ } => years,
+ 318 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[patterns_class_destructure.baml:317:40]
+ 317 │         Person { /* match open */ age: let years /* trailing field */, /* trailing comma */ } => years,
+     ·                                        ─────────
      ╰────

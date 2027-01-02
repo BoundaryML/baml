@@ -82,3 +82,11 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                    ───────┬───────
      ·                           ╰── `.upcast<Named>()` takes no arguments; it views the value at an interface and is not a method call
      ╰────
+
+  [type] E0209
+
+  × `value` is borrowed, not owned
+     ╭─[upcast_call_parentheses.baml:145:9]
+ 145 │         value
+     ·         ─────
+     ╰────

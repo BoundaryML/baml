@@ -43,14 +43,14 @@ SourceFile@241..1220
             elements: RestPattern@317..324
               dots: DotDot ".." @317..319
               pattern: BindingPattern@319..324
-                introducer: Let "let" @319..322
+                kw: Let "let" @319..322
                 name: Name@323..324
                   token: Word "a" @323..324
             elements: Comma "," @324..325
             elements: RestPattern@326..333
               dots: DotDot ".." @326..328
               pattern: BindingPattern@328..333
-                introducer: Let "let" @328..331
+                kw: Let "let" @328..331
                 name: Name@332..333
                   token: Word "b" @332..333
             r: RBracket "]" @333..334
@@ -124,7 +124,7 @@ SourceFile@241..1220
           pattern: ArrayPattern@532..542
             l: LBracket "[" @532..533
             elements: BindingPattern@536..541
-              introducer: Let "let" @536..539
+              kw: Let "let" @536..539
               name: Name@540..541
                 token: Word "r" @540..541
             r: RBracket "]" @541..542

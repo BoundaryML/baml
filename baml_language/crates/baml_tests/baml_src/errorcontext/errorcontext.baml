@@ -16,7 +16,7 @@
 // `root_cause()` is the error itself.
 
 function ec_single_boom() -> string {
-    throw "kaboom"
+    throw "kaboom";
 }
 
 function ec_single_main() -> string {
@@ -27,7 +27,7 @@ function ec_single_main() -> string {
                 borrow s: string => s,
                 _ => "unexpected non-string error",
             }
-        }
+        },
     }
 }
 
@@ -40,11 +40,11 @@ test "single_error_root_cause_is_self" {
 // new error onto the error being handled (Python `__context__`-style).
 
 function ec_nested_fail_a() -> string {
-    throw "A"
+    throw "A";
 }
 
 function ec_nested_fail_b() -> string {
-    throw "B"
+    throw "B";
 }
 
 function ec_nested_main() -> string {
@@ -58,9 +58,9 @@ function ec_nested_main() -> string {
                         borrow s: string => s,
                         _ => "no cause found",
                     }
-                }
+                },
             }
-        }
+        },
     }
 }
 
@@ -77,17 +77,17 @@ test "nested_catch_chains_to_handled_error" {
 // basic blocks.
 
 function ec_hazard_a_fail_outer() -> string {
-    throw "E"
+    throw "E";
 }
 
 function ec_hazard_a_fail_inner() -> string {
-    throw "Y"
+    throw "Y";
 }
 
 function ec_hazard_a_main() -> string {
     ec_hazard_a_fail_outer() catch (e, ctx) {
         _ => {
-            defer { }
+            defer {}
             ec_hazard_a_fail_inner() catch (e2, ctx2) {
                 _ => {
                     borrow rc = ctx2.root_cause();
@@ -95,9 +95,9 @@ function ec_hazard_a_main() -> string {
                         borrow s: string => s,
                         _ => "MISSED: enclosing handled error not found in chain",
                     }
-                }
+                },
             }
-        }
+        },
     }
 }
 
@@ -115,26 +115,22 @@ test "hazard_a_nested_construct_in_catch_arm_chains_to_outer_error" {
 // handled when "B" arose, its `cause` must stay empty.
 
 function ec_rethrow_fail_b() -> string {
-    throw "B"
+    throw "B";
 }
 
 function ec_rethrow_main() -> string {
     // The inner catch binds `ictx`, so "B" is materialized into its context
     // slot. The arm does not match the string "B", so "B" re-raises from the
     // dispatch block — which must NOT chain "B" onto its own context.
-    (
-        ec_rethrow_fail_b() catch (inner, ictx) {
-            baml.errors.InvalidArgument => {
-                "unreachable"
-            }
-        }
-    ) catch (e2, ctx2) {
+    (ec_rethrow_fail_b() catch (inner, ictx) {
+        baml.errors.InvalidArgument => { "unreachable" },
+    }) catch (e2, ctx2) {
         _ => {
             match (ctx2.cause) {
                 null => "no cause",
                 borrow c: baml.errors.Context => "MISCHAINED: rethrow self-linked",
             }
-        }
+        },
     }
 }
 
@@ -152,19 +148,19 @@ test "no_match_rethrow_does_not_self_chain" {
 // it outside, so "C" has no cause.
 
 function ec_gap_fail_a() -> string {
-    throw "A"
+    throw "A";
 }
 
 function ec_gap_fail_c() -> string {
-    throw "C"
+    throw "C";
 }
 
 function ec_gap_main() -> string {
     own recovered = ec_gap_fail_a() catch (e, ctx) {
         _ => {
-            defer { }
+            defer {}
             "recovered"
-        }
+        },
     };
     // "A" is fully handled; this is a brand-new failure, not "during handling
     // of A". Its context must have no cause.
@@ -174,7 +170,7 @@ function ec_gap_main() -> string {
                 null => recovered,
                 borrow c: baml.errors.Context => "MISCHAINED: gap over-covered",
             }
-        }
+        },
     }
 }
 
@@ -190,10 +186,16 @@ test "throw_after_catch_in_layout_gap_does_not_chain" {
 // `root_cause` walks to the original failure "X".
 
 function ec_sibling_scope() -> string {
-    defer { throw "A" }
-    defer { throw "B" }
-    defer { throw "C" }
-    throw "X"
+    defer {
+        throw "A";
+    }
+    defer {
+        throw "B";
+    }
+    defer {
+        throw "C";
+    }
+    throw "X";
 }
 
 function ec_sibling_main() -> string {
@@ -204,7 +206,7 @@ function ec_sibling_main() -> string {
                 borrow s: string => s,
                 _ => "no root cause found",
             }
-        }
+        },
     }
 }
 
@@ -219,11 +221,11 @@ test "sibling_defers_that_throw_chain_to_root_cause" {
 // the analysis use-injection in `analysis.rs` + `optimize.rs`).
 
 function ec_hazard_b_fail_outer() -> string {
-    throw "E"
+    throw "E";
 }
 
 function ec_hazard_b_fail_inner() -> string {
-    throw "Y"
+    throw "Y";
 }
 
 function ec_hazard_b_main() -> string {
@@ -239,9 +241,9 @@ function ec_hazard_b_main() -> string {
                         borrow s: string => s,
                         _ => "GARBAGE: outer context slot was recolored before the inner throw",
                     }
-                }
+                },
             }
-        }
+        },
     }
 }
 
@@ -261,13 +263,13 @@ test "hazard_b_unused_binding_slot_liveness_preserves_cause" {
 // walks past "wrap" to the original "origin".
 
 function ec_deferunwind_fail_low() -> string {
-    throw "origin"
+    throw "origin";
 }
 
 function ec_deferunwind_mid() -> string {
-    defer { }
+    defer {}
     ec_deferunwind_fail_low() catch (e, ctx) {
-        _ => throw "wrap"
+        _ => throw "wrap",
     }
 }
 
@@ -279,7 +281,7 @@ function ec_deferunwind_main() -> string {
                 borrow s: string => s,
                 _ => "LOST: cause chain wiped by the defer re-raise",
             }
-        }
+        },
     }
 }
 
@@ -293,19 +295,19 @@ test "defer_on_unwind_preserves_cause_chain" {
 // full chain (origin, then wrap) must survive, not just the surviving "wrap".
 
 function ec_tostring_fail_low() -> string {
-    throw "origin"
+    throw "origin";
 }
 
 function ec_tostring_mid() -> string {
-    defer { }
+    defer {}
     ec_tostring_fail_low() catch (e, ctx) {
-        _ => throw "wrap"
+        _ => throw "wrap",
     }
 }
 
 function ec_tostring_main() -> string {
     ec_tostring_mid() catch (e, ctx) {
-        _ => ctx.to_string()
+        _ => ctx.to_string(),
     }
 }
 
@@ -329,14 +331,16 @@ test "defer_on_unwind_preserves_to_string_chain" {
 // body) yet does not throw.
 
 function ec_deferbody_fail_low() -> string {
-    throw "origin"
+    throw "origin";
 }
 
 function ec_deferbody_mid() -> string {
     own marker = "start";
-    defer { marker = marker + "-cleanup" }
+    defer {
+        marker = marker + "-cleanup";
+    }
     ec_deferbody_fail_low() catch (e, ctx) {
-        _ => throw "wrap"
+        _ => throw "wrap",
     }
 }
 
@@ -348,7 +352,7 @@ function ec_deferbody_main() -> string {
                 borrow s: string => s,
                 _ => "LOST: cause chain wiped by the defer re-raise",
             }
-        }
+        },
     }
 }
 
@@ -361,14 +365,14 @@ test "defer_with_body_preserves_cause_chain" {
 // transparent re-raise; the cause must survive all of them.
 
 function ec_stackdefers_fail_low() -> string {
-    throw "origin"
+    throw "origin";
 }
 
 function ec_stackdefers_mid() -> string {
-    defer { }
-    defer { }
+    defer {}
+    defer {}
     ec_stackdefers_fail_low() catch (e, ctx) {
-        _ => throw "wrap"
+        _ => throw "wrap",
     }
 }
 
@@ -380,7 +384,7 @@ function ec_stackdefers_main() -> string {
                 borrow s: string => s,
                 _ => "LOST: cause chain wiped by a stacked defer re-raise",
             }
-        }
+        },
     }
 }
 
@@ -398,19 +402,21 @@ test "nested_defers_nonthrowing_preserve_cause" {
 // chain even when the defer contributes a fresh link on top of it.
 
 function ec_deferthrow_fail_low() -> string {
-    throw "origin"
+    throw "origin";
 }
 
 function ec_deferthrow_mid() -> string {
-    defer { throw "cleanup" }
+    defer {
+        throw "cleanup";
+    }
     ec_deferthrow_fail_low() catch (e, ctx) {
-        _ => throw "wrap"
+        _ => throw "wrap",
     }
 }
 
 function ec_deferthrow_main() -> string {
     ec_deferthrow_mid() catch (e, ctx) {
-        _ => ctx.to_string()
+        _ => ctx.to_string(),
     }
 }
 
@@ -423,7 +429,9 @@ function ec_deferthrow_check() -> bool {
     own all_present = origin_at >= 0 && wrap_at >= 0 && cleanup_at >= 0;
     own ordered = origin_at < wrap_at && wrap_at < cleanup_at;
     // Two chain separators (origin->wrap->cleanup) => split yields 3 pieces.
-    own pieces = rendered.split("During handling of the above error, another error occurred").length();
+    own pieces = rendered
+        .split("During handling of the above error, another error occurred")
+        .length();
     all_present && ordered && pieces == 3
 }
 
@@ -457,9 +465,9 @@ class EcRenderAppError {
 function ec_render_class_error() -> string {
     (
         throw EcRenderAppError {
-      message: "boom",
-      detail: EcRenderDetail { label: "visible" },
-    }
+            message: "boom",
+            detail: EcRenderDetail { label: "visible" },
+        }
     ) catch (e, ctx) {
         _ => ctx.to_string(),
     }
@@ -486,20 +494,39 @@ test "non-class error rendering is structural" {
     assert.is_true(!rendered.includes("<error>"))
 }
 
-class EcRecursiveError {
-    next: EcRecursiveError?,
-}
-
-function ec_render_recursive_error() -> string {
-    own error = EcRecursiveError { next: null };
-    error.next = error;
-    (throw error) catch (e, ctx) {
-        _ => ctx.to_string(),
-    }
+// Self-referential object cycles are statically rejected by BEP-110 ownership.
+function ec_recursive_error_rejected() -> void throws never {
+    own _ = reflect.Package._compile(
+        { "main.baml": `
+            class EcRecursiveError {
+                mut next: EcRecursiveError?,
+            }
+            function ec_render_recursive_error() -> string {
+                own error = EcRecursiveError { next: null };
+                error.next = error;
+                (throw error) catch (e, ctx) {
+                    _ => ctx.to_string(),
+                }
+            }
+        ` },
+        {},
+        {},
+    ) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == "E0206") {
+                    return;
+                }
+            }
+            baml.sys.panic("expected E0206 for cyclic EcRecursiveError")
+        },
+    };
+    baml.sys.panic("expected cyclic EcRecursiveError to fail compilation")
 }
 
 test "structural error rendering truncates object cycles" {
-    assert.contains(ec_render_recursive_error(), "user.errorcontext.EcRecursiveError { next: … }")
+    ec_recursive_error_rejected()
 }
 
 class EcBudgetLink {
@@ -510,7 +537,9 @@ function ec_make_budget_chain(depth: int) -> EcBudgetLink {
     if (depth <= 0) {
         EcBudgetLink { next: null }
     } else {
-        EcBudgetLink { next: ec_make_budget_chain(depth - 1) }
+        EcBudgetLink {
+            next: ec_make_budget_chain(depth - 1),
+        }
     }
 }
 
@@ -569,13 +598,17 @@ function ec_same_literal_rethrow() -> string {
     own first = -1;
     {
         {
-            throw "same"
+            throw "same";
         } catch (e, ctx) {
             _ => {
                 first = ec_last_line(ctx);
-                { throw "same" } catch (e2) { _ => {} }
-                throw e
-            }
+                {
+                    throw "same";
+                } catch (e2) {
+                    _ => {},
+                }
+                throw e;
+            },
         }
     } catch (e, ctx) {
         _ => `same line: ${ec_last_line(ctx) == first}, cause: ${ec_cause_error(ctx)}`,
@@ -587,16 +620,18 @@ test "a rethrow keeps its trace when the same literal is thrown again" {
 }
 
 function ec_throw_same() -> void throws string {
-    throw "same"
+    throw "same";
 }
 
 function ec_same_site_rethrow() -> string {
     {
         ec_throw_same() catch (e, ctx) {
             _ => {
-                ec_throw_same() catch (e2) { _ => {} }
-                throw e
-            }
+                ec_throw_same() catch (e2) {
+                    _ => {},
+                }
+                throw e;
+            },
         };
         "not thrown"
     } catch (e, ctx) {
@@ -614,14 +649,14 @@ function ec_captured_rethrow() -> string {
     own first = -1;
     {
         {
-            throw "captured"
+            throw "captured";
         } catch (e, ctx) {
             _ => {
                 first = ec_last_line(ctx);
                 own peek = () -> string { e };
                 own _ = peek();
-                throw e
-            }
+                throw e;
+            },
         }
     } catch (e, ctx) {
         _ => `same line: ${ec_last_line(ctx) == first}, cause: ${ec_cause_error(ctx)}`,
@@ -633,16 +668,20 @@ test "a rethrow keeps its trace when a closure captures the caught error" {
 }
 
 function ec_throw_one() -> void throws int {
-    throw 1
+    throw 1;
 }
 
 function ec_equal_int_rethrow() -> bool {
     {
         ec_throw_one() catch (e) {
             _ => {
-                { throw 1 } catch (e2) { _ => {} }
-                throw e
-            }
+                {
+                    throw 1;
+                } catch (e2) {
+                    _ => {},
+                }
+                throw e;
+            },
         };
         false
     } catch (e, ctx) {
@@ -661,11 +700,11 @@ test "a rethrow keeps its trace when an equal int is thrown elsewhere" {
 function ec_unbound_context_chain() -> string {
     {
         {
-            throw "inner"
+            throw "inner";
         } catch (e) {
             _ => {
-                throw "outer"
-            }
+                throw "outer";
+            },
         }
     } catch (e, ctx) {
         _ => ec_cause_error(ctx),
@@ -680,7 +719,7 @@ test "a throw in a catch that binds no context chains to the caught error" {
 // throwing it is a new error, during handling of the caught one.
 
 function ec_throw_named(name: string) -> void throws string {
-    throw name
+    throw name;
 }
 
 function ec_reassigned_rethrow() -> string {
@@ -688,8 +727,8 @@ function ec_reassigned_rethrow() -> string {
         ec_throw_named("caught") catch (e) {
             _ => {
                 e = "replacement";
-                throw e
-            }
+                throw e;
+            },
         };
         "not thrown"
     } catch (e, ctx) {
@@ -710,10 +749,10 @@ function ec_lambda_throw_chain() -> string {
             _ => {
                 own fail = () -> void throws string {
                     own own = "from lambda";
-                    throw own
+                    throw own;
                 };
                 fail()
-            }
+            },
         };
         "not thrown"
     } catch (e, ctx) {

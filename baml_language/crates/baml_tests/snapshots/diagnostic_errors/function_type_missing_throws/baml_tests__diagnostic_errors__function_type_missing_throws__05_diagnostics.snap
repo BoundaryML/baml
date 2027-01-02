@@ -75,6 +75,14 @@ source: crates/baml_tests/src/generated_tests.rs
  33 │ ╰─▶   }
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[negative.baml:32:5]
+ 32 │     let f: (value: int) -> int => f(1)
+    ·     ──────────────────────────
+    ╰────
+
   [type] E0151
 
   × function type must declare an explicit `throws` clause; add `throws never` if calling it cannot throw

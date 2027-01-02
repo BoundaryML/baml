@@ -2,12 +2,39 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0120
+
+  × method `apply` has signature (self: OnlyInts, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never, which does not conform to interface `baml.spawn.Modifier`'s declared
+  │ (self: OnlyInts, own plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<(OnlyInts as baml.spawn.Modifier<int, never>).Output, (OnlyInts as baml.spawn.Modifier<int, never>).Error> throws
+  │ (OnlyInts as baml.spawn.Modifier<int, never>).ApplyError
+    ╭─[spawn_modifier_operands.baml:8:5]
+  8 │ ╭─▶     function apply(self, plan: baml.spawn.Plan<int, never>) -> baml.spawn.Plan<int, never> throws never {
+  9 │ │           plan
+ 10 │ ╰─▶     }
+    ╰────
+
+  [type] E0209
+
+  × `plan` is borrowed, not owned
+   ╭─[spawn_modifier_operands.baml:9:9]
+ 9 │         plan
+   ·         ────
+   ╰────
+
   [type] E0001
 
   × type `5` does not implement interface `baml.spawn.Modifier<int, never, Output = int>`
     ╭─[spawn_modifier_operands.baml:21:24]
  21 │     let x = spawn with 5 { 1 };
     ·                        ─
+    ╰────
+
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[spawn_modifier_operands.baml:21:26]
+ 21 │     let x = spawn with 5 { 1 };
+    ·                          ─────
     ╰────
 
   [type] E0001
@@ -18,12 +45,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                        ──────
     ╰────
 
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[spawn_modifier_operands.baml:27:31]
+ 27 │     let x = spawn with helper { 1 };
+    ·                               ─────
+    ╰────
+
   [type] E0001
 
   × type `string` does not implement interface `baml.spawn.Modifier<int, never, Output = int>`
     ╭─[spawn_modifier_operands.baml:34:24]
  34 │     let x = spawn with name { 1 };
     ·                        ────
+    ╰────
+
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[spawn_modifier_operands.baml:34:29]
+ 34 │     let x = spawn with name { 1 };
+    ·                             ─────
     ╰────
 
   [type] E0001
@@ -55,6 +98,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                        ─
     ╰────
 
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[spawn_modifier_operands.baml:50:26]
+ 50 │     let x = spawn with m { 1 };
+    ·                          ─────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -64,6 +115,14 @@ source: crates/baml_tests/src/generated_tests.rs
  58 │ │       await x
  59 │ ├─▶ }
     · ╰──── expected `int`, found `(M as baml.spawn.Modifier<int, never>).Output`
+    ╰────
+
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[spawn_modifier_operands.baml:57:26]
+ 57 │     let x = spawn with m { 1 };
+    ·                          ─────
     ╰────
 
   [type] E0001

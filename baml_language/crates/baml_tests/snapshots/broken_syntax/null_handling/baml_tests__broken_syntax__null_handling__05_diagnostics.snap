@@ -59,6 +59,54 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
 
+  [type] E0212
+
+  × `_113` is only a look
+     ╭─[null_handling.baml:137:18]
+ 137 │     items?.[0] = 42;
+     ·                  ──
+     ╰────
+
+  [type] E0213
+
+  × `_115.value` goes through a frozen field
+     ╭─[null_handling.baml:140:33]
+ 140 │     node?.children?.[0].value = 99;
+     ·                                 ──
+     ╰────
+
+  [type] E0212
+
+  × `_123` is only a look
+     ╭─[null_handling.baml:143:5]
+ 143 │     lookup?.["total"] = 100;
+     ·     ───────────────────────
+     ╰────
+
+  [type] E0213
+
+  × `_129.value` goes through a frozen field
+     ╭─[null_handling.baml:146:36]
+ 146 │     node?.labels?.["main"].value = 50;
+     ·                                    ──
+     ╰────
+
+  [type] E0212
+
+  × `_139` is only a look
+     ╭─[null_handling.baml:149:5]
+ 149 │     items?.[0] += 10;
+     ·     ────────────────
+     ╰────
+
+  [type] E0212
+
+  × `_144` is only a look
+     ╭─[null_handling.baml:150:5]
+ 150 │     lookup?.["total"] += 5;
+     ·     ──────────────────────
+     ╰────
+
   [parse] E0010
 
   × invalid syntax
@@ -124,12 +172,60 @@ source: crates/baml_tests/src/generated_tests.rs
      ·              ───────────────
      ╰────
 
+  [type] E0213
+
+  × `_99.name` goes through a frozen field
+     ╭─[null_handling.baml:226:27]
+ 226 │     user?.profile?.name = user?.profile?.address?.street ?? "no street";
+     ·                           ─────────────────────────────────────────────
+     ╰────
+
+  [type] E0214
+
+  × `user` is lent to `_95` for change
+     ╭─[null_handling.baml:226:27]
+ 226 │     user?.profile?.name = user?.profile?.address?.street ?? "no street";
+     ·                           ─────────────
+     ╰────
+
+  [type] E0214
+
+  × `user` is lent to `_99` for change
+     ╭─[null_handling.baml:226:27]
+ 226 │     user?.profile?.name = user?.profile?.address?.street ?? "no street";
+     ·                           ─────────────
+     ╰────
+
   [type] E0004
 
   × did you mean `node?.labels?.["name"].value`? `node?.labels?.["name"]?.value` is unnecessary, because `node?.labels?.["name"]` cannot be null
      ╭─[null_handling.baml:261:12]
  261 │         ?? node?.labels?.["name"]?.value.to_string()
      ·            ─────────────────────────────
+     ╰────
+
+  [type] E0213
+
+  × `_69.value` goes through a frozen field
+     ╭─[null_handling.baml:265:39]
+ 265 │     node?.children?.[0].next?.value = user?.id ?? 0;
+     ·                                       ─────────────
+     ╰────
+
+  [type] E0213
+
+  × `_78.value` goes through a frozen field
+     ╭─[null_handling.baml:268:5]
+ 268 │     node?.value += items?.[0] ?? 1;
+     ·     ──────────────────────────────
+     ╰────
+
+  [type] E0212
+
+  × `_78` is only a look
+     ╭─[null_handling.baml:268:5]
+ 268 │     node?.value += items?.[0] ?? 1;
+     ·     ──────────────────────────────
      ╰────
 
   [type] E0004
@@ -140,12 +236,52 @@ source: crates/baml_tests/src/generated_tests.rs
      ·              ─────────────────────────────────
      ╰────
 
+  [type] E0213
+
+  × `_129.value` goes through a frozen field
+     ╭─[null_handling.baml:277:39]
+ 277 │     node?.labels?.["counter"].value = (items?.[0] ?? 0) + 1;
+     ·                                       ─────────────────────
+     ╰────
+
+  [type] E0213
+
+  × `_148.value` goes through a frozen field
+     ╭─[null_handling.baml:280:5]
+ 280 │     node?.labels?.["counter"].value += items?.[0] ?? 0;
+     ·     ──────────────────────────────────────────────────
+     ╰────
+
   [type] E0004
 
   × did you mean `node?.children?.[node?.value ?? 0].next`? `node?.children?.[node?.value ?? 0]?.next` is unnecessary, because `node?.children?.[node?.value ?? 0]` cannot be null
      ╭─[null_handling.baml:286:5]
  286 │     node?.children?.[node?.value ?? 0]?.next?.value = node?.value ?? 0;
      ·     ────────────────────────────────────────
+     ╰────
+
+  [type] E0213
+
+  × `_184.value` goes through a frozen field
+     ╭─[null_handling.baml:286:55]
+ 286 │     node?.children?.[node?.value ?? 0]?.next?.value = node?.value ?? 0;
+     ·                                                       ────────────────
+     ╰────
+
+  [type] E0214
+
+  × `node` is lent to `_167` for change
+     ╭─[null_handling.baml:286:55]
+ 286 │     node?.children?.[node?.value ?? 0]?.next?.value = node?.value ?? 0;
+     ·                                                       ───────────
+     ╰────
+
+  [type] E0214
+
+  × `node` is lent to `_184` for change
+     ╭─[null_handling.baml:286:55]
+ 286 │     node?.children?.[node?.value ?? 0]?.next?.value = node?.value ?? 0;
+     ·                                                       ───────────
      ╰────
 
   [parse] E0010

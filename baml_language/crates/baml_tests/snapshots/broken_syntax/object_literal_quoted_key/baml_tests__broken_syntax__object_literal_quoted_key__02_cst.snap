@@ -40,7 +40,7 @@ SourceFile@178..279
     body: Block@236..279
       l: LBrace "{" @236..237
       stmts: LetStmt@242..271
-        introducer: Let "let" @242..245
+        kw: Let "let" @242..245
         pattern: BindingPattern@246..247
           name: Name@246..247
             token: Word "s" @246..247

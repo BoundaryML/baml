@@ -131,6 +131,7 @@ pub struct ProgramEscape {
     /// caller's key types.
     effects: Vec<Option<CallEscapeEffect>>,
     summaries: Vec<Option<FnEscapeSummary>>,
+    drain_pending_drops_fn: Option<FuncId>,
 }
 
 impl ProgramEscape {
@@ -144,11 +145,39 @@ impl ProgramEscape {
     /// every call to a source function is opaque until [`Self::summarize`]
     /// runs.
     pub(crate) fn without_summaries(program: &LinkedMirProgram) -> Self {
-        Self {
-            effects: program
-                .funcs
-                .iter()
-                .map(|(_, lf)| match &lf.body.kind {
+        let mut drain_pending_drops_fn = None;
+        let effects = program
+            .funcs
+            .iter()
+            .enumerate()
+            .map(|(index, (pkg, lf))| {
+                let is_baml_pkg = matches!(
+                    program.packages[pkg.as_usize()].kind,
+                    crate::PackageKind::Language(baml_base::LangPackage::Baml)
+                );
+                if is_baml_pkg
+                    && let baml_bcu::FuncKey::Free(name) = &lf.key
+                    && name.namespace().is_empty()
+                {
+                    match name.name().as_str() {
+                        // Deterministic drop runs synchronously on the current
+                        // thread; any finalizable/closure/handle values already
+                        // marked their drop-reachable state as shared at
+                        // construction.
+                        "_drop_dynamic" if lf.body.arity == 1 => {
+                            return Some(CallEscapeEffect {
+                                arity: 1,
+                                effect: HeapEscapeEffect::READS,
+                            });
+                        }
+                        "_drain_pending_drops" if lf.body.arity == 0 => {
+                            drain_pending_drops_fn =
+                                Some(FuncId::new(u32::try_from(index).unwrap()));
+                        }
+                        _ => {}
+                    }
+                }
+                match &lf.body.kind {
                     MirFunctionKind::Builtin {
                         kind: BuiltinKind::Vm,
                         native_key__vm_only: Some(key),
@@ -158,9 +187,13 @@ impl ProgramEscape {
                         .find(|(name, _)| name == key)
                         .map(|&(_, effect)| effect),
                     _ => None,
-                })
-                .collect(),
+                }
+            })
+            .collect();
+        Self {
+            effects,
             summaries: Vec::new(),
+            drain_pending_drops_fn,
         }
     }
 
@@ -190,7 +223,10 @@ impl ProgramEscape {
                     && matches!(&func.body.kind, MirFunctionKind::Bytecode(body) if !body.blocks.is_empty())
             });
             for &fid in &component {
-                if let Some(effect) = single_op_effect(&funcs[fid].1.body) {
+                if self.effects[fid].is_none()
+                    && let Some(effect) =
+                        single_op_effect(&funcs[fid].1.body, self.drain_pending_drops_fn)
+                {
                     self.effects[fid] = Some(effect);
                 }
                 self.summaries[fid] = Some(FnEscapeSummary::bottom(funcs[fid].1.body.arity));
@@ -242,11 +278,6 @@ impl ProgramEscape {
                 graph.params[param] |= 1 << (param - 1);
             } else {
                 graph.mark(param, EscapeState::Global);
-            }
-        }
-        for (index, decl) in body.locals.iter().enumerate() {
-            if decl.is_captured {
-                graph.mark(index, EscapeState::Global);
             }
         }
         for (_, landing) in body.handlers() {
@@ -390,23 +421,133 @@ impl ProgramEscape {
 
 /// The effect of a function whose whole body runs one heap op on its
 /// parameters, in order, and returns the result: calling it is running the op.
-fn single_op_effect(func: &MirFunction) -> Option<CallEscapeEffect> {
+fn single_op_effect(func: &MirFunction, drain_fn: Option<FuncId>) -> Option<CallEscapeEffect> {
     let MirFunctionKind::Bytecode(body) = &func.kind else {
         return None;
     };
-    let returns = |block: BlockId| {
-        let block = &body.blocks[block.0];
-        block.statements.is_empty() && matches!(block.terminator, Some(Terminator::Return))
+    let is_borrow_tag_op = |op: baml_bcu::mir::InlineHeapOp| {
+        matches!(
+            op,
+            baml_bcu::mir::InlineHeapOp::Pure(
+                baml_bcu::mir::PureHeapOp::MarkBorrowed | baml_bcu::mir::PureHeapOp::ClearBorrowed
+            )
+        )
     };
+    let is_identity_on_return_slice = |stmts: &[baml_bcu::mir::Statement]| match stmts {
+        [] => true,
+        [stmt] => matches!(
+            &stmt.kind,
+            StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Heap { op, args },
+            } if is_borrow_tag_op(*op)
+                && matches!(
+                    args.as_slice(),
+                    [Operand::Copy(Place::Local(Local(0))) | Operand::Move(Place::Local(Local(0)))]
+                )
+        ),
+        [first, second] => matches!(
+            (&first.kind, &second.kind),
+            (
+                StatementKind::Assign {
+                    destination: Place::Local(tmp),
+                    value: Rvalue::Heap { op, args },
+                },
+                StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(
+                        Operand::Copy(Place::Local(src)) | Operand::Move(Place::Local(src))
+                    ),
+                },
+            ) if is_borrow_tag_op(*op)
+                && src == tmp
+                && matches!(
+                    args.as_slice(),
+                    [Operand::Copy(Place::Local(Local(0))) | Operand::Move(Place::Local(Local(0)))]
+                )
+        ),
+        _ => false,
+    };
+    let is_return_block = |block_id: BlockId| {
+        body.blocks.get(block_id.0).is_some_and(|block| {
+            is_identity_on_return_slice(&block.statements)
+                && matches!(block.terminator, Some(Terminator::Return))
+        })
+    };
+    let is_rethrow_block = |block_id: BlockId| {
+        body.blocks.get(block_id.0).is_some_and(|block| {
+            block.statements.is_empty()
+                && matches!(block.terminator, Some(Terminator::Rethrow { .. }))
+        })
+    };
+    let is_drain_trampoline = |block_id: BlockId, ends_with: &dyn Fn(BlockId) -> bool| -> bool {
+        if ends_with(block_id) {
+            return true;
+        }
+        let Some(drain_fn) = drain_fn else {
+            return false;
+        };
+        let Some(block) = body.blocks.get(block_id.0) else {
+            return false;
+        };
+        let [stmt] = block.statements.as_slice() else {
+            return false;
+        };
+        let StatementKind::Assign {
+            destination: Place::Local(flag),
+            value:
+                Rvalue::Heap {
+                    op:
+                        baml_bcu::mir::InlineHeapOp::InPlaceMut(
+                            baml_bcu::mir::InPlaceMutHeapOp::HasPendingDrops,
+                        ),
+                    args,
+                },
+        } = &stmt.kind
+        else {
+            return false;
+        };
+        if !args.is_empty() {
+            return false;
+        }
+        let Some(Terminator::Branch {
+            condition: Operand::Copy(Place::Local(cond)) | Operand::Move(Place::Local(cond)),
+            then_block,
+            else_block,
+        }) = &block.terminator
+        else {
+            return false;
+        };
+        if cond != flag || !ends_with(*else_block) {
+            return false;
+        }
+        let Some(drain_bb) = body.blocks.get(then_block.0) else {
+            return false;
+        };
+        drain_bb.statements.is_empty()
+            && matches!(
+                &drain_bb.terminator,
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(fid)),
+                    args,
+                    target,
+                    ..
+                }) if *fid == drain_fn && args.is_empty() && ends_with(*target)
+            )
+    };
+    let returns = |block_id: BlockId| is_drain_trampoline(block_id, &is_return_block);
+    let benign_unwind =
+        |unwind: Option<BlockId>| unwind.is_none_or(|u| is_drain_trampoline(u, &is_rethrow_block));
+
     let BasicBlock {
         statements,
         terminator,
-        unwind: None,
+        unwind,
         ..
-    } = body.blocks.get(body.entry.0)?
-    else {
+    } = body.blocks.get(body.entry.0)?;
+    if !benign_unwind(*unwind) {
         return None;
-    };
+    }
     let (effect, destination, args) = match (&statements[..], terminator.as_ref()?) {
         (
             [],
@@ -416,11 +557,13 @@ fn single_op_effect(func: &MirFunction) -> Option<CallEscapeEffect> {
                 args,
                 destination,
                 target,
-                unwind: None,
+                unwind,
                 ..
             },
-        ) if type_args.is_empty() && returns(*target) => (op.escape_effect()?, destination, args),
-        ([statement], end) => {
+        ) if type_args.is_empty() && returns(*target) && benign_unwind(*unwind) => {
+            (op.escape_effect()?, destination, args)
+        }
+        ([statement, rest @ ..], end) if is_identity_on_return_slice(rest) => {
             let StatementKind::Assign {
                 destination,
                 value: Rvalue::Heap { op, args },
@@ -521,7 +664,9 @@ impl EscapeFacts {
             .map(|local| self.local_node[local])
             .collect();
         let candidates: Vec<(Release, usize)> = (1..body.locals.len())
-            .filter(|&local| self.local_is_frame_local(Local(local)))
+            .filter(|&local| {
+                !body.locals[local].is_captured && self.local_is_frame_local(Local(local))
+            })
             .filter_map(|local| {
                 let node = self.local_node[local];
                 if is_array(local) {
@@ -644,11 +789,13 @@ impl EscapeFacts {
 
     fn object_node(&self, place: &Place) -> Option<usize> {
         match place {
-            Place::Local(local) => self.local_node.get(local.0).copied(),
+            Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+                self.local_node.get(local.0).copied()
+            }
             Place::Field { base, .. } | Place::Index { base, .. } => {
                 self.contents[self.object_node(base)?]
             }
-            Place::Capture(_) | Place::Deref(_) => None,
+            Place::Capture(_) | Place::Deref(CellId::Capture(_)) => None,
         }
     }
 
@@ -881,6 +1028,7 @@ impl<'a> LocalTypes<'a> {
             Place::Local(local) if !self.body.locals[local.0].is_captured => {
                 Some(&self.body.locals[local.0].ty)
             }
+            Place::Deref(CellId::Local(local)) => Some(&self.body.locals[local.0].ty),
             _ => None,
         }
     }
@@ -1110,12 +1258,12 @@ impl<'a> Graph<'a> {
 
     fn read(&mut self, place: &Place) -> usize {
         match place {
-            Place::Local(local) => local.0,
+            Place::Local(local) | Place::Deref(CellId::Local(local)) => local.0,
             Place::Field { base, .. } | Place::Index { base, .. } => {
                 let inner = self.read(base);
                 self.contents_of(Some(inner))
             }
-            Place::Capture(_) | Place::Deref(_) => self.shared(),
+            Place::Capture(_) | Place::Deref(CellId::Capture(_)) => self.shared(),
         }
     }
 
@@ -1220,10 +1368,7 @@ impl<'a> Graph<'a> {
                 let value = self.rvalue(value);
                 self.write(destination, value);
             }
-            StatementKind::Nop => {}
-            StatementKind::FreshCell { local, .. } => {
-                self.mark(local.0, EscapeState::Global);
-            }
+            StatementKind::Nop | StatementKind::FreshCell { .. } => {}
             StatementKind::Intrinsic { op, args } => match op {
                 IntrinsicOp::ApplyTraceHook => {
                     for arg in args {
@@ -1303,8 +1448,13 @@ impl<'a> Graph<'a> {
                 self.leak(receiver);
                 Some(self.shared())
             }
-            Rvalue::MakeClosure { .. }
-            | Rvalue::MakeVirtualFunction { .. }
+            Rvalue::MakeClosure { captures, .. } => {
+                for capture in captures {
+                    self.leak(capture);
+                }
+                Some(self.shared())
+            }
+            Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
             | Rvalue::Site(_)
@@ -1356,6 +1506,12 @@ impl<'a> Graph<'a> {
             HeapEscapeReturn::Nothing => None,
             HeapEscapeReturn::Receiver => receiver,
             HeapEscapeReturn::Element => contents,
+            HeapEscapeReturn::BoxReceiver => {
+                let boxed = self.fresh();
+                let boxed_contents = Some(self.contents_of(Some(boxed)));
+                self.flow(boxed_contents, receiver);
+                Some(boxed)
+            }
             HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));

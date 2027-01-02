@@ -15,8 +15,8 @@ test "disabled tracing never exposes an invocation identity" {
 }
 
 function reservation_reuse_fails() -> bool {
-    let reserved = trace.span().reserve();
-    let alias = reserved;
+    own reserved = trace.span().reserve();
+    borrow alias = reserved;
     own_id($trace = reserved);
     {
         own_id($trace = alias);

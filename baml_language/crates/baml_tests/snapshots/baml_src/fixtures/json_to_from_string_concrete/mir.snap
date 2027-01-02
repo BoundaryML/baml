@@ -59,6 +59,24 @@ fn user.fixtures.json_to_from_string_concrete.deserialize_user(s: string) -> use
     let _3: bool
     let _4: int
     let _5: reflect.Type
+    let _6: bool
+    let _7: unknown
+    let _8: baml.errors.Context
+    let _9: bool
+    let _10: unknown // next // checked unknown
+    let _11: bool
+    let _12: unknown // checked unknown
+    let _13: bool
+    let _14: null
+    let _15: bool
+    let _16: null
+    let _17: unknown // next // checked unknown
+    let _18: bool
+    let _19: unknown // checked unknown
+    let _20: bool
+    let _21: null
+    let _22: bool
+    let _23: null
 
     bb0: {
         goto -> bb1;
@@ -90,10 +108,82 @@ fn user.fixtures.json_to_from_string_concrete.deserialize_user(s: string) -> use
 
     bb6 [inlined baml.json.decode > baml.json._decode]: {
         _5 = load_type(user.fixtures.json_to_from_string_concrete.User);
-        _0 = do_not_use_heap_call json_decode<copy _5>(copy _1, copy _3) -> [bb7];
+        _0 = do_not_use_heap_call json_decode<copy _5>(copy _1, copy _3) -> [bb7, unwind: bb15];
     }
 
-    bb7: {
+    bb7 [inlined baml.json.decode > baml.json._decode]: {
+        _6 = heap.has_pending_drops();
+        branch copy _6 -> [bb8, bb14];
+    }
+
+    bb8 [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops > baml._pop_pending_drop]: {
+        _12 = heap.pop_pending_drop();
+        goto -> bb9;
+    }
+
+    bb9 [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _10 = move _12;
+        _11 = is_type(copy _10, null);
+        branch copy _11 -> [bb12, bb10];
+    }
+
+    bb10 [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _13 = heap.is_owned(copy _10);
+        branch copy _13 -> [bb11, bb8];
+    }
+
+    bb11 [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _14 = call const fn baml._drop_dynamic(copy _10) -> [bb8];
+    }
+
+    bb12 [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _15 = heap.is_owned(copy _10);
+        branch copy _15 -> [bb13, bb14];
+    }
+
+    bb13 [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _16 = call const fn baml._drop_dynamic(copy _10) -> [bb14];
+    }
+
+    bb14: {
         return;
+    }
+
+    bb15 [landing _7, _8] [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode]: {
+        _9 = heap.has_pending_drops();
+        branch copy _9 -> [bb16, bb22];
+    }
+
+    bb16 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops > baml._pop_pending_drop]: {
+        _19 = heap.pop_pending_drop();
+        goto -> bb17;
+    }
+
+    bb17 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _17 = move _19;
+        _18 = is_type(copy _17, null);
+        branch copy _18 -> [bb20, bb18];
+    }
+
+    bb18 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _20 = heap.is_owned(copy _17);
+        branch copy _20 -> [bb19, bb16];
+    }
+
+    bb19 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _21 = call const fn baml._drop_dynamic(copy _17) -> [bb16];
+    }
+
+    bb20 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _22 = heap.is_owned(copy _17);
+        branch copy _22 -> [bb21, bb22];
+    }
+
+    bb21 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode > baml._drain_pending_drops]: {
+        _23 = call const fn baml._drop_dynamic(copy _17) -> [bb22];
+    }
+
+    bb22 [handling bb15] [shielded] [inlined baml.json.decode > baml.json._decode]: {
+        rethrow copy _7 with copy _8;
     }
 }

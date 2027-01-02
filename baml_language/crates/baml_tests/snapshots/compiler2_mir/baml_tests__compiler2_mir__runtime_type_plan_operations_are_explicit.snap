@@ -5,14 +5,11 @@ fn user.accept(value: T) -> T {
     // Locals:
     let _0: T // _0 // return
     let _1: T // value // param
+    let _2: T
 
     bb0: {
-        _0 = copy _1;
-        goto -> bb1;
-    }
-
-    bb1: {
-        intrinsic keep_alive(copy _1);
+        _2 = heap.mark_borrowed(copy _1);
+        _0 = copy _2;
         return;
     }
 }
@@ -25,50 +22,60 @@ fn user.f(t: reflect.Type, value: unknown) -> bool {
     let _3: T
     let _4: T // x
     let _5: T
-    let _6: T
-    let _7: reflect.Type
-    let _8: bool
+    let _6: reflect.Type
+    let _7: bool
+    let _8: T
+    let _9: bool
+    let _10: null
 
     bb0: {
+        _5 = const null;
         bind_type(0 as 0, copy _1);
         _3 = narrow_bind copy _2 as TypeArgRef(0) -> [bb2, bb1]; // unknown -> T
     }
 
     bb1: {
         _0 = const false;
-        goto -> bb7;
+        goto -> bb9;
     }
 
     bb2: {
         _4 = copy _3;
-        _6 = copy _4;
-        _7 = load_type(#0);
-        _5 = call const fn user.accept<copy _7>(copy _6) -> [bb3];
+        _8 = heap.mark_borrowed(copy _4);
+        _4 = copy _8;
+        _6 = load_type(#0);
+        _5 = call const fn user.accept<copy _6>(copy _4) -> [bb3];
     }
 
     bb3: {
-        _8 = is_type(copy _5, #0);
-        branch copy _8 -> [bb5, bb4];
+        _7 = is_type(copy _5, #0);
+        goto -> bb4;
     }
 
-    bb4: {
-        _0 = const false;
-        goto -> bb6;
+    bb4 [shielded]: {
+        _9 = heap.is_owned(copy _5);
+        branch copy _9 -> [bb5, bb6];
     }
 
-    bb5: {
-        _0 = const true;
-        goto -> bb6;
+    bb5 [shielded]: {
+        _10 = call const fn baml._drop_dynamic(copy _5) -> [bb6];
     }
 
     bb6: {
-        intrinsic keep_alive(copy _5);
-        intrinsic keep_alive(copy _3);
-        goto -> bb7;
+        branch copy _7 -> [bb8, bb7];
     }
 
     bb7: {
-        intrinsic keep_alive(copy _2);
+        _0 = const false;
+        goto -> bb9;
+    }
+
+    bb8: {
+        _0 = const true;
+        goto -> bb9;
+    }
+
+    bb9: {
         return;
     }
 }

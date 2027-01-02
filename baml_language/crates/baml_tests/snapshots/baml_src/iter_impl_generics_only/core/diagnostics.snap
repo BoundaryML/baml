@@ -5,51 +5,51 @@ source: crates/baml_tests/src/corpus.rs
   [type] E0146
 
   ⚠ unreachable code: 1 statement(s) after diverging statement
-     ╭─[core/core.baml:245:14]
- 245 │       while (true) {
+     ╭─[core/core.baml:241:14]
+ 241 │       while (true) {
      ·              ──┬─
      ·                ╰── this loop never ends: its condition is always truthy and its body never breaks
      ╰────
-     ╭─[core/core.baml:255:7]
- 255 │       Done {}
+     ╭─[core/core.baml:251:7]
+ 251 │       Done {}
      ·       ───────
      ╰────
 
   [type] E0146
 
   ⚠ unreachable code: 1 statement(s) after diverging statement
-     ╭─[core/core.baml:270:14]
- 270 │       while (true) {
+     ╭─[core/core.baml:266:14]
+ 266 │       while (true) {
      ·              ──┬─
      ·                ╰── this loop never ends: its condition is always truthy and its body never breaks
      ╰────
-     ╭─[core/core.baml:281:7]
- 281 │       Done {}
+     ╭─[core/core.baml:277:7]
+ 277 │       Done {}
      ·       ───────
      ╰────
 
   [type] E0146
 
   ⚠ unreachable code: 1 statement(s) after diverging statement
-     ╭─[core/core.baml:297:14]
- 297 │       while (true) {
+     ╭─[core/core.baml:293:14]
+ 293 │       while (true) {
      ·              ──┬─
      ·                ╰── this loop never ends: its condition is always truthy and its body never breaks
      ╰────
-     ╭─[core/core.baml:316:7]
- 316 │       Done {}
+     ╭─[core/core.baml:318:7]
+ 318 │       Done {}
      ·       ───────
      ╰────
 
   [type] E0146
 
   ⚠ unreachable code: 1 statement(s) after diverging statement
-     ╭─[core/core.baml:331:14]
- 331 │       while (true) {
+     ╭─[core/core.baml:333:14]
+ 333 │       while (true) {
      ·              ──┬─
      ·                ╰── this loop never ends: its condition is always truthy and its body never breaks
      ╰────
-     ╭─[core/core.baml:350:7]
- 350 │       Done {}
+     ╭─[core/core.baml:358:7]
+ 358 │       Done {}
      ·       ───────
      ╰────

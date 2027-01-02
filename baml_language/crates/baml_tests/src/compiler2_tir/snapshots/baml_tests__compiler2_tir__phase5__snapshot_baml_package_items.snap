@@ -3,7 +3,8 @@ source: crates/baml_tests/src/compiler2_tir/phase5.rs
 expression: output
 ---
 namespace baml:
-  class Array<T> { methods: [filled, generate, length, is_empty, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, take_all, shift, unshift, insert, splice] }
+  class Array<T> { methods: [filled, generate, length, is_empty, at, push, pop, remove_at, _pop_unchecked, _remove_at_unchecked, _reverse_in_place, remove, swap, for_each, filter_map, sort_by, sort_by_key, _slice_raw, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, _clear_raw, clear, take_all, shift, unshift, _insert_raw, insert, _splice_raw, splice] }
+  type ArrayCloneOps
   class Bigint { methods: [abs, isqrt, pow, ilog, to_int, parse, random, _random_byte_count, _random_in_range] }
   class Bool { methods: [random] }
   type Clone
@@ -13,29 +14,40 @@ namespace baml:
   type FloatStats
   type FromJson
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
-  class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear, take_all] }
+  class Map<K, V> { methods: [length, has, _entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, _clear_raw, clear, take_all] }
+  type MapEntryCloneOps
+  type MapKeyCloneOps
+  type MapValueCloneOps
   class Null { methods: [] }
-  class Set<T> { methods: [new, from, add, has, remove, length, is_empty, clear, values, union, intersection, difference] }
+  class Set<T> { methods: [new, from, add, has, remove, length, is_empty, clear] }
+  type SetCloneOps
   type Sortable
   class String { methods: [from, length, char_count, is_empty, byte_length, to_lower_case, to_upper_case, trim, trim_start, trim_end, includes, starts_with, ends_with, split, chars, lines, slice, replace, index_of, last_index_of, at, code_point_at, repeat, replace_all, _as_string, _replace_literal, _replace_all_literal, is_numeric, is_alphabetic, is_alphanumeric, is_uppercase, is_lowercase, is_whitespace, is_control, is_graphic, is_ascii, is_ascii_numeric, is_ascii_alphabetic, is_ascii_alphanumeric, is_ascii_uppercase, is_ascii_lowercase, is_ascii_whitespace, is_ascii_control, is_ascii_graphic, is_ascii_hex, to_utf8, from_utf8, to_code_points, from_code_points] }
   type Summable
   class TaggedString { methods: [] }
   type ToJson
   type ToString
-  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, _eq, sort] }
+  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, _eq, take_all, sort] }
+  type _CloneInto
+  function _clone_copy<T>
+  function _clone_tuple<T>
   function _compare_structural_default
+  function _drain_pending_drops
   function _drop_begin
+  function _drop_dynamic
+  function _drop_step
   function _equals_structural_default
   function _float_to_int
   function _from_json_structural_default<T>
+  function _has_pending_drops
   function _hash_structural_default
   function _is_primitive_array<T>
+  function _pop_pending_drop
   function _rust_sort<A>
   function _to_json_default<T>
   function _to_string_default<T>
   function _to_string_primitive
   function _trunc_to_int
-  function deep_copy<T>
 namespace baml.archive:
   function _entries
   function _extract
@@ -198,6 +210,12 @@ namespace baml.http:
   function reject_websocket
   function send
   function send_sse
+namespace baml.internal:
+  function clone_handle<T>
+  function clone_unknown
+  function clone_unknown_map
+  function spawn_future<T, E>
+  function spawn_plan<T, E>
 namespace baml.io:
   type Read
   type Write
@@ -218,7 +236,7 @@ namespace baml.iter:
   type Iterable
   type Iterator
   class Map<T, R, E, E2> { methods: [] }
-  class MapIterator<K, V> { methods: [] }
+  class MapIterator<K, V> { methods: [new] }
   class Peekable<T, E> { methods: [peek] }
   class Range { methods: [new] }
   class Repeat<T> { methods: [new] }
@@ -244,7 +262,7 @@ namespace baml.json:
   class _AliasKeyEntry { methods: [] }
   class _MapKeyConstraint { methods: [] }
   class _SchemaAnalysis { methods: [new, _find_alias_index, _insert_def, discover, solve, _enum_leaf_status, inhabited, status, _finite, _body_inhabited, _body_status, _body_finite, witness_reason, _witness_walk, _witness_def] }
-  class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
+  class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry_index, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
   class _SchemaDef { methods: [] }
   enum _SchemaDefKind
   class _SchemaFieldInfo { methods: [] }
@@ -256,8 +274,10 @@ namespace baml.json:
   function _aliased
   function _bigint_pattern
   function _build_schema
+  function _clone_json
   function _decode<T>
   function _describe_json
+  function _describe_json_map
   function _documentation
   function _enum_documentation
   function _flatten_union
@@ -277,6 +297,7 @@ namespace baml.json:
   function _naming_key
   function _naming_shows
   function _path
+  function _path_at
   function _push_unique_str
   function _shallow_copy_json_map
   function _stringify
@@ -335,6 +356,7 @@ namespace baml.panics:
   class AllocFailure { methods: [] }
   class AssertionFailed { methods: [] }
   class Cancelled { methods: [] }
+  class Deadlock { methods: [] }
   class DivisionByZero { methods: [] }
   class Exit { methods: [] }
   class HostContractViolation { methods: [] }
@@ -344,6 +366,7 @@ namespace baml.panics:
   class MapKeyNotFound { methods: [] }
   class NegativeBitShift { methods: [] }
   type Panic
+  class ReentrantLock { methods: [] }
   class SdkPanic { methods: [] }
   class StackOverflow { methods: [] }
   class Todo { methods: [] }
@@ -381,21 +404,25 @@ namespace baml.spawn:
   class Root { methods: [new] }
   class TaskId { methods: [current] }
   function __spawn<T, E>
+  function _rethrow_failed
   function _scope_abandon
   function _scope_join
   function _task_id_eq
   function _task_id_hash
   function _task_id_to_string
 namespace baml.sync:
-  class Channel<T> { methods: [bounded, unbounded, send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _try_send_raw, _send_raw, _recv_timeout_raw] }
+  class Channel<T> { methods: [new, bounded, unbounded, sender, send, try_send, send_timeout, receive, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _sender_inc, _sender_dec, _try_send_raw, _send_raw, _recv_timeout_raw] }
   class ChannelClosed { methods: [] }
   class ChannelEmpty { methods: [] }
   class ChannelFull { methods: [] }
+  class Mutex<T> { methods: [new, with, _lock, _unlock, _slot] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
+  class Sender<T> { methods: [send] }
   function _admitted
   function _channel_new<T>
-  function _lock
+  function _forget<T>
+  function _mutex_new<T>
   function _wait_permit
 namespace baml.sys:
   class HostInfo { methods: [] }

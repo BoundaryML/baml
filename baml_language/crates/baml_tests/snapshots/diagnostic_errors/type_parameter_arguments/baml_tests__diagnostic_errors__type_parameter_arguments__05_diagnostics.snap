@@ -18,6 +18,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                               ──────
    ╰────
 
+  [type] E0209
+
+  × `t` is borrowed, not owned
+   ╭─[main.baml:9:5]
+ 9 │     t
+   ·     ─
+   ╰────
+
   [type] E0002
 
   × unresolved type: Item
@@ -32,6 +40,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[main.baml:17:15]
  17 │     let same: T<int> = t
     ·               ──────
+    ╰────
+
+  [type] E0209
+
+  × `t` is borrowed, not owned
+    ╭─[main.baml:17:24]
+ 17 │     let same: T<int> = t
+    ·                        ─
     ╰────
 
   [type] E0001
@@ -50,6 +66,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                     ─────────
     ╰────
 
+  [type] E0209
+
+  × `self` is borrowed, not owned
+    ╭─[main.baml:25:9]
+ 25 │         self
+    ·         ────
+    ╰────
+
   [type] E0002
 
   × unresolved type: Item
@@ -58,10 +82,26 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                ────────────────
     ╰────
 
+  [type] E0209
+
+  × `self` is borrowed, not owned
+    ╭─[main.baml:29:9]
+ 29 │         self
+    ·         ────
+    ╰────
+
   [type] E0001
 
   × type `Self` expects 0 type argument(s), got 1
     ╭─[main.baml:34:28]
  34 │     function copy(self) -> Self<int> throws never
     ·                            ─────────
+    ╰────
+
+  [type] E0209
+
+  × `t` is borrowed, not owned
+    ╭─[main.baml:39:5]
+ 39 │     t
+    ·     ─
     ╰────

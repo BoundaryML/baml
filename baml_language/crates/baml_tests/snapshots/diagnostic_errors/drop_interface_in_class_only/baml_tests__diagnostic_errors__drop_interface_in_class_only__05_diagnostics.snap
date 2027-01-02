@@ -10,6 +10,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·           ─────────
    ╰────
 
+  [type] E0120
+
+  × method `drop` has signature (self: Res) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: Res) -> null throws never
+   ╭─[drop_interface_in_class_only.baml:6:5]
+ 6 │     function drop(self) -> void throws never {}
+   ·     ───────────────────────────────────────────
+   ╰────
+
   [type] E0126
 
   × interface `baml.Drop` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
@@ -25,3 +33,11 @@ source: crates/baml_tests/src/generated_tests.rs
  9 │ implement baml.Drop for string {
    ·           ─────────
    ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: string) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: string) -> null throws never
+    ╭─[drop_interface_in_class_only.baml:10:5]
+ 10 │     function drop(self) -> void throws never {}
+    ·     ───────────────────────────────────────────
+    ╰────

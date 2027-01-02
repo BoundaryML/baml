@@ -27,7 +27,9 @@ class Temp {
     celsius: float,
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            Temp { celsius: baml.json.to<float>(baml.json.field(j, "c")) }
+            Temp {
+                celsius: baml.json.to<float>(baml.json.field(j, "c")),
+            }
         }
     }
 }
@@ -91,13 +93,16 @@ class TempCelsius {
     celsius: float,
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            TempCelsius { celsius: baml.json.to<float>(baml.json.field(j, "celsius")) }
+            TempCelsius {
+                celsius: baml.json.to<float>(baml.json.field(j, "celsius")),
+            }
         }
     }
 }
 
-function from_to_roundtrip_with_override_fn(
-) -> bool throws baml.json.SerializationError | baml.json.DecodeError {
+function from_to_roundtrip_with_override_fn() -> bool
+    throws baml.json.SerializationError | baml.json.DecodeError
+{
     own original: TempCelsius = TempCelsius { celsius: 36.6 };
     own j: baml.json.json = baml.json.from(original);
     own decoded: TempCelsius = baml.json.to<TempCelsius>(j);
@@ -117,7 +122,9 @@ class Inner {
     v: int,
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            Inner { v: baml.json.to<int>(baml.json.field(j, "wrapped")) }
+            Inner {
+                v: baml.json.to<int>(baml.json.field(j, "wrapped")),
+            }
         }
     }
 }
@@ -190,16 +197,14 @@ test "static_from_json_threads_generic_type_arg" {
 
 test "empty_implementor_is_rejected" {
     root.compiler.AssertHasMessage(
-        {
-            "empty_implementor_is_rejected.baml": `
-                class Point {
-                    x: int
-                    y: int
-                    implements baml.FromJson {}
-                }
-                function main() -> int { 1 }
-            `,
-        },
+        { "empty_implementor_is_rejected.baml": `
+            class Point {
+                x: int
+                y: int
+                implements baml.FromJson {}
+            }
+            function main() -> int { 1 }
+        ` },
         "from_json",
     )
 }
@@ -225,9 +230,9 @@ function deep_link_document(depth: int) -> string {
     open + "null" + close
 }
 
-function decode_nests_as_deep_as_the_document_fn(
-    depth: int
-) -> int throws baml.json.ParseError | baml.json.DecodeError {
+function decode_nests_as_deep_as_the_document_fn(depth: int) -> int
+    throws baml.json.ParseError | baml.json.DecodeError
+{
     own link = baml.json.to<DeepLink>(baml.json.parse(deep_link_document(depth)));
     own links = 0;
     own stack: DeepLink[] = [link];
@@ -256,7 +261,7 @@ enum Shade {
 }
 
 // Reads any string as `Dark`: the structural reading of `"Light"` is `Light`.
-implements baml.FromJson for Shade {
+implement baml.FromJson for Shade {
     function from_json(j: baml.json.json) -> Self throws never {
         Shade.Dark
     }
@@ -308,8 +313,13 @@ function enum_override_in_containers_fn() -> string throws baml.json.DecodeError
         "named": { "k": "Light" },
         "paints": [{ "shade": "Light" }],
     });
-    string.from(palette.main) + "|" + string.from(palette.all) + "|"
-        + string.from(palette.named["k"]) + "|" + string.from(palette.paints[0].shade)
+    string.from(palette.main)
+        + "|"
+        + string.from(palette.all)
+        + "|"
+        + string.from(palette.named["k"])
+        + "|"
+        + string.from(palette.paints[0].shade)
 }
 
 test "enum_override_in_containers" {
@@ -327,7 +337,9 @@ test "enum_override_absent_optional" {
 
 // Every override-honoring entry is the same walk: `from_json<T>`,
 // `deserialize<T>`, and the `T.from_json(j)` sugar.
-function enum_override_through_every_entry_fn() -> string throws baml.json.DecodeError | baml.json.ParseError {
+function enum_override_through_every_entry_fn() -> string
+    throws baml.json.DecodeError | baml.json.ParseError
+{
     own a = baml.json.to<Paint>({ "shade": "Light" }).shade;
     own b = baml.json.decode<Paint>("{\"shade\": \"Light\"}").shade;
     own c = Paint.from_json({ "shade": "Light" }).shade;
@@ -346,7 +358,9 @@ test "enum_override_through_every_entry" {
 
 function union_member_then_override_fn() -> string throws baml.json.DecodeError {
     // `"Light"` fits `Shade` structurally; the chosen member's override runs.
-    string.from(baml.json.to<Shade | int>("Light")) + "|" + string.from(baml.json.to<Shade | int>(3))
+    string.from(baml.json.to<Shade | int>("Light"))
+        + "|"
+        + string.from(baml.json.to<Shade | int>(3))
 }
 
 test "union_member_then_override" {
@@ -372,88 +386,82 @@ test "union_membership_is_structural" {
 }
 
 // ─── a value that contains itself ─────────────────────────────────────────────
-// The walk refuses a JSON object or array it already has open instead of
-// descending into it forever.
+// Self-referential JSON graphs are statically rejected by BEP-110 ownership.
 
 class Link {
     next: Link?,
     name: string,
 }
 
-class Ring {
-    items: Ring[],
-}
-
-function cyclic_object_is_refused_fn() -> string {
-    own m: map<string, baml.json.json> = { "name": "a" };
-    m["next"] = m;
-    {
-        own link = baml.json.to<Link>(m);
-        "decoded " + link.name
-    } catch (e) {
-        baml.json.DecodeError => e.message,
-    }
+function assert_cyclic_json_compile_error(source: string) -> void throws never {
+    own _ = reflect.Package._compile({ "main.baml": source }, {}, {}) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == "E0206") {
+                    return;
+                }
+            }
+            baml.sys.panic("expected E0206 for cyclic json value")
+        },
+    };
+    baml.sys.panic("expected cyclic json value to fail compilation")
 }
 
 test "cyclic_object_is_refused" {
-    assert.equal(cyclic_object_is_refused_fn(), "cyclic json value: the document contains itself")
-}
-
-function cyclic_array_is_refused_fn() -> string {
-    own items: baml.json.json[] = [];
-    own m: map<string, baml.json.json> = { "items": items };
-    items.push(m);
-    {
-        own ring = baml.json.to<Ring>(m);
-        "decoded " + string.from(ring.items.length())
-    } catch (e) {
-        baml.json.DecodeError => e.message,
-    }
+    assert_cyclic_json_compile_error(`
+        class Link {
+            next: Link?,
+            name: string,
+        }
+        function bad() -> Link throws baml.json.DecodeError {
+            own m: map<string, baml.json.json> = { "name": "a" };
+            m["next"] = m;
+            baml.json.to<Link>(m)
+        }
+    `)
 }
 
 test "cyclic_array_is_refused" {
-    assert.equal(cyclic_array_is_refused_fn(), "cyclic json value: the document contains itself")
-}
-
-// The refusal does not depend on the position the cycle is met in: a union
-// candidate and a `json`-typed leaf are converted whole, and the conversion
-// refuses a container it is already inside, at that place.
-function cyclic_union_candidate_is_refused_fn() -> string {
-    own m: map<string, baml.json.json> = { "name": "a" };
-    m["next"] = m;
-    {
-        own value = baml.json.to<Link | int>(m);
-        "decoded"
-    } catch (e) {
-        baml.json.DecodeError => e.message,
-    }
+    assert_cyclic_json_compile_error(`
+        class Ring {
+            items: Ring[],
+        }
+        function bad() -> Ring throws baml.json.DecodeError {
+            own items: baml.json.json[] = [];
+            own m: map<string, baml.json.json> = { "items": items };
+            items.push(own m);
+            baml.json.to<Ring>(m)
+        }
+    `)
 }
 
 test "cyclic_union_candidate_is_refused" {
-    assert.equal(cyclic_union_candidate_is_refused_fn(), "cyclic json value: the document contains itself")
-}
-
-class JsonHolder {
-    data: baml.json.json,
-}
-
-function cyclic_json_leaf_is_refused_fn() -> string {
-    own m: map<string, baml.json.json> = { "name": "a" };
-    m["next"] = m;
-    own doc: map<string, baml.json.json> = { "data": m };
-    {
-        own holder = baml.json.to<JsonHolder>(doc);
-        "decoded"
-    } catch (e) {
-        baml.json.DecodeError => e.message + " at " + e.path,
-    }
+    assert_cyclic_json_compile_error(`
+        class Link {
+            next: Link?,
+            name: string,
+        }
+        function bad() -> Link | int throws baml.json.DecodeError {
+            own m: map<string, baml.json.json> = { "name": "a" };
+            m["next"] = m;
+            baml.json.to<Link | int>(m)
+        }
+    `)
 }
 
 test "cyclic_json_leaf_is_refused_at_its_path" {
-    assert.equal(
-        cyclic_json_leaf_is_refused_fn(),
-        "cyclic json value: the document contains itself at .data[\"next\"]"
-    )
+    assert_cyclic_json_compile_error(`
+        class JsonHolder {
+            data: baml.json.json,
+        }
+        function bad() -> JsonHolder throws baml.json.DecodeError {
+            own m: map<string, baml.json.json> = { "name": "a" };
+            m["next"] = m;
+            own doc: map<string, baml.json.json> = { "data": m };
+            baml.json.to<JsonHolder>(doc)
+        }
+    `)
 }
 
 // ─── error paths ──────────────────────────────────────────────────────────────
@@ -481,14 +489,21 @@ test "missing_field_error_names_the_class_path" {
     own doc: map<string, baml.json.json> = {
         "inner": { "items": [{ "name": "a", "next": null }, { "next": null }] },
     };
-    assert.equal(nested_decode_error_path(doc), "missing required field `name` at .inner.items[1]")
+    assert.equal(
+        nested_decode_error_path(doc),
+        "missing required field `name` at .inner.items[1]",
+    )
 }
 
 test "wrong_leaf_error_names_the_leaf_path" {
     own doc: map<string, baml.json.json> = {
-        "inner": { "items": [{ "name": "a", "next": null }, { "name": 5, "next": null }] },
+        "inner": {
+            "items": [{ "name": "a", "next": null }, { "name": 5, "next": null }],
+        },
     };
-    assert.is_true(nested_decode_error_path(doc).ends_with(" at .inner.items[1].name"))
+    assert.is_true(
+        nested_decode_error_path(doc).ends_with(" at .inner.items[1].name"),
+    )
 }
 
 // A document that merely repeats one object (a DAG, not a cycle) decodes.

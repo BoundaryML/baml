@@ -41,7 +41,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[lambda_errors.baml:28:15]
  28 │     items.map((x: string) -> { x })
     ·               ──────────┬─────────
-    ·                         ╰── expected `(int) -> int throws never`, found `(x: string) -> int throws never`
+    ·                         ╰── expected `mut (int) -> int throws never`, found `(x: string) -> int throws never`
     ╰────
 
   [type] E0001

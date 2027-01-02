@@ -7,15 +7,34 @@ fn user.f(t: reflect.Type, value: unknown) -> unknown {
     let _1: reflect.Type // t // param
     let _2: unknown // value // param
     let _3: null | T
-    let _4: T
-    let _5: T // x
-    let _6: T
+    let _4: unknown // checked unknown
+    let _5: T
+    let _6: T // x
     let _7: T
     let _8: reflect.Type
+    let _9: bool
+    let _10: bool
+    let _11: bool
+    let _12: bool
+    let _13: null
+    let _14: unknown // checked unknown
+    let _15: baml.errors.Context
+    let _16: bool
+    let _17: null
+    let _18: unknown // checked unknown
+    let _19: baml.errors.Context
+    let _20: bool
+    let _21: null
 
-    bb0: {
+    bb0 [unwind bb9]: {
+        _9 = const true;
+        _11 = const false;
+        _6 = const null;
         bind_type(0 as 0, copy _1);
-        _4 = narrow_bind copy _2 as TypeArgRef(0) -> [bb2, bb1]; // unknown -> T
+        _9 = const false;
+        _4 = move _2;
+        _10 = const true;
+        _5 = narrow_bind copy _4 as TypeArgRef(0) -> [bb2, bb1]; // unknown -> T
     }
 
     bb1: {
@@ -23,26 +42,74 @@ fn user.f(t: reflect.Type, value: unknown) -> unknown {
         goto -> bb4;
     }
 
-    bb2: {
-        _5 = copy _4;
-        _7 = copy _5;
+    bb2 [unwind bb13]: {
+        _11 = const false;
+        _6 = move _5;
+        _11 = const true;
+        _10 = const false;
         _8 = load_type(#0);
-        _6 = call const fn app.accept<copy _8>(copy _7) -> [bb3];
+        _11 = const false;
+        _7 = call const fn app.accept<copy _8>(move _6) -> [bb3, unwind: bb13];
     }
 
     bb3: {
-        _3 = widen copy _6; // T -> null | T
-        intrinsic keep_alive(copy _4);
+        _3 = widen move _7; // T -> null | T
         goto -> bb4;
     }
 
     bb4: {
-        _0 = widen copy _3; // null | T -> unknown
-        goto -> bb5;
+        branch copy _10 -> [bb5, bb7];
     }
 
-    bb5: {
-        intrinsic keep_alive(copy _2);
+    bb5 [shielded]: {
+        _12 = heap.is_owned(copy _4);
+        branch copy _12 -> [bb6, bb7];
+    }
+
+    bb6 [unwind bb13] [shielded]: {
+        _13 = call const fn baml._drop_dynamic(copy _4) -> [bb7, unwind: bb13];
+    }
+
+    bb7: {
+        _0 = widen move _3; // null | T -> unknown
+        goto -> bb8;
+    }
+
+    bb8: {
         return;
+    }
+
+    bb9 [landing _14, _15] [handling bb9] [shielded]: {
+        branch copy _9 -> [bb10, bb12];
+    }
+
+    bb10 [handling bb9] [shielded]: {
+        _16 = heap.is_owned(copy _2);
+        branch copy _16 -> [bb11, bb12];
+    }
+
+    bb11 [handling bb9] [shielded]: {
+        _17 = call const fn baml._drop_dynamic(copy _2) -> [bb12];
+    }
+
+    bb12 [handling bb9] [shielded]: {
+        rethrow copy _14 with copy _15;
+    }
+
+    bb13 [landing _18, _19] [handling bb13] [shielded]: {
+        branch copy _11 -> [bb14, bb16];
+    }
+
+    bb14 [handling bb13] [shielded]: {
+        _20 = heap.is_owned(copy _6);
+        branch copy _20 -> [bb15, bb16];
+    }
+
+    bb15 [handling bb13] [shielded]: {
+        _21 = call const fn baml._drop_dynamic(copy _6) -> [bb16];
+    }
+
+    bb16 [handling bb13] [shielded]: {
+        rethrow copy _18 with copy _19;
     }
 }

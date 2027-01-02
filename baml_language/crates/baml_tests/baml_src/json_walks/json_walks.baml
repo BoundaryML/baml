@@ -4,50 +4,66 @@
 // syntax error is.
 
 // ─── A value that contains itself ─────────────────────────────────────────────
+// Self-referential object graphs are statically rejected by BEP-110 ownership.
 
-class Link {
-    name: string,
-    next: Link?,
-}
-
-function cyclic_map() -> map<string, json> {
-    own m: map<string, json> = { "a": 1 };
-    m["self"] = m;
-    m
-}
-
-function cyclic_link() -> Link {
-    own link = Link { name: "a", next: null };
-    link.next = link;
-    link
-}
-
-function stringify_refusal(value: unknown) -> string {
-    baml.json.stringify(value) catch (e) {
-        baml.json.SerializationError => e.reason + " at " + e.path,
-    }
-}
-
-function from_refusal(value: unknown) -> string {
-    own j = baml.json.from(value) catch (e) {
-        baml.json.SerializationError => {
-            return e.reason + " at " + e.path;
+function assert_walks_cycle_compile_error(source: string) -> void throws never {
+    own _ = reflect.Package._compile({ "main.baml": source }, {}, {}) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == "E0206") {
+                    return;
+                }
+            }
+            baml.sys.panic("expected E0206 for cyclic value")
         },
     };
-    baml.json.stringify(j)
+    baml.sys.panic("expected cyclic value to fail compilation")
 }
 
 test "stringify_refuses_a_map_that_contains_itself" {
-    assert.equal(stringify_refusal(cyclic_map()), "cycle at [\"self\"]")
+    assert_walks_cycle_compile_error(`
+        function bad() -> string throws baml.json.SerializationError {
+            own m: map<string, json> = { "a": 1 };
+            m["self"] = m;
+            baml.json.stringify(m)
+        }
+    `)
 }
 
 test "stringify_refuses_an_instance_that_contains_itself" {
-    assert.equal(stringify_refusal(cyclic_link()), "cycle at .next")
+    assert_walks_cycle_compile_error(`
+        class Link {
+            name: string,
+            mut next: Link?,
+        }
+        function bad() -> string throws baml.json.SerializationError {
+            own link = Link { name: "a", next: null };
+            link.next = link;
+            baml.json.stringify(link)
+        }
+    `)
 }
 
 test "from_refuses_a_value_that_contains_itself" {
-    assert.equal(from_refusal(cyclic_map()), "cycle at [\"self\"]");
-    assert.equal(from_refusal([cyclic_link()]), "cycle at [0].next")
+    assert_walks_cycle_compile_error(`
+        function bad() -> json throws baml.json.SerializationError {
+            own m: map<string, json> = { "a": 1 };
+            m["self"] = m;
+            baml.json.from(m)
+        }
+    `);
+    assert_walks_cycle_compile_error(`
+        class Link {
+            name: string,
+            mut next: Link?,
+        }
+        function bad() -> json throws baml.json.SerializationError {
+            own link = Link { name: "a", next: null };
+            link.next = link;
+            baml.json.from([link])
+        }
+    `)
 }
 
 test "a_value_reached_twice_without_a_cycle_is_written_twice" {
@@ -56,20 +72,14 @@ test "a_value_reached_twice_without_a_cycle_is_written_twice" {
     assert.equal(baml.json.stringify(twice), `{"a":[1,2],"b":[1,2]}`)
 }
 
-function to_refusal(j: json) -> string {
-    own copy = baml.json.to<json>(j) catch (e) {
-        baml.json.DecodeError => {
-            return e.message + " at " + e.path;
-        },
-    };
-    baml.json.stringify(copy)
-}
-
 test "to_refuses_a_value_that_contains_itself" {
-    assert.equal(
-        to_refusal(cyclic_map()),
-        "cyclic json value: the document contains itself at [\"self\"]",
-    )
+    assert_walks_cycle_compile_error(`
+        function bad() -> json throws baml.json.DecodeError {
+            own m: map<string, json> = { "a": 1 };
+            m["self"] = m;
+            baml.json.to<json>(m)
+        }
+    `)
 }
 
 // ─── A value nested very deeply ───────────────────────────────────────────────
@@ -105,7 +115,10 @@ function nest_refusal(j: json) -> string {
 
 test "to_refuses_a_recursive_alias_nested_past_its_limit" {
     assert.equal(nest_refusal(deep_list(127)), "decoded");
-    assert.equal(nest_refusal(deep_list(100000)), "value nests more than 128 levels deep")
+    assert.equal(
+        nest_refusal(deep_list(100000)),
+        "value nests more than 128 levels deep",
+    )
 }
 
 function parse_refusal(text: string) -> string {
@@ -118,7 +131,10 @@ function parse_refusal(text: string) -> string {
 }
 
 test "parse_refuses_nesting_past_its_limit" {
-    assert.equal(parse_refusal("[".repeat(127) + "]".repeat(127)).length(), 254);
+    assert.equal(
+        parse_refusal("[".repeat(127) + "]".repeat(127)).length(),
+        254,
+    );
     assert.equal(
         parse_refusal("[".repeat(128) + "]".repeat(128)),
         "recursion limit exceeded at line 1 column 128",
@@ -173,7 +189,10 @@ test "decode_reports_a_syntax_error_before_a_shape_error" {
 }
 
 test "decode_reports_the_first_field_in_declaration_order" {
-    assert.equal(decode_event(`{"n": "x", "id": 5}`), "DecodeError: expected string at .id")
+    assert.equal(
+        decode_event(`{"n": "x", "id": 5}`),
+        "DecodeError: expected string at .id",
+    )
 }
 
 // ─── Overrides inside containers ──────────────────────────────────────────────
@@ -188,7 +207,9 @@ class Celsius {
     }
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            Celsius { degrees: baml.json.to<float>(baml.json.field(j, "c")) }
+            Celsius {
+                degrees: baml.json.to<float>(baml.json.field(j, "c")),
+            }
         }
     }
 }
@@ -232,7 +253,10 @@ test "decode_runs_overrides_in_fields_lists_and_maps" {
 }
 
 test "to_runs_overrides_in_fields_lists_and_maps" {
-    assert.equal(degrees(baml.json.to<Station>(baml.json.parse(STATION_JSON))), "12.0")
+    assert.equal(
+        degrees(baml.json.to<Station>(baml.json.parse(STATION_JSON))),
+        "12.0",
+    )
 }
 
 test "decode_runs_an_override_under_an_optional" {
@@ -245,8 +269,14 @@ test "decode_runs_an_override_under_an_optional" {
 // ─── Where a syntax error is ──────────────────────────────────────────────────
 
 test "parse_error_names_the_line_and_column" {
-    assert.equal(parse_refusal("{\n  \"a\": tru\n}"), "expected ident at line 3 column 0");
-    assert.equal(parse_refusal("[1, 2] x"), "trailing characters at line 1 column 8")
+    assert.equal(
+        parse_refusal("{\n  \"a\": tru\n}"),
+        "expected ident at line 3 column 0",
+    );
+    assert.equal(
+        parse_refusal("[1, 2] x"),
+        "trailing characters at line 1 column 8",
+    )
 }
 
 // ─── path<T> selectors ────────────────────────────────────────────────────────
@@ -289,8 +319,14 @@ test "path_reports_each_kind_of_bad_selector" {
         path_result("name"),
         "PathError: selector must start with '.' or '[' (jq style), got 'name' | name",
     );
-    assert.equal(path_result(".missing"), "PathError: missing field 'missing' | .missing");
-    assert.equal(path_result(".n.x"), "PathError: field access '.x' on a non-object | .n.x");
+    assert.equal(
+        path_result(".missing"),
+        "PathError: missing field 'missing' | .missing",
+    );
+    assert.equal(
+        path_result(".n.x"),
+        "PathError: field access '.x' on a non-object | .n.x",
+    );
     assert.equal(
         path_result(".list[5]"),
         "PathError: index [5] out of bounds (length 2) | .list[5]",
@@ -299,22 +335,46 @@ test "path_reports_each_kind_of_bad_selector" {
         path_result(".list[-1]"),
         "PathError: index [-1] out of bounds (length 2) | .list[-1]",
     );
-    assert.equal(path_result(".n[0]"), "PathError: index [0] on a non-array | .n[0]");
-    assert.equal(path_result(".list["), "PathError: unterminated '[' segment | .list[");
-    assert.equal(path_result(".list[0"), "PathError: unterminated '[' segment | .list[0");
-    assert.equal(path_result("[\"name"), "PathError: unterminated quoted bracket key | [\"name");
-    assert.equal(path_result("['name'x]"), "PathError: unterminated quoted bracket key | ['name'x]");
+    assert.equal(
+        path_result(".n[0]"),
+        "PathError: index [0] on a non-array | .n[0]",
+    );
+    assert.equal(
+        path_result(".list["),
+        "PathError: unterminated '[' segment | .list[",
+    );
+    assert.equal(
+        path_result(".list[0"),
+        "PathError: unterminated '[' segment | .list[0",
+    );
+    assert.equal(
+        path_result("[\"name"),
+        "PathError: unterminated quoted bracket key | [\"name",
+    );
+    assert.equal(
+        path_result("['name'x]"),
+        "PathError: unterminated quoted bracket key | ['name'x]",
+    );
     assert.equal(
         path_result("[\"name\\"),
         "PathError: unterminated escape in quoted bracket key | [\"name\\",
     );
-    assert.equal(path_result(".list[x]"), "PathError: bad bracket token '[x]' | .list[x]");
-    assert.equal(path_result(".list[ 1]"), "PathError: bad bracket token '[ 1]' | .list[ 1]");
+    assert.equal(
+        path_result(".list[x]"),
+        "PathError: bad bracket token '[x]' | .list[x]",
+    );
+    assert.equal(
+        path_result(".list[ 1]"),
+        "PathError: bad bracket token '[ 1]' | .list[ 1]",
+    );
     assert.equal(
         path_result(".list[9223372036854775808]"),
         "PathError: bad bracket token '[9223372036854775808]' | .list[9223372036854775808]",
     );
-    assert.equal(path_result(".list[0]x"), "PathError: expected '.' or '[' at offset 8 | .list[0]x");
+    assert.equal(
+        path_result(".list[0]x"),
+        "PathError: expected '.' or '[' at offset 8 | .list[0]x",
+    );
     assert.equal(
         path_result(".héllo[0]x"),
         "PathError: expected '.' or '[' at offset 9 | .héllo[0]x",
@@ -381,7 +441,10 @@ function nested_reach_z(decoded: ReachX) -> int {
 test "an override behind a cycle is found inside a union member" {
     own text = `{"y": {"x": {"y": "leaf", "z": {"v": 1}}}, "z": {"v": 1}}`;
     assert.equal(nested_reach_z(baml.json.decode<ReachX>(text)), 42);
-    assert.equal(nested_reach_z(baml.json.to<ReachX>(baml.json.parse(text))), 42)
+    assert.equal(
+        nested_reach_z(baml.json.to<ReachX>(baml.json.parse(text))),
+        42,
+    )
 }
 
 // ─── A long chain of recursive classes ───────────────────────────────────────

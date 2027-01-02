@@ -58,6 +58,24 @@ source: crates/baml_tests/src/generated_tests.rs
     ·            ─────────────────
     ╰────
 
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[main.baml:41:5]
+ 41 │ ╭─▶     match (p) {
+ 42 │ │           let plain: Plain<Item = int> => 0,
+ 43 │ │           let n: int => n,
+ 44 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:42:9]
+ 42 │         let plain: Plain<Item = int> => 0,
+    ·         ────────────────────────────
+    ╰────
+
   [type] E0002
 
   × unresolved type: Item
@@ -66,12 +84,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                    ─────────────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:43:9]
+ 43 │         let n: int => n,
+    ·         ──────────
+    ╰────
+
   [type] E0002
 
   × unresolved type: Item
     ╭─[main.baml:49:9]
  49 │         Plain<Item = int> { x } => x,
     ·         ───────────────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:50:9]
+ 50 │         let n: int => n,
+    ·         ──────────
     ╰────
 
   [type] E0002

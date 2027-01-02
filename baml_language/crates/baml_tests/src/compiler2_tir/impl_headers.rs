@@ -114,7 +114,7 @@ class Box<T> {{ v: T }}
 implement<T extends baml.ops.Compare> baml.ops.Compare for Box<T> {{
     function cmp(self, other: Self) -> baml.ops.Ordering throws never {{ self.v.cmp(other.v) }}
 }}
-function less<T{bound}>(a: Box<T>, b: Box<T>) -> bool {{ (a, 1) < (b, 2) }}
+function less<T{bound}>(own a: Box<T>, own b: Box<T>) -> bool {{ (a, 1) < (b, 2) }}
 "#
         )
     };
@@ -216,7 +216,7 @@ class NoSub { implements Sub {} }
 class NoDeep { implements Deep {} }
 
 function bound<T extends Sub>(t: T) -> string { t.name() }
-function value(s: Deep) -> Named { s }
+function value(own s: Deep) -> Named { s }
 "#,
     );
     assert_eq!(messages.len(), 2, "{messages:#?}");

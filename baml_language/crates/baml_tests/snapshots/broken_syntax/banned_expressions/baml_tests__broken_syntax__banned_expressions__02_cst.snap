@@ -18,14 +18,14 @@ SourceFile@50..2605
     body: Block@72..100
       l: LBrace "{" @72..73
       stmts: LetStmt@76..83
-        introducer: Let "let" @76..79
+        kw: Let "let" @76..79
         pattern: BindingPattern@80..81
           name: Name@80..81
             token: Word "a" @80..81
         eq: Equals "=" @82..83
         init: <missing @84>
       stmts: LetStmt@84..94
-        introducer: Let "let" @84..87
+        kw: Let "let" @84..87
         pattern: BindingPattern@88..89
           name: Name@88..89
             token: Word "b" @88..89
@@ -51,7 +51,7 @@ SourceFile@50..2605
     body: Block@190..206
       l: LBrace "{" @190..191
       stmts: LetStmt@194..204
-        introducer: Let "let" @194..197
+        kw: Let "let" @194..197
         pattern: BindingPattern@198..199
           name: Name@198..199
             token: Word "b" @198..199
@@ -74,7 +74,7 @@ SourceFile@50..2605
     body: Block@725..752
       l: LBrace "{" @725..726
       stmts: LetStmt@729..740
-        introducer: Let "let" @729..732
+        kw: Let "let" @729..732
         pattern: BindingPattern@733..734
           name: Name@733..734
             token: Word "x" @733..734
@@ -104,7 +104,7 @@ SourceFile@50..2605
     body: Block@846..874
       l: LBrace "{" @846..847
       stmts: LetStmt@850..861
-        introducer: Let "let" @850..853
+        kw: Let "let" @850..853
         pattern: BindingPattern@854..855
           name: Name@854..855
             token: Word "x" @854..855
@@ -134,7 +134,7 @@ SourceFile@50..2605
     body: Block@968..1008
       l: LBrace "{" @968..969
       stmts: LetStmt@972..983
-        introducer: Let "let" @972..975
+        kw: Let "let" @972..975
         pattern: BindingPattern@976..977
           name: Name@976..977
             token: Word "x" @976..977
@@ -143,7 +143,7 @@ SourceFile@50..2605
           token: Integer "10" @980..982
         semi: Semicolon ";" @982..983
       stmts: LetStmt@986..1002
-        introducer: Let "let" @986..989
+        kw: Let "let" @986..989
         pattern: BindingPattern@990..991
           name: Name@990..991
             token: Word "y" @990..991
@@ -314,7 +314,7 @@ SourceFile@50..2605
     body: Block@1679..1742
       l: LBrace "{" @1679..1680
       stmts: LetStmt@1683..1731
-        introducer: Let "let" @1683..1686
+        kw: Let "let" @1683..1686
         pattern: BindingPattern@1687..1693
           name: Name@1687..1693
             token: Word "result" @1687..1693
@@ -368,7 +368,7 @@ SourceFile@50..2605
     body: Block@1861..1907
       l: LBrace "{" @1861..1862
       stmts: LetStmt@1865..1896
-        introducer: Let "let" @1865..1868
+        kw: Let "let" @1865..1868
         pattern: BindingPattern@1869..1875
           name: Name@1869..1875
             token: Word "result" @1869..1875
@@ -417,7 +417,7 @@ SourceFile@50..2605
     body: Block@2025..2069
       l: LBrace "{" @2025..2026
       stmts: LetStmt@2029..2058
-        introducer: Let "let" @2029..2032
+        kw: Let "let" @2029..2032
         pattern: BindingPattern@2033..2039
           name: Name@2033..2039
             token: Word "result" @2033..2039
@@ -505,7 +505,7 @@ SourceFile@50..2605
     body: Block@2358..2419
       l: LBrace "{" @2358..2359
       stmts: LetStmt@2362..2408
-        introducer: Let "let" @2362..2365
+        kw: Let "let" @2362..2365
         pattern: BindingPattern@2366..2372
           name: Name@2366..2372
             token: Word "result" @2366..2372
@@ -562,7 +562,7 @@ SourceFile@50..2605
     body: Block@2541..2605
       l: LBrace "{" @2541..2542
       stmts: LetStmt@2545..2594
-        introducer: Let "let" @2545..2548
+        kw: Let "let" @2545..2548
         pattern: BindingPattern@2549..2555
           name: Name@2549..2555
             token: Word "result" @2549..2555

@@ -14,3 +14,27 @@ source: crates/baml_tests/src/generated_tests.rs
  12 │ │           Entry { value: _, done: true } => 4,
  13 │ ╰─▶     }
     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+   ╭─[main.baml:9:24]
+ 9 │         Entry { value: let i: int, done: true } => 1,
+   ·                        ──────────
+   ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:10:24]
+ 10 │         Entry { value: let m: map<string, int>, done: true } => 2,
+    ·                        ───────────────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:11:24]
+ 11 │         Entry { value: let l: string[], done: true } => 3,
+    ·                        ───────────────
+    ╰────

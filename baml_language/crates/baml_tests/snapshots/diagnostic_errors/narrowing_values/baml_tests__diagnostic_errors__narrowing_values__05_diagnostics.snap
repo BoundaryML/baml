@@ -2,6 +2,23 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0221
+
+  × an `own` closure cannot `borrow` from its enclosing function
+    ╭─[narrowing_values.baml:27:24]
+ 27 │ ╭─▶             let swap = () -> null {
+ 28 │ │                   e = Other { k: 2 };
+ 29 │ ╰─▶             };
+    ╰────
+
+  [type] E0212
+
+  × `e` is only a look
+    ╭─[narrowing_values.baml:28:17]
+ 28 │                 e = Other { k: 2 };
+    ·                 ──────────────────
+    ╰────
+
   [type] E0007
 
   × type `Oops | Other` has no member `m`: its members implement no common interface that declares `m`
@@ -26,6 +43,41 @@ source: crates/baml_tests/src/generated_tests.rs
  83 │         return x;
     ·                ┬
     ·                ╰── expected `Loose.A`, found `Loose`
+    ╰────
+
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[narrowing_values.baml:90:22]
+ 90 │ ╭─▶     let task = spawn {
+ 91 │ │           x = false;
+ 92 │ │           c = Shade.Dark;
+ 93 │ │           n = null;
+ 94 │ ╰─▶     };
+    ╰────
+
+  [type] E0212
+
+  × `x` is only a look
+    ╭─[narrowing_values.baml:91:13]
+ 91 │         x = false;
+    ·             ─────
+    ╰────
+
+  [type] E0212
+
+  × `c` is only a look
+    ╭─[narrowing_values.baml:92:13]
+ 92 │         c = Shade.Dark;
+    ·             ──────────
+    ╰────
+
+  [type] E0212
+
+  × `n` is only a look
+    ╭─[narrowing_values.baml:93:13]
+ 93 │         n = null;
+    ·             ────
     ╰────
 
   [type] E0001
@@ -73,6 +125,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                          ╰── expected `int`, found `int | string`
      ╰────
 
+  [type] E0212
+
+  × `n` is only a look
+     ╭─[narrowing_values.baml:121:13]
+ 121 │         n = "a";
+     ·             ───
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -91,6 +151,22 @@ source: crates/baml_tests/src/generated_tests.rs
      · ╰──── expected `int`, found `int | null`
      ╰────
 
+  [type] E0212
+
+  × `n` is only a look
+     ╭─[narrowing_values.baml:131:17]
+ 131 │             n = null;
+     ·                 ────
+     ╰────
+
+  [type] E0212
+
+  × `x` is only a look
+     ╭─[narrowing_values.baml:140:13]
+ 140 │         x = false;
+     ·             ─────
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -100,12 +176,28 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                ╰── expected `true`, found `false`
      ╰────
 
+  [type] E0212
+
+  × `y` is only a look
+     ╭─[narrowing_values.baml:159:17]
+ 159 │             y = null;
+     ·                 ────
+     ╰────
+
   [type] E0007
 
   × type `Box | null` has no member `v`: its members implement no common interface that declares `v`
      ╭─[narrowing_values.baml:163:14]
  163 │         _ => y.v,
      ·              ───
+     ╰────
+
+  [type] E0212
+
+  × `y` is only a look
+     ╭─[narrowing_values.baml:173:17]
+ 173 │             y = null;
+     ·                 ────
      ╰────
 
   [type] E0007

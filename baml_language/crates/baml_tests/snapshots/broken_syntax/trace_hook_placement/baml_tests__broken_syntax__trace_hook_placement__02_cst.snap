@@ -140,7 +140,7 @@ SourceFile@234..884
     docs: Bogus@665..685
       tokens: DocComment "/// baml:$trace=hook" @665..685
     stmt: LetStmt@686..703
-      introducer: Const "const" @686..691
+      kw: Const "const" @686..691
       pattern: BindingPattern@692..698
         name: Name@692..698
           token: Global "global" @692..698

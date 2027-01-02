@@ -7,9 +7,9 @@ source: crates/baml_tests/src/corpus.rs
   ⚠ extraneous throws declaration: reflect.errors.CompilationError
      ╭─[type_kinds.baml:101:50]
  101 │ ╭─▶ ) -> bool throws reflect.errors.CompilationError {
- 102 │ │       let params = function_view.params();
- 103 │ │       let function_schema = match (reflect.Function.type().kind()) {
- 104 │ │           let class_view: reflect.Class => class_view,
+ 102 │ │       own params = function_view.params();
+ 103 │ │       own function_schema = match (own reflect.Function.type().kind()) {
+ 104 │ │           own class_view: reflect.Class => class_view,
  105 │ │           _ => {
  106 │ │               return false;
  107 │ │           },

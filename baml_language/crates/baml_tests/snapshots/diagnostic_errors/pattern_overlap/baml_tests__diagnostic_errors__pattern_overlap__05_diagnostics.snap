@@ -2,6 +2,40 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:25:9]
+ 25 │         let y: true | string => 1,
+    ·         ────────────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:26:9]
+ 26 │         let i: int => i,
+    ·         ──────────
+    ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[main.baml:31:5]
+ 31 │ ╭─▶     match (x) {
+ 32 │ │           let y: Dog | Rock => 1,
+ 33 │ │           _ => 2,
+ 34 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:32:9]
+ 32 │         let y: Dog | Rock => 1,
+    ·         ─────────────────
+    ╰────
+
   [type] E0001
 
   × mismatched types

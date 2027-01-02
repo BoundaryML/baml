@@ -28,7 +28,7 @@ SourceFile@126..401
       stmts: ExprStmt@172..218
         expr: IfLetExpr@172..218
           kw: If "if" @172..174
-          introducer: Let "let" @175..178
+          kw: Let "let" @175..178
           pattern: BindingPattern@179..183
             name: Name@179..183
               token: True "true" @179..183
@@ -73,7 +73,7 @@ SourceFile@126..401
     body: Block@275..343
       l: LBrace "{" @275..276
       stmts: LetStmt@281..330
-        introducer: Let "let" @281..284
+        kw: Let "let" @281..284
         pattern: BindingPattern@285..289
           name: Name@285..289
             token: Null "null" @285..289
@@ -110,7 +110,7 @@ SourceFile@126..401
     body: Block@373..401
       l: LBrace "{" @373..374
       stmts: LetStmt@379..393
-        introducer: Let "let" @379..382
+        kw: Let "let" @379..382
         pattern: BindingPattern@383..388
           name: Name@383..388
             token: False "false" @383..388

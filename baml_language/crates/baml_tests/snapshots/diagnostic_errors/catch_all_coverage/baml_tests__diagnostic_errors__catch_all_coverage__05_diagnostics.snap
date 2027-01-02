@@ -64,6 +64,14 @@ source: crates/baml_tests/src/generated_tests.rs
  81 │ ╰─▶     }
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[catch_all_coverage.baml:99:9]
+ 99 │         let rest => "rest",
+    ·         ────────
+    ╰────
+
   [type] E0062
 
   × non-exhaustive catch_all on type int | string | Greeting; missing: Greeting

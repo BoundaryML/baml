@@ -6,7 +6,9 @@
 // json natives) resolve T at runtime — i.e. it behaves exactly like the
 // equivalent direct call `foo<int>(...)`.
 
-function identity<T>(own x: T) -> T { x }
+function identity<T>(own x: T) -> T {
+    x
+}
 
 // The value runs end-to-end: calling it invokes the underlying function.
 function identity_int_value_fn() -> int {
@@ -36,7 +38,9 @@ test "same_specialization_is_identical" {
 
 // Multiple bound type args: `pair<int, string>` specializes both params and
 // runs end-to-end, returning the second (string) argument.
-function pair<A, B>(a: A, own b: B) -> B { b }
+function pair<A, B>(a: A, own b: B) -> B {
+    b
+}
 
 function pair_value_fn() -> string {
     own f = pair<int, string>;
@@ -47,7 +51,9 @@ test "pair_two_type_args_value_runs" {
     assert.equal(pair_value_fn(), "hello")
 }
 
-class User { name: string }
+class User {
+    name: string,
+}
 
 function describe<T>() -> string {
     reflect.Type.of<T>().to_string()
@@ -105,6 +111,7 @@ function qualified_value_fn() -> string {
     own f = root.instantiation_expr.qualified.q_describe<string>;
     f()
 }
+
 function qualified_value_id_fn() -> int {
     own g = root.instantiation_expr.qualified.q_id<int>;
     g(7)
@@ -113,6 +120,7 @@ function qualified_value_id_fn() -> int {
 test "qualified_namespaced_value_reflects" {
     assert.equal(qualified_value_fn(), "string")
 }
+
 test "qualified_namespaced_value_runs" {
     assert.equal(qualified_value_id_fn(), 7)
 }
@@ -123,13 +131,15 @@ test "qualified_namespaced_value_runs" {
 // passed through with the receiver intact (type args erased — correct for a body
 // that does not reify T). (Previously: a runtime crash.)
 class GenBox {
-    v: int
-    function pick<T>(self, own x: T) -> T { x }
+    v: int,
+    function pick<T>(self, own x: T) -> T {
+        x
+    }
 }
 
 function bound_method_value() -> int {
     own p = GenBox { v: 1 };
-    own f = p.pick<int>;
+    borrow f = p.pick<int>;
     f(7)
 }
 

@@ -63,7 +63,7 @@ SourceFile@277..621
         header: ParenForInHeader@530..551
           l: LParen "(" @530..531
           header: ForInHeader@531..550
-            introducer: Let "let" @531..534
+            kw: Let "let" @531..534
             pattern: BindingPattern@535..536
               name: Name@535..536
                 token: Word "n" @535..536

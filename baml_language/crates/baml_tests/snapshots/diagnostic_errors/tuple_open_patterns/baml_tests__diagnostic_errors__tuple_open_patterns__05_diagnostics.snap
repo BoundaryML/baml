@@ -2,6 +2,24 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × value is borrowed, not owned
+   ╭─[patterns.baml:2:5]
+ 2 │ ╭─▶     match value {
+ 3 │ │           (let number, _) => number + 1,
+ 4 │ │           _ => 0,
+ 5 │ ╰─▶     }
+   ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+   ╭─[patterns.baml:3:10]
+ 3 │         (let number, _) => number + 1,
+   ·          ──────────
+   ╰────
+
   [type] E0004
 
   × operator `+` cannot be applied to `unknown` and `1`
@@ -10,6 +28,32 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                            ──────────
    ╰────
 
+  [type] E0209
+
+  × value is borrowed, not owned
+    ╭─[patterns.baml:9:5]
+  9 │ ╭─▶     match value {
+ 10 │ │           (let a, let b) => null,
+ 11 │ │           _ => value,
+ 12 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns.baml:10:10]
+ 10 │         (let a, let b) => null,
+    ·          ─────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns.baml:10:17]
+ 10 │         (let a, let b) => null,
+    ·                 ─────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -17,6 +61,32 @@ source: crates/baml_tests/src/generated_tests.rs
  11 │         _ => value,
     ·              ──┬──
     ·                ╰── expected `null`, found `T | null`
+    ╰────
+
+  [type] E0209
+
+  × value is borrowed, not owned
+    ╭─[patterns.baml:16:5]
+ 16 │ ╭─▶     match value {
+ 17 │ │           (let a, let b) => value,
+ 18 │ │           _ => (null, null),
+ 19 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns.baml:17:10]
+ 17 │         (let a, let b) => value,
+    ·          ─────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns.baml:17:17]
+ 17 │         (let a, let b) => value,
+    ·                 ─────
     ╰────
 
   [type] E0001

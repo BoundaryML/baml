@@ -11,15 +11,19 @@ function CodexGreet_spec(name: string) -> ai.FunctionSpec<string> {
         default_client: codex.CodexClient.new(model = "gpt-test"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        ${role("system")}
-        Be brief.
-        ${role("user")}
-        Greet ${name}
-    `,
+            ${role("system")}
+            Be brief.
+            ${role("user")}
+            Greet ${name}
+        `,
     }
 }
 
-function CodexGreet(name: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function CodexGreet(
+    name: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     CodexGreet_spec(name = name).call(client = own client, on_event = own on_event)
 }
 
@@ -31,13 +35,17 @@ function CodexLook_spec(own picture: image) -> ai.FunctionSpec<string> {
         default_client: codex.CodexClient.new(model = "gpt-test"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        ${role("user")}
-        Look at ${picture} then answer
-    `,
+            ${role("user")}
+            Look at ${picture} then answer
+        `,
     }
 }
 
-function CodexLook(own picture: image, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function CodexLook(
+    own picture: image,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     CodexLook_spec(picture = own picture).call(client = own client, on_event = own on_event)
 }
 
@@ -49,13 +57,17 @@ function CodexRead_spec(own doc: pdf) -> ai.FunctionSpec<string> {
         default_client: codex.CodexClient.new(model = "gpt-test"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        ${role("user")}
-        Read ${doc}
-    `,
+            ${role("user")}
+            Read ${doc}
+        `,
     }
 }
 
-function CodexRead(own doc: pdf, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function CodexRead(
+    own doc: pdf,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     CodexRead_spec(doc = own doc).call(client = own client, on_event = own on_event)
 }
 
@@ -74,13 +86,18 @@ function CodexSum_spec(a: int, b: int) -> ai.FunctionSpec<CodexAnswer> {
         default_client: codex.CodexClient.new(model = "gpt-test"),
         toolbox: ai.tools.Toolbox.new([]),
         prompt_template: root.spec_support.prompt_template`
-        ${role("user")}
-        Add ${a} and ${b}
-    `,
+            ${role("user")}
+            Add ${a} and ${b}
+        `,
     }
 }
 
-function CodexSum(a: int, b: int, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> CodexAnswer {
+function CodexSum(
+    a: int,
+    b: int,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> CodexAnswer {
     CodexSum_spec(a = a, b = b).call(client = own client, on_event = own on_event)
 }
 
@@ -572,7 +589,10 @@ function codex_fake(events: string[], exit_code: int) -> CodexRun {
     }
 }
 
-function codex_input<T>(own spec: ai.FunctionSpec<T>, own toolbox: ai.tools.Toolbox) -> ai.ModelTurnInput {
+function codex_input<T>(
+    own spec: ai.FunctionSpec<T>,
+    own toolbox: ai.tools.Toolbox,
+) -> ai.ModelTurnInput {
     own journal = ai.Journal.new(spec);
     own output_type = spec.output_type();
     own ai.FunctionSpec<T> { prompt_template } = spec;
@@ -619,7 +639,7 @@ function codex_process_big_prompt() -> bool {
     defer { baml.fs.remove_dir_all(run.dir) }
     own name = "Ada".repeat(400000);
     own turn = run.client.invoke(codex_input(CodexGreet_spec(name), ai.tools.Toolbox.new([])));
-    own parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
+    borrow parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
     own greeting = match (parsed.value) {
         borrow s: string => s,
         _ => "not a string",

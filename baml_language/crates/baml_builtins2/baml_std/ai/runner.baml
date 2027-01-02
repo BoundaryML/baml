@@ -84,7 +84,7 @@ class Agent {
     ) -> void {
         match (tb.get(call.name)) {
             borrow t: root.tools.Tool => {
-                own outcome: string? = t.call(call.args) catch_all (e) {
+                own outcome: string? = t.call(own baml.internal.clone_unknown_map(call.args)) catch_all (e) {
                     _ => {
                         own err_msg = e.to_string();
                         events.with((mut recorded) -> {

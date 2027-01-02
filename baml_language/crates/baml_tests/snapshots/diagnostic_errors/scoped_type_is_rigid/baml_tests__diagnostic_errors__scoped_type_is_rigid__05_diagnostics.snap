@@ -2,6 +2,40 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × `v` is borrowed, not owned
+    ╭─[scoped_type_is_rigid.baml:14:44]
+ 14 │ function echo<T>(v: T) -> T throws never { v }
+    ·                                            ─
+    ╰────
+
+  [type] E0209
+
+  × `v` is borrowed, not owned
+    ╭─[scoped_type_is_rigid.baml:17:23]
+ 17 │     if (fail) { throw Boom<T> { payload: v } }
+    ·                       ──────────────────────
+    ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[scoped_type_is_rigid.baml:22:5]
+ 22 │ ╭─▶     match (v) {
+ 23 │ │           let x: T => x,
+ 24 │ │           _ => throw "not a T",
+ 25 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[scoped_type_is_rigid.baml:23:9]
+ 23 │         let x: T => x,
+    ·         ────────
+    ╰────
+
   [type] E0001
 
   × type `T` does not implement interface `Named`

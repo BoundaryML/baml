@@ -11,6 +11,32 @@ source: crates/baml_tests/src/generated_tests.rs
  14 │ ╰─▶     }
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:13:9]
+ 13 │         let t: T => "T",
+    ·         ────────
+    ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[main.baml:20:5]
+ 20 │ ╭─▶     match (x) {
+ 21 │ │           let t: T => "T",
+ 22 │ │           _ => "other",
+ 23 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:21:9]
+ 21 │         let t: T => "T",
+    ·         ────────
+    ╰────
+
   [type] E0063
 
   × unreachable arm
@@ -26,4 +52,12 @@ source: crates/baml_tests/src/generated_tests.rs
  32 │ ╭─▶     match (x) {
  33 │ │           let s: string => s,
  34 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:33:9]
+ 33 │         let s: string => s,
+    ·         ─────────────
     ╰────

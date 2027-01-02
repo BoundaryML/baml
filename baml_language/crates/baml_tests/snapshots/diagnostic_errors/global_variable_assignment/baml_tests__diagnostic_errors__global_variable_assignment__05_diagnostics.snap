@@ -37,3 +37,43 @@ source: crates/baml_tests/src/generated_tests.rs
  31 │     Model = openai.ChatClient.new(model = "gpt-4o");
     ·     ─────
     ╰────
+
+  [type] E0213
+
+  × `SETTINGS.retries` goes through a frozen field
+    ╭─[assignment.baml:37:5]
+ 37 │     SETTINGS.retries = 2;
+    ·     ────────────────────
+    ╰────
+
+  [type] E0241
+
+  × `SETTINGS` is only a look
+    ╭─[assignment.baml:37:5]
+ 37 │     SETTINGS.retries = 2;
+    ·     ────────────────────
+    ╰────
+
+  [type] E0213
+
+  × `SETTINGS.retries` goes through a frozen field
+    ╭─[assignment.baml:38:5]
+ 38 │     SETTINGS.retries += 1;
+    ·     ─────────────────────
+    ╰────
+
+  [type] E0241
+
+  × `SETTINGS` is only a look
+    ╭─[assignment.baml:38:5]
+ 38 │     SETTINGS.retries += 1;
+    ·     ─────────────────────
+    ╰────
+
+  [type] E0241
+
+  × `ITEMS` is only a look
+    ╭─[assignment.baml:40:5]
+ 40 │     ITEMS.push(3);
+    ·     ─────────────
+    ╰────

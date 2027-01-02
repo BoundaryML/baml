@@ -1253,14 +1253,16 @@ function read<T extends First>(source: T) -> (T as First).Item? throws never {
 "#;
     let consumer = r#"
 function probed() -> int? throws never {
-    let values = [];
-    let found = app.Cell { values: values }.first();
+    own values = [];
+    borrow cell = app.Cell { values: values };
+    own found = cell.first();
     values.push(1);
     found
 }
 function selected() -> int? throws never {
-    let values = [];
-    let found = app.read(app.Cell { values: values });
+    own values = [];
+    borrow cell = app.Cell { values: values };
+    own found = app.read(cell);
     values.push(1);
     found
 }
@@ -2434,8 +2436,8 @@ fn a_re_export_resolves_to_the_defining_declaration() {
 
     db.file(
         "main.baml",
-        "function f(value: view.Twin) -> view.Entry throws never { value }\n\
-         function g(value: view.Entry) -> view.Twin throws never { value }",
+        "function f(own value: view.Twin) -> view.Entry throws never { value }\n\
+         function g(own value: view.Entry) -> view.Twin throws never { value }",
     );
     assert_no_diagnostic_errors(&db);
 

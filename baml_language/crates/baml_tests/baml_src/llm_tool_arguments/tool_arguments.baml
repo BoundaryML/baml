@@ -11,9 +11,9 @@
 // `test` block only asserts.
 
 enum ToolArgGymType {
-    COMMERCIAL
+    COMMERCIAL,
     @sap.Alias(name = "garage-gym")
-    GARAGE
+    GARAGE,
 }
 
 class ToolArgGym {
@@ -91,20 +91,26 @@ function tool_arg_from_model(text: string) -> map<string, unknown> {
 }
 
 /// What a call of the reflected tool for `handler` returns, or how it fails.
-function tool_arg_call(handler: reflect.AnyFunction, args: map<string, unknown>) -> string {
-    ai.tools.tool(handler).call(args) catch_all (e) {
+function tool_arg_call(own handler: reflect.AnyFunction, own args: map<string, unknown>) -> string {
+    ai.tools.tool(own handler).call(own args) catch_all (e) {
         own bad: baml.errors.InvalidArgument => `InvalidArgument: ${bad.message}`,
         _ => "another error",
     }
 }
 
-function tool_arg_model_call(handler: reflect.AnyFunction, text: string) -> string {
-    tool_arg_call(handler, tool_arg_from_model(text))
+function tool_arg_model_call(own handler: reflect.AnyFunction, text: string) -> string {
+    tool_arg_call(own handler, tool_arg_from_model(text))
 }
 
 test "an enum argument is read under the name the schema shows" {
-    assert.equal(tool_arg_model_call(tool_arg_kind, `{"kind": "garage-gym"}`), `"GARAGE"`);
-    assert.equal(tool_arg_model_call(tool_arg_kind, `{"kind": "COMMERCIAL"}`), `"COMMERCIAL"`)
+    assert.equal(
+        tool_arg_model_call(tool_arg_kind, `{"kind": "garage-gym"}`),
+        `"GARAGE"`,
+    );
+    assert.equal(
+        tool_arg_model_call(tool_arg_kind, `{"kind": "COMMERCIAL"}`),
+        `"COMMERCIAL"`,
+    )
 }
 
 test "list and map arguments take their element types" {
@@ -136,14 +142,23 @@ test "a class argument reaches the classes inside it" {
 
 test "scalar arguments keep their values" {
     assert.equal(
-        tool_arg_model_call(tool_arg_scalars, `{"q": "hi", "n": 3, "x": 2, "on": true, "note": null}`),
+        tool_arg_model_call(
+            tool_arg_scalars,
+            `{"q": "hi", "n": 3, "x": 2, "on": true, "note": null}`,
+        ),
         `"hi|3|2.0|true|none"`,
     )
 }
 
 test "a defaulted parameter keeps its default when the model leaves it out" {
-    assert.equal(tool_arg_model_call(tool_arg_limit, `{"q": "hi"}`), `"hi|10"`);
-    assert.equal(tool_arg_model_call(tool_arg_limit, `{"q": "hi", "limit": 3}`), `"hi|3"`)
+    assert.equal(
+        tool_arg_model_call(tool_arg_limit, `{"q": "hi"}`),
+        `"hi|10"`,
+    );
+    assert.equal(
+        tool_arg_model_call(tool_arg_limit, `{"q": "hi", "limit": 3}`),
+        `"hi|3"`,
+    )
 }
 
 test "an unknown parameter receives the argument as it arrived" {
@@ -157,7 +172,12 @@ test "an unknown parameter receives the argument as it arrived" {
 // handler as they are: nothing is written out and read back.
 
 function tool_arg_typed_value() -> string {
-    own gym = ToolArgGym { name: "Typed", gym_type: ToolArgGymType.GARAGE, tags: ["t"], notes: "kept" };
+    own gym = ToolArgGym {
+        name: "Typed",
+        gym_type: ToolArgGymType.GARAGE,
+        tags: ["t"],
+        notes: "kept",
+    };
     tool_arg_call(tool_arg_gym, { "gym": gym })
 }
 
@@ -169,7 +189,12 @@ test "an argument that is already a value of its parameter's type is passed as i
 // whatever its shape.
 
 function tool_arg_lookalike() -> string {
-    own other = ToolArgLookalike { name: "Other", gym_type: ToolArgGymType.GARAGE, tags: [], notes: "" };
+    own other = ToolArgLookalike {
+        name: "Other",
+        gym_type: ToolArgGymType.GARAGE,
+        tags: [],
+        notes: "",
+    };
     tool_arg_call(tool_arg_gym, { "gym": other })
 }
 
@@ -183,18 +208,25 @@ function tool_arg_nodes(nodes: ToolArgNode[]) -> string {
 }
 
 function tool_arg_untyped_list() -> string {
-    own node = ToolArgNode { name: "a", next: null };
-    node.next = node;
+    own node = ToolArgNode {
+        name: "a",
+        next: null,
+    };
     own untyped: unknown[] = [node];
     tool_arg_call(tool_arg_nodes, { "nodes": untyped })
 }
 
 test "a value of another class is rejected, not converted" {
-    assert.is_true(tool_arg_lookalike().starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "))
+    assert.is_true(
+        tool_arg_lookalike().starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
+    )
 }
 
 test "a list that is not JSON and not of the parameter's type is rejected" {
-    assert.is_true(tool_arg_untyped_list().starts_with("InvalidArgument: invalid arguments for tool_arg_nodes: "))
+    assert.is_true(
+        tool_arg_untyped_list()
+            .starts_with("InvalidArgument: invalid arguments for tool_arg_nodes: "),
+    )
 }
 
 // An argument that does not align is an `InvalidArgument` that names the tool.
@@ -207,16 +239,23 @@ function tool_arg_long_message() -> int {
 
 test "an argument that does not align is an InvalidArgument" {
     assert.is_true(
-        tool_arg_model_call(tool_arg_gym, `{"gym": {"label": "Home", "gym_type": "nowhere", "tags": []}}`)
-            .starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
+        tool_arg_model_call(
+            tool_arg_gym,
+            `{"gym": {"label": "Home", "gym_type": "nowhere", "tags": []}}`,
+        )
+        .starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
     );
     // The schema shows the alias, so the declared name is not read.
     assert.is_true(
-        tool_arg_model_call(tool_arg_gym, `{"gym": {"name": "Home", "gym_type": "garage-gym", "tags": []}}`)
-            .starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
+        tool_arg_model_call(
+            tool_arg_gym,
+            `{"gym": {"name": "Home", "gym_type": "garage-gym", "tags": []}}`,
+        )
+        .starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
     );
     assert.is_true(
-        tool_arg_model_call(tool_arg_gym, `{}`).starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
+        tool_arg_model_call(tool_arg_gym, `{}`)
+            .starts_with("InvalidArgument: invalid arguments for tool_arg_gym: "),
     )
 }
 
@@ -247,7 +286,12 @@ class ToolArgScriptedClient {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             borrow _ = input;
-            baml.http.Request { method: "POST", url: "https://example.invalid/tool-arguments", headers: {}, body: "{}" }
+            baml.http.Request {
+                method: "POST",
+                url: "https://example.invalid/tool-arguments",
+                headers: {},
+                body: "{}",
+            }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
@@ -258,17 +302,22 @@ class ToolArgScriptedClient {
             });
             own content: ai.content.ModelBlock[] = [];
             if (turn == 1) {
-                content.push(
-                    ai.content.ToolUse {
-                        id: "call_1",
-                        name: "save_gym",
-                        args: tool_arg_from_model(`{"gym": {"label": "Home", "gym_type": "garage-gym", "tags": ["barbell"]}}`),
-                    },
-                );
+                content.push(ai.content.ToolUse {
+                    id: "call_1",
+                    name: "save_gym",
+                    args: tool_arg_from_model(
+                        `{"gym": {"label": "Home", "gym_type": "garage-gym", "tags": ["barbell"]}}`,
+                    ),
+                });
             } else {
                 content.push(ai.content.Text { text: "saved" });
             }
-            ai.ModelTurn { child_turns: [], calls: [], content: content, stop_reason: ai.content.StopReason.Complete }
+            ai.ModelTurn {
+                child_turns: [],
+                calls: [],
+                content: content,
+                stop_reason: ai.content.StopReason.Complete,
+            }
         }
     }
 }
@@ -284,7 +333,11 @@ function ToolArgSaveGym_spec(request: string) -> ai.FunctionSpec<string> {
     }
 }
 
-function ToolArgSaveGym(request: string, own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function ToolArgSaveGym(
+    request: string,
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     ToolArgSaveGym_spec(request = request).call(client = own client, on_event = own on_event)
 }
 
@@ -293,21 +346,37 @@ function tool_arg_agent_run() -> string {
     own probe_handle = probe.clone();
     own save_gym = (gym: ToolArgGym) -> string |own probe_handle| {
         probe_handle.with((g) -> {
-        g.saved.push(`${gym.name}:${gym.gym_type.to_string()}`);
-        "ok"
+            g.saved.push(`${gym.name}:${gym.gym_type.to_string()}`);
+            "ok"
         })
     };
     own base = ToolArgSaveGym_spec("Save my home gym.");
-    own ai.FunctionSpec<string> { spec_name, target_function, args, default_client, prompt_template } = base;
+    own ai.FunctionSpec<string> {
+        spec_name,
+        target_function,
+        args,
+        default_client,
+        prompt_template,
+    } = base;
     own spec = ai.FunctionSpec<string> {
         spec_name,
         target_function,
         args,
         default_client,
-        toolbox: ai.tools.Toolbox.new([ai.tools.tool(save_gym, name = "save_gym", description = "Saves a gym.")]),
+        toolbox: ai.tools.Toolbox.new([
+            ai.tools.tool(
+                own save_gym,
+                name = "save_gym",
+                description = "Saves a gym.",
+            ),
+        ]),
         prompt_template,
     };
-    own reply = ai.Agent.new(client = ToolArgScriptedClient { turns: baml.sync.Mutex.new(ToolArgTurnCount { turns: 0 }) }).run(spec).value;
+    own reply = ai.Agent.new(client = ToolArgScriptedClient {
+        turns: baml.sync.Mutex.new(ToolArgTurnCount { turns: 0 }),
+    })
+    .run(spec)
+    .value;
     `${reply}|${probe.with((g) -> { g.saved.join(",") })}`
 }
 
@@ -319,7 +388,11 @@ test "the agent runs a tool whose parameter is a class" {
 // parsed: it aligns, and has no text to find or repair.
 
 function tool_arg_coerce_gym() -> string {
-    own sent: baml.json.json = { "label": "Home", "gym_type": "garage-gym", "tags": ["barbell"] };
+    own sent: baml.json.json = {
+        "label": "Home",
+        "gym_type": "garage-gym",
+        "tags": ["barbell"],
+    };
     own gym = sap.coerce<ToolArgGym>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
@@ -357,7 +430,10 @@ function tool_arg_coerce_runtime_type(t: reflect.Type) -> string {
 test "coerce aligns a parsed value to a type" {
     assert.equal(tool_arg_coerce_gym(), "Home|GARAGE|barbell");
     assert.equal(tool_arg_coerce_mismatch(), "ParseError");
-    assert.equal(tool_arg_coerce_runtime_type(reflect.Type.of<string[]>()), "string[]")
+    assert.equal(
+        tool_arg_coerce_runtime_type(reflect.Type.of<string[]>()),
+        "string[]",
+    )
 }
 
 // A type the parser cannot model is a thrown `ParseError` from `coerce`, where
@@ -378,11 +454,14 @@ function tool_arg_coerce_unmodelled() -> string {
         tool_arg_coerce_runtime_type(reflect.Type.of<ToolArgHandler>()),
         tool_arg_coerce_runtime_type(ToolArgSkipsImage.type()),
     ]
-        .join(",")
+    .join(",")
 }
 
 test "coerce throws for a type the parser cannot model" {
-    assert.equal(tool_arg_coerce_unmodelled(), "ParseError,ParseError,ParseError,ParseError")
+    assert.equal(
+        tool_arg_coerce_unmodelled(),
+        "ParseError,ParseError,ParseError,ParseError",
+    )
 }
 
 // A tool with such a parameter is rejected when it is built, before a model
@@ -404,7 +483,10 @@ function tool_arg_build_skips_image() -> string {
 }
 
 test "a tool whose argument has no JSON form is rejected when it is built" {
-    assert.contains(tool_arg_build_skips_image(), "ToolArgSkipsImage.picture` is `@sap.Skip`")
+    assert.contains(
+        tool_arg_build_skips_image(),
+        "ToolArgSkipsImage.picture` is `@sap.Skip`",
+    )
 }
 
 // The parser's integer is wider than an `int`: a number that fits the one and
@@ -502,7 +584,7 @@ test "coerce still throws for a type with no JSON form at all" {
             tool_arg_coerce_runtime_type(ToolArgBytes.type()),
             tool_arg_coerce_runtime_type(reflect.Type.of<uint8array[]>()),
         ]
-            .join(","),
+        .join(","),
         "ParseError,ParseError,ParseError",
     )
 }

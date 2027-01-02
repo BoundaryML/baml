@@ -2,6 +2,30 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0213
+
+  × `self.value` goes through a frozen field
+   ╭─[closure_errors.baml:8:37]
+ 8 │   function increment(self) -> int { self.value += 1; self.value }
+   ·                                     ───────────────
+   ╰────
+
+  [type] E0212
+
+  × `self` is only a look
+   ╭─[closure_errors.baml:8:37]
+ 8 │   function increment(self) -> int { self.value += 1; self.value }
+   ·                                     ───────────────
+   ╰────
+
+  [type] E0221
+
+  × an `own` value cannot contain a `borrow`
+    ╭─[closure_errors.baml:20:19]
+ 20 │   let transform = fmt.format;
+    ·                   ──────────
+    ╰────
+
   [type] E0005
 
   × expected 1 argument(s), got 2
@@ -25,6 +49,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[closure_errors.baml:27:3]
  27 │   f()
     ·   ───
+    ╰────
+
+  [type] E0221
+
+  × an `own` closure cannot `borrow` from its enclosing function
+    ╭─[closure_errors.baml:33:3]
+ 33 │   let inc: (Counter) -> int throws never = c.increment;
+    ·   ─────────────────────────────────────────────────────
     ╰────
 
   [type] E0001

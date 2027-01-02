@@ -260,13 +260,34 @@ fn baml_package_inventory() {
         })
         .collect();
 
-    let expected = [
-        "length", "at", "push", "pop", "concat", "reverse", "slice", "join",
-    ];
+    let expected = ["length", "at", "push", "pop", "join"];
     for m in &expected {
         assert!(
             method_names.iter().any(|n| n == m),
             "Array should have method {m}, got: {method_names:?}"
+        );
+    }
+
+    // Clone-bounded array methods (`concat`, `reverse`, `slice`) live on
+    // `baml.ArrayCloneOps` under BEP-110 ownership.
+    let array_clone_def = root_ns.types.get(&Name::new("ArrayCloneOps")).unwrap();
+    let Definition::Interface(iface_loc) = array_clone_def else {
+        panic!("ArrayCloneOps should be an interface");
+    };
+    let array_clone_methods: Vec<String> =
+        baml_compiler2_hir::item_data::interface_data(&db, *iface_loc)
+            .methods
+            .iter()
+            .map(|mid| {
+                baml_compiler2_hir::item_data::function_data(&db, *mid)
+                    .name
+                    .to_string()
+            })
+            .collect();
+    for m in &["concat", "reverse", "slice"] {
+        assert!(
+            array_clone_methods.iter().any(|n| n == m),
+            "ArrayCloneOps should have method {m}, got: {array_clone_methods:?}"
         );
     }
 
@@ -293,11 +314,34 @@ fn baml_package_inventory() {
         })
         .collect();
 
-    let expected = ["length", "has", "keys", "values", "set", "get"];
+    let expected = ["length", "has", "set", "get"];
     for m in &expected {
         assert!(
             method_names.iter().any(|n| n == m),
             "Map should have method {m}, got: {method_names:?}"
+        );
+    }
+
+    // Clone-bounded map iteration (`keys`, `values`) lives on
+    // `baml.MapKeyCloneOps` and `baml.MapValueCloneOps` under BEP-110.
+    for (iface_name, method_name) in [("MapKeyCloneOps", "keys"), ("MapValueCloneOps", "values")] {
+        let def = root_ns.types.get(&Name::new(iface_name)).unwrap();
+        let Definition::Interface(iface_loc) = def else {
+            panic!("{iface_name} should be an interface");
+        };
+        let iface_methods: Vec<String> =
+            baml_compiler2_hir::item_data::interface_data(&db, *iface_loc)
+                .methods
+                .iter()
+                .map(|mid| {
+                    baml_compiler2_hir::item_data::function_data(&db, *mid)
+                        .name
+                        .to_string()
+                })
+                .collect();
+        assert!(
+            iface_methods.iter().any(|n| n == method_name),
+            "{iface_name} should have method {method_name}, got: {iface_methods:?}"
         );
     }
 

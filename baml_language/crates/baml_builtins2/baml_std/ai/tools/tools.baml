@@ -22,13 +22,13 @@ class Tool {
     /// aligns a model's arguments to its handler's parameters
     /// (`_typed_arguments`), dispatches through reflection, which validates
     /// them, and JSON-serializes the result.
-    function call(self, args: map<string, unknown>) -> string {
+    function call(self, own args: map<string, unknown>) -> string {
         if borrow rh: (map<string, unknown>) -> string throws unknown = self.raw_handler {
             return rh(args);
         }
         match (self.handler) {
             borrow h: reflect.SharedFunction => {
-                own value = h.call_dynamic(own _typed_arguments(self.name, h, args)) catch (e) {
+                own value = h.call_dynamic(own _typed_arguments(self.name, h, own args)) catch (e) {
                     borrow bad: reflect.InvalidArgumentError => {
                         throw baml.errors.InvalidArgument {
                             message: `invalid arguments for ${self.name}: ${bad.to_string()}`,
@@ -72,21 +72,22 @@ class Tool {
 function _typed_arguments(
     tool: string,
     handler: reflect.AnyFunction,
-    args: map<string, unknown>,
+    own args: map<string, unknown>,
 ) -> map<string, unknown> throws baml.errors.InvalidArgument {
     own sig = reflect.signature(handler);
-    own typed: map<string, unknown> = baml.internal.clone_unknown_map(args);
     borrow mut coerce_param = (param: reflect.Arg) -> void
         throws baml.errors.InvalidArgument
-        |mut typed|
+        |mut args|
     {
         if (!args.has(param.name)) {
             return;
         }
+        own maybe_coerced: unknown = null;
+        own did_coerce = false;
         if borrow value: baml.json.json = args.get(param.name) {
             let type Declared = param.type;
             if (!(value is Declared) || sap._reads_shapes<Declared>()) {
-                own coerced: unknown = sap.coerce<Declared>(value) catch (e) {
+                maybe_coerced = sap.coerce<Declared>(value) catch (e) {
                     baml.errors.ParseError => {
                         // The text goes back to the model, and it quotes the value that
                         // did not align, whatever its size.
@@ -95,8 +96,11 @@ function _typed_arguments(
                         };
                     },
                 };
-                own _ = typed.set(param.name, own coerced);
+                did_coerce = true;
             }
+        }
+        if (did_coerce) {
+            own _ = args.set(param.name, own maybe_coerced);
         }
     };
     for (borrow param in sig.args) {
@@ -107,7 +111,7 @@ function _typed_arguments(
             coerce_param(param);
         }
     }
-    typed
+    args
 }
 
 /// The explicit constructor. `tools: [f]` normalizes through this.

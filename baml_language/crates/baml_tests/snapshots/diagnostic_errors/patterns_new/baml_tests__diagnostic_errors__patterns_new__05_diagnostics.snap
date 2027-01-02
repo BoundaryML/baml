@@ -70,12 +70,36 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──
     ╰────
 
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[patterns_new.baml:67:14]
+ 67 │     let [] = xs;
+    ·              ──
+    ╰────
+
   [type] E0111
 
   × refutable pattern in let binding; refutable patterns belong in `match`
     ╭─[patterns_new.baml:73:9]
  73 │     let [let first, ..] = xs;
     ·         ───────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_new.baml:73:10]
+ 73 │     let [let first, ..] = xs;
+    ·          ─────────
+    ╰────
+
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[patterns_new.baml:73:27]
+ 73 │     let [let first, ..] = xs;
+    ·                           ──
     ╰────
 
   [type] E0111
@@ -86,12 +110,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·              ───────────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_new.baml:80:15]
+ 80 │     for (let [let first, ..] in rows) {
+    ·               ─────────
+    ╰────
+
   [type] E0111
 
   × refutable pattern in for-let binding; refutable patterns belong in `match`
     ╭─[patterns_new.baml:89:14]
  89 │     for (let Team { scores: [let first, ..] } in teams) {
     ·              ────────────────────────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_new.baml:89:30]
+ 89 │     for (let Team { scores: [let first, ..] } in teams) {
+    ·                              ─────────
     ╰────
 
   [type] E0063

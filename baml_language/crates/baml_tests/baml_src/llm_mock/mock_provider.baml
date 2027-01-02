@@ -74,18 +74,30 @@ class MockResponse {
 
     // 200 + JSON body — the common case.
     function ok(body: string) -> MockResponse {
-        MockResponse { status: 200, body: body, headers: { } }
+        MockResponse {
+            status: 200,
+            body: body,
+            headers: {},
+        }
     }
 
     // A provider error response (4xx/5xx) with a JSON body — for error-taxonomy
     // and retry tests.
     function error(status: int, body: string) -> MockResponse {
-        MockResponse { status: status, body: body, headers: { } }
+        MockResponse {
+            status: status,
+            body: body,
+            headers: {},
+        }
     }
 
     // Same as `ok`, plus extra response headers (rate-limit headers, request ids).
     function with_headers(status: int, body: string, headers: map<string, string>) -> MockResponse {
-        MockResponse { status: status, body: body, headers: headers.clone() }
+        MockResponse {
+            status: status,
+            body: body,
+            headers: headers.clone(),
+        }
     }
 }
 
@@ -117,19 +129,17 @@ class MockJsonServer {
     }
 
     function request_count(self) -> int {
-        self.requests.with((rs) -> {
-        rs.length()
-        })
+        self.requests.with((rs) -> { rs.length() })
     }
 
     // The most recent captured request. Panics when the client never called —
     // which is the assertion you wanted anyway.
     function last_request(self) -> MockRequest {
         self.requests.with((rs) -> {
-        (
-            rs.at(rs.length() - 1)
-                ?? baml.sys.panic("mock_json_serve: no request was captured")
-        ).clone()
+            match (rs.at(rs.length() - 1)) {
+                borrow req: MockRequest => req.clone(),
+                null => baml.sys.panic("mock_json_serve: no request was captured"),
+            }
         })
     }
 
@@ -172,12 +182,15 @@ class MockJsonServer {
                         null
                     } catch (e) {
                         baml.errors.Io => {
-                            if (e.message == "streaming response could not be written: the client has hung up") {
+                            if (
+                                e.message
+                                    == "streaming response could not be written: the client has hung up"
+                            ) {
                                 null
                             } else {
-                                throw e
+                                throw e;
                             }
-                        }
+                        },
                     };
                     null
                 };
@@ -214,7 +227,9 @@ function mock_json_serve<T, E>(
     };
     scope {
         own task = spawn { mock.server.serve(mock.handle) };
-        defer { task.cancel(); }
+        defer {
+            task.cancel();
+        }
         body(mock)
     }
 }
@@ -242,17 +257,15 @@ class MockSseServer {
     }
 
     function request_count(self) -> int {
-        self.requests.with((rs) -> {
-        rs.length()
-        })
+        self.requests.with((rs) -> { rs.length() })
     }
 
     function last_request(self) -> MockRequest {
         self.requests.with((rs) -> {
-        (
-            rs.at(rs.length() - 1)
-                ?? baml.sys.panic("mock_sse_serve: no request was captured")
-        ).clone()
+            match (rs.at(rs.length() - 1)) {
+                borrow req: MockRequest => req.clone(),
+                null => baml.sys.panic("mock_sse_serve: no request was captured"),
+            }
         })
     }
 
@@ -287,10 +300,13 @@ class MockSseServer {
                         // A request-timeout test intentionally drops the client
                         // while this producer is still replaying later events.
                         baml.errors.Io => {
-                            if (e.message == "streaming response could not be written: the client has hung up") {
+                            if (
+                                e.message
+                                    == "streaming response could not be written: the client has hung up"
+                            ) {
                                 break;
                             }
-                            throw e
+                            throw e;
                         },
                     };
                     baml.sys.sleep(delay);
@@ -323,7 +339,9 @@ function mock_sse_serve<T, E>(
     };
     scope {
         own task = spawn { mock.server.serve(mock.handle) };
-        defer { task.cancel(); }
+        defer {
+            task.cancel();
+        }
         body(mock)
     }
 }
@@ -347,7 +365,9 @@ function mock_eventstream_serve<T, E>(
     };
     scope {
         own task = spawn { mock.server.serve(mock.handle) };
-        defer { task.cancel(); }
+        defer {
+            task.cancel();
+        }
         body(mock)
     }
 }
@@ -386,19 +406,31 @@ function _be(value: int, width: int) -> int[] {
 }
 
 // One frame with the given string headers, in order.
-function eventstream_frame(header_names: string[], header_values: string[], payload: string) -> uint8array {
+function eventstream_frame(
+    header_names: string[],
+    header_values: string[],
+    payload: string,
+) -> uint8array {
     own headers: int[] = [];
     own i = 0;
     while (i < header_names.length()) {
         own name = header_names.at(i) ?? "";
         own value = (header_values.at(i) ?? "").to_utf8().to_array();
-        headers = headers.concat([name.length()]).concat(name.to_utf8().to_array());
-        headers = headers.concat([7]).concat(_be(value.length(), 2)).concat(value);
+        headers = headers
+            .concat([name.length()])
+            .concat(name.to_utf8().to_array());
+        headers = headers
+            .concat([7])
+            .concat(_be(value.length(), 2))
+            .concat(value);
         i += 1;
     }
     own body = payload.to_utf8().to_array();
     own prelude = _be(16 + headers.length() + body.length(), 4).concat(_be(headers.length(), 4));
-    own message = prelude.concat(_be(_crc32(prelude), 4)).concat(headers).concat(body);
+    own message = prelude
+        .concat(_be(_crc32(prelude), 4))
+        .concat(headers)
+        .concat(body);
     uint8array.from_array(message.concat(_be(_crc32(message), 4)))
 }
 
@@ -461,7 +493,8 @@ function mock_json_captures_request() -> string {
                 sent.header("Authorization") ?? "",
                 baml.json.path<string>(sent.json(), ".model"),
                 mock.request_count().to_string(),
-            ].join("|")
+            ]
+            .join("|")
         },
     )
 }
@@ -501,10 +534,10 @@ test "mock_json_replays_in_order" {
 // error-taxonomy tests.
 function mock_json_serves_error_status() -> int {
     root.llm_mock.mock_json_serve(
-        [root.llm_mock.MockResponse.error(429, `{"error":{"message":"slow down"}}`)],
-        (mock: MockJsonServer) -> {
-            baml.http.fetch(mock.base_url() + "/v1/messages").status_code
-        },
+        [
+            root.llm_mock.MockResponse.error(429, `{"error":{"message":"slow down"}}`),
+        ],
+        (mock: MockJsonServer) -> { baml.http.fetch(mock.base_url() + "/v1/messages").status_code },
     )
 }
 
@@ -526,7 +559,7 @@ function mock_sse_streams_events() -> string {
             own stream = baml.http.send_sse(baml.http.Request {
                 method: "POST",
                 url: mock.base_url() + "/v1/messages",
-                headers: { },
+                headers: {},
                 body: `{"stream":true}`,
             });
             own seen: string[] = [];
@@ -557,7 +590,10 @@ function mock_sse_events_roundtrip() -> string {
 }
 
 test "mock_sse_events_roundtrip" {
-    assert.equal(mock_sse_events_roundtrip(), "event: a\ndata: 1 / event: b\ndata: 2")
+    assert.equal(
+        mock_sse_events_roundtrip(),
+        "event: a\ndata: 1 / event: b\ndata: 2",
+    )
 }
 
 // ─── shared journal fixture: media in tool results and user turns ────────────
@@ -573,8 +609,16 @@ function media_journal(requested_model: string, media: image | audio | video | p
         log: [
             ai.events.AssistantMessage {
                 content: [
-                    ai.content.ToolUse { id: "call_text", name: "lookup", args: {} },
-                    ai.content.ToolUse { id: "call_media", name: "capture", args: {} },
+                    ai.content.ToolUse {
+                        id: "call_text",
+                        name: "lookup",
+                        args: {},
+                    },
+                    ai.content.ToolUse {
+                        id: "call_media",
+                        name: "capture",
+                        args: {},
+                    },
                 ],
                 requested_model: requested_model,
             },
@@ -589,13 +633,24 @@ function media_journal(requested_model: string, media: image | audio | video | p
 /// FIRST: a Degrade must still keep both results contiguous and attach the
 /// media after the second one, and the media-only result must not lower to an
 /// empty tool result.
-function parallel_media_journal(requested_model: string, media: image | audio | video | pdf) -> ai.Journal {
+function parallel_media_journal(
+    requested_model: string,
+    media: image | audio | video | pdf,
+) -> ai.Journal {
     ai.Journal {
         log: [
             ai.events.AssistantMessage {
                 content: [
-                    ai.content.ToolUse { id: "call_media", name: "capture", args: {} },
-                    ai.content.ToolUse { id: "call_text", name: "lookup", args: {} },
+                    ai.content.ToolUse {
+                        id: "call_media",
+                        name: "capture",
+                        args: {},
+                    },
+                    ai.content.ToolUse {
+                        id: "call_text",
+                        name: "lookup",
+                        args: {},
+                    },
                 ],
                 requested_model: requested_model,
             },

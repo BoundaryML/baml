@@ -18,7 +18,7 @@ SourceFile@0..747
     body: Block@36..61
       l: LBrace "{" @36..37
       stmts: LetStmt@42..53
-        introducer: Let "let" @42..45
+        kw: Let "let" @42..45
         pattern: BindingPattern@46..47
           name: Name@46..47
             token: Word "e" @46..47
@@ -155,7 +155,7 @@ SourceFile@0..747
     body: Block@320..372
       l: LBrace "{" @320..321
       stmts: LetStmt@326..335
-        introducer: Let "let" @326..329
+        kw: Let "let" @326..329
         pattern: BindingPattern@330..335
           name: Name@330..331
             token: Word "q" @330..331
@@ -306,7 +306,7 @@ SourceFile@0..747
           pattern: TuplePattern@539..546
             l: LParen "(" @539..540
             elements: BindingPattern@540..545
-              introducer: Let "let" @540..543
+              kw: Let "let" @540..543
               name: Name@544..545
                 token: Word "a" @544..545
             elements: Comma "," @545..546
@@ -353,16 +353,16 @@ SourceFile@0..747
     body: Block@616..669
       l: LBrace "{" @616..617
       stmts: LetStmt@622..640
-        introducer: Let "let" @622..625
+        kw: Let "let" @622..625
         pattern: TuplePattern@626..640
           l: LParen "(" @626..627
           elements: BindingPattern@627..632
-            introducer: Let "let" @627..630
+            kw: Let "let" @627..630
             name: Name@631..632
               token: Word "a" @631..632
           elements: Comma "," @632..633
           elements: BindingPattern@634..639
-            introducer: Let "let" @634..637
+            kw: Let "let" @634..637
             name: Name@638..639
               token: Word "b" @638..639
           r: RParen ")" @639..640

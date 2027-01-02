@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+   ╭─[const_destructure.baml:8:10]
+ 8 │     let (let a, const b) = pair;
+   ·          ─────
+   ╰────
+
   [hir] E0010
 
   ⚠ `const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.
@@ -28,6 +36,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ──┬──  ─┬─
     ·       │     ╰── write `const` here, or start the destructure with `let` to mix introducers
     ·       ╰── the destructure starts with `const` here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:13:12]
+ 13 │     const (let a, const b) = pair;
+    ·            ─────
     ╰────
 
   [hir] E0010
@@ -76,6 +92,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·       ╰── the destructure starts with `const` here
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:18:31]
+ 18 │     const (const a, (const b, let c)) = nested;
+    ·                               ─────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:23:10]
+ 23 │     let (let a, const inner: (const b, let c)) = nested;
+    ·          ─────
+    ╰────
+
   [hir] E0010
 
   ⚠ `const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.
@@ -104,6 +136,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                   ╰── the destructure starts with `const` here
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:23:40]
+ 23 │     let (let a, const inner: (const b, let c)) = nested;
+    ·                                        ─────
+    ╰────
+
   [hir] E0010
 
   ⚠ `const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.
@@ -111,6 +151,14 @@ source: crates/baml_tests/src/generated_tests.rs
  28 │     const [const first, let second] = xs else { return 0; };
     ·     ──┬──
     ·       ╰── `const` behaves like `let` for now
+    ╰────
+
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[const_destructure.baml:28:5]
+ 28 │     const [const first, let second] = xs else { return 0; };
+    ·     ────────────────────────────────────────────────────────
     ╰────
 
   [hir] E0010
@@ -132,6 +180,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·       ╰── the destructure starts with `const` here
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:28:25]
+ 28 │     const [const first, let second] = xs else { return 0; };
+    ·                         ──────────
+    ╰────
+
   [hir] E0010
 
   ⚠ `const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.
@@ -149,6 +205,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ──┬──              ─┬─
     ·       │                 ╰── write `const` here, or start the destructure with `let` to mix introducers
     ·       ╰── the destructure starts with `const` here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:33:24]
+ 33 │     const CdPoint { x: let px, y: (const a, let b) } = p;
+    ·                        ──────
     ╰────
 
   [hir] E0010
@@ -170,6 +234,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·       ╰── the destructure starts with `const` here
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:33:45]
+ 33 │     const CdPoint { x: let px, y: (const a, let b) } = p;
+    ·                                             ─────
+    ╰────
+
+  [type] E0209
+
+  × `p` is borrowed, not owned
+    ╭─[const_destructure.baml:33:56]
+ 33 │     const CdPoint { x: let px, y: (const a, let b) } = p;
+    ·                                                        ─
+    ╰────
+
   [hir] E0010
 
   ⚠ `const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.
@@ -187,6 +267,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·           ──┬──  ─┬─
     ·             │     ╰── write `const` here, or start the destructure with `let` to mix introducers
     ·             ╰── the destructure starts with `const` here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:38:18]
+ 38 │     while const (let a, _) = pair {
+    ·                  ─────
     ╰────
 
   [hir] E0010
@@ -215,4 +303,12 @@ source: crates/baml_tests/src/generated_tests.rs
     ·          ──┬──           ─┬─
     ·            │              ╰── write `const` here, or start the destructure with `let` to mix introducers
     ·            ╰── the destructure starts with `const` here
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[const_destructure.baml:46:26]
+ 46 │     for (const (const a, let b) in pairs) {
+    ·                          ─────
     ╰────

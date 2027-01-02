@@ -150,7 +150,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ unreachable arm
       ╭─[exceptions.baml:1580:30]
- 1580 │         let err2: AuthErr => err2.reason,
+ 1580 │         own err2: AuthErr => err2.reason,
       ·                              ───────────
       ╰────
 
@@ -158,7 +158,7 @@ source: crates/baml_tests/src/corpus.rs
 
   ⚠ unreachable arm
       ╭─[exceptions.baml:1581:34]
- 1581 │         let err3: NotFoundErr => err3.path,
+ 1581 │         own err3: NotFoundErr => err3.path,
       ·                                  ─────────
       ╰────
 

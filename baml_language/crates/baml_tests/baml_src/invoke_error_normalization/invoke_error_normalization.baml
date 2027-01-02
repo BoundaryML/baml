@@ -22,7 +22,10 @@ function TimeoutSpec_spec() -> ai.FunctionSpec<string> {
     }
 }
 
-function TimeoutSpec(own client: ai.Client? = null, own on_event: ((ai.events.Event) -> void)? = null) -> string {
+function TimeoutSpec(
+    own client: ai.Client? = null,
+    own on_event: ((ai.events.Event) -> void)? = null,
+) -> string {
     TimeoutSpec_spec().call(client = own client, on_event = own on_event)
 }
 
@@ -30,23 +33,25 @@ class TimeoutInvocationProbe {
     count: baml.sync.Mutex<int>,
 
     function new() -> TimeoutInvocationProbe throws never {
-        TimeoutInvocationProbe { count: baml.sync.Mutex.new(0) }
+        TimeoutInvocationProbe {
+            count: baml.sync.Mutex.new(0),
+        }
     }
 
     function clone(self) -> TimeoutInvocationProbe throws never {
-        TimeoutInvocationProbe { count: self.count.clone() }
+        TimeoutInvocationProbe {
+            count: self.count.clone(),
+        }
     }
 
     function inc(self) -> void throws never {
         self.count.with((c) -> {
-        c += 1;
+            c += 1;
         })
     }
 
     function get(self) -> int throws never {
-        self.count.with((c) -> {
-        c
-        })
+        self.count.with((c) -> { c })
     }
 }
 
@@ -75,7 +80,7 @@ class TimeoutInvokeClient {
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             borrow _ = input;
             self.probe.inc();
-            throw ai.errors.normalize_invoke(self.timeout.clone())
+            throw ai.errors.normalize_invoke(self.timeout.clone());
         }
     }
 }
@@ -108,38 +113,51 @@ function capture_agent_timeout(own client: ai.Client) -> unknown {
 
 function timeout_detail(error: unknown) -> string {
     match (error) {
-        borrow timeout: baml.errors.Timeout => `${timeout.message}:${timeout.duration?.to_milliseconds() ?? -1n}`,
+        borrow timeout: baml.errors.Timeout =>
+            `${timeout.message}:${timeout.duration?.to_milliseconds() ?? -1n}`,
         _ => `unexpected:${error.to_string()}`,
     }
 }
 
 test "normalize_invoke_preserves_timeout_identity" {
-    own original = baml.errors.Timeout { message: "before", duration: baml.time.Duration.from_milliseconds(10), timeout_type: "timeout" };
+    own original = baml.errors.Timeout {
+        message: "before",
+        duration: baml.time.Duration.from_milliseconds(10),
+        timeout_type: "timeout",
+    };
     own normalized = ai.errors.normalize_invoke(own original);
     assert.equal(normalized_kind(own normalized), "Timeout:before:10")
 }
 
 test "normalize_invoke_preserves_failure_identity" {
-    own original = ai.errors.NetworkFailure { status_code: null, provider: "test", detail: "before", raw_body: null };
+    own original = ai.errors.NetworkFailure {
+        status_code: null,
+        provider: "test",
+        detail: "before",
+        raw_body: null,
+    };
     own normalized = ai.errors.normalize_invoke(own original);
     assert.equal(normalized_kind(own normalized), "NetworkFailure:before")
 }
 
 test "normalize_invoke_preserves_unknown_error_identity" {
     own payload = baml.sync.Mutex.new("payload");
-    own original = baml.errors.UnknownError { data: payload.clone(), message: ["before"] };
+    own original = baml.errors.UnknownError {
+        data: payload.clone(),
+        message: ["before"],
+    };
     own normalized = ai.errors.normalize_invoke(own original);
     match (own normalized) {
         own u: baml.errors.UnknownError => {
             if borrow p: baml.sync.Mutex<string> = u.data {
                 p.with((s) -> {
-                s = "after";
+                    s = "after";
                 })
             }
             payload.with((s) -> {
-            assert.equal(s, "after");
+                assert.equal(s, "after");
+            });
             assert.equal(normalized_kind(own u), "UnknownError:before")
-            })
         },
         _ => assert.is_true(false),
     }
@@ -161,12 +179,22 @@ test "normalize_invoke_classifies_config_errors" {
 }
 
 test "Client and Agent preserve typed timeout" {
-    own timeout = baml.errors.Timeout { message: "deadline elapsed", duration: baml.time.Duration.from_milliseconds(30000), timeout_type: "timeout" };
+    own timeout = baml.errors.Timeout {
+        message: "deadline elapsed",
+        duration: baml.time.Duration.from_milliseconds(30000),
+        timeout_type: "timeout",
+    };
     own direct_probe = TimeoutInvocationProbe.new();
-    own direct = TimeoutInvokeClient { timeout: timeout.clone(), probe: direct_probe.clone() };
+    own direct = TimeoutInvokeClient {
+        timeout: timeout.clone(),
+        probe: direct_probe.clone(),
+    };
     own direct_error = capture_client_timeout(direct);
     own agent_probe = TimeoutInvocationProbe.new();
-    own agent_client = TimeoutInvokeClient { timeout: own timeout, probe: agent_probe.clone() };
+    own agent_client = TimeoutInvokeClient {
+        timeout: own timeout,
+        probe: agent_probe.clone(),
+    };
     own agent_error = capture_agent_timeout(own agent_client);
 
     assert.equal(timeout_detail(direct_error), "deadline elapsed:30000");
@@ -182,7 +210,11 @@ test "Client and Agent preserve typed timeout" {
 test "non-stream composed clients exhaust member timeouts and keep the type" {
     own retry_probe = TimeoutInvocationProbe.new();
     own retry_inner = TimeoutInvokeClient {
-        timeout: baml.errors.Timeout { message: "retry-timeout", duration: baml.time.Duration.from_milliseconds(100), timeout_type: "timeout" },
+        timeout: baml.errors.Timeout {
+            message: "retry-timeout",
+            duration: baml.time.Duration.from_milliseconds(100),
+            timeout_type: "timeout",
+        },
         probe: retry_probe.clone(),
     };
     own retry = ai.clients.Retry.new(
@@ -194,7 +226,11 @@ test "non-stream composed clients exhaust member timeouts and keep the type" {
 
     own round_robin_probe = TimeoutInvocationProbe.new();
     own round_robin_inner = TimeoutInvokeClient {
-        timeout: baml.errors.Timeout { message: "round-robin-timeout", duration: baml.time.Duration.from_milliseconds(200), timeout_type: "timeout" },
+        timeout: baml.errors.Timeout {
+            message: "round-robin-timeout",
+            duration: baml.time.Duration.from_milliseconds(200),
+            timeout_type: "timeout",
+        },
         probe: round_robin_probe.clone(),
     };
     own round_robin = ai.clients.RoundRobin.new([round_robin_inner]);
@@ -202,15 +238,25 @@ test "non-stream composed clients exhaust member timeouts and keep the type" {
 
     own fallback_probe = TimeoutInvocationProbe.new();
     own fallback_inner = TimeoutInvokeClient {
-        timeout: baml.errors.Timeout { message: "fallback-timeout", duration: baml.time.Duration.from_milliseconds(300), timeout_type: "timeout" },
+        timeout: baml.errors.Timeout {
+            message: "fallback-timeout",
+            duration: baml.time.Duration.from_milliseconds(300),
+            timeout_type: "timeout",
+        },
         probe: fallback_probe.clone(),
     };
     own backup_probe = TimeoutInvocationProbe.new();
     own backup = TimeoutInvokeClient {
-        timeout: baml.errors.Timeout { message: "backup-timeout", duration: baml.time.Duration.from_milliseconds(400), timeout_type: "timeout" },
+        timeout: baml.errors.Timeout {
+            message: "backup-timeout",
+            duration: baml.time.Duration.from_milliseconds(400),
+            timeout_type: "timeout",
+        },
         probe: backup_probe.clone(),
     };
-    own fallback = ai.clients.Fallback { members: [fallback_inner, backup] };
+    own fallback = ai.clients.Fallback {
+        members: [fallback_inner, backup],
+    };
     own fallback_error = capture_client_timeout(fallback);
 
     assert.equal(timeout_detail(retry_error), "retry-timeout:100");
@@ -250,12 +296,20 @@ class FlakyTimeoutClient {
             borrow _ = input;
             self.probe.inc();
             if (self.probe.get() <= self.timeouts) {
-                throw baml.errors.Timeout { message: `${self.client_id} timed out`, duration: baml.time.Duration.from_milliseconds(100), timeout_type: "timeout" }
+                throw baml.errors.Timeout {
+                    message: `${self.client_id} timed out`,
+                    duration: baml.time.Duration.from_milliseconds(100),
+                    timeout_type: "timeout",
+                };
             }
             ai.ModelTurn {
                 child_turns: [],
                 calls: [],
-                content: [ai.content.Text { text: `answer from ${self.client_id}` }],
+                content: [
+                    ai.content.Text {
+                        text: `answer from ${self.client_id}`,
+                    },
+                ],
                 stop_reason: ai.content.StopReason.Complete,
             }
         }
@@ -264,21 +318,27 @@ class FlakyTimeoutClient {
 
 function failed_leg_names(turn: ai.ModelTurn) -> string {
     turn.child_turns
-        .filter((attempt) -> {
-            attempt.error != null
-        })
-        .map((attempt) -> {
-            attempt.requested_model ?? "-"
-        })
+        .filter((attempt) -> { attempt.error != null })
+        .map((attempt) -> { attempt.requested_model ?? "-" })
         .join(",")
 }
 
 test "Fallback moves past a timed-out member to the next one" {
     own slow_probe = TimeoutInvocationProbe.new();
-    own slow = FlakyTimeoutClient { client_id: "slow", timeouts: 1, probe: slow_probe.clone() };
+    own slow = FlakyTimeoutClient {
+        client_id: "slow",
+        timeouts: 1,
+        probe: slow_probe.clone(),
+    };
     own backup_probe = TimeoutInvocationProbe.new();
-    own backup = FlakyTimeoutClient { client_id: "backup", timeouts: 0, probe: backup_probe.clone() };
-    own fallback = ai.clients.Fallback { members: [slow, backup] };
+    own backup = FlakyTimeoutClient {
+        client_id: "backup",
+        timeouts: 0,
+        probe: backup_probe.clone(),
+    };
+    own fallback = ai.clients.Fallback {
+        members: [slow, backup],
+    };
 
     own turn = fallback.invoke(timeout_input());
 
@@ -290,7 +350,11 @@ test "Fallback moves past a timed-out member to the next one" {
 
 test "Retry retries a timed-out attempt until one answers" {
     own probe = TimeoutInvocationProbe.new();
-    own flaky = FlakyTimeoutClient { client_id: "flaky", timeouts: 2, probe: probe.clone() };
+    own flaky = FlakyTimeoutClient {
+        client_id: "flaky",
+        timeouts: 2,
+        probe: probe.clone(),
+    };
     own retry = ai.clients.Retry.new(
         own flaky,
         max_attempts = 3,

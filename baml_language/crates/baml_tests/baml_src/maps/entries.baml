@@ -6,18 +6,18 @@ class EntryBox {
     cell: baml.sync.Mutex<EntryBoxCell>,
 
     function new(value: int) -> EntryBox throws never {
-        EntryBox { cell: baml.sync.Mutex.new(EntryBoxCell { value: value }) }
+        EntryBox {
+            cell: baml.sync.Mutex.new(EntryBoxCell { value: value }),
+        }
     }
 
     function get(self) -> int throws never {
-        self.cell.with((g) -> {
-        g.value
-        })
+        self.cell.with((g) -> { g.value })
     }
 
     function set(self, value: int) -> void throws never {
         self.cell.with((g) -> {
-        g.value = value;
+            g.value = value;
         })
     }
 
@@ -62,7 +62,7 @@ test "collected map entries snapshot slots and share mutable children across GC"
 
 test "map from entries handles duplicate keys in insertion order" {
     own pairs: (int, string?)[] = [(2, "first"), (1, null), (2, "last")];
-    own values = baml.Map.from_entries(own pairs);
+    own values: map<int, string?> = baml.Map.from_entries(own pairs);
     assert.equal(values.entries().collect(), [(2, "last"), (1, null)]);
     assert.is_true(values.has(1));
     own empty: (int, string?)[] = [];
@@ -101,7 +101,15 @@ test "map from entries uses custom equality and retains the first key" {
     baml.sys.collect_garbage();
     assert.equal(values.length(), 1);
     assert.equal(values.entries().collect()[0].0.label, "first");
-    assert.equal(values[root.map_hash.Key { id: 1, label: "replacement" }], 2)
+    assert.equal(
+        values[
+            root.map_hash.Key {
+                id: 1,
+                label: "replacement",
+            }
+        ],
+        2,
+    )
 }
 
 test "map entry children remain shared when the snapshot escapes to a task" {
@@ -111,7 +119,7 @@ test "map entry children remain shared when the snapshot escapes to a task" {
     scope {
         own worker = spawn {
             extracted.with((g) -> {
-            g.push(20);
+                g.push(20);
             })
         };
         borrow original: baml.sync.Mutex<int[]> = values.get(1) else {
@@ -123,9 +131,9 @@ test "map entry children remain shared when the snapshot escapes to a task" {
         await worker;
     }
     values[1].with((g) -> {
-    assert.equal(g.length(), 3);
-    assert.is_true(g.includes(20));
-    assert.is_true(g.includes(30))
+        assert.equal(g.length(), 3);
+        assert.is_true(g.includes(20));
+        assert.is_true(g.includes(30))
     })
 }
 

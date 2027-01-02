@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0210
+
+  × `dgram.data` is still owned by `dgram`
+    ╭─[net_ops.baml:37:5]
+ 37 │     dgram.data
+    ·     ──────────
+    ╰────
+
   [type] E0001
 
   × mismatched types

@@ -7,9 +7,7 @@ function EmptyOf<T>() -> T[] {
 }
 
 test "non-closure generic list ops over a runtime-bound element type" {
-    own item_t = reflect.Class
-        .new("BoundItem", { "value": string.type() })
-        .as_type();
+    own item_t = reflect.Class.new("BoundItem", { "value": string.type() }).as_type();
     let type Bound = item_t;
     own items = EmptyOf<Bound>();
 
@@ -21,9 +19,7 @@ test "non-closure generic list ops over a runtime-bound element type" {
 // The shape that ICEd. Inferring the stored lambda parameter also lets the
 // callback's `never` effect reach `Array.filter`'s `E` slot.
 function ClosureOverRuntimeBoundElement() -> int {
-    own item_t = reflect.Class
-        .new("BoundPredicate", { "value": string.type() })
-        .as_type();
+    own item_t = reflect.Class.new("BoundPredicate", { "value": string.type() }).as_type();
     let type Bound = item_t;
     own items = EmptyOf<Bound>();
 
@@ -59,14 +55,13 @@ class Holder<T> {
     }
 
     function first_or_null(self) -> T? lends { self.items } {
-        lend self.items.at(0)
+        borrow items = self.items;
+        lend items.at(0);
     }
 }
 
 test "method calls on a generic class receiver with a runtime-bound argument" {
-    own item_t = reflect.Class
-        .new("BoundHeld", { "value": string.type() })
-        .as_type();
+    own item_t = reflect.Class.new("BoundHeld", { "value": string.type() }).as_type();
     let type Bound = item_t;
     // A bare `[]` argument solves its element slot from the declared `T[]`
     // with `T = Bound`, exactly as it would for a static type argument.

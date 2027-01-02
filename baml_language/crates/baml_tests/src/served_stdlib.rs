@@ -94,8 +94,10 @@ fn disagreements(files: &Files) -> Vec<String> {
 #[test]
 fn a_spawn_modifier_of_the_stdlib_applies_in_a_running_program() {
     let source = "function run(t: baml.spawn.CancelToken) -> int {
-    let f = spawn with t { 1 };
-    await f
+    scope {
+        own f = spawn with t { 1 };
+        await f
+    }
 }";
     let package = DynamicPackage::load(&request("app", &[("main.baml", source)]))
         .and_then(|package| package.compile(OptLevel::One));

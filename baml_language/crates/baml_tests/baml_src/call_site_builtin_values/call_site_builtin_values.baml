@@ -11,9 +11,10 @@ function returned_log() -> (unknown) -> void throws never {
     (data: unknown) -> void { log.info(data) }
 }
 
-function default_log(
-    f: (unknown) -> void throws never = (data: unknown) -> void { log.warn(data) },
-) -> void {
+function default_log(f: (unknown) -> void throws never = (data: unknown) -> void {
+        log.warn(data)
+    }) -> void
+{
     f("from_default");
 }
 
@@ -87,18 +88,24 @@ test "await_any_as_first_class_value" {
 test "rust_functions_with_scalars_as_first_class_values" {
     own get = reflect.Tuple.get_element;
     assert.equal(
-        [0, 1].map((index: int) -> string { string.from(get((1.5, "a"), index)) }),
+        [0, 1].map((index: int) -> string {
+            string.from(get((1.5, "a"), index))
+        }),
         ["1.5", "a"],
     );
 
-    own has_match = baml.regex.new("^[0-9]+$").has_match;
-    assert.equal(["12", "a1"].map((s: string) -> bool { has_match(s) }), [true, false]);
+    own re = baml.regex.new("^[0-9]+$");
+    borrow has_match = re.has_match;
+    assert.equal(["12", "a1"].map((s: string) -> bool { has_match(s) }), [
+        true,
+        false,
+    ]);
 
     own failed = {
         borrow _ = get((1, 2), 7);
         "ok"
     } catch (e) {
-        reflect.errors.InvalidArgument => "out of range"
+        reflect.errors.InvalidArgument => "out of range",
     };
     assert.equal(failed, "out of range")
 }

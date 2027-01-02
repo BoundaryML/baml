@@ -1673,8 +1673,23 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         let (layout, trailing) = match terminator {
             Terminator::Call { callee, .. } => match callee {
                 Operand::Constant(Constant::Function(func_id)) => {
-                    let function = match self.lookup.resolve_func(*func_id) {
-                        Some(crate::ResolvedFunc::Function(function)) => function,
+                    match self.lookup.resolve_func(*func_id) {
+                        Some(crate::ResolvedFunc::Function(function)) => (
+                            crate::function_layout(self.db(), function),
+                            match function {
+                                DeclRef::Source(function) => {
+                                    crate::lower::io_type_slots(self.db(), function)
+                                }
+                                DeclRef::External(_) => 0,
+                            },
+                        ),
+                        Some(crate::ResolvedFunc::AutoClone { .. }) => (
+                            baml_type::CallLayout::from_modes([(
+                                Some(baml_base::Name::new("self")),
+                                baml_type::FunctionParamMode::Required,
+                            )]),
+                            0,
+                        ),
                         Some(_) => {
                             if self.wants(Rule::CallLayout) {
                                 self.report(
@@ -1682,7 +1697,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                                     site,
                                     format!(
                                         "direct call through Constant::Function targets \
-                                         non-function `{}`",
+                                     non-function `{}`",
                                         self.lookup.func_display_name(*func_id)
                                     ),
                                 );
@@ -1699,16 +1714,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                             }
                             return;
                         }
-                    };
-                    (
-                        crate::function_layout(self.db(), function),
-                        match function {
-                            DeclRef::Source(function) => {
-                                crate::lower::io_type_slots(self.db(), function)
-                            }
-                            DeclRef::External(_) => 0,
-                        },
-                    )
+                    }
                 }
                 Operand::Constant(Constant::GlobalInitializer(_)) => {
                     if self.wants(Rule::CallLayout)

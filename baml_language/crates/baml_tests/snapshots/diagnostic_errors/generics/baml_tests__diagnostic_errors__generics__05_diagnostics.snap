@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × `value` is borrowed, not owned
+    ╭─[classes.baml:26:9]
+ 26 │         Wrapper<T> { data: value }
+    ·         ──────────────────────────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -9,6 +17,14 @@ source: crates/baml_tests/src/generated_tests.rs
  75 │         Maker<T> { data: params }
     ·                          ───┬──
     ·                             ╰── expected `T`, found `string`
+    ╰────
+
+  [type] E0209
+
+  × `params` is borrowed, not owned
+    ╭─[classes.baml:79:9]
+ 79 │         Maker<T> { data: params }
+    ·         ─────────────────────────
     ╰────
 
   [type] E0001
@@ -28,6 +44,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[classes.baml:113:14]
  113 │     function bad<T>(x: T) -> T {
      ·              ───
+     ╰────
+
+  [type] E0209
+
+  × `x` is borrowed, not owned
+     ╭─[classes.baml:114:9]
+ 114 │         x
+     ·         ─
      ╰────
 
   [type] E0001
@@ -84,6 +108,48 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[classes.baml:146:5]
  146 │     Plain<int> { name: "hello" }
      ·     ────────────────────────────
+     ╰────
+
+  [type] E0209
+
+  × `value` is borrowed, not owned
+     ╭─[classes.baml:174:9]
+ 174 │         Factory<T> { data: value }
+     ·         ──────────────────────────
+     ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+     ╭─[classes.baml:195:9]
+ 195 │ ╭─▶         match (self.value) {
+ 196 │ │               let v: T => v,
+ 197 │ │               null => default,
+ 198 │ ╰─▶         }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[classes.baml:196:13]
+ 196 │             let v: T => v,
+     ·             ────────
+     ╰────
+
+  [type] E0209
+
+  × `default` is borrowed, not owned
+     ╭─[classes.baml:197:21]
+ 197 │             null => default,
+     ·                     ───────
+     ╰────
+
+  [type] E0209
+
+  × value is borrowed, not owned
+     ╭─[classes.baml:215:9]
+ 215 │         self.items[0]
+     ·         ─────────────
      ╰────
 
   [type] E0001

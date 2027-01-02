@@ -11,3 +11,11 @@ source: crates/baml_tests/src/generated_tests.rs
  6 │ ├─▶ }
    · ╰──── expected `int`, found `baml.json.json`
    ╰────
+
+  [type] E0209
+
+  × `j` is borrowed, not owned
+   ╭─[json_alias.baml:5:3]
+ 5 │   j
+   ·   ─
+   ╰────

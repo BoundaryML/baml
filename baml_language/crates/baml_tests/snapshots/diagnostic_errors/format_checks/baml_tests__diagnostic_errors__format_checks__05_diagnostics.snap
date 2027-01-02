@@ -114,9 +114,9 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                                                                                          ────────────────────────
      ╰────
 
-  [type] E0005
+  [type] E0007
 
-  × expected 2 argument(s), got 3
+  × type `ChainItem[]` has no member `slice`
      ╭─[chain_expr.baml:165:5]
  165 │     user.profile.items.slice(0, user.profile.items.len() - 1, user.profile.settings.preferences.size);
      ·     ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -569,6 +569,28 @@ source: crates/baml_tests/src/generated_tests.rs
     · ╰──── expected `(x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never`, found `1`
     ╰────
 
+  [type] E0209
+
+  × value is borrowed, not owned
+     ╭─[function_decls.baml:415:5]
+ 415 │ ╭─▶     for (let row in matrix) {
+ 416 │ │           for (let val in row) {
+ 417 │ │               if (val < 0) {
+ 418 │ │                   continue;
+ 419 │ │               }
+ 420 │ │               if (val > 1000) {
+ 421 │ │                   break;
+ 422 │ │               }
+ 423 │ │               let processed = match (val % 3) {
+ 424 │ │                   0 => val * 2,
+ 425 │ │                   1 => val + 1,
+ 426 │ │                   _ => val
+ 427 │ │               };
+ 428 │ │               total += processed;
+ 429 │ │           };
+ 430 │ ╰─▶     };
+     ╰────
+
   [type] E0146
 
   ⚠ unreachable code: 1 statement(s) after diverging statement
@@ -577,12 +599,28 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                     ─
      ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[loop_stmts.baml:406:17]
+ 406 │                 let n: int if n > 100 => {
+     ·                 ──────────
+     ╰────
+
   [type] E0146
 
   ⚠ unreachable code: 1 statement(s) after diverging statement
      ╭─[loop_stmts.baml:408:21]
  408 │                     n
      ·                     ─
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[loop_stmts.baml:410:17]
+ 410 │                 let n: int => n
+     ·                 ──────────
      ╰────
 
   [type] E0003
@@ -649,6 +687,26 @@ source: crates/baml_tests/src/generated_tests.rs
      ·     ──────
      ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:111:9]
+ 111 │ ╭─▶         let n // 2 name trailing
+ 112 │ │           : // 3 colon trailing
+ 113 │ │           // 4 type leading
+ 114 │ ╰─▶         int // 5 type trailing
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:132:9]
+ 132 │ ╭─▶         let n /* 2 name trailing */
+ 133 │ │           : /* 3 colon trailing */
+ 134 │ │           /* 4 type leading */
+ 135 │ ╰─▶         int /* 5 type trailing */
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -672,6 +730,119 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[match_exprs.baml:162:14]
  162 │         _ => "other"
      ·              ───────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:174:9]
+ 174 │         let n => "nonzero"
+     ·         ─────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:179:9]
+ 179 │         let n: int => "an integer"
+     ·         ──────────
+     ╰────
+
+  [type] E0209
+
+  × `r` is borrowed, not owned
+     ╭─[match_exprs.baml:210:5]
+ 210 │ ╭─▶     match (r) {
+ 211 │ │           let s: MatchSuccess => s.data,
+ 212 │ │           let f: MatchFailure => f.reason
+ 213 │ ╰─▶     }
+     ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+     ╭─[match_exprs.baml:210:5]
+ 210 │ ╭─▶     match (r) {
+ 211 │ │           let s: MatchSuccess => s.data,
+ 212 │ │           let f: MatchFailure => f.reason
+ 213 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:211:9]
+ 211 │         let s: MatchSuccess => s.data,
+     ·         ───────────────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:212:9]
+ 212 │         let f: MatchFailure => f.reason
+     ·         ───────────────────
+     ╰────
+
+  [type] E0209
+
+  × `r` is borrowed, not owned
+     ╭─[match_exprs.baml:216:5]
+ 216 │ ╭─▶     match (r) {
+ 217 │ │           let x: MatchSuccess | MatchFailure => "something"
+ 218 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:217:9]
+ 217 │         let x: MatchSuccess | MatchFailure => "something"
+     ·         ──────────────────────────────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:228:9]
+ 228 │         let n: int if n > 0 => "positive",
+     ·         ──────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:229:9]
+ 229 │         let n: int if n < 0 => "negative",
+     ·         ──────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:235:9]
+ 235 │         let n: int if n > 0 && n < 100 && n != 42 && n != 13 && n != 7 && n != 99 => "acceptable small positive number that passes all the filters",
+     ·         ──────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:269:9]
+ 269 │ ╭─▶         let n // 2 name trailing
+ 270 │ │           : // 3 colon trailing
+ 271 │ │           // 4 type leading
+ 272 │ ╰─▶         int // 5 type trailing
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:288:9]
+ 288 │ ╭─▶         let n /* 2 name trailing */
+ 289 │ │           : /* 3 colon trailing */
+ 290 │ │           /* 4 type leading */
+ 291 │ ╰─▶         int /* 5 type trailing */
      ╰────
 
   [type] E0004
@@ -712,6 +883,48 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[match_exprs.baml:311:80]
  311 │     match (x * x + b * b + x * b + x + b + x * x * x + b * b * b + x * b * x + b * x * b) {
      ·                                                                                ─────
+     ╰────
+
+  [type] E0209
+
+  × `r` is borrowed, not owned
+     ╭─[match_exprs.baml:347:14]
+ 347 │ ╭─▶         1 => match (r) {
+ 348 │ │               let s: MatchSuccess => match (b) {
+ 349 │ │                   true => s.data,
+ 350 │ │                   false => "one-success-false"
+ 351 │ │               },
+ 352 │ │               let f: MatchFailure => f.reason
+ 353 │ ╰─▶         },
+     ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+     ╭─[match_exprs.baml:347:14]
+ 347 │ ╭─▶         1 => match (r) {
+ 348 │ │               let s: MatchSuccess => match (b) {
+ 349 │ │                   true => s.data,
+ 350 │ │                   false => "one-success-false"
+ 351 │ │               },
+ 352 │ │               let f: MatchFailure => f.reason
+ 353 │ ╰─▶         },
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:348:13]
+ 348 │             let s: MatchSuccess => match (b) {
+     ·             ───────────────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[match_exprs.baml:352:13]
+ 352 │             let f: MatchFailure => f.reason
+     ·             ───────────────────
      ╰────
 
   [type] E0062

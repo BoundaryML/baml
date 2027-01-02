@@ -12,7 +12,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0120
 
-  × method `drop` has signature (self: ExtraParam, force: bool) -> null throws never, which does not conform to interface `baml.Drop`'s declared (self: ExtraParam) -> null throws never
+  × method `drop` has signature (self: ExtraParam, force: bool) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: ExtraParam) -> null throws never
     ╭─[drop_interface_signatures.baml:14:9]
  14 │         function drop(self, force: bool) -> void throws never {}
     ·         ────────────────────────────────────────────────────────
@@ -20,7 +20,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0120
 
-  × method `drop` has signature (self: WrongReturn) -> string throws never, which does not conform to interface `baml.Drop`'s declared (self: WrongReturn) -> null throws never
+  × method `drop` has signature (self: WrongReturn) -> string throws never, which does not conform to interface `baml.Drop`'s declared (last self: WrongReturn) -> null throws never
     ╭─[drop_interface_signatures.baml:21:9]
  21 │         function drop(self) -> string throws never { "nope" }
     ·         ─────────────────────────────────────────────────────
@@ -28,7 +28,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0120
 
-  × method `drop` has signature (self?: DefaultedSelf) -> null throws never, which does not conform to interface `baml.Drop`'s declared (self: DefaultedSelf) -> null throws never
+  × method `drop` has signature (self?: DefaultedSelf) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: DefaultedSelf) -> null throws never
     ╭─[drop_interface_signatures.baml:28:9]
  28 │         function drop(self = null) -> void throws never {}
     ·         ──────────────────────────────────────────────────
@@ -53,7 +53,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0120
 
-  × method `drop` has signature (self: ThrowingDrop) -> null throws MyErr, which does not conform to interface `baml.Drop`'s declared (self: ThrowingDrop) -> null throws never
+  × method `drop` has signature (self: ThrowingDrop) -> null throws MyErr, which does not conform to interface `baml.Drop`'s declared (last self: ThrowingDrop) -> null throws never
     ╭─[drop_interface_signatures.baml:36:9]
  36 │ ╭─▶         function drop(self) -> void throws MyErr {
  37 │ │               throw MyErr { message: "boom" };
@@ -62,7 +62,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0120
 
-  × method `drop` has signature (self: GenericMethodDrop) -> null throws never, which does not conform to interface `baml.Drop`'s declared (self: GenericMethodDrop) -> null throws never
+  × method `drop` has signature (self: GenericMethodDrop) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: GenericMethodDrop) -> null throws never
     ╭─[drop_interface_signatures.baml:45:9]
  45 │         function drop<T>(self) -> void throws never {}
     ·         ──────────────────────────────────────────────

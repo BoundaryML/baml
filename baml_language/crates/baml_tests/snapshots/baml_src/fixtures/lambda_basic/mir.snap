@@ -5,14 +5,90 @@ source: crates/baml_tests/src/corpus.rs
 fn user.fixtures.lambda_basic.test_capture() -> int {
     // Locals:
     let _0: int // _0 // return
+    let _1: int // offset [captured]
+    let _2: (int) -> int throws never // add_offset
+    let _3: bool
+    let _4: bool
+    let _5: (once () -> null throws never) | null
+    let _6: (once () -> null throws never) | null
+    let _7: bool
+    let _8: once () -> null throws never
+    let _9: null
+    let _10: unknown // checked unknown
+    let _11: baml.errors.Context
+    let _12: bool
+    let _13: (once () -> null throws never) | null
+    let _14: (once () -> null throws never) | null
+    let _15: bool
+    let _16: once () -> null throws never
+    let _17: null
+    let _18: int
+    let _19: int
 
     bb0: {
+        fresh_cell(_1);
+        *_1 = const 10_i64;
+        _2 = make_closure lambda[0](copy _1);
+        _3 = const true;
         goto -> bb1;
     }
 
-    bb1 [inlined .<lambda(test_capture, 0)>]: {
-        _0 = const 42_i64;
+    bb1 [unwind bb7] [inlined .<lambda(test_capture, 0)>]: {
+        _19 = copy *_1;
+        _18 = int_add const 32_i64, copy _19;
+        _0 = copy _18;
+        goto -> bb2;
+    }
+
+    bb2: {
+        _3 = const false;
+        goto -> bb3;
+    }
+
+    bb3 [shielded]: {
+        _4 = heap.is_owned(copy _2);
+        branch copy _4 -> [bb4, bb6];
+    }
+
+    bb4 [unwind bb7] [shielded]: {
+        _5 = heap.closure_take_drop_thunk(copy _2);
+        _6 = copy _5;
+        _7 = is_type(copy _6, null);
+        branch copy _7 -> [bb6, bb5];
+    }
+
+    bb5 [unwind bb7] [shielded]: {
+        _8 = narrow copy _6; // (once () -> null throws never) | null -> once () -> null throws never
+        _9 = call_value copy _8() -> [bb6, unwind: bb7];
+    }
+
+    bb6: {
         return;
+    }
+
+    bb7 [landing _10, _11] [handling bb7] [shielded]: {
+        branch copy _3 -> [bb8, bb11];
+    }
+
+    bb8 [handling bb7] [shielded]: {
+        _12 = heap.is_owned(copy _2);
+        branch copy _12 -> [bb9, bb11];
+    }
+
+    bb9 [handling bb7] [shielded]: {
+        _13 = heap.closure_take_drop_thunk(copy _2);
+        _14 = copy _13;
+        _15 = is_type(copy _14, null);
+        branch copy _15 -> [bb11, bb10];
+    }
+
+    bb10 [handling bb7] [shielded]: {
+        _16 = narrow copy _14; // (once () -> null throws never) | null -> once () -> null throws never
+        _17 = call_value copy _16() -> [bb11];
+    }
+
+    bb11 [handling bb7] [shielded]: {
+        rethrow copy _10 with copy _11;
     }
 }
 
@@ -34,16 +110,81 @@ fn user.fixtures.lambda_basic.test_nested() -> int {
     // Locals:
     let _0: int // _0 // return
     let _1: (int) -> int throws never // outer
-    let _2: (int) -> int throws never
+    let _2: bool
+    let _3: bool
+    let _4: (once () -> null throws never) | null
+    let _5: (once () -> null throws never) | null
+    let _6: bool
+    let _7: once () -> null throws never
+    let _8: null
+    let _9: unknown // checked unknown
+    let _10: baml.errors.Context
+    let _11: bool
+    let _12: (once () -> null throws never) | null
+    let _13: (once () -> null throws never) | null
+    let _14: bool
+    let _15: once () -> null throws never
+    let _16: null
 
     bb0: {
         _1 = make_closure lambda[0]();
-        _2 = copy _1;
-        _0 = call_value copy _2(const 41_i64) -> [bb1];
+        _2 = const true;
+        goto -> bb1;
     }
 
-    bb1: {
+    bb1 [unwind bb7]: {
+        _0 = call_value copy _1(const 41_i64) -> [bb2, unwind: bb7];
+    }
+
+    bb2: {
+        _2 = const false;
+        goto -> bb3;
+    }
+
+    bb3 [shielded]: {
+        _3 = heap.is_owned(copy _1);
+        branch copy _3 -> [bb4, bb6];
+    }
+
+    bb4 [unwind bb7] [shielded]: {
+        _4 = heap.closure_take_drop_thunk(copy _1);
+        _5 = copy _4;
+        _6 = is_type(copy _5, null);
+        branch copy _6 -> [bb6, bb5];
+    }
+
+    bb5 [unwind bb7] [shielded]: {
+        _7 = narrow copy _5; // (once () -> null throws never) | null -> once () -> null throws never
+        _8 = call_value copy _7() -> [bb6, unwind: bb7];
+    }
+
+    bb6: {
         return;
+    }
+
+    bb7 [landing _9, _10] [handling bb7] [shielded]: {
+        branch copy _2 -> [bb8, bb11];
+    }
+
+    bb8 [handling bb7] [shielded]: {
+        _11 = heap.is_owned(copy _1);
+        branch copy _11 -> [bb9, bb11];
+    }
+
+    bb9 [handling bb7] [shielded]: {
+        _12 = heap.closure_take_drop_thunk(copy _1);
+        _13 = copy _12;
+        _14 = is_type(copy _13, null);
+        branch copy _14 -> [bb11, bb10];
+    }
+
+    bb10 [handling bb7] [shielded]: {
+        _15 = narrow copy _13; // (once () -> null throws never) | null -> once () -> null throws never
+        _16 = call_value copy _15() -> [bb11];
+    }
+
+    bb11 [handling bb7] [shielded]: {
+        rethrow copy _9 with copy _10;
     }
 }
 
@@ -51,15 +192,88 @@ fn user.fixtures.lambda_basic.test_nested() -> int {
 fn .<lambda(test_nested, 0)>(x: int) -> int {
     // Locals:
     let _0: int // _0 // return
-    let _1: int // x // param
+    let _1: int // x // param [captured]
+    let _2: (int) -> int throws never // inner
+    let _3: bool
+    let _4: bool
+    let _5: (once () -> null throws never) | null
+    let _6: (once () -> null throws never) | null
+    let _7: bool
+    let _8: once () -> null throws never
+    let _9: null
+    let _10: unknown // checked unknown
+    let _11: baml.errors.Context
+    let _12: bool
+    let _13: (once () -> null throws never) | null
+    let _14: (once () -> null throws never) | null
+    let _15: bool
+    let _16: once () -> null throws never
+    let _17: null
+    let _18: int
+    let _19: int
 
     bb0: {
+        _2 = make_closure lambda[0](copy _1);
+        _3 = const true;
         goto -> bb1;
     }
 
-    bb1 [inlined .<lambda(<lambda(test_nested, 0)>, 1)>]: {
-        _0 = int_add copy _1, const 1_i64;
+    bb1 [unwind bb7] [inlined .<lambda(<lambda(test_nested, 0)>, 1)>]: {
+        _19 = copy *_1;
+        _18 = int_add copy _19, const 1_i64;
+        _0 = copy _18;
+        goto -> bb2;
+    }
+
+    bb2: {
+        _3 = const false;
+        goto -> bb3;
+    }
+
+    bb3 [shielded]: {
+        _4 = heap.is_owned(copy _2);
+        branch copy _4 -> [bb4, bb6];
+    }
+
+    bb4 [unwind bb7] [shielded]: {
+        _5 = heap.closure_take_drop_thunk(copy _2);
+        _6 = copy _5;
+        _7 = is_type(copy _6, null);
+        branch copy _7 -> [bb6, bb5];
+    }
+
+    bb5 [unwind bb7] [shielded]: {
+        _8 = narrow copy _6; // (once () -> null throws never) | null -> once () -> null throws never
+        _9 = call_value copy _8() -> [bb6, unwind: bb7];
+    }
+
+    bb6: {
         return;
+    }
+
+    bb7 [landing _10, _11] [handling bb7] [shielded]: {
+        branch copy _3 -> [bb8, bb11];
+    }
+
+    bb8 [handling bb7] [shielded]: {
+        _12 = heap.is_owned(copy _2);
+        branch copy _12 -> [bb9, bb11];
+    }
+
+    bb9 [handling bb7] [shielded]: {
+        _13 = heap.closure_take_drop_thunk(copy _2);
+        _14 = copy _13;
+        _15 = is_type(copy _14, null);
+        branch copy _15 -> [bb11, bb10];
+    }
+
+    bb10 [handling bb7] [shielded]: {
+        _16 = narrow copy _14; // (once () -> null throws never) | null -> once () -> null throws never
+        _17 = call_value copy _16() -> [bb11];
+    }
+
+    bb11 [handling bb7] [shielded]: {
+        rethrow copy _10 with copy _11;
     }
 }
 

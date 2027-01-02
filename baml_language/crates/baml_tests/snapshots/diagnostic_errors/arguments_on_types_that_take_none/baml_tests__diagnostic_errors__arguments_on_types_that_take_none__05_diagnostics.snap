@@ -113,3 +113,11 @@ source: crates/baml_tests/src/generated_tests.rs
  43 │     let same: T<int> = t
     ·               ──────
     ╰────
+
+  [type] E0209
+
+  × `t` is borrowed, not owned
+    ╭─[main.baml:43:24]
+ 43 │     let same: T<int> = t
+    ·                        ─
+    ╰────

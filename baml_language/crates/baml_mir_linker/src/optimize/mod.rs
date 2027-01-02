@@ -135,6 +135,28 @@ pub fn optimize_with_active(
     devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 
     let o2 = (opt >= OptLevel::Two).then(|| {
+        // Strip dead null-initializations emitted at OptLevel::Zero for drop-flagged
+        // locals (e.g. owned closure/function bindings) so `callable_of` sees
+        // single-def callables during inlining.
+        fn pre_inline_dead_stores(func: &mut MirFunction) {
+            if let MirFunctionKind::Bytecode(body) = &mut func.kind
+                && !body.blocks.is_empty()
+            {
+                values::eliminate_dead_stores(body, func.arity, OptLevel::Two);
+                cleanup::strip_nops(body);
+            }
+            for lambda in &mut func.lambdas {
+                pre_inline_dead_stores(lambda);
+            }
+        }
+        funcs.par_iter_mut().enumerate().for_each(|(idx, (_, lf))| {
+            if active_funcs.is_some_and(|mask| !mask.get(idx).copied().unwrap_or(false)) {
+                return;
+            }
+            if !matches!(lf.key, FuncKey::PackageInit) {
+                pre_inline_dead_stores(&mut lf.body);
+            }
+        });
         let types = scalar_replace::LinkedTypeEnv {
             type_defs,
             globals,

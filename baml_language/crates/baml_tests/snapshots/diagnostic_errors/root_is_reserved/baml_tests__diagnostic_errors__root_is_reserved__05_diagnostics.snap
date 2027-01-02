@@ -70,6 +70,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                    ╰── `root` is this package
     ╰────
 
+  [type] E0209
+
+  × `value` is borrowed, not owned
+    ╭─[main.baml:17:5]
+ 17 │     value
+    ·     ─────
+    ╰────
+
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
@@ -122,6 +130,14 @@ source: crates/baml_tests/src/generated_tests.rs
  37 │     function method<root>(self, value: root) -> root {
     ·                     ──┬─
     ·                       ╰── `root` is this package
+    ╰────
+
+  [type] E0209
+
+  × `value` is borrowed, not owned
+    ╭─[main.baml:38:9]
+ 38 │         value
+    ·         ─────
     ╰────
 
   [hir] E0176
@@ -187,6 +203,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── `root` is this package
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:79:9]
+ 79 │         let root: int => root,
+    ·         ─────────────
+    ╰────
+
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
@@ -196,6 +220,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                  ╰── `root` is this package
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:85:30]
+ 85 │     let Holder<int> { value: let root } = holder
+    ·                              ────────
+    ╰────
+
+  [type] E0209
+
+  × `holder` is borrowed, not owned
+    ╭─[main.baml:85:43]
+ 85 │     let Holder<int> { value: let root } = holder
+    ·                                           ──────
+    ╰────
+
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
@@ -203,6 +243,14 @@ source: crates/baml_tests/src/generated_tests.rs
  91 │         [let root, ..] => root,
     ·          ────┬───
     ·              ╰── `root` is this package
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:91:10]
+ 91 │         [let root, ..] => root,
+    ·          ────────
     ╰────
 
   [hir] E0176

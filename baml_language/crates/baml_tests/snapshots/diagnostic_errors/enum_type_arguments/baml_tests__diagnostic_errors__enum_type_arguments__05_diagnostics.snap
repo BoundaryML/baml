@@ -58,12 +58,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·            ───────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:43:9]
+ 43 │         let status: Status<int> => 0,
+    ·         ───────────────────────
+    ╰────
+
   [type] E0001
 
   × type `Status` expects 0 type argument(s), got 1
     ╭─[main.baml:43:21]
  43 │         let status: Status<int> => 0,
     ·                     ───────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:44:9]
+ 44 │         let n: int => n,
+    ·         ──────────
     ╰────
 
   [type] E0001

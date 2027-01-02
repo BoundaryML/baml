@@ -4,7 +4,31 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0120
 
-  × method `drop` has signature (self: ReturnsValue) -> int throws never, which does not conform to interface `baml.Drop`'s declared (self: ReturnsValue) -> null throws never
+  × method `drop` has signature (self: ViaVoid) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: ViaVoid) -> null throws never
+   ╭─[drop_shape.baml:9:5]
+ 9 │     function drop(self) -> void {}
+   ·     ──────────────────────────────
+   ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: ViaNull) -> null throws never, which does not conform to interface `baml.Drop`'s declared (last self: ViaNull) -> null throws never
+    ╭─[drop_shape.baml:15:5]
+ 15 │     function drop(self) -> null {}
+    ·     ──────────────────────────────
+    ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: ViaAlias) -> Nothing throws never, which does not conform to interface `baml.Drop`'s declared (last self: ViaAlias) -> null throws never
+    ╭─[drop_shape.baml:21:5]
+ 21 │     function drop(self) -> Nothing {}
+    ·     ─────────────────────────────────
+    ╰────
+
+  [type] E0120
+
+  × method `drop` has signature (self: ReturnsValue) -> int throws never, which does not conform to interface `baml.Drop`'s declared (last self: ReturnsValue) -> null throws never
     ╭─[drop_shape.baml:29:5]
  29 │     function drop(self) -> int { 5 }
     ·     ────────────────────────────────
@@ -12,7 +36,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0120
 
-  × method `drop` has signature (self: ReturnsOptional) -> int | null throws never, which does not conform to interface `baml.Drop`'s declared (self: ReturnsOptional) -> null throws never
+  × method `drop` has signature (self: ReturnsOptional) -> int | null throws never, which does not conform to interface `baml.Drop`'s declared (last self: ReturnsOptional) -> null throws never
     ╭─[drop_shape.baml:35:5]
  35 │     function drop(self) -> int? { null }
     ·     ────────────────────────────────────
@@ -242,6 +266,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[interpolation.baml:44:10]
  44 │   shout`${ nothing() }Answer.`
     ·          ─────────────
+    ╰────
+
+  [type] E0209
+
+  × `a` is borrowed, not owned
+    ╭─[joined_unit.baml:15:37]
+ 15 │ function pick<T>(a: T, b: T) -> T { a }
+    ·                                     ─
     ╰────
 
   [type] E0029

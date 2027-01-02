@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × `v` is borrowed, not owned
+    ╭─[loop_narrowing.baml:11:5]
+ 11 │     v
+    ·     ─
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -20,6 +28,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                  ╰── expected `int`, found `int | Tag`
     ╰────
 
+  [type] E0208
+
+  × `x` was given to `u`; declare a new `own` binding instead
+    ╭─[loop_narrowing.baml:44:28]
+ 44 │     for (let i = 0; i < 2; x = Tag {}) {
+    ·                            ──────────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -27,6 +43,14 @@ source: crates/baml_tests/src/generated_tests.rs
  45 │         let u: int = x;
     ·                      ┬
     ·                      ╰── expected `int`, found `int | Tag`
+    ╰────
+
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[loop_narrowing.baml:55:27]
+ 55 │     for let i in { x = a; xs } {
+    ·                           ──
     ╰────
 
   [type] E0001
@@ -47,6 +71,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                ╰── expected `int`, found `int | Tag`
     ╰────
 
+  [type] E0208
+
+  × `x` was given to `y`; declare a new `own` binding instead
+    ╭─[loop_narrowing.baml:70:13]
+ 70 │             x = Tag {};
+    ·             ──────────
+    ╰────
+
+  [type] E0208
+
+  × `x` was given to `y`; declare a new `own` binding instead
+    ╭─[loop_narrowing.baml:73:9]
+ 73 │         x = a;
+    ·         ─────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -54,6 +94,14 @@ source: crates/baml_tests/src/generated_tests.rs
  86 │         let u: int = x;
     ·                      ┬
     ·                      ╰── expected `int`, found `int | Tag`
+    ╰────
+
+  [type] E0208
+
+  × `x` was given to `u`; declare a new `own` binding instead
+    ╭─[loop_narrowing.baml:88:9]
+ 88 │         x = Tag {};
+    ·         ──────────
     ╰────
 
   [type] E0001

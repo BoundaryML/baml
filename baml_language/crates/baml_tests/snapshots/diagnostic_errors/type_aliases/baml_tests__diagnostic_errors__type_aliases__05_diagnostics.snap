@@ -29,3 +29,11 @@ source: crates/baml_tests/src/generated_tests.rs
  10 │ ├─▶ }
     · ╰──── expected `JSON`, found `NotJSON`
     ╰────
+
+  [type] E0209
+
+  × `i` is borrowed, not owned
+    ╭─[type_aliases_json.baml:14:2]
+ 14 │  i.inner
+    ·  ───────
+    ╰────

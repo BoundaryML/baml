@@ -10,12 +10,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ────────────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:23:9]
+ 23 │         let n: int => n,
+    ·         ──────────
+    ╰────
+
   [type] E0001
 
   × type `Box` expects 1 type argument(s), got 2
     ╭─[main.baml:29:9]
  29 │         Box<int, string> { value } => value,
     ·         ──────────────────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:30:9]
+ 30 │         let n: int => n,
+    ·         ──────────
     ╰────
 
   [type] E0001
@@ -26,10 +42,26 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ───────────────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:38:9]
+ 38 │         let i: int => "int",
+    ·         ──────────
+    ╰────
+
   [type] E0001
 
   × type `Holds` expects 1 type argument(s), got 2
     ╭─[main.baml:44:9]
  44 │         Holds<int, string> { held } => held,
     ·         ───────────────────────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:45:9]
+ 45 │         let n: int => n,
+    ·         ──────────
     ╰────

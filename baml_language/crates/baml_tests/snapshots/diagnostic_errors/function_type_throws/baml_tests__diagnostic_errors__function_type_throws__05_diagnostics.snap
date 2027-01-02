@@ -41,3 +41,19 @@ source: crates/baml_tests/src/generated_tests.rs
  35 │ ├─▶ }
     · ╰──── expected `(value: int) -> int throws never`, found `(value: int) -> int throws string`
     ╰────
+
+  [type] E0236
+
+  × `mut` parameter requires exact type `mut (int) -> !error throws !error`, found `(value: int) -> int throws callback`
+    ╭─[positive.baml:23:14]
+ 23 │   values.map(cb)
+    ·              ──
+    ╰────
+
+  [type] E0236
+
+  × `mut` parameter requires exact type `mut (int) -> !error throws !error`, found `(value: int) -> int throws never`
+    ╭─[positive.baml:27:14]
+ 27 │   values.map(worker.scale)
+    ·              ────────────
+    ╰────

@@ -5,7 +5,10 @@ test "defaults preserve automatic capture" {
     assert.equal(settings.capture.inputs, null);
     assert.equal(settings.capture.output, null);
     assert.equal(settings.capture.error, null);
-    assert.equal(trace.options(mode = trace.Mode.Hidden).inspect().mode, trace.Mode.Hidden);
+    assert.equal(
+        trace.options(mode = trace.Mode.Hidden).inspect().mode,
+        trace.Mode.Hidden,
+    );
     assert.equal(trace.hidden().inspect().mode, trace.Mode.Hidden);
     assert.equal(trace.timing().inspect().mode, trace.Mode.Timing);
     assert.equal(trace.span().inspect().mode, trace.Mode.Span);
@@ -22,13 +25,27 @@ test "span defaults capture inputs outputs and errors" {
     assert.equal(chained.capture.error, true);
     assert.equal(trace.span(inputs = false).inspect().capture.inputs, false);
     assert.equal(trace.span(inputs = null).inspect().capture.inputs, null);
-    assert.equal(trace.span(output = null, error = null).inspect().capture.output, null);
-    assert.equal(trace.span(output = null, error = null).inspect().capture.error, null);
+    assert.equal(
+        trace
+            .span(output = null, error = null)
+            .inspect()
+            .capture.output,
+        null,
+    );
+    assert.equal(
+        trace
+            .span(output = null, error = null)
+            .inspect()
+            .capture.error,
+        null,
+    );
 }
 
 test "empty spans clear capture requests and preserve context" {
     own direct = trace.empty_span().inspect();
-    own base = trace.context(metadata = { "key": "value" }).span(inputs = true);
+    own base = trace
+        .context(metadata = { "key": "value" })
+        .span(inputs = true);
     own empty = base.empty_span();
     own chained = empty.inspect();
     assert.equal(direct.mode, trace.Mode.Span);
@@ -65,28 +82,44 @@ test "builders are immutable and mode preserves capture" {
 }
 
 test "inspection snapshots are detached at every level" {
-    own options = trace.span(inputs = true, output = false);
+    own options = trace
+        .context(metadata = { "k": "orig" })
+        .span(inputs = true, output = false);
     own first = options.inspect();
     own second = options.inspect();
-    first.mode = trace.Mode.Hidden;
-    first.capture.inputs = false;
-    first.capture.output = true;
+    own trace.Settings {
+        context: own first_ctx,
+    } = first;
+    own trace.ContextOptions {
+        metadata: own first_meta,
+    } = first_ctx;
+    first_meta["k"] = "mutated";
     assert.equal(second.mode, trace.Mode.Span);
     assert.equal(second.capture.inputs, true);
     assert.equal(second.capture.output, false);
+    assert.equal(second.context.metadata["k"], "orig");
     assert.equal(options.inspect().capture.inputs, true);
     assert.equal(options.inspect().capture.output, false);
+    assert.equal(options.inspect().context.metadata["k"], "orig");
 }
 
 test "reservation snapshots force span without changing options" {
-    own options = trace.span(error = true).mode(trace.Mode.Hidden);
+    own options = trace
+        .context(metadata = { "k": "orig" })
+        .span(error = true)
+        .mode(trace.Mode.Hidden);
     own reserved = options.reserve();
-    own inspected = reserved.inspect();
-    inspected.capture.error = false;
-    inspected.mode = null;
+    own trace.Settings {
+        context: own inspected_ctx,
+    } = reserved.inspect();
+    own trace.ContextOptions {
+        metadata: own inspected_meta,
+    } = inspected_ctx;
+    inspected_meta["k"] = "mutated";
     assert.equal(options.inspect().mode, trace.Mode.Hidden);
     assert.equal(reserved.inspect().mode, trace.Mode.Span);
     assert.equal(reserved.inspect().capture.error, true);
+    assert.equal(reserved.inspect().context.metadata["k"], "orig");
     own first = reserved.id();
     borrow alias = first;
     assert.equal(first == alias, true);
@@ -192,11 +225,14 @@ function sum(first: int, second: int) -> int {
 
 test "reserved arguments retain source evaluation order" {
     own order: int[] = [];
-    assert.equal(sum(
-        second = record_value(mut order, 1),
-        $trace = record_options(mut order),
-        first = record_value(mut order, 3),
-    ), 4);
+    assert.equal(
+        sum(
+            second = record_value(mut order, 1),
+            $trace = record_options(mut order),
+            first = record_value(mut order, 3),
+        ),
+        4,
+    );
     assert.equal(order, [1, 2, 3]);
 }
 
@@ -213,7 +249,7 @@ test "attachments work on methods closures and nested calls" {
     own counter = Counter { value: 10 };
     own direct = trace.span().reserve();
     assert.equal(counter.add(3, direct.id(), $trace = direct), 13);
-    own method = counter.add;
+    borrow method = counter.add;
     own bound = trace.span().reserve();
     assert.equal(method(4, bound.id(), $trace = bound), 14);
     own closure = (value: int, expected: trace.SpanId) -> int {
@@ -223,11 +259,18 @@ test "attachments work on methods closures and nested calls" {
     own closed = trace.span().reserve();
     assert.equal(closure(5, closed.id(), $trace = closed), 6);
     own nested = trace.span().reserve();
-    assert.equal(sum(
-        if (own_id($trace = trace.hidden()) == null) { 1 } else { 0 },
-        closure(2, nested.id(), $trace = nested),
-        $trace = trace.span(),
-    ), 4);
+    assert.equal(
+        sum(
+            if (own_id($trace = trace.hidden()) == null) {
+                1
+            } else {
+                0
+            },
+            closure(2, nested.id(), $trace = nested),
+            $trace = trace.span(),
+        ),
+        4,
+    );
 }
 
 function unsupported_native_does_not_leak(native: () -> trace.SpanId?) -> bool {

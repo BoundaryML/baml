@@ -56,7 +56,7 @@ class Cat {
 
 // Generic implementor: slot 0 realizes to the receiver's *structural* type
 // (`int[]`), and two instantiations of the same blanket impl stay distinct.
-implements<T> Kinded for T[] {}
+implement<T> Kinded for T[] {}
 
 // ─── Concrete receivers ───────────────────────────────────────────────────────
 
@@ -178,7 +178,7 @@ test "existential_dispatch_seeds_self_slot" {
 
 function bound_method_kind_name_fn() -> string {
     own d = Dog {};
-    own bm = d.kind_name;
+    borrow bm = d.kind_name;
     bm()
 }
 
@@ -215,8 +215,10 @@ interface Store<T> {
     /// and the associated type.
     function describe(self) -> string throws never {
         reflect.Type.of<Self>().to_string()
-            + "/" + reflect.Type.of<T>().to_string()
-            + "/" + reflect.Type.of<Self.Key>().to_string()
+            + "/"
+            + reflect.Type.of<T>().to_string()
+            + "/"
+            + reflect.Type.of<Self.Key>().to_string()
     }
 }
 
@@ -244,7 +246,10 @@ function shelf_describe_fn() -> string {
 }
 
 test "default_bypass_seeds_self_generic_and_assoc" {
-    assert.equal(shelf_describe_fn(), "override->self_frame_slot.IntShelf/int/string")
+    assert.equal(
+        shelf_describe_fn(),
+        "override->self_frame_slot.IntShelf/int/string",
+    )
 }
 
 function bin_describe_fn() -> string {
@@ -265,12 +270,12 @@ test "inherited_default_frame_carries_self_generic_and_assoc" {
 // own params.
 
 interface Marked {
-    function mark(self) -> string throws never
-    function is_self(self, other: unknown) -> bool throws never
-    function type_name(self) -> string throws never
+    function mark(self) -> string throws never;
+    function is_self(self, other: unknown) -> bool throws never;
+    function type_name(self) -> string throws never;
 }
 
-implements Marked for int {
+implement Marked for int {
     function mark(self) -> string throws never {
         "int"
     }
@@ -282,7 +287,7 @@ implements Marked for int {
     }
 }
 
-implements<T> Marked for T[] {
+implement<T> Marked for T[] {
     function mark(self) -> string throws never {
         "list"
     }

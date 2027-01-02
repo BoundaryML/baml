@@ -36,7 +36,7 @@ function a_pdf() -> pdf {
 // ── Group A: `is` on a bare media value ───────────────────────────────────────
 
 function image_is_image() -> string {
-    own v = an_image()
+    own v = an_image();
     `${v is image}|${v is audio}|${v is video}|${v is pdf}`
 }
 
@@ -45,7 +45,7 @@ test "media_is_image_positive_and_negatives" {
 }
 
 function audio_is_audio() -> string {
-    own v = an_audio()
+    own v = an_audio();
     `${v is image}|${v is audio}|${v is video}|${v is pdf}`
 }
 
@@ -54,7 +54,7 @@ test "media_is_audio_positive_and_negatives" {
 }
 
 function video_is_video() -> string {
-    own v = a_video()
+    own v = a_video();
     `${v is image}|${v is audio}|${v is video}|${v is pdf}`
 }
 
@@ -63,7 +63,7 @@ test "media_is_video_positive_and_negatives" {
 }
 
 function pdf_is_pdf() -> string {
-    own v = a_pdf()
+    own v = a_pdf();
     `${v is image}|${v is audio}|${v is video}|${v is pdf}`
 }
 
@@ -74,8 +74,8 @@ test "media_is_pdf_positive_and_negatives" {
 // A media value is not a string, an int, or a class — and a non-media value is
 // not media.
 function media_vs_non_media() -> string {
-    own img = an_image()
-    own s = "aGVsbG8="
+    own img = an_image();
+    own s = "aGVsbG8=";
     `${img is string}|${img is int}|${s is image}|${(42) is image}`
 }
 
@@ -86,7 +86,7 @@ test "media_is_disjoint_from_non_media" {
 // ── Group B: `string | image` — both directions ───────────────────────────────
 
 function string_or_image_holding_image_is() -> string {
-    own v: string | image = an_image()
+    own v: string | image = an_image();
     `${v is image}|${v is string}`
 }
 
@@ -95,7 +95,7 @@ test "string_or_image_holding_image_is" {
 }
 
 function string_or_image_holding_string_is() -> string {
-    own v: string | image = "hello"
+    own v: string | image = "hello";
     `${v is image}|${v is string}`
 }
 
@@ -106,9 +106,9 @@ test "string_or_image_holding_string_is" {
 // The `string` arm must not swallow the image — this is the exact shape an
 // `ai.Agent` answer takes.
 function string_or_image_match(own v: string | image) -> string {
-    match (v) {
-        borrow s: string => `text:${s}`,
-        borrow i: image => `image:${i.base64()}`,
+    match (own v) {
+        own s: string => `text:${s}`,
+        own i: image => `image:${i.base64()}`,
     }
 }
 
@@ -119,9 +119,9 @@ test "string_or_image_match_selects_by_kind" {
 
 // Arm order must not change the outcome.
 function string_or_image_match_reversed(own v: string | image) -> string {
-    match (v) {
-        borrow i: image => `image:${i.base64()}`,
-        borrow s: string => `text:${s}`,
+    match (own v) {
+        own i: image => `image:${i.base64()}`,
+        own s: string => `text:${s}`,
     }
 }
 
@@ -147,9 +147,9 @@ test "string_or_image_if_let_narrows" {
 // ── Group C: primitive media unions pick the right arm ────────────────────────
 
 function image_or_audio_match(own v: image | audio) -> string {
-    match (v) {
-        borrow i: image => `image:${i.base64()}`,
-        borrow a: audio => `audio:${a.base64()}`,
+    match (own v) {
+        own i: image => `image:${i.base64()}`,
+        own a: audio => `audio:${a.base64()}`,
     }
 }
 
@@ -161,9 +161,9 @@ test "image_or_audio_match_selects_by_kind" {
 // The audio arm is declared FIRST here: before the fix, the first-declared
 // media arm won for every media value.
 function audio_or_image_match(own v: image | audio) -> string {
-    match (v) {
-        borrow a: audio => `audio:${a.base64()}`,
-        borrow i: image => `image:${i.base64()}`,
+    match (own v) {
+        own a: audio => `audio:${a.base64()}`,
+        own i: image => `image:${i.base64()}`,
     }
 }
 
@@ -189,13 +189,15 @@ test "four_way_media_union_match" {
 }
 
 // A media union member alongside a class and a primitive.
-class Note { text: string }
+class Note {
+    text: string,
+}
 
 function mixed_union_match(own v: Note | image | int) -> string {
-    match (v) {
-        borrow n: Note => `note:${n.text}`,
-        borrow i: image => `image:${i.base64()}`,
-        borrow k: int => `int:${k}`,
+    match (own v) {
+        own n: Note => `note:${n.text}`,
+        own i: image => `image:${i.base64()}`,
+        own k: int => `int:${k}`,
     }
 }
 
@@ -208,12 +210,7 @@ test "media_in_mixed_union_match" {
 // ── Group D: iterating a union array ──────────────────────────────────────────
 
 function iterate_string_or_image() -> string {
-    own items: (string | image)[] = [
-        "one",
-        an_image(),
-        "two",
-        an_image(),
-    ];
+    own items: (string | image)[] = ["one", an_image(), "two", an_image()];
     own out: string[] = [];
     for (own item in items) {
         out.push(string_or_image_match(own item));
@@ -243,9 +240,9 @@ test "media_array_element_type_narrows" {
 // ── Group E: optional media ───────────────────────────────────────────────────
 
 function optional_image_match(own v: image?) -> string {
-    match (v) {
+    match (own v) {
         null => "none",
-        borrow i: image => `image:${i.base64()}`,
+        own i: image => `image:${i.base64()}`,
     }
 }
 

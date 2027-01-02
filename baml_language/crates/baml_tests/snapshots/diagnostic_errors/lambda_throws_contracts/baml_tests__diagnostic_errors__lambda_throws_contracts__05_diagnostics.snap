@@ -26,6 +26,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                              ─────
    ╰────
 
+  [type] E0221
+
+  × an `own` closure cannot `borrow` from its enclosing function
+   ╭─[contracts.baml:9:17]
+ 9 │     let mixed = () -> int throws OpenErrors | UnusedError { throw value };
+   ·                 ─────────────────────────────────────────────────────────
+   ╰────
+
   [type] E0097
 
   ⚠ extraneous throws declaration: UnusedError

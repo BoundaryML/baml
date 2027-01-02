@@ -2,6 +2,80 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × value is borrowed, not owned
+    ╭─[patterns_array_rest_binding.baml:11:5]
+ 11 │ ╭─▶     match (xs) {
+ 12 │ │           [let first, ..let rest, let last] => first + rest.length() + last,
+ 13 │ │           [..let all] => all.length()
+ 14 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_array_rest_binding.baml:12:10]
+ 12 │         [let first, ..let rest, let last] => first + rest.length() + last,
+    ·          ─────────
+    ╰────
+
+  [type] E0224
+
+  × cannot `borrow` an array rest slice; use `..` or `own`
+    ╭─[patterns_array_rest_binding.baml:12:23]
+ 12 │         [let first, ..let rest, let last] => first + rest.length() + last,
+    ·                       ────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_array_rest_binding.baml:12:23]
+ 12 │         [let first, ..let rest, let last] => first + rest.length() + last,
+    ·                       ────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_array_rest_binding.baml:12:33]
+ 12 │         [let first, ..let rest, let last] => first + rest.length() + last,
+    ·                                 ────────
+    ╰────
+
+  [type] E0224
+
+  × cannot `borrow` an array rest slice; use `..` or `own`
+    ╭─[patterns_array_rest_binding.baml:13:12]
+ 13 │         [..let all] => all.length()
+    ·            ───────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_array_rest_binding.baml:13:12]
+ 13 │         [..let all] => all.length()
+    ·            ───────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_array_rest_binding.baml:19:10]
+ 19 │         [let first, .._] => first,
+    ·          ─────────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[patterns_array_rest_binding.baml:25:12]
+ 25 │     let [..let rest: int[]] = [1, 2]
+    ·            ───────────────
+    ╰────
+
   [type] E0001
 
   × rest pattern `..` can only carry a binding; write `..let name` or `..let name: T[]`

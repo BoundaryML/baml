@@ -5,7 +5,7 @@
 // narrowed to a plainer function type, or a native higher-order builtin.
 
 interface OfpFormatter {
-    function format(self, value: string) -> string throws never
+    function format(self, value: string) -> string throws never;
 }
 
 class OfpFancy {
@@ -34,7 +34,7 @@ test "static_call_names_the_implementation_optional" {
 }
 
 function ofp_narrowed_method_value(f: OfpFormatter) -> string[] {
-    own render: (string) -> string throws never = f.format;
+    borrow render: (string) -> string throws never = f.format;
     ["Ada", "Bob"].map((s) -> { render(s) })
 }
 
@@ -55,7 +55,7 @@ function ofp_indirect_named_call() -> string {
     own fancy = OfpFancy {};
     // Drops `extra`, keeps `prefix`: the named slot must land on the
     // implementation's `prefix`, not its `extra`.
-    own render: (value: string, prefix?: string) -> string throws never = fancy.format;
+    borrow render: (value: string, prefix?: string) -> string throws never = fancy.format;
     render("Ada", prefix = "<")
 }
 

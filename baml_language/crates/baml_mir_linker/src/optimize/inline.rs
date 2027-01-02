@@ -23,7 +23,7 @@ use baml_bcu::{
         passes::inline::{
             Argument, Binding, Callable, KnownClosure, argument_local, bind_arguments, body_cost,
             callable_of, called_function, calls_a_value, loaded_type, read_through_captured_cell,
-            substitute, substitutes,
+            slot_ref_arg_callable, substitute, substitutes,
         },
     },
 };
@@ -468,7 +468,9 @@ fn passes_a_closure_to_inline(
         let (Operand::Copy(Place::Local(value)) | Operand::Move(Place::Local(value))) = arg else {
             return false;
         };
-        let Some(Callable::Closure(closure)) = callable_of(body, defs, arity, site, *value) else {
+        let Some(Callable::Closure(closure)) = callable_of(body, defs, arity, site, *value)
+            .or_else(|| slot_ref_arg_callable(body, defs, arity, site, *value))
+        else {
             return false;
         };
         let Some(lambda) = lambdas.get(closure.lambda) else {
@@ -693,6 +695,7 @@ fn splice(
     let return_is_read = count_local_uses(callee_body)[0] > 0;
     if let Place::Local(dest_local) = &destination
         && unwind.is_none()
+        && callee_body.blocks.iter().all(|b| b.unwind.is_none())
         && !return_is_read
         && !body.locals[dest_local.0].is_captured
         && body.locals[dest_local.0].ty == local_types[0]
@@ -711,9 +714,13 @@ fn splice(
     for source in &callee_body.blocks {
         let mut block = source.clone();
         block.id = BlockId(base + source.id.0);
-        block.unwind = unwind;
-        block.handling = handling;
-        block.shielded = shielded;
+        block.unwind = source.unwind.map(|u| BlockId(base + u.0)).or(unwind);
+        block.handling = source.handling.map(|h| BlockId(base + h.0)).or(handling);
+        block.landing = source.landing.map(|l| baml_bcu::mir::Landing {
+            error_local: local_map[l.error_local.0].expect("landing error local is mapped"),
+            context_local: local_map[l.context_local.0].expect("landing context local is mapped"),
+        });
+        block.shielded = source.shielded || shielded;
         block.inline = Some(match source.inline {
             Some(inner) => InlineScopeId::new(nested_scope_offset + inner.0),
             None => scope_id,
@@ -804,8 +811,9 @@ fn splice(
                 | Terminator::VirtualCall { unwind: edge, .. }
                 | Terminator::Await { unwind: edge, .. }
                 | Terminator::HeapCall { unwind: edge, .. } = term
+                    && edge.is_none()
                 {
-                    *edge = unwind;
+                    *edge = block.unwind;
                 }
             }
             None => {}

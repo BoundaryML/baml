@@ -5,17 +5,21 @@
 //! Which functions may be copied, and the copy itself, stay with each inliner:
 //! the compiler sees one package, the linker the whole program.
 
+use std::{convert::Infallible, ops::ControlFlow};
+
 use super::defines;
 use crate::{
     FuncId,
     mir::{
-        BasicBlock, BlockId, BoundFrame, CallLayout, CellId, Constant, IntrinsicOp, Local,
-        MirFunctionBody, Operand, Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind,
-        Terminator, TyTemplate, TypeTest,
+        AllocHeapOp, BasicBlock, BlockId, BoundFrame, CallHeapOp, CallLayout, CellId, Constant,
+        FallibleHeapOp, InlineHeapOp, IntrinsicOp, Local, MirFunctionBody, Operand, Place,
+        PureHeapOp, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind, Terminator,
+        TyTemplate, TypeTest,
         memory::{
             for_each_statement_template, for_each_terminator_template, walk_statement_type_slots,
             walk_terminator_type_slots,
         },
+        visit::{MirVisitor, PlaceUse},
     },
 };
 
@@ -68,6 +72,380 @@ pub struct KnownClosure {
 ///
 /// `defs` counts each local's definitions
 /// ([`count_local_defs`](super::count_local_defs)).
+/// Find the unique non-null assignment to `Place::Deref(CellId::Local(cell))`
+/// in `body`, ensuring that no other write or `FreshCell(cell)` can execute
+/// between that assignment and `use_at` (including across loop back-edges).
+fn unique_cell_write_reaching(
+    body: &MirFunctionBody,
+    cell: Local,
+    use_at: (BlockId, usize),
+) -> Option<((BlockId, usize), &Rvalue)> {
+    let mut found: Option<((BlockId, usize), &Rvalue)> = None;
+    for block in &body.blocks {
+        for (index, stmt) in block.statements.iter().enumerate() {
+            if let StatementKind::Assign {
+                destination: Place::Deref(CellId::Local(local)),
+                value,
+            } = &stmt.kind
+                && *local == cell
+                && !matches!(value, Rvalue::Use(Operand::Constant(Constant::Null)))
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(((block.id, index), value));
+            }
+        }
+    }
+    let (write_at, value) = found?;
+    let overwrites_cell = |stmt: &Statement| match &stmt.kind {
+        StatementKind::FreshCell { local, .. } => *local == cell,
+        StatementKind::Assign {
+            destination: Place::Deref(CellId::Local(local)) | Place::Local(local),
+            ..
+        } => *local == cell,
+        _ => false,
+    };
+    if statement_between(body, write_at, use_at, overwrites_cell) {
+        return None;
+    }
+    Some((write_at, value))
+}
+
+/// Trace a single-def `SlotRef` chain back to a `SlotRefNewCell(cell)` whose
+/// underlying cell has a single non-null write reaching `load_at` and never
+/// escapes through any `SlotRefStore`, call, closure, or aggregate.
+fn unmutated_slot_ref_cell(
+    body: &MirFunctionBody,
+    defs: &[usize],
+    arity: usize,
+    start: Local,
+    load_at: (BlockId, usize),
+) -> Option<((BlockId, usize), Local)> {
+    let mut chain = Vec::new();
+    let mut cur = start;
+    let (new_cell_at, cell) = 'find_cell: {
+        for _ in 0..body.locals.len() {
+            if cur.0 <= arity || defs[cur.0] != 1 || chain.contains(&cur) {
+                return None;
+            }
+            chain.push(cur);
+            let (at, def) = body.blocks.iter().find_map(|block| {
+                block
+                    .statements
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, statement)| match &statement.kind {
+                        StatementKind::Assign {
+                            destination: Place::Local(local),
+                            value: definition,
+                        } if *local == cur => Some(((block.id, index), definition)),
+                        _ => None,
+                    })
+            })?;
+            if let Some(src) = def.moved_local() {
+                cur = src;
+                continue;
+            }
+            if let Rvalue::Heap {
+                op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewCell),
+                args,
+            } = def
+                && let [Operand::Copy(Place::Local(cell)) | Operand::Move(Place::Local(cell))] =
+                    args.as_slice()
+            {
+                break 'find_cell (at, *cell);
+            }
+            return None;
+        }
+        return None;
+    };
+
+    if cell.0 <= arity {
+        return None;
+    }
+
+    // Verify no local in `chain` escapes or is passed to `SlotRefStore`, and
+    // `cell` is only referenced bare by its single `SlotRefNewCell` (plus any
+    // `FreshCell` setup before the write).
+    let mut cell_slot_ref_uses = 0usize;
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::FreshCell { local, .. } if *local == cell => continue,
+                StatementKind::Assign {
+                    destination: Place::Local(dst),
+                    value,
+                } if chain.contains(dst) => {
+                    if let Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewCell),
+                        args,
+                    } = value
+                        && matches!(
+                            args.as_slice(),
+                            [Operand::Copy(Place::Local(c)) | Operand::Move(Place::Local(c))]
+                                if *c == cell
+                        )
+                    {
+                        cell_slot_ref_uses += 1;
+                        continue;
+                    }
+                    if value.moved_local().is_some_and(|src| chain.contains(&src)) {
+                        continue;
+                    }
+                    return None;
+                }
+                _ => {
+                    let mut bad = false;
+                    crate::mir::visit::MirVisitor::visit_statement_kind(
+                        &mut CheckSlotRefUse {
+                            chain: &chain,
+                            cell,
+                            bad: &mut bad,
+                        },
+                        &stmt.kind,
+                    );
+                    if bad {
+                        return None;
+                    }
+                }
+            }
+        }
+        if let Some(term) = &block.terminator {
+            if let Terminator::HeapCall {
+                op: CallHeapOp::Fallible(FallibleHeapOp::SlotRefLoad),
+                args,
+                ..
+            } = term
+                && matches!(
+                    args.as_slice(),
+                    [Operand::Copy(Place::Local(sr)) | Operand::Move(Place::Local(sr))]
+                        if chain.contains(sr)
+                )
+            {
+                continue;
+            }
+            let mut bad = false;
+            crate::mir::visit::MirVisitor::visit_terminator(
+                &mut CheckSlotRefUse {
+                    chain: &chain,
+                    cell,
+                    bad: &mut bad,
+                },
+                term,
+            );
+            if bad {
+                return None;
+            }
+        }
+    }
+
+    if cell_slot_ref_uses != 1 {
+        return None;
+    }
+
+    let (write_at, _) = unique_cell_write_reaching(body, cell, new_cell_at)?;
+    // Also ensure nothing re-initializes the cell between `write_at` and `load_at`.
+    let _ = unique_cell_write_reaching(body, cell, load_at)?;
+    Some((write_at, cell))
+}
+
+struct CheckSlotRefUse<'a> {
+    chain: &'a [Local],
+    cell: Local,
+    bad: &'a mut bool,
+}
+
+impl<'m> MirVisitor<'m> for CheckSlotRefUse<'_> {
+    fn visit_place(&mut self, place: &'m Place, _use: PlaceUse) -> ControlFlow<Infallible> {
+        match place {
+            Place::Local(local) if self.chain.contains(local) || *local == self.cell => {
+                *self.bad = true;
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// If `local` is a `SlotRefNewCell(cell)` argument whose cell is assigned a
+/// known closure, return that closure. Used only as an inlining heuristic
+/// before the callee is spliced in.
+pub fn slot_ref_arg_callable(
+    body: &MirFunctionBody,
+    defs: &[usize],
+    arity: usize,
+    site: BlockId,
+    sr: Local,
+) -> Option<Callable> {
+    if sr.0 <= arity || defs[sr.0] != 1 {
+        return None;
+    }
+    let (new_cell_at, cell) = body.blocks.iter().find_map(|block| {
+        block
+            .statements
+            .iter()
+            .enumerate()
+            .find_map(|(index, stmt)| match &stmt.kind {
+                StatementKind::Assign {
+                    destination: Place::Local(local),
+                    value:
+                        Rvalue::Heap {
+                            op: InlineHeapOp::Alloc(AllocHeapOp::SlotRefNewCell),
+                            args,
+                        },
+                } if *local == sr => match args.as_slice() {
+                    [Operand::Copy(Place::Local(cell)) | Operand::Move(Place::Local(cell))] => {
+                        Some(((block.id, index), *cell))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+    })?;
+    if cell.0 <= arity {
+        return None;
+    }
+    let (at, def) = unique_cell_write_reaching(body, cell, new_cell_at)?;
+    if let Some(src) = def.moved_local() {
+        return callable_of(body, defs, arity, at.0, src);
+    }
+    callable_from_rvalue(
+        body,
+        defs,
+        arity,
+        &[(site, body.blocks[site.0].statements.len()), at],
+        def,
+    )
+}
+
+fn callable_from_rvalue(
+    body: &MirFunctionBody,
+    defs: &[usize],
+    arity: usize,
+    steps: &[(BlockId, usize)],
+    definition: &Rvalue,
+) -> Option<Callable> {
+    match definition {
+        Rvalue::MakeClosure {
+            lambda_idx,
+            captures,
+            ..
+        } => {
+            let cells = captures
+                .iter()
+                .map(|capture| match capture {
+                    Operand::Copy(place) | Operand::Move(place) => {
+                        CellId::try_from(place.clone()).ok()
+                    }
+                    Operand::Constant(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let captured: Vec<Local> = cells.iter().filter_map(CellId::local).collect();
+            if !captured.is_empty()
+                && steps
+                    .windows(2)
+                    .any(|step| fresh_cell_between(body, step[1], step[0], &captured))
+            {
+                return None;
+            }
+            Some(Callable::Closure(KnownClosure {
+                lambda: *lambda_idx,
+                cells,
+            }))
+        }
+        Rvalue::Use(Operand::Constant(Constant::Function(func_id)))
+        | Rvalue::Widen(Operand::Constant(Constant::Function(func_id)))
+        | Rvalue::Narrow(Operand::Constant(Constant::Function(func_id))) => {
+            Some(Callable::Function(*func_id, Vec::new()))
+        }
+        Rvalue::Use(Operand::Constant(Constant::GenericFunction { func, type_args }))
+        | Rvalue::Widen(Operand::Constant(Constant::GenericFunction { func, type_args }))
+        | Rvalue::Narrow(Operand::Constant(Constant::GenericFunction { func, type_args })) => {
+            Some(Callable::Function(*func, type_args.clone()))
+        }
+        // The method's frame is the receiver's class arguments, which
+        // are not written here: a body that reads them keeps its call.
+        Rvalue::MakeBoundMethod {
+            func,
+            receiver:
+                receiver @ (Operand::Copy(Place::Local(bound)) | Operand::Move(Place::Local(bound))),
+            frame: BoundFrame::Receiver,
+        } => {
+            // The value was bound to what the receiver's local held
+            // then, so the local must hold it still: a parameter never
+            // written, or a local written once.
+            let written = defs[bound.0];
+            let unchanged = if bound.0 <= arity {
+                written == 0
+            } else {
+                written == 1
+            };
+            (unchanged && !body.locals[bound.0].is_captured)
+                .then(|| Callable::BoundMethod(*func, receiver.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `statement` is a pure borrow-tag update on `target` (`target =
+/// mark_borrowed(target)` or `target = copy tmp` where `tmp =
+/// mark_borrowed(target)`).
+fn is_self_borrow_tag_update(
+    body: &MirFunctionBody,
+    defs: &[usize],
+    target: Local,
+    stmt: &Statement,
+) -> bool {
+    let StatementKind::Assign {
+        destination: Place::Local(dst),
+        value,
+    } = &stmt.kind
+    else {
+        return false;
+    };
+    if *dst != target {
+        return false;
+    }
+    let is_tag_of_target = |rv: &Rvalue| {
+        matches!(
+            rv,
+            Rvalue::Heap {
+                op: InlineHeapOp::Pure(PureHeapOp::MarkBorrowed | PureHeapOp::ClearBorrowed),
+                args,
+            } if matches!(
+                args.as_slice(),
+                [Operand::Copy(Place::Local(src)) | Operand::Move(Place::Local(src))] if *src == target
+            )
+        )
+    };
+    if is_tag_of_target(value) {
+        return true;
+    }
+    if let Some(tmp) = value.moved_local()
+        && defs[tmp.0] == 1
+    {
+        return body.blocks.iter().any(|block| {
+            block.statements.iter().any(|s| {
+                matches!(
+                    &s.kind,
+                    StatementKind::Assign {
+                        destination: Place::Local(local),
+                        value: rv,
+                    } if *local == tmp && is_tag_of_target(rv)
+                )
+            })
+        });
+    }
+    false
+}
+
+/// The closure, function, or bound method `value` holds at `site`, if it
+/// reaches `site` from one creation without being overwritten or having a
+/// captured local reboxed in between.
+///
+/// `defs` counts each local's definitions
+/// ([`count_local_defs`](super::count_local_defs)).
 pub fn callable_of(
     body: &MirFunctionBody,
     defs: &[usize],
@@ -81,10 +459,22 @@ pub fn callable_of(
     // A copy chain cannot be longer than the body has locals.
     for _ in 0..body.locals.len() {
         // A parameter also holds what the caller passed.
-        if value.0 <= arity || defs[value.0] != 1 {
+        if value.0 <= arity {
             return None;
         }
-        let (at, definition) = body.blocks.iter().find_map(|block| {
+        let self_tag_updates = if defs[value.0] > 1 {
+            body.blocks
+                .iter()
+                .flat_map(|block| &block.statements)
+                .filter(|stmt| is_self_borrow_tag_update(body, defs, value, stmt))
+                .count()
+        } else {
+            0
+        };
+        if defs[value.0] != 1 + self_tag_updates {
+            return None;
+        }
+        let found = body.blocks.iter().find_map(|block| {
             block
                 .statements
                 .iter()
@@ -93,72 +483,63 @@ pub fn callable_of(
                     StatementKind::Assign {
                         destination: Place::Local(local),
                         value: definition,
-                    } if *local == value => Some(((block.id, index), definition)),
+                    } if *local == value
+                        && !is_self_borrow_tag_update(body, defs, value, statement) =>
+                    {
+                        Some(((block.id, index), definition))
+                    }
                     _ => None,
                 })
-        })?;
+        });
+        let (at, definition) = if let Some(pair) = found {
+            pair
+        } else {
+            // Also see through `slot_ref_load(sr)` when `sr` points to a
+            // single-def local cell that is never mutated through any SlotRef.
+            let (load_at, sr) = body.blocks.iter().find_map(|block| {
+                if let Some(Terminator::HeapCall {
+                    op: CallHeapOp::Fallible(FallibleHeapOp::SlotRefLoad),
+                    args,
+                    destination: Place::Local(local),
+                    ..
+                }) = &block.terminator
+                    && *local == value
+                    && let [Operand::Copy(Place::Local(sr)) | Operand::Move(Place::Local(sr))] =
+                        args.as_slice()
+                {
+                    Some(((block.id, block.statements.len()), *sr))
+                } else {
+                    None
+                }
+            })?;
+            steps.push(load_at);
+            let (write_at, cell) = unmutated_slot_ref_cell(body, defs, arity, sr, load_at)?;
+            let def = match &body.blocks[write_at.0.0].statements[write_at.1].kind {
+                StatementKind::Assign {
+                    destination: Place::Deref(CellId::Local(local)),
+                    value: def,
+                } if *local == cell => def,
+                _ => return None,
+            };
+            (write_at, def)
+        };
         steps.push(at);
-        // A change of type moves the same closure.
+        // A change of type or borrow tag moves the same closure.
         if let Some(source) = definition.moved_local() {
             value = source;
             continue;
         }
-        match definition {
-            Rvalue::MakeClosure {
-                lambda_idx,
-                captures,
-                ..
-            } => {
-                let cells = captures
-                    .iter()
-                    .map(|capture| match capture {
-                        Operand::Copy(place) | Operand::Move(place) => {
-                            CellId::try_from(place.clone()).ok()
-                        }
-                        Operand::Constant(_) => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let captured: Vec<Local> = cells.iter().filter_map(CellId::local).collect();
-                if !captured.is_empty()
-                    && steps
-                        .windows(2)
-                        .any(|step| fresh_cell_between(body, step[1], step[0], &captured))
-                {
-                    return None;
-                }
-                return Some(Callable::Closure(KnownClosure {
-                    lambda: *lambda_idx,
-                    cells,
-                }));
-            }
-            Rvalue::Use(Operand::Constant(Constant::Function(func_id))) => {
-                return Some(Callable::Function(*func_id, Vec::new()));
-            }
-            Rvalue::Use(Operand::Constant(Constant::GenericFunction { func, type_args })) => {
-                return Some(Callable::Function(*func, type_args.clone()));
-            }
-            // The method's frame is the receiver's class arguments, which
-            // are not written here: a body that reads them keeps its call.
-            Rvalue::MakeBoundMethod {
-                func,
-                receiver:
-                    receiver @ (Operand::Copy(Place::Local(bound)) | Operand::Move(Place::Local(bound))),
-                frame: BoundFrame::Receiver,
-            } => {
-                // The value was bound to what the receiver's local held
-                // then, so the local must hold it still: a parameter never
-                // written, or a local written once.
-                let written = defs[bound.0];
-                let unchanged = if bound.0 <= arity {
-                    written == 0
-                } else {
-                    written == 1
-                };
-                return (unchanged && !body.locals[bound.0].is_captured)
-                    .then(|| Callable::BoundMethod(*func, receiver.clone()));
-            }
-            _ => return None,
+        if let Rvalue::Heap {
+            op: InlineHeapOp::Pure(PureHeapOp::MarkBorrowed | PureHeapOp::ClearBorrowed),
+            args,
+        } = definition
+            && let [Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source))] =
+                args.as_slice()
+        {
+            value = *source;
+            continue;
         }
+        return callable_from_rvalue(body, defs, arity, &steps, definition);
     }
     None
 }
@@ -181,7 +562,8 @@ fn statement_between(
     if from.0 == to.0 && from.1 < to.1 {
         return any_match(&start.statements[from.1 + 1..to.1]);
     }
-    if any_match(&start.statements[from.1 + 1..]) || any_match(&end.statements[..to.1]) {
+    let after_from = (from.1 + 1).min(start.statements.len());
+    if any_match(&start.statements[after_from..]) || any_match(&end.statements[..to.1]) {
         return true;
     }
     // A throw or panic anywhere in a block continues at its handler.
@@ -471,15 +853,6 @@ pub fn body_cost(
     let mut reads_frame_types = false;
     let mut cost = 0;
     for block in &body.blocks {
-        // Handlers, `defer` pads and shielded code are tables keyed by the
-        // callee's own blocks.
-        if block.unwind.is_some()
-            || block.handling.is_some()
-            || block.landing.is_some()
-            || block.shielded
-        {
-            return None;
-        }
         for statement in &block.statements {
             match &statement.kind {
                 kind if kind.is_hidden_trace_hook() => {}
@@ -506,7 +879,7 @@ pub fn body_cost(
         match terminator {
             // A suspension is resumed, cancelled and attributed by frame,
             // and a call to an I/O function is one.
-            Terminator::Spawn { .. } | Terminator::Await { .. } | Terminator::Rethrow { .. } => {
+            Terminator::Spawn { .. } | Terminator::Await { .. } => {
                 return None;
             }
             Terminator::HeapCall { op, .. } if op.may_suspend() => {

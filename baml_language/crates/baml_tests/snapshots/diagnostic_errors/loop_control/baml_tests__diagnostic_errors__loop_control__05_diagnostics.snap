@@ -91,6 +91,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ·         ─────────
      ╰────
 
+  [type] E0212
+
+  × `a` is only a look
+     ╭─[loop_control.baml:119:13]
+ 119 │         a = 2;
+     ·             ─
+     ╰────
+
   [type] E0187
 
   × `break` outside of a loop

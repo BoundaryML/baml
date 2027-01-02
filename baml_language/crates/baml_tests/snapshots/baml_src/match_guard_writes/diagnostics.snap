@@ -5,8 +5,8 @@ source: crates/baml_tests/src/corpus.rs
   [type] E0167
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
-    ╭─[guard_writes.baml:8:26]
-  8 │ ╭─▶         let s: string if {
+    ╭─[guard_writes.baml:8:29]
+  8 │ ╭─▶         borrow s: string if {
   9 │ │               v = 7;
  10 │ │               false
  11 │ ╰─▶         } =>
@@ -18,8 +18,8 @@ source: crates/baml_tests/src/corpus.rs
   [type] E0167
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
-    ╭─[guard_writes.baml:22:26]
- 22 │ ╭─▶         let s: string if {
+    ╭─[guard_writes.baml:22:29]
+ 22 │ ╭─▶         borrow s: string if {
  23 │ │               v = 7;
  24 │ │               false
  25 │ ╰─▶         } =>
@@ -31,8 +31,8 @@ source: crates/baml_tests/src/corpus.rs
   [type] E0167
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
-    ╭─[guard_writes.baml:47:30]
- 47 │ ╭─▶             let s: string if {
+    ╭─[guard_writes.baml:47:33]
+ 47 │ ╭─▶             borrow s: string if {
  48 │ │                   v = 7;
  49 │ │                   false
  50 │ ╰─▶             } =>

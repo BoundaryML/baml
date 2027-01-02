@@ -36,6 +36,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──
     ╰────
 
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[list_map_spread_operands.baml:35:5]
+ 35 │     [...xs]
+    ·     ───────
+    ╰────
+
   [type] E0190
 
   × cannot spread a value of type `unknown` into a list: the operand of `...` must be a list; narrow the value first (`match`, or an `is` test on a local)
@@ -44,12 +52,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──
     ╰────
 
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[list_map_spread_operands.baml:39:5]
+ 39 │     [...xs]
+    ·     ───────
+    ╰────
+
   [type] E0190
 
   × cannot spread a value of type `baml.json.json` into a list: the operand of `...` must be a list; narrow the value first (`match`, or an `is` test on a local)
     ╭─[list_map_spread_operands.baml:39:9]
  39 │     [...xs]
     ·         ──
+    ╰────
+
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[list_map_spread_operands.baml:43:5]
+ 43 │     [...xs]
+    ·     ───────
     ╰────
 
   [type] E0190
@@ -92,6 +116,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ─
     ╰────
 
+  [type] E0209
+
+  × `xs` is borrowed, not owned
+    ╭─[list_map_spread_operands.baml:63:5]
+ 63 │     [...xs]
+    ·     ───────
+    ╰────
+
   [type] E0190
 
   × cannot spread a value of type `T` into a list: the operand of `...` must be a list; a type parameter is never known to be one
@@ -124,6 +156,14 @@ source: crates/baml_tests/src/generated_tests.rs
  75 │     ["a", ...xs]
     ·              ─┬
     ·               ╰── expected `"a" | "b"`, found `string`: every element of the spread list must fit the list being built
+    ╰────
+
+  [type] E0212
+
+  × `m` is only a look
+    ╭─[list_map_spread_operands.baml:81:5]
+ 81 │     { ...m }
+    ·     ────────
     ╰────
 
   [type] E0190

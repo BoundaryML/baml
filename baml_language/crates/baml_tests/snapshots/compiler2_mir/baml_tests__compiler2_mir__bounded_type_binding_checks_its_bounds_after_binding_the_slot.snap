@@ -28,9 +28,17 @@ fn user.checked(t: reflect.Type) -> bool {
     let _8: string
     let _9: reflect.Type
     let _10: bool
-    let _11: null | Bound
+    let _11: bool
+    let _12: bool
+    let _13: null
+    let _14: unknown // checked unknown
+    let _15: baml.errors.Context
+    let _16: bool
+    let _17: null
 
     bb0: {
+        _11 = const false;
+        _5 = const null;
         bind_type(0 as 1, copy _1);
         _2 = load_type(#0);
         _3 = satisfies_bound(copy _2, user.Named);
@@ -44,13 +52,15 @@ fn user.checked(t: reflect.Type) -> bool {
 
     bb2: {
         _0 = const false;
-        goto -> bb8;
+        goto -> bb11;
     }
 
-    bb3: {
+    bb3 [unwind bb12]: {
+        _11 = const false;
         _5 = widen const null; // null -> null | Bound
+        _11 = const true;
         _9 = load_type(#0);
-        _8 = call const fn user.erase<copy _9>() -> [bb4];
+        _8 = call const fn user.erase<copy _9>() -> [bb4, unwind: bb12];
     }
 
     bb4: {
@@ -64,8 +74,7 @@ fn user.checked(t: reflect.Type) -> bool {
     }
 
     bb6: {
-        _11 = copy _5;
-        _10 = is_type(copy _11, null);
+        _10 = is_type(copy _5, null);
         _6 = copy _10;
         goto -> bb7;
     }
@@ -76,7 +85,38 @@ fn user.checked(t: reflect.Type) -> bool {
     }
 
     bb8: {
+        _11 = const false;
+        goto -> bb9;
+    }
+
+    bb9 [shielded]: {
+        _12 = heap.is_owned(copy _5);
+        branch copy _12 -> [bb10, bb11];
+    }
+
+    bb10 [unwind bb12] [shielded]: {
+        _13 = call const fn baml._drop_dynamic(copy _5) -> [bb11, unwind: bb12];
+    }
+
+    bb11: {
         return;
+    }
+
+    bb12 [landing _14, _15] [handling bb12] [shielded]: {
+        branch copy _11 -> [bb13, bb15];
+    }
+
+    bb13 [handling bb12] [shielded]: {
+        _16 = heap.is_owned(copy _5);
+        branch copy _16 -> [bb14, bb15];
+    }
+
+    bb14 [handling bb12] [shielded]: {
+        _17 = call const fn baml._drop_dynamic(copy _5) -> [bb15];
+    }
+
+    bb15 [handling bb12] [shielded]: {
+        rethrow copy _14 with copy _15;
     }
 }
 

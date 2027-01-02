@@ -5,7 +5,9 @@
 // ── Unchanged text survives edits ───────────────────────────────────────────
 
 function edit_zero_offset_spellings() -> string {
-    own table = baml.toml.Table.parse("z = 1979-05-27T07:32:00Z # UTC\nplus = 1979-05-27T07:32:00+00:00 # keep offset\nminus = 1979-05-27T07:32:00-00:00\nedit = 1 # edit this\n");
+    own table = baml.toml.Table.parse(
+        "z = 1979-05-27T07:32:00Z # UTC\nplus = 1979-05-27T07:32:00+00:00 # keep offset\nminus = 1979-05-27T07:32:00-00:00\nedit = 1 # edit this\n",
+    );
     table.set("edit", 2);
     table.to_string()
 }
@@ -22,17 +24,25 @@ function edit_unchanged_source() -> string {
 }
 
 test "unchanged_document_roundtrips_exactly" {
-    assert.equal(baml.toml.Table.parse(edit_unchanged_source()).to_string(), edit_unchanged_source())
+    assert.equal(
+        baml.toml.Table.parse(edit_unchanged_source()).to_string(),
+        edit_unchanged_source(),
+    )
 }
 
 test "missing_key_reads_as_null" {
-    assert.equal(baml.toml.Table.parse(edit_unchanged_source()).get("missing"), null)
+    assert.equal(
+        baml.toml.Table.parse(edit_unchanged_source()).get("missing"),
+        null,
+    )
 }
 
 // ── Setting every TOML type ─────────────────────────────────────────────────
 
 function edit_every_toml_type() -> baml.toml.Table {
-    own doc = baml.toml.Table.parse("# config\nname = 'app' # unchanged\ncount = 0x10 # workers\nratio = 1.0\nready = false\n[service] # settings\nport = 8080\n");
+    own doc = baml.toml.Table.parse(
+        "# config\nname = 'app' # unchanged\ncount = 0x10 # workers\nratio = 1.0\nready = false\n[service] # settings\nport = 8080\n",
+    );
     doc.items["count"] = 32;
     doc.set("ratio", 2.5);
     doc.set("ready", true);
@@ -40,8 +50,14 @@ function edit_every_toml_type() -> baml.toml.Table {
     doc.set("values", own values);
     doc.set("day", baml.time.PlainDate.parse("2026-10-03"));
     doc.set("time", baml.time.PlainTime.parse("12:30:00.123"));
-    doc.set("local", baml.time.PlainDateTime.parse("2026-10-03T12:30:00"));
-    doc.set("offset", baml.time.ZonedDateTime.parse("2026-10-03T12:30:00-07:00"));
+    doc.set(
+        "local",
+        baml.time.PlainDateTime.parse("2026-10-03T12:30:00"),
+    );
+    doc.set(
+        "offset",
+        baml.time.ZonedDateTime.parse("2026-10-03T12:30:00-07:00"),
+    );
     doc.table("service").set("port", 9000);
     doc
 }
@@ -71,9 +87,13 @@ test "edits_of_every_toml_type_reparse" {
 // ── Nested arrays, inline tables and arrays of tables ───────────────────────
 
 function edit_nested_array_and_inline() -> string {
-    own doc = baml.toml.Table.parse("nums = [\n  1, # first\n  2, # second\n]\ninline = { count=1, flag = true } # inline\n[[servers]] # server\nport = 8080 # port\n");
+    own doc = baml.toml.Table.parse(
+        "nums = [\n  1, # first\n  2, # second\n]\ninline = { count=1, flag = true } # inline\n[[servers]] # server\nport = 8080 # port\n",
+    );
     match (borrow mut doc.items["nums"]) {
-        borrow mut values: baml.toml.Item[] => { values[1] = 3; },
+        borrow mut values: baml.toml.Item[] => {
+            values[1] = 3;
+        },
         _ => baml.sys.panic("array missing"),
     };
     doc.table("inline").set("flag", false);
@@ -81,7 +101,9 @@ function edit_nested_array_and_inline() -> string {
     match (borrow mut doc.items["servers"]) {
         borrow mut servers: baml.toml.Item[] => {
             match (borrow mut servers[0]) {
-                borrow mut server: baml.toml.Table => { server.set("port", 9000); },
+                borrow mut server: baml.toml.Table => {
+                    server.set("port", 9000);
+                },
                 _ => baml.sys.panic("server missing"),
             };
         },
@@ -107,7 +129,9 @@ test "nested_inline_table_edit_reparses" {
 }
 
 function edit_empty_arrays_of_tables() -> baml.toml.Table {
-    own doc = baml.toml.Table.parse("[[servers]]\nport = 8080\n[[cluster.nodes]]\nname = 'primary'\n");
+    own doc = baml.toml.Table.parse(
+        "[[servers]]\nport = 8080\n[[cluster.nodes]]\nname = 'primary'\n",
+    );
     own empty_servers: baml.toml.Item[] = [];
     own empty_nodes: baml.toml.Item[] = [];
     doc.set("servers", own empty_servers);
@@ -123,8 +147,14 @@ function edit_item_array_length(item: baml.toml.Item?) -> int {
 }
 
 test "empty_arrays_of_tables_keep_their_keys" {
-    assert.equal(edit_item_array_length(edit_empty_arrays_of_tables().get("servers")), 0);
-    assert.equal(edit_item_array_length(edit_empty_arrays_of_tables().table("cluster").get("nodes")), 0)
+    assert.equal(
+        edit_item_array_length(edit_empty_arrays_of_tables().get("servers")),
+        0,
+    );
+    assert.equal(
+        edit_item_array_length(edit_empty_arrays_of_tables().table("cluster").get("nodes")),
+        0,
+    )
 }
 
 // ── Creating, removing and renaming keys ────────────────────────────────────
@@ -170,7 +200,12 @@ test "new_table_serializes_empty" {
 
 function edit_rename_onto_existing_key() -> bool {
     own doc = baml.toml.Table.parse("a = 1\nb = 2\n");
-    { doc.rename("a", "b"); false } catch (e) { baml.errors.InvalidArgument => doc.get("a") == 1 && doc.get("b") == 2 }
+    {
+        doc.rename("a", "b");
+        false
+    } catch (e) {
+        baml.errors.InvalidArgument => doc.get("a") == 1 && doc.get("b") == 2,
+    }
 }
 
 test "rename_onto_an_existing_key_throws_and_changes_nothing" {
@@ -179,21 +214,45 @@ test "rename_onto_an_existing_key_throws_and_changes_nothing" {
 
 function edit_table_of_a_scalar() -> bool {
     own doc = baml.toml.Table.parse("a = 1\nb = 2\n");
-    { doc.table("a"); false } catch (e) { baml.errors.InvalidArgument => doc.get("a") == 1 && doc.get("b") == 2 }
+    {
+        doc.table("a");
+        false
+    } catch (e) {
+        baml.errors.InvalidArgument => doc.get("a") == 1 && doc.get("b") == 2,
+    }
 }
 
 test "table_of_a_scalar_key_throws_and_changes_nothing" {
     assert.is_true(edit_table_of_a_scalar())
 }
 
-function edit_serialize_cycle() -> bool {
-    own cycle = baml.toml.Table.new();
-    cycle.set("self", cycle);
-    { cycle.to_string(); false } catch (e) { baml.panics.UserPanic => true }
+function edit_serialize_cycle_rejected() -> void throws never {
+    own _ = reflect.Package._compile(
+        { "main.baml": `
+            function bad() -> string {
+                own cycle = baml.toml.Table.new();
+                cycle.set("self", own cycle);
+                cycle.to_string()
+            }
+        ` },
+        {},
+        {},
+    ) catch (err) {
+        reflect.errors.CompilationError => {
+            assert.is_true(err.diagnostics.length() > 0);
+            for (borrow d in err.diagnostics) {
+                if (d.code == "E0215") {
+                    return;
+                }
+            }
+            baml.sys.panic("expected E0215 for cyclic TOML table")
+        },
+    };
+    baml.sys.panic("expected cyclic TOML table to fail compilation")
 }
 
 test "serializing_a_cyclic_table_panics" {
-    assert.is_true(edit_serialize_cycle())
+    edit_serialize_cycle_rejected()
 }
 
 // ── Comments follow values, never names ─────────────────────────────────────
@@ -219,7 +278,10 @@ function edit_rename_back_and_forth() -> string {
 }
 
 test "renaming_a_key_back_restores_the_source" {
-    assert.equal(edit_rename_back_and_forth(), "\"quoted\" = 'value' # unchanged\nother = 0x10\n")
+    assert.equal(
+        edit_rename_back_and_forth(),
+        "\"quoted\" = 'value' # unchanged\nother = 0x10\n",
+    )
 }
 
 function edit_remove_renamed_then_reintroduce() -> string {
@@ -233,9 +295,17 @@ function edit_remove_renamed_then_reintroduce() -> string {
 }
 
 test "removed_renamed_key_does_not_donate_comments_to_a_new_key" {
-    assert.is_true(!edit_remove_renamed_then_reintroduce().includes("# removed"));
-    assert.contains(edit_remove_renamed_then_reintroduce(), "keep = 2 # retained");
-    assert.equal(baml.toml.Table.parse(edit_remove_renamed_then_reintroduce()).get("new"), 9)
+    assert.is_true(
+        !edit_remove_renamed_then_reintroduce().includes("# removed"),
+    );
+    assert.contains(
+        edit_remove_renamed_then_reintroduce(),
+        "keep = 2 # retained",
+    );
+    assert.equal(
+        baml.toml.Table.parse(edit_remove_renamed_then_reintroduce()).get("new"),
+        9,
+    )
 }
 
 function edit_remove_then_set() -> string {
@@ -273,7 +343,12 @@ function edit_remove_then_recreate_table() -> string {
 
 test "a_removed_then_recreated_table_has_no_old_comments" {
     assert.is_true(!edit_remove_then_recreate_table().includes("# removed"));
-    assert.equal(baml.toml.Table.parse(edit_remove_then_recreate_table()).table("server").get("port"), 9090)
+    assert.equal(
+        baml.toml.Table.parse(edit_remove_then_recreate_table())
+            .table("server")
+            .get("port"),
+        9090,
+    )
 }
 
 // ── JSON conversion ─────────────────────────────────────────────────────────

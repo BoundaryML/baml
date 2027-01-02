@@ -82,6 +82,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                                                  ────────
     ╰────
 
+  [type] E0209
+
+  × `t` is borrowed, not owned
+    ╭─[immutable.baml:11:62]
+ 11 │ function nested_bounds(t: ((int, string), bool)) -> string { t.0.2 }
+    ·                                                              ─────
+    ╰────
+
   [type] E0001
 
   × tuple slot 2 is out of range for `(int, string)` (arity 2)
@@ -121,6 +129,14 @@ source: crates/baml_tests/src/generated_tests.rs
  15 │ function direct_slot(t: ((int) -> int,)) -> int { t.0(1) }
     ·                                                   ───
     ╰────
+
+  [type] E0209
+
+  × `t` is borrowed, not owned
+   ╭─[tuples.baml:1:55]
+ 1 │ function slot_out_of_range(t: (int, string)) -> int { t.2 }
+   ·                                                       ───
+   ╰────
 
   [type] E0001
 
@@ -195,6 +211,24 @@ source: crates/baml_tests/src/generated_tests.rs
  25 │ ╰─▶     }
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:23:16]
+ 23 │         (true, let _b: true) => 1,
+    ·                ────────────
+    ╰────
+
+  [type] E0209
+
+  × value is borrowed, not owned
+    ╭─[tuples.baml:29:5]
+ 29 │ ╭─▶     match (t) {
+ 30 │ │           (let a, let b, let c) => a,
+ 31 │ │           _ => 0,
+ 32 │ ╰─▶     }
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -202,6 +236,30 @@ source: crates/baml_tests/src/generated_tests.rs
  30 │         (let a, let b, let c) => a,
     ·         ──────────┬──────────
     ·                   ╰── expected `(int, int)`, found `(unknown, unknown, unknown)`
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:30:10]
+ 30 │         (let a, let b, let c) => a,
+    ·          ─────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:30:17]
+ 30 │         (let a, let b, let c) => a,
+    ·                 ─────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:30:24]
+ 30 │         (let a, let b, let c) => a,
+    ·                        ─────
     ╰────
 
   [type] E0062
@@ -213,6 +271,14 @@ source: crates/baml_tests/src/generated_tests.rs
  38 │ │           (false, (true, _)) => 2,
  39 │ │           (false, (false, let _n: null)) => 3,
  40 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:39:25]
+ 39 │         (false, (false, let _n: null)) => 3,
+    ·                         ────────────
     ╰────
 
   [type] E0001
@@ -267,6 +333,14 @@ source: crates/baml_tests/src/generated_tests.rs
     · ╰──── expected `TpCell<(int, bool) | (string, bool)>`, found `TpCell<(int | string, bool)>`
     ╰────
 
+  [type] E0209
+
+  × `c` is borrowed, not owned
+    ╭─[tuples.baml:68:5]
+ 68 │     c
+    ·     ─
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -292,6 +366,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:90:9]
+ 90 │         let z: (0, 0) => true,
+    ·         ─────────────
+    ╰────
+
   [type] E0001
 
   × this pattern tests whether the tuple's type is `(0, 0)`, which can never match a `(int, int)`; to compare values use `==`, or add a binding or `_` to destructure the tuple
@@ -306,6 +388,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[tuples.baml:90:26]
  90 │         let z: (0, 0) => true,
     ·                          ────
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[tuples.baml:91:9]
+ 91 │         let a: TpZeroPair => true,
+    ·         ─────────────────
     ╰────
 
   [type] E0001
@@ -366,6 +456,38 @@ source: crates/baml_tests/src/generated_tests.rs
     ·         ──────────────
     ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:115:9]
+ 115 │         let r: (int?, bool) => tp_takes_wide(r),
+     ·         ───────────────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:116:9]
+ 116 │         let r: (int, bool) => tp_takes_narrow(r),
+     ·         ──────────────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:122:10]
+ 122 │         (let n: int, _) => tp_takes_narrow(t),
+     ·          ──────────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:129:10]
+ 129 │         (let n: int, _) => tp_takes_narrow(t),
+     ·          ──────────
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -373,6 +495,14 @@ source: crates/baml_tests/src/generated_tests.rs
  129 │         (let n: int, _) => tp_takes_narrow(t),
      ·                                            ┬
      ·                                            ╰── expected `(int, bool)`, found `(int, bool) | (int | null, bool)`
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:136:10]
+ 136 │         (let n: int, _) => tp_takes_narrow(t),
+     ·          ──────────
      ╰────
 
   [type] E0001
@@ -384,6 +514,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                                            ╰── expected `(int, bool)`, found `(int, bool) | (T, bool)`
      ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:143:10]
+ 143 │         (let n: int, _) => tp_takes_narrow(t),
+     ·          ──────────
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -391,6 +529,32 @@ source: crates/baml_tests/src/generated_tests.rs
  143 │         (let n: int, _) => tp_takes_narrow(t),
      ·                                            ┬
      ·                                            ╰── expected `(int, bool)`, found `(int | string, bool)`
+     ╰────
+
+  [type] E0209
+
+  × value is borrowed, not owned
+     ╭─[tuples.baml:151:5]
+ 151 │ ╭─▶     match (v) {
+ 152 │ │           (let a, let b) => tp_takes_unknowns(v),
+ 153 │ │           _ => 1,
+ 154 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:152:10]
+ 152 │         (let a, let b) => tp_takes_unknowns(v),
+     ·          ─────
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:152:17]
+ 152 │         (let a, let b) => tp_takes_unknowns(v),
+     ·                 ─────
      ╰────
 
   [type] E0001
@@ -413,6 +577,14 @@ source: crates/baml_tests/src/generated_tests.rs
  164 │ ╰─▶     }
      ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[tuples.baml:163:17]
+ 163 │         (false, let _rest: null) => 2,
+     ·                 ───────────────
+     ╰────
+
   [hir] E0010
 
   × invalid assignment target; only a variable, a field, or an index can be assigned to
@@ -422,12 +594,12 @@ source: crates/baml_tests/src/generated_tests.rs
      ·        ╰── cannot assign to this expression
      ╰────
 
-  [type] E0002
+  [type] E0111
 
-  × unresolved type: a
-     ╭─[tuples.baml:179:10]
+  × refutable pattern in let binding; refutable patterns belong in `match`
+     ╭─[tuples.baml:179:9]
  179 │     let (a, b) = pair;
-     ·          ─
+     ·         ──────
      ╰────
 
   [type] E0002
@@ -436,14 +608,6 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[tuples.baml:179:10]
  179 │     let (a, b) = pair;
      ·          ─
-     ╰────
-
-  [type] E0002
-
-  × unresolved type: b
-     ╭─[tuples.baml:179:13]
- 179 │     let (a, b) = pair;
-     ·             ─
      ╰────
 
   [type] E0002

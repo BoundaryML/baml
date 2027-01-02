@@ -69,6 +69,16 @@ source: crates/baml_tests/src/generated_tests.rs
      ·         ─────────────────
      ╰────
 
+  [type] E0209
+
+  × value is borrowed, not owned
+     ╭─[main.baml:127:5]
+ 127 │ ╭─▶     match (x) {
+ 128 │ │           [let a] => 1,
+ 129 │ │           _ => 0
+ 130 │ ╰─▶     }
+     ╰────
+
   [type] E0001
 
   × mismatched types
@@ -78,12 +88,38 @@ source: crates/baml_tests/src/generated_tests.rs
      ·            ╰── a list pattern never matches a value of type `int | string`
      ╰────
 
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[main.baml:128:10]
+ 128 │         [let a] => 1,
+     ·          ─────
+     ╰────
+
   [type] E0003
 
   × unresolved name: `missing_list`
      ╭─[main.baml:136:13]
  136 │     let x = missing_list;
      ·             ────────────
+     ╰────
+
+  [type] E0209
+
+  × value is borrowed, not owned
+     ╭─[main.baml:137:5]
+ 137 │ ╭─▶     match (x) {
+ 138 │ │           [let a] => a.anything(),
+ 139 │ │           _ => 0
+ 140 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[main.baml:138:10]
+ 138 │         [let a] => a.anything(),
+     ·          ─────
      ╰────
 
   [type] E0147
@@ -102,6 +138,22 @@ source: crates/baml_tests/src/generated_tests.rs
  155 │ │           _ if c => 1,
  156 │ │           let whole if !c => 2
  157 │ ╰─▶     };
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[main.baml:156:9]
+ 156 │         let whole if !c => 2
+     ·         ─────────
+     ╰────
+
+  [type] E0206
+
+  × `xs` was given to `whole`
+     ╭─[main.baml:158:5]
+ 158 │     xs.push(1);
+     ·     ──────────
      ╰────
 
   [type] E0147

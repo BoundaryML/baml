@@ -16,12 +16,22 @@ class StreamScript {
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
             borrow _ = input;
-            baml.http.Request { method: "POST", url: "https://example.invalid/x", headers: {}, body: "{}" }
+            baml.http.Request {
+                method: "POST",
+                url: "https://example.invalid/x",
+                headers: {},
+                body: "{}",
+            }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
             borrow _ = input;
-            ai.ModelTurn { child_turns: [], calls: [], content: [], stop_reason: ai.content.StopReason.Complete }
+            ai.ModelTurn {
+                child_turns: [],
+                calls: [],
+                content: [],
+                stop_reason: ai.content.StopReason.Complete,
+            }
         }
     }
 
@@ -31,10 +41,10 @@ class StreamScript {
             own events = self.events.clone();
             ai.stream.TurnStream.from_event_source(
                 () -> |own events| {
-                    match (own events.with((mut q) -> { q.shift() })) {
-                        own ev: ai.stream.Event => [own ev],
-                        own d: ai.stream.Done => own d,
-                        null => ai.stream.Done {  },
+                    match (own events.with((q) -> { q.shift() })) {
+                        own ev: ai.stream.Event => [ev],
+                        own d: ai.stream.Done => d,
+                        null => ai.stream.Done {},
                     }
                 },
                 call = scripted_call(),
@@ -46,13 +56,18 @@ class StreamScript {
 function make_script() -> StreamScript {
     StreamScript {
         events: baml.sync.Mutex.new<(ai.stream.Event | ai.stream.Done)[]>([
-            ai.stream.TextDelta { text: "{\"message\":" },
+            ai.stream.TextDelta {
+                text: "{\"message\":",
+            },
             ai.stream.TextDelta { text: " \"hi\"}" },
             ai.stream.TurnMeta {
                 stop_reason: ai.content.StopReason.Complete,
-                usage: ai.events.Usage { input_tokens: 7, output_tokens: 11 },
+                usage: ai.events.Usage {
+                    input_tokens: 7,
+                    output_tokens: 11,
+                },
             },
-            ai.stream.TurnDone {  },
+            ai.stream.TurnDone {},
         ]),
     }
 }
@@ -76,7 +91,11 @@ test "stream drained via next delivers settle events exactly once" {
     own _ = s.next();
     own f = s.final();
     assert.equal(f.message, "hi");
-    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall"])
+    assert.equal(probe.values(), [
+        "RunStarted",
+        "AssistantMessage",
+        "ModelCall",
+    ])
 }
 
 test "stream drained via final recovers streamed usage" {
@@ -97,12 +116,18 @@ test "stream drained via final recovers streamed usage" {
     own s = Greet_stream("world", client = make_script(), on_event = own cb);
     own f = s.final();
     assert.equal(f.message, "hi");
-    assert.equal(probe.values(), ["RunStarted", "AssistantMessage", "ModelCall:scripted/scripted-model:7/11"])
+    assert.equal(probe.values(), [
+        "RunStarted",
+        "AssistantMessage",
+        "ModelCall:scripted/scripted-model:7/11",
+    ])
 }
 
 test "throwing listener does not alter the stream result" {
     own cb = (e: ai.events.Event) -> void {
-        throw baml.errors.InvalidArgument { message: "listener boom" }
+        throw baml.errors.InvalidArgument {
+            message: "listener boom",
+        };
     };
     own s = Greet_stream("world", client = make_script(), on_event = own cb);
     own f = s.final();

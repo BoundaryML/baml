@@ -5,8 +5,7 @@ source: crates/baml_tests/src/corpus.rs
   [type] E0063
 
   ⚠ unreachable arm
-     ╭─[errorcontext.baml:124:44]
- 124 │ ╭─▶             baml.errors.InvalidArgument => {
- 125 │ │                   "unreachable"
- 126 │ ╰─▶             }
+     ╭─[errorcontext.baml:126:40]
+ 126 │         baml.errors.InvalidArgument => { "unreachable" },
+     ·                                        ─────────────────
      ╰────

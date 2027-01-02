@@ -67,6 +67,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                                                                 ╰── expected `int`, found `int | null`
    ╰────
 
+  [type] E0212
+
+  × `x` is only a look
+   ╭─[default_order.baml:5:7]
+ 5 │   b + c
+   ·       ─
+   ╰────
+
   [type] E0001
 
   × mismatched types

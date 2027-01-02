@@ -18,6 +18,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                         ───────────────────
     ╰────
 
+  [type] E0209
+
+  × `f` is borrowed, not owned
+    ╭─[anyfunction.baml:13:12]
+ 13 │     return f
+    ·            ─
+    ╰────
+
   [type] E0154
 
   × `reflect.AnyFunction` cannot be used as a generic bound; use it as a value type instead (e.g. `f: reflect.AnyFunction`)

@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0209
+
+  × `x` is borrowed, not owned
+   ╭─[inferred_function_value_call.baml:8:35]
+ 8 │ function identity<T>(x: T) -> T { x }
+   ·                                   ─
+   ╰────
+
   [type] E0001
 
   × mismatched types

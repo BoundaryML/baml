@@ -8,11 +8,9 @@ function sar_push_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
         values.with((g) -> {
             g.push(i);
         });
-        i += 1
+        i += 1;
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 function sar_pop_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
@@ -21,7 +19,7 @@ function sar_pop_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
         values.with((g) -> {
             g.pop();
         });
-        i += 1
+        i += 1;
     }
     0
 }
@@ -30,12 +28,14 @@ function sar_read_ints(values: baml.sync.Mutex<int[]>, n: int) -> int {
     own i = 0;
     own total = 0;
     while (i < n) {
-        values.with((g) -> {
+        total += values.with((g) -> {
             if (g.length() > 0) {
-                total += g[0]
+                g[0]
+            } else {
+                0
             }
         });
-        i += 1
+        i += 1;
     }
     total
 }
@@ -49,9 +49,7 @@ function sar_array_push() -> int {
         own d = spawn { sar_push_ints(values, 200) };
         (await a) + (await b) + (await c) + (await d);
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 test "racing_array_push_does_not_crash" {
@@ -66,9 +64,7 @@ function sar_array_push_pop() -> int {
         own pop = spawn { sar_pop_ints(values, 500) };
         (await push) + (await pop);
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 test "racing_array_push_pop_does_not_crash" {
@@ -84,9 +80,7 @@ function sar_array_read_grow() -> int {
         own read_b = spawn { sar_read_ints(values, 500) };
         (await grow) + (await read_a) + (await read_b);
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 test "racing_array_index_read_vs_grow_does_not_crash" {
@@ -100,7 +94,7 @@ function sar_set_map(values: baml.sync.Mutex<map<string, int>>, key: string, n: 
         values.with((g) -> {
             g.set(key, i);
         });
-        i += 1
+        i += 1;
     }
     0
 }
@@ -111,7 +105,7 @@ function sar_delete_map(values: baml.sync.Mutex<map<string, int>>, key: string, 
         values.with((g) -> {
             g.delete(key);
         });
-        i += 1
+        i += 1;
     }
     0
 }
@@ -124,9 +118,7 @@ function sar_map_set_delete() -> int {
         own delete_a = spawn { sar_delete_map(values, "a", 200) };
         (await set_a) + (await set_b) + (await delete_a);
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 test "racing_map_set_delete_does_not_crash" {
@@ -138,23 +130,20 @@ function sar_store_bytes(values: baml.sync.Mutex<uint8array>, n: int) -> int {
     own i = 0;
     while (i < n) {
         values.with((g) -> {
-            g[i % g.length()] = i;
+            own len = g.length();
+            g[i % len] = i;
         });
-        i += 1
+        i += 1;
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 function sar_read_bytes(values: baml.sync.Mutex<uint8array>, n: int) -> int {
     own i = 0;
     own total = 0;
     while (i < n) {
-        values.with((g) -> {
-            total += g[i % g.length()];
-        });
-        i += 1
+        total += values.with((g) -> { g[i % g.length()] });
+        i += 1;
     }
     total
 }
@@ -165,7 +154,7 @@ function sar_sort_bytes(values: baml.sync.Mutex<uint8array>, n: int) -> int {
         values.with((g) -> {
             g.sort();
         });
-        i += 1
+        i += 1;
     }
     0
 }
@@ -179,9 +168,7 @@ function sar_bytes_store() -> int {
         own d = spawn { sar_store_bytes(values, 200) };
         (await a) + (await b) + (await c) + (await d);
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 test "racing_uint8array_store_does_not_crash" {
@@ -210,9 +197,7 @@ function sar_bytes_sort_store() -> int {
         own sort = spawn { sar_sort_bytes(values, 100) };
         (await store) + (await sort);
     }
-    values.with((g) -> {
-    g.length()
-    })
+    values.with((g) -> { g.length() })
 }
 
 test "racing_uint8array_sort_vs_store_does_not_crash" {
@@ -228,7 +213,7 @@ function sar_captured_local_increment() -> int {
                 value.with((g) -> {
                     g += 1;
                 });
-                i += 1
+                i += 1;
             }
             0
         };
@@ -238,15 +223,13 @@ function sar_captured_local_increment() -> int {
                 value.with((g) -> {
                     g += 1;
                 });
-                i += 1
+                i += 1;
             }
             0
         };
         (await a) + (await b);
     }
-    value.with((g) -> {
-    g
-    })
+    value.with((g) -> { g })
 }
 
 test "racing_captured_local_increment_does_not_crash" {
@@ -264,11 +247,9 @@ function sar_bump(counter: baml.sync.Mutex<SarCounter>, n: int) -> int {
         counter.with((g) -> {
             g.value += 1;
         });
-        i += 1
+        i += 1;
     }
-    counter.with((g) -> {
-    g.value
-    })
+    counter.with((g) -> { g.value })
 }
 
 function sar_class_field_increment() -> int {
@@ -278,9 +259,7 @@ function sar_class_field_increment() -> int {
         own b = spawn { sar_bump(counter, 400) };
         (await a) + (await b);
     }
-    counter.with((g) -> {
-    g.value
-    })
+    counter.with((g) -> { g.value })
 }
 
 test "racing_class_field_increment_does_not_crash" {

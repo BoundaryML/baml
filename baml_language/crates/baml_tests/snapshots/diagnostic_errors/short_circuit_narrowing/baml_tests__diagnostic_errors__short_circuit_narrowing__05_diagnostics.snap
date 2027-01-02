@@ -2,12 +2,38 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0221
+
+  × an `own` closure cannot `borrow` from its enclosing function
+    ╭─[short_circuit_narrowing.baml:21:19]
+ 21 │ ╭─▶     let replace = () -> void {
+ 22 │ │           x = B { b: "replaced" };
+ 23 │ ╰─▶     };
+    ╰────
+
+  [type] E0212
+
+  × `x` is only a look
+    ╭─[short_circuit_narrowing.baml:22:9]
+ 22 │         x = B { b: "replaced" };
+    ·         ───────────────────────
+    ╰────
+
   [type] E0007
 
   × type `A | B` has no member `a`: its members implement no common interface that declares `a`
     ╭─[short_circuit_narrowing.baml:24:15]
  24 │     x is A && x.a == 1
     ·               ───
+    ╰────
+
+  [type] E0221
+
+  × an `own` closure cannot `borrow` from its enclosing function
+    ╭─[short_circuit_narrowing.baml:29:16]
+ 29 │ ╭─▶     let read = () -> bool {
+ 30 │ │           x is A
+ 31 │ ╰─▶     };
     ╰────
 
   [type] E0007
@@ -24,6 +50,41 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[short_circuit_narrowing.baml:37:24]
  37 │     let ok = x is A && x.a == 1;
     ·                        ───
+    ╰────
+
+  [type] E0221
+
+  × an `own` closure cannot `borrow` from its enclosing function
+    ╭─[short_circuit_narrowing.baml:38:19]
+ 38 │ ╭─▶     let replace = () -> void {
+ 39 │ │           x = B { b: "replaced" };
+ 40 │ ╰─▶     };
+    ╰────
+
+  [type] E0212
+
+  × `x` is only a look
+    ╭─[short_circuit_narrowing.baml:39:9]
+ 39 │         x = B { b: "replaced" };
+    ·         ───────────────────────
+    ╰────
+
+  [type] E0238
+
+  × `spawn` needs an enclosing `scope`
+    ╭─[short_circuit_narrowing.baml:46:22]
+ 46 │ ╭─▶     let task = spawn {
+ 47 │ │           x = B { b: "replaced" };
+ 48 │ │           1
+ 49 │ ╰─▶     };
+    ╰────
+
+  [type] E0212
+
+  × `x` is only a look
+    ╭─[short_circuit_narrowing.baml:47:9]
+ 47 │         x = B { b: "replaced" };
+    ·         ───────────────────────
     ╰────
 
   [type] E0007
@@ -106,12 +167,28 @@ source: crates/baml_tests/src/generated_tests.rs
     ·     ───
     ╰────
 
+  [type] E0212
+
+  × `x` is only a look
+     ╭─[short_circuit_narrowing.baml:104:21]
+ 104 │     if (x is A && { x = B { b: "replaced" }; true }) {
+     ·                     ───────────────────────
+     ╰────
+
   [type] E0007
 
   × type `A | B` has no member `a`: its members implement no common interface that declares `a`
      ╭─[short_circuit_narrowing.baml:105:9]
  105 │         x.a
      ·         ───
+     ╰────
+
+  [type] E0212
+
+  × `x` is only a look
+     ╭─[short_circuit_narrowing.baml:114:17]
+ 114 │     x is A && { x = B { b: "replaced" }; x.a == 1 }
+     ·                 ───────────────────────
      ╰────
 
   [type] E0007
@@ -138,6 +215,24 @@ source: crates/baml_tests/src/generated_tests.rs
  124 │         if (x is B) {
      ·                  ┬
      ·                  ╰── expected `A`, found `B`
+     ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+     ╭─[short_circuit_narrowing.baml:135:15]
+ 135 │ ╭─▶     x is A && match (x) {
+ 136 │ │           let a: A => true,
+ 137 │ │           _ => false,
+ 138 │ ╰─▶     }
+     ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+     ╭─[short_circuit_narrowing.baml:136:9]
+ 136 │         let a: A => true,
+     ·         ────────
      ╰────
 
   [type] E0063

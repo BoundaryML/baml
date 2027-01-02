@@ -2,6 +2,14 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:16:9]
+ 16 │         let t: T => "T",
+    ·         ────────
+    ╰────
+
   [type] E0001
 
   × mismatched types
@@ -9,6 +17,24 @@ source: crates/baml_tests/src/generated_tests.rs
  16 │         let t: T => "T",
     ·                ┬
     ·                ╰── expected `int | string`, found `T`
+    ╰────
+
+  [type] E0209
+
+  × match scrutinee is borrowed, not owned — write `match (own ...)` to move out of it
+    ╭─[main.baml:29:5]
+ 29 │ ╭─▶     match (x) {
+ 30 │ │           let p: DeadPair<T, T> => "pair",
+ 31 │ │           _ => "other",
+ 32 │ ╰─▶     }
+    ╰────
+
+  [type] E0244
+
+  × use `own` or `borrow` instead of `let` in ownership mode
+    ╭─[main.baml:30:9]
+ 30 │         let p: DeadPair<T, T> => "pair",
+    ·         ─────────────────────
     ╰────
 
   [type] E0001
